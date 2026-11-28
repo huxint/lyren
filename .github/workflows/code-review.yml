@@ -44,7 +44,7 @@ jobs:
   review:
     name: AI Code Review
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
     steps:
       - name: Validate configuration
@@ -151,14 +151,13 @@ jobs:
         with:
           node-version: "24"
 
-      - name: Cache dsh CLI
+      - name: Restore dsh CLI cache
         id: dsh-cache
         if: steps.guard.outputs.skip != 'true' && steps.range.outputs.skip != 'true'
-        uses: actions/cache@v5
+        uses: actions/cache/restore@v5
         with:
           path: /tmp/dsh-cli
           key: dsh-${{ runner.os }}-${{ vars.DSH_VERSION || '0.2.2-rc.5' }}
-          save-always: true
 
       - name: Install dsh CLI
         if: steps.guard.outputs.skip != 'true' && steps.range.outputs.skip != 'true' && steps.dsh-cache.outputs.cache-hit != 'true'
@@ -167,6 +166,13 @@ jobs:
         run: |
           mkdir -p /tmp/dsh-cli
           npm --prefix /tmp/dsh-cli install --no-save --no-audit --no-fund --ignore-scripts "@deepseek-ai/dsh@${DSH_VERSION}"
+
+      - name: Save dsh CLI cache
+        if: steps.guard.outputs.skip != 'true' && steps.range.outputs.skip != 'true' && steps.dsh-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: /tmp/dsh-cli
+          key: dsh-${{ runner.os }}-${{ vars.DSH_VERSION || '0.2.2-rc.5' }}
 
       - name: Run dsh code review
         if: steps.guard.outputs.skip != 'true' && steps.range.outputs.skip != 'true'
