@@ -488,26 +488,13 @@ namespace lyren {
             return false;
         }
 
-        const float off = ui.begin_scroll(id, r, static_cast<float>(shown.size()) * track_row_h + 8);
+        float off = ui.begin_scroll(id, r, static_cast<float>(shown.size()) * track_row_h + 8);
         // One row past the bottom keeps its place, so it slides in with the rest when a row above it goes.
         const int count = static_cast<int>(shown.size());
-        const int first = static_cast<int>(off / track_row_h), last = static_cast<int>((off + r.h) / track_row_h) + 2;
-        for (int i = std::max(0, first - 8); i < std::min(last + 16, count); ++i) {
-            if (i < first || i > last) {
-                images_.prefetch(shown[static_cast<size_t>(i)].cover, static_cast<uint32_t>(Images::tier(40 * p.scale())));
-            }
-        }
-        // Rows glide to a new place when the list changes under them; a list that arrives anew starts in place.
-        std::optional<Track> toggled_like;
-        ui.push_id(ui::sub_id(id, std::bit_cast<uint64_t>(since)));
-        for (int i = first; i <= last && i < count; ++i) {
-            const float in = ui.cascade(since, i - first);
-            const float dim = dragging_ && i == drag_from_ ? 0.35f : 1.f;
-            Fade fade(p, in * dim);
-            const float y = ui.spring(ui::sub_id(item_id(ui, shown[static_cast<size_t>(i)]), 0x70), static_cast<float>(i) * track_row_h, pace::glide);
-            row(ui, {r.x, r.y + y - off + (1 - in) * 12, r.w, track_row_h}, shown, i, toggled_like, draggable);
-        }
-        ui.pop_id();
+        const double prev_drag_frame = std::exchange(drag_last_frame_, ui.now);
+        const float drag_dt = prev_drag_frame > 0 ? std::clamp(static_cast<float>(ui.now - prev_drag_frame), 0.f, 0.05f) : 0.f;
+        std::optional<std::pair<int, int>> move_track_op;
+        float drag_content_y = 0;
         if (drag_from_ >= 0 && drag_from_ < count) {
             if (ui.input().left_down) {
                 drag_pointer_y_ = ui.input().y;
@@ -516,41 +503,97 @@ namespace lyren {
                 }
                 if (dragging_) {
                     ui.cursor = wl::Cursor::grabbing;
-                    constexpr float edge = 36.f;
-                    if (drag_pointer_y_ < r.y + edge && off > 0.5f) {
-                        ui.scroll_to(id, std::max(0.f, off - 8.f), false);
-                        ui.keep_animating();
-                    } else if (drag_pointer_y_ > r.bottom() - edge) {
-                        ui.scroll_to(id, off + 8.f, false);
-                        ui.keep_animating();
+                    const float max_off = std::max(0.f, static_cast<float>(count) * track_row_h + 8.f - r.h);
+                    constexpr float edge = 44.f;
+                    float scroll_delta = 0;
+                    if (drag_pointer_y_ < r.y + edge && off > 0.f) {
+                        const float k = std::clamp((r.y + edge - drag_pointer_y_) / edge, 0.f, 1.f);
+                        scroll_delta = -(180.f + 560.f * k * k) * drag_dt;
+                    } else if (drag_pointer_y_ > r.bottom() - edge && off < max_off) {
+                        const float k = std::clamp((drag_pointer_y_ - (r.bottom() - edge)) / edge, 0.f, 1.f);
+                        scroll_delta = (180.f + 560.f * k * k) * drag_dt;
                     }
-                    drag_to_ = std::clamp(static_cast<int>(std::floor((drag_pointer_y_ - r.y + off) / track_row_h)), 0, count - 1);
-                    const int indicator = drag_to_ > drag_from_ ? drag_to_ + 1 : drag_to_;
-                    const float line_y = r.y + static_cast<float>(indicator) * track_row_h - off;
-                    if (line_y >= r.y - 2 && line_y <= r.bottom() + 2) {
-                        p.rect({r.x + 14, line_y - 1, r.w - 28, 2}, t.accent, 1);
-                        p.rect({r.x + 10, line_y - 3, 6, 6}, t.accent, 3);
+                    if (scroll_delta != 0) {
+                        const float next_off = std::clamp(off + scroll_delta, 0.f, max_off);
+                        if (std::abs(next_off - off) > 0.01f) {
+                            ui.scroll_to(id, next_off, false);
+                            off = next_off;
+                            ui.keep_animating();
+                        }
                     }
-                    const Track &ghost = shown[static_cast<size_t>(drag_from_)];
-                    const Rect ghost_r{r.x + 12, std::clamp(drag_pointer_y_ - track_row_h * 0.5f, r.y + 4, r.bottom() - track_row_h - 4), r.w - 24, track_row_h - 4};
-                    p.shadow({ghost_r.x, ghost_r.y + 6, ghost_r.w, ghost_r.h}, t.radius_s(), 18, t.shadow.with_alpha(0.45f));
-                    p.rect(ghost_r, t.elevated.with_alpha(0.95f), t.radius_s(), t.accent.with_alpha(0.55f), 1);
-                    const Rect gart{ghost_r.x + 12, ghost_r.y + (ghost_r.h - 36) / 2, 36, 36};
-                    cover(ui, gart, ghost.cover, t.radius_s());
-                    const float gtx = gart.right() + 12, gtw = std::max(0.f, ghost_r.right() - gtx - 16);
-                    p.text(gtx, ghost_r.y + 22, ghost.title, t.style(type::body, t.text, text::medium), gtw);
-                    p.text(gtx, ghost_r.y + 40, ghost.artist, t.style(type::caption, t.text_dim), gtw);
+                    const float min_y = std::max(0.f, off);
+                    const float max_y = std::max(min_y, std::min(off + r.h - track_row_h, static_cast<float>(count - 1) * track_row_h));
+                    drag_content_y = std::clamp(drag_pointer_y_ - r.y + off - drag_grab_y_, min_y, max_y);
+                    drag_to_ = std::clamp(static_cast<int>(std::floor((drag_content_y + track_row_h * 0.5f) / track_row_h)), 0, count - 1);
                 }
             } else {
                 if (dragging_ && drag_to_ >= 0 && drag_to_ < count && drag_from_ != drag_to_) {
-                    if (ordering) {
-                        browser_.move_track(route.list, route.card, drag_from_, drag_to_);
-                    } else if (local_pl) {
-                        local_playlists_.move_track(route.card.id, drag_from_, drag_to_);
-                    }
+                    move_track_op = {drag_from_, drag_to_};
                 }
                 drag_from_ = drag_to_ = -1;
                 dragging_ = false;
+            }
+        } else {
+            drag_from_ = drag_to_ = -1;
+            dragging_ = false;
+        }
+
+        const int first = static_cast<int>(off / track_row_h), last = static_cast<int>((off + r.h) / track_row_h) + 2;
+        for (int i = std::max(0, first - 8); i < std::min(last + 16, count); ++i) {
+            if (i < first || i > last) {
+                images_.prefetch(shown[static_cast<size_t>(i)].cover, static_cast<uint32_t>(Images::tier(40 * p.scale())));
+            }
+        }
+        auto visual_slot = [&](int i) {
+            if (!dragging_ || drag_from_ < 0 || drag_to_ < 0) {
+                return i;
+            }
+            if (i == drag_from_) {
+                return drag_to_;
+            }
+            if (drag_from_ < drag_to_ && i > drag_from_ && i <= drag_to_) {
+                return i - 1;
+            }
+            if (drag_to_ < drag_from_ && i >= drag_to_ && i < drag_from_) {
+                return i + 1;
+            }
+            return i;
+        };
+        // Rows glide to a new place when the list changes under them; a list that arrives anew starts in place.
+        std::optional<Track> toggled_like;
+        ui.push_id(ui::sub_id(id, std::bit_cast<uint64_t>(since)));
+        for (int i = first; i <= last && i < count; ++i) {
+            if (dragging_ && i == drag_from_) {
+                continue;
+            }
+            const float in = ui.cascade(since, i - first);
+            Fade fade(p, in);
+            const ui::Id item_base = item_id(ui, shown[static_cast<size_t>(i)]);
+            const float target_y = static_cast<float>(visual_slot(i)) * track_row_h;
+            const float dist = dragging_ ? (target_y - drag_content_y) / track_row_h : 0.f;
+            const float y_resp = dragging_ ? std::clamp(180.f + 22.f * std::abs(dist), 180.f, 280.f) : pace::glide;
+            const float y = ui.spring(ui::sub_id(item_base, 0x70), target_y, y_resp);
+            const float x_wave = dragging_ ? 5.f * std::exp(-0.22f * dist * dist) : 0.f;
+            const float x_off = ui.spring(ui::sub_id(item_base, 0x71), x_wave, 180.f);
+            row(ui, {r.x + x_off, r.y + y - off + (1 - in) * 12, r.w - x_off, track_row_h}, shown, i, toggled_like, draggable);
+        }
+        if (dragging_ && drag_from_ >= 0 && drag_from_ < count) {
+            // Keep the dragged track's spring anchored to its live position so release settles cleanly into the slot.
+            const ui::Id drag_item = item_id(ui, shown[static_cast<size_t>(drag_from_)]);
+            ui.spring(ui::sub_id(drag_item, 0x70), drag_content_y, 1.f);
+            ui.spring(ui::sub_id(drag_item, 0x71), 0.f, 1.f);
+            const Rect ghost_r{r.x, r.y + drag_content_y - off, r.w, track_row_h};
+            p.shadow({ghost_r.x + 4, ghost_r.y + 6, ghost_r.w - 8, ghost_r.h - 4}, t.radius_s(), 16, t.shadow.with_alpha(0.32f));
+            p.rect(ghost_r.inset(4, 2), t.elevated.with_alpha(0.96f), t.radius_s(), t.line(0.6f), 1);
+            ui::Enabled inert(ui, false, 1);
+            row(ui, ghost_r, shown, drag_from_, toggled_like, draggable);
+        }
+        ui.pop_id();
+        if (move_track_op) {
+            if (ordering) {
+                browser_.move_track(route.list, route.card, move_track_op->first, move_track_op->second);
+            } else if (local_pl) {
+                local_playlists_.move_track(route.card.id, move_track_op->first, move_track_op->second);
             }
         }
         if (off > 0.5f && t.surface.a > 0.9f) {
@@ -699,6 +742,7 @@ namespace lyren {
                 if (draggable) {
                     drag_from_ = drag_to_ = i;
                     drag_start_y_ = drag_pointer_y_ = it.py;
+                    drag_grab_y_ = std::clamp(it.py - r.y, 0.f, track_row_h);
                     dragging_ = false;
                 }
             }

@@ -556,11 +556,13 @@ namespace lyren {
         }
 
         // The wheel browses freely for a few seconds, then the view glides back to the current line.
+        const bool has_dots = focus_ % 2 != 0;
+        const int dots_idx = (focus_ + 1) / 2;
         if (ui.hovering(r) && ui.input().scroll_y != 0) {
             if (ui.now >= manual_until_) {
-                manual_ = line_y_[static_cast<size_t>((focus + 1) / 2)].value;
+                manual_ = line_y_[static_cast<size_t>(dots_idx)].value + (has_dots ? room : 0.f);
             }
-            manual_ = std::clamp(manual_ + ui.input().scroll_y, -anchor, total - anchor);
+            manual_ = std::clamp(manual_ + ui.input().scroll_y, -anchor, total + (has_dots ? room : 0.f) - anchor);
             ui.input().scroll_y = 0;
             manual_until_ = ui.now + 3;
             ripple_ = false;
@@ -578,7 +580,7 @@ namespace lyren {
         for (size_t i = 0; i < blocks.size(); ++i) {
             ui::Spring &spring = line_y_[i];
             float &held = line_aim_[i];
-            const float target = manual ? manual_ : aim(focus_, i);
+            const float target = manual ? manual_ - (has_dots && static_cast<int>(i) >= dots_idx ? room : 0.f) : aim(focus_, i);
             if (t.motion == 0) {
                 spring = {target}, held = target;
                 continue;
@@ -587,7 +589,7 @@ namespace lyren {
                 spring.advance(target, static_cast<float>(ui.now - last), 0.18f * t.motion);
                 held = target;
             } else {
-                const double at = switched_ + (ripple_ ? 0.028 * std::clamp(static_cast<int>(i) - (focus_ + 1) / 2, 0, 5) * t.motion : 0);
+                const double at = switched_ + (ripple_ ? 0.028 * std::clamp(static_cast<int>(i) - dots_idx, 0, 5) * t.motion : 0);
                 if (at > last) {
                     spring.advance(held, static_cast<float>(std::min(ui.now, at) - last), response);
                 }
@@ -620,16 +622,21 @@ namespace lyren {
             float top = r.y + block.y - line_y_[i].value;
             if (static_cast<int>(i) == pause) {
                 // The dots grow in, breathe, light up one by one over the pause and shrink away just before the line.
+                // Anchor them to the actual opening between the preceding and upcoming lines so they never collide with text.
+                const float prev_bottom = i > 0 ? r.y + blocks[i - 1].y + blocks[i - 1].h - line_y_[i - 1].value : top - gap - dots_h;
+                const float open = i > 0 ? smooth01((top - prev_bottom - gap) / dots_h) : 1.f;
                 const auto dt = static_cast<float>(now - pause_from), done = static_cast<float>((now - pause_from) / (pause_to - pause_from));
-                const float show = std::min(smooth01(dt / 0.4f), smooth01(static_cast<float>(pause_to - now) / 0.45f));
-                const float d = std::round(main.size * 0.5f), step = d * 1.75f, w = d + 2 * step;
-                const float cy = top - gap - dots_h / 2;
-                const float s = (0.6f + 0.4f * show) * (1 + (t.motion > 0 ? 0.06f : 0) * std::sin(dt * std::numbers::pi_v<float> * 1.25f));
-                const float x0 = r.x + (r.w - w) / 2 * centered + d / 2;
-                for (int dot = 0; dot < 3; ++dot) {
-                    const float fill = smooth01(done * 3 - static_cast<float>(dot)), size = d * s;
-                    const float cx = x0 + (static_cast<float>(dot) * step) * s + (1 - s) * (w / 2 - d / 2) * centered;
-                    p.rect({cx - size / 2, cy - size / 2, size, size}, t.text.with_alpha((0.3f + 0.65f * fill) * show * edge(cy - dots_h / 2, dots_h)), size / 2);
+                const float show = std::min(smooth01(dt / 0.4f), smooth01(static_cast<float>(pause_to - now) / 0.45f)) * open;
+                if (show > 0.001f) {
+                    const float d = std::round(main.size * 0.5f), step = d * 1.75f, w = d + 2 * step;
+                    const float cy = i > 0 ? (prev_bottom + top) * 0.5f : top - gap - dots_h / 2;
+                    const float s = (0.6f + 0.4f * show) * (1 + (t.motion > 0 ? 0.06f : 0) * std::sin(dt * std::numbers::pi_v<float> * 1.25f));
+                    const float x0 = r.x + (r.w - w) / 2 * centered + d / 2;
+                    for (int dot = 0; dot < 3; ++dot) {
+                        const float fill = smooth01(done * 3 - static_cast<float>(dot)), size = d * s;
+                        const float cx = x0 + (static_cast<float>(dot) * step) * s + (1 - s) * (w / 2 - d / 2) * centered;
+                        p.rect({cx - size / 2, cy - size / 2, size, size}, t.text.with_alpha((0.3f + 0.65f * fill) * show * edge(cy - dots_h / 2, dots_h)), size / 2);
+                    }
                 }
             }
             if (top + block.h < r.y || top > r.bottom()) {

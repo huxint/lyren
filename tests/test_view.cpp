@@ -2028,3 +2028,112 @@ TEST_CASE("Batch 3A: share URL redirect, search source switcher, alternatives mo
     const auto pb_runs = scene.click(*pb_tab);
     CHECK(drew(pb_runs, "Auto source fallback"));
 }
+
+TEST_CASE("queue drag reorders smoothly with live wave displacement and stage pause dots never overlap scrolled lyrics") {
+    gfx::select_driver(GpuChoice::integrated);
+
+    SUBCASE("queue drag displaces neighboring rows with wave offset, reorders on release, and settles idle") {
+        Scene scene({.motion = 1.0, .queue = {test::Service::song(0), test::Service::song(1), test::Service::song(2), test::Service::song(3)}, .current = 1});
+        scene.shell.panel.show(SidePanel::Kind::queue);
+        for (int i = 0; i < 40; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+        }
+        const auto *row0 = scene.find(test::Service::song(0).title);
+        const auto *row1 = scene.find(test::Service::song(1).title);
+        const auto *row2 = scene.find(test::Service::song(2).title);
+        REQUIRE(row0 != nullptr);
+        REQUIRE(row1 != nullptr);
+        REQUIRE(row2 != nullptr);
+        const float rest_x1 = row1->box.x;
+        const float rest_y1 = row1->box.y;
+        const float start_x = row0->box.x + 20.f;
+        const float start_y = row0->box.y + 10.f;
+        const float target_y = row2->box.y + 18.f;
+
+        scene.button(start_x, start_y, true, 1180, 760, 0.016);
+        for (int step = 1; step <= 10; ++step) {
+            const float y = std::lerp(start_y, target_y, static_cast<float>(step) / 10.f);
+            scene.move(start_x, y, true, 1180, 760, 0.016);
+        }
+        for (int i = 0; i < 6; ++i) {
+            scene.move(start_x, target_y, true, 1180, 760, 0.016);
+        }
+        const auto *displaced1 = scene.find(test::Service::song(1).title);
+        REQUIRE(displaced1 != nullptr);
+        CHECK(displaced1->box.y < rest_y1 - 10.f); // row 1 glides up into slot 0 while dragging
+        CHECK(displaced1->box.x > rest_x1 + 0.5f); // neighboring row rides the subtle horizontal wave
+
+        // Release reorders queue immediately and springs settle completely back to idle alignment.
+        scene.button(start_x, target_y, false, 1180, 760, 0.016);
+        REQUIRE(scene.shell.playback.queue().size() == 4);
+        CHECK(scene.shell.playback.queue()[0].id == "song-1");
+        CHECK(scene.shell.playback.queue()[1].id == "song-2");
+        CHECK(scene.shell.playback.queue()[2].id == "song-0");
+        CHECK(scene.shell.playback.index() == 0);
+
+        for (int i = 0; i < 80; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+        }
+        const auto *settled1 = scene.find(test::Service::song(1).title);
+        REQUIRE(settled1 != nullptr);
+        CHECK(std::abs(settled1->box.x - rest_x1) < 0.5f);
+        CHECK_FALSE(scene.ui.animating());
+    }
+
+    SUBCASE("stage pause dots keep their dedicated vertical opening during manual lyric scrolling") {
+        Scene scene({.motion = 1.0});
+        scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+            co_return Stream{.url = "", .level = "lossless"};
+        };
+        scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+            LyricLine first{.time = 1.0, .text = "First line before break"};
+            first.words.push_back({1000, 1000, 0, static_cast<uint32_t>(first.text.size())});
+            LyricLine second{.time = 15.0, .text = "Second line after break"};
+            LyricLine third{.time = 20.0, .text = "Third line below"};
+            co_return std::vector<LyricLine>{std::move(first), std::move(second), std::move(third)};
+        };
+        scene.shell.stage.show(true);
+        scene.shell.playback.play({test::Service::song(0)}, 0);
+        // Jump into the middle of the long pause (first word ends at 2.0s, pause starts at 2.3s, second line at 15.0s).
+        scene.shell.playback.seek(5.0);
+        for (int i = 0; i < 60; ++i) {
+            scene.draw_dt(720, 760, 0.02);
+        }
+
+        auto check_dots_clear = [&] {
+            const auto *line0 = scene.find("First line before break");
+            const auto *line1 = scene.find("Second line after break");
+            REQUIRE(line0 != nullptr);
+            REQUIRE(line1 != nullptr);
+            // The gap between line 0 and line 1 must preserve the full pause room (dots_h + 2 * gap), never collapsing to one row step.
+            CHECK(line1->box.y - line0->box.bottom() > 50.f);
+            int dots = 0;
+            for (const gfx::Prim &prim : scene.painter.prims()) {
+                if (static_cast<gfx::Kind>(prim.info[0]) != gfx::Kind::rect) {
+                    continue;
+                }
+                const float w = prim.rect[2], h = prim.rect[3], r = prim.radii[0];
+                if (w >= 8.f && w <= 22.f && std::abs(w - h) < 0.5f && std::abs(r - w * 0.5f) < 0.5f) {
+                    const float y0 = prim.rect[1], y1 = prim.rect[1] + h;
+                    if (y0 >= line0->box.y - 20.f && y1 <= line1->box.bottom() + 20.f) {
+                        CHECK(y0 > line0->box.bottom() + 4.f);
+                        CHECK(y1 < line1->box.y - 4.f);
+                        ++dots;
+                    }
+                }
+            }
+            CHECK(dots == 3);
+        };
+
+        check_dots_clear();
+
+        // Scroll manually over the lyrics during the pause: the 3 dots must stay cleanly between the two lines.
+        const auto *line1 = scene.find("Second line after break");
+        REQUIRE(line1 != nullptr);
+        scene.wheel(line1->box.x + 20.f, line1->box.y + 10.f, 40.f, 720, 760, 0.016);
+        for (int i = 0; i < 20; ++i) {
+            scene.draw_dt(720, 760, 0.02);
+        }
+        check_dots_clear();
+    }
+}

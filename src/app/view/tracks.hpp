@@ -77,7 +77,9 @@ namespace lyren {
         int drag_to_ = -1;
         bool dragging_ = false;
         float drag_start_y_ = 0;
+        float drag_grab_y_ = 0;
         float drag_pointer_y_ = 0;
+        double drag_last_frame_ = 0;
     };
 
 } // namespace lyren
