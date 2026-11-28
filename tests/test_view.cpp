@@ -1589,6 +1589,26 @@ TEST_CASE("queue panel reorders rows, trims to current, and restores cleared que
     const auto after_sleep = scene.click(*after_chip);
     CHECK(scene.shell.playback.sleep_mode() == Playback::SleepMode::after_track);
     CHECK(bar_has_clock(after_sleep));
+
+    // On the stage, active sleep timer and lyric aux sit on the left slot while comments + queue stay on the right with room to spare.
+    scene.shell.stage.show(true);
+    scene.draw();
+    const auto stage_sleep = scene.draw();
+    const auto left_clock = std::ranges::find_if(stage_sleep, [](const ui::Painter::Run &run) {
+        return run.icon && run.text == "clock" && run.box.x < 300.f && run.box.y > 672.f;
+    });
+    CHECK(left_clock != stage_sleep.end());
+    CHECK_FALSE(bar_has_clock(stage_sleep));
+    const auto *stage_comments = scene.find("message-square", true);
+    const auto *stage_desktop = scene.find("captions", true);
+    REQUIRE(stage_comments != nullptr);
+    REQUIRE(stage_desktop != nullptr);
+    const auto bar_layout = PlayerBar::layout({0, 760.f - PlayerBar::height, 1180.f, PlayerBar::height});
+    CHECK(stage_comments->box.x > bar_layout.tools.x);
+    CHECK(stage_desktop->box.x > bar_layout.tools.x + 40.f);
+    scene.shell.stage.show(false);
+    scene.draw();
+
     scene.shell.playback.cancel_sleep_timer();
     CHECK_FALSE(bar_has_clock(scene.draw()));
 
