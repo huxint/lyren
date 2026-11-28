@@ -84,7 +84,8 @@ Pull Request 自动代码审查配置位于 [.github/workflows/code-review.yml](
 | Secret | `REVIEW_API_KEY` | 模型接口密钥；未配置或来自 fork 的 PR 会自动跳过 |
 | Variable | `REVIEW_MODEL` | 审查使用的模型名 |
 | Variable | `REVIEW_API_BASE_URL` | 可选，接口基础地址 |
-| Variable | `REVIEW_API_FORMAT` | 可选，接口协议：`gemini`（默认）、`openai` 或 `llm-pi-ai` 支持的协议名 |
+| Variable | `REVIEW_API_FORMAT` | 可选，接口协议：`gemini`（默认）、`openai`、`anthropic` 或 `llm-pi-ai` 支持的协议名 |
+| Variable | `REVIEW_REASONING_EFFORT` | 可选，推理档位（如 `low` / `medium` / `high`）；留空使用模型默认行为 |
 | Variable | `DSH_VERSION` | 可选，覆盖 `@deepseek-ai/dsh` 版本 |
 
 ## 项目结构
