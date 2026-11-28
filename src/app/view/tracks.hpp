@@ -49,7 +49,7 @@ namespace lyren {
 
         bool is_picked_list(const std::vector<Track> &tracks) const;
         const std::vector<Track> &displayed_tracks(const std::vector<Track> &tracks);
-        void row(ui::Ui &ui, ui::Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like);
+        void row(ui::Ui &ui, ui::Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like, bool draggable);
 
         ui::Id view_id_ = 0;
         const std::vector<Track> *view_source_ = nullptr;
@@ -71,6 +71,13 @@ namespace lyren {
         const std::vector<Track> *active_tracks_ = nullptr;
         ui::Id active_scroll_id_ = 0;
         float active_view_h_ = 0;
+
+        // Drag-and-drop row reordering state for editable playlists (online ordering mode and local mixed playlists).
+        int drag_from_ = -1;
+        int drag_to_ = -1;
+        bool dragging_ = false;
+        float drag_start_y_ = 0;
+        float drag_pointer_y_ = 0;
     };
 
 } // namespace lyren

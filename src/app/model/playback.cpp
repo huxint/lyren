@@ -49,6 +49,9 @@ namespace lyren {
                 mpris_->seeked(timeline().to_song(at));
             }
         };
+        player_.on_gapless_advance = [this] {
+            on_gapless_advance();
+        };
         apply_volume();
         if (current()) {
             spawn(load_lyrics(*current()));
@@ -57,8 +60,10 @@ namespace lyren {
 
     Playback::~Playback() {
         env_.loop.cancel(prefetch_timer_);
+        env_.loop.cancel(sleep_timer_);
         player_.on_change = nullptr;
         player_.on_seeked = nullptr;
+        player_.on_gapless_advance = nullptr;
     }
 
     void Playback::connect(Library &library) {
@@ -93,13 +98,15 @@ namespace lyren {
         pins_ = &pins;
     }
 
-    void Playback::connect(Bus &bus, std::move_only_function<void(std::string_view token)> raise, std::move_only_function<void(std::string_view uri)> open_uri) {
+    void Playback::connect(Bus &bus, std::move_only_function<void(std::string_view token)> raise, std::move_only_function<void(std::span<const std::string> uris)> open_uris,
+                           std::move_only_function<void()> toggle_lyrics) {
         if (!bus.get()) {
             return;
         }
         Mpris::Handlers h{
             .raise = std::move(raise),
-            .open_uri = std::move(open_uri),
+            .open_uris = std::move(open_uris),
+            .toggle_lyrics = std::move(toggle_lyrics),
             .quit =
                 [this] {
                     env_.loop.quit();
@@ -181,6 +188,7 @@ namespace lyren {
             audio::Spool::set_cache_limit(static_cast<uint64_t>(std::max(0, env_.config.playback.cache_size)) << 20);
         }
         apply_gain();
+        invalidate_gapless();
     }
 
     void Playback::forget(Source source) {
@@ -189,6 +197,7 @@ namespace lyren {
             ++queue_gen_;
         }
         if (prefetch_.source == source) {
+            invalidate_gapless();
             prefetch_ = {};
         }
         env_.loop.cancel(prefetch_timer_);
@@ -222,11 +231,74 @@ namespace lyren {
         publish();
     }
 
-    float Playback::applied_gain() const {
+    float Playback::gain_for(float track_gain, float track_peak) const {
         if (!env_.config.playback.normalize) {
             return 1.f;
         }
-        return std::min(std::pow(10.f, track_gain_ / 20), track_peak_ > 0 ? 1 / track_peak_ : 1.f);
+        return std::min(std::pow(10.f, track_gain / 20), track_peak > 0 ? 1 / track_peak : 1.f);
+    }
+
+    float Playback::applied_gain() const {
+        return gain_for(track_gain_, track_peak_);
+    }
+
+    std::shared_ptr<audio::Spool> Playback::make_spool(const Track &t, const Stream &s, std::move_only_function<void(bool)> on_cached) {
+        if (s.url.starts_with("file://")) {
+            return audio::Spool::file(s.url.substr(7));
+        }
+        const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
+        return audio::Spool::url(env_.http, s.url, cache_key, std::move(on_cached));
+    }
+
+    int Playback::sleep_remaining_seconds() const {
+        if (sleep_mode_ != SleepMode::timed) {
+            return 0;
+        }
+        const auto now = Clock::now();
+        if (sleep_until_ <= now) {
+            return 0;
+        }
+        return static_cast<int>(std::chrono::ceil<std::chrono::seconds>(sleep_until_ - now).count());
+    }
+
+    void Playback::set_sleep_timer(std::chrono::seconds duration) {
+        if (duration.count() <= 0) {
+            cancel_sleep_timer();
+            return;
+        }
+        env_.loop.cancel(sleep_timer_);
+        sleep_mode_ = SleepMode::timed;
+        sleep_until_ = Clock::now() + duration;
+        sleep_timer_ = env_.loop.after(duration, [this] {
+            sleep_timer_ = 0;
+            sleep_mode_ = SleepMode::off;
+            if (playing()) {
+                want_play_ = false;
+                player_.pause();
+                env_.notify(std::string(lyren::tr("Sleep timer paused playback")), "clock");
+            }
+            touch();
+            env_.redraw();
+        });
+        env_.redraw();
+    }
+
+    void Playback::set_sleep_after_track() {
+        env_.loop.cancel(sleep_timer_);
+        sleep_timer_ = 0;
+        sleep_mode_ = SleepMode::after_track;
+        invalidate_gapless();
+        env_.redraw();
+    }
+
+    void Playback::cancel_sleep_timer() {
+        env_.loop.cancel(sleep_timer_);
+        sleep_timer_ = 0;
+        if (sleep_mode_ != SleepMode::off) {
+            sleep_mode_ = SleepMode::off;
+            schedule_prefetch();
+            env_.redraw();
+        }
     }
 
     void Playback::apply_gain() {
@@ -372,6 +444,7 @@ namespace lyren {
             if (mode_ == Mode::shuffle) {
                 shuffle_next_ = current_ + 1;
             }
+            invalidate_gapless();
         }
         touch();
     }
@@ -392,6 +465,8 @@ namespace lyren {
             halt();
             drop_lyrics();
             spawn(load_lyrics(*current()));
+        } else {
+            invalidate_gapless();
         }
         touch();
     }
@@ -431,6 +506,7 @@ namespace lyren {
         for (int &idx : failed_) {
             idx = remap(idx);
         }
+        invalidate_gapless();
         touch();
         env_.redraw();
     }
@@ -445,6 +521,7 @@ namespace lyren {
         current_ = 0;
         radio_ = false;
         reset_shuffle(false);
+        invalidate_gapless();
         touch();
         env_.redraw();
     }
@@ -498,6 +575,7 @@ namespace lyren {
         reset_shuffle(false);
         if (i < current_) {
             --current_;
+            invalidate_gapless();
         } else if (i == current_) {
             // The playing song goes: carry on with the one after it.
             current_ = queue_.empty() ? -1 : std::min(current_, static_cast<int>(queue_.size()) - 1);
@@ -510,6 +588,8 @@ namespace lyren {
                     spawn(load_lyrics(*current()));
                 }
             }
+        } else {
+            invalidate_gapless();
         }
         touch();
     }
@@ -648,6 +728,7 @@ namespace lyren {
     void Playback::set_mode(Mode mode) {
         mode_ = mode;
         reset_shuffle(false);
+        invalidate_gapless();
         touch();
     }
 
@@ -670,6 +751,9 @@ namespace lyren {
     }
 
     void Playback::publish() {
+        if (on_publish) {
+            on_publish();
+        }
         if (!mpris_) {
             return;
         }
@@ -678,9 +762,30 @@ namespace lyren {
             using S = MprisState::Status;
             const auto state = player_.state();
             s.status = playing() ? S::playing : state == State::idle && !fetching_ && resume_at_ == 0 ? S::stopped : S::paused;
-            s.track = std::format("/lyren/track/{}_{}", platform(t->source).id, t->id);
-            s.title = t->title, s.artist = t->artist, s.album = t->album;
+            // D-Bus object paths only allow [A-Za-z0-9_], so hash/sanitize non-alphanumeric IDs (such as local paths).
+            std::string safe_id;
+            safe_id.reserve(t->id.size());
+            for (unsigned char c : t->id) {
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
+                    safe_id.push_back(static_cast<char>(c));
+                } else {
+                    std::format_to(std::back_inserter(safe_id), "_{:02x}", c);
+                }
+            }
+            if (safe_id.size() > 96) {
+                safe_id = std::format("{}_{:x}", safe_id.substr(0, 64), std::hash<std::string_view>{}(t->id));
+            }
+            s.track = std::format("/lyren/track/{}_{}", platform(t->source).id, safe_id);
+            s.title = t->title;
+            s.artist = t->artist;
+            for (const auto &a : track_artists(*t)) {
+                if (!a.name.empty()) {
+                    s.artists.push_back(a.name);
+                }
+            }
+            s.album = t->album;
             s.art = cover_url(t->cover, 512);
+            s.url = t->source == Source::local ? ("file://" + t->id) : share_url(*t);
             s.length = timeline().duration();
             s.can_play = true;
             s.can_next = queue_.size() > 1 || radio_;
@@ -852,8 +957,7 @@ namespace lyren {
                     if (fallback) {
                         fallback_source_ = SourceKey{fallback->track.source, fallback->track.instance};
                         s = std::move(fallback->stream);
-                        const std::string cache_key = silent_ ? std::string{} : stream_cache_key(fallback->track, s);
-                        spool = audio::Spool::url(env_.http, s.url, cache_key);
+                        spool = make_spool(fallback->track, s);
                         const auto *entry = env_.providers.entry(fallback->track.source, fallback->track.instance);
                         const std::string_view name = entry ? lyren::tr(entry->short_name) : lyren::tr(platform(fallback->track.source).short_name);
                         env_.notify(lyren::trf("Playing from {}", name), "arrow-left-right");
@@ -877,10 +981,10 @@ namespace lyren {
                 s = std::move(*r);
                 const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
                 std::move_only_function<void(bool)> on_cached;
-                if (pins_ && !cache_key.empty() && !s.trial && !s.decrypt_key) {
+                if (pins_ && !cache_key.empty() && !s.trial && !s.decrypt_key && !s.url.starts_with("file://")) {
                     on_cached = pins_->on_stream_download(t, cache_key);
                 }
-                spool = audio::Spool::url(env_.http, s.url, cache_key, std::move(on_cached));
+                spool = make_spool(t, s, std::move(on_cached));
             }
         }
         fetching_ = false;
@@ -905,6 +1009,75 @@ namespace lyren {
         env_.redraw();
     }
 
+    void Playback::invalidate_gapless() {
+        if (prefetch_.gapless_queued) {
+            prefetch_.gapless_queued = false;
+            player_.clear_next();
+        }
+        if (prefetch_.gen == play_gen_) {
+            prefetch_.gen = 0;
+        }
+    }
+
+    void Playback::on_gapless_advance() {
+        const int next_i = next_index();
+        if (next_i < 0 || next_i == current_ || key(queue_[static_cast<size_t>(next_i)]) != prefetch_.key) {
+            return;
+        }
+        report_listen(true);
+        if (mode_ == Mode::shuffle) {
+            if (!std::ranges::contains(failed_, current_)) {
+                shuffle_history_.push_back(current_);
+            }
+            shuffle_next_ = -1;
+        }
+        set_current(next_i);
+        ++play_gen_;
+        retried_ = false;
+        counted_ = true;
+        failures_ = 0;
+        failed_.clear();
+        skip_direction_ = 1;
+        last_pos_ = resume_at_ = 0;
+        pending_song_seek_.reset();
+        Stream s = std::move(prefetch_.stream);
+        prefetch_ = {};
+        clip_start_ = s.trial_start;
+        trial_ = s.trial;
+        stream_level_ = std::move(s.level);
+        fallback_source_.reset();
+        highlight_from_ = s.highlight_from;
+        highlight_to_ = s.highlight_to;
+        track_gain_ = s.gain;
+        track_peak_ = s.peak;
+        if (const Track *cur = current()) {
+            player_.set_title(cur->title + " - " + cur->artist);
+            std::erase_if(recent_, [&](const Track &x) {
+                return same(x, *cur);
+            });
+            recent_.insert(recent_.begin(), *cur);
+            if (recent_.size() > 200) {
+                recent_.pop_back();
+            }
+            sort_history();
+            if (!trial_) {
+                local_listen_ = *cur;
+                local_listen_started_ = player_.played_seconds();
+            }
+            auto &provider = env_.provider(*cur);
+            if (provider.logged_in() && !trial_ && provider.features.reporting.start) {
+                listen_ = *cur;
+                listen_started_ = player_.played_seconds();
+                spawn(report_start(*listen_));
+            }
+            drop_lyrics();
+            spawn(load_lyrics(*cur));
+        }
+        schedule_prefetch();
+        touch();
+        env_.redraw();
+    }
+
     Task<void> Playback::prefetch(Track t) {
         const uint64_t gen = play_gen_;
         const std::string sid = source_id(t.source, t.instance);
@@ -918,19 +1091,31 @@ namespace lyren {
         log::debug("prefetch: {}", t.title);
         const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, *p);
         std::move_only_function<void(bool)> on_cached;
-        if (pins_ && !cache_key.empty() && !p->trial && !p->decrypt_key) {
+        if (pins_ && !cache_key.empty() && !p->trial && !p->decrypt_key && !p->url.starts_with("file://")) {
             on_cached = pins_->on_stream_download(t, cache_key);
         }
+        auto spool = make_spool(t, *p, std::move(on_cached));
         prefetch_ = {
             .key = key(t),
             .source = t.source,
             .source_gen = sgen,
             .signed_in = signed_in,
             .quality = quality,
-            .spool = audio::Spool::url(env_.http, p->url, cache_key, std::move(on_cached)),
+            .spool = spool,
             .gen = gen,
             .stream = std::move(*p),
+            .gapless_queued = false,
         };
+        if (sleep_mode_ != SleepMode::after_track && mode_ != Mode::one && !radio_) {
+            if (const int i = next_index(); i >= 0 && i != current_ && key(queue_[static_cast<size_t>(i)]) == prefetch_.key) {
+                player_.queue_next({
+                    .spool = prefetch_.spool,
+                    .key = prefetch_.stream.decrypt_key,
+                    .gain = gain_for(prefetch_.stream.gain, prefetch_.stream.peak),
+                });
+                prefetch_.gapless_queued = true;
+            }
+        }
     }
 
     // Shortly before the end, fetch the next track's URL and first bytes. On a timer rather than while drawing, so it
@@ -939,13 +1124,13 @@ namespace lyren {
         env_.loop.cancel(prefetch_timer_);
         prefetch_timer_ = 0;
         const double duration = player_.duration();
-        if (player_.state() != State::playing || duration <= 0 || prefetch_.gen == play_gen_) {
+        if (player_.state() != State::playing || duration <= 0 || prefetch_.gen == play_gen_ || sleep_mode_ == SleepMode::after_track) {
             return;
         }
         const auto wait = std::chrono::duration<double>(std::max(0.0, duration - 15 - player_.position()));
         prefetch_timer_ = env_.loop.after(std::chrono::duration_cast<Clock::duration>(wait), [this] {
             prefetch_timer_ = 0;
-            if (mode_ == Mode::one || radio_) {
+            if (mode_ == Mode::one || radio_ || sleep_mode_ == SleepMode::after_track) {
                 return;
             }
             prefetch_.gen = play_gen_;
@@ -960,16 +1145,35 @@ namespace lyren {
         const uint64_t request = ++lyrics_serial_;
         lyrics_id_ = key(t);
         lyrics_loading_ = true;
-        auto r = co_await env_.provider(t).playback_lyrics(std::move(t), paths::config_dir() / "lyrics");
+        auto r = co_await env_.provider(t).playback_lyrics(t, paths::config_dir() / "lyrics");
         if (request != lyrics_serial_) {
             co_return;
         }
-        lyrics_loading_ = false;
-        if (r) {
+        if (r && !r->empty()) {
             lyrics_ = std::move(*r);
+            lyrics_loading_ = false;
+            lyrics_since_ = env_.now();
+            ++lyrics_serial_;
+            env_.redraw();
         }
-        lyrics_since_ = env_.now();
-        ++lyrics_serial_;
+        const bool need_word = !lyrics_.empty();
+        if (env_.config.playback.lyric_fallback && (lyrics_.empty() || !has_word_timing(lyrics_))) {
+            const uint64_t after_primary = lyrics_serial_;
+            auto fb = co_await find_fallback_lyrics(env_, t, need_word);
+            if (after_primary != lyrics_serial_) {
+                co_return;
+            }
+            if (fb && !fb->lines.empty() && (lyrics_.empty() || has_word_timing(fb->lines))) {
+                lyrics_ = std::move(fb->lines);
+                lyrics_since_ = env_.now();
+                ++lyrics_serial_;
+            }
+        }
+        lyrics_loading_ = false;
+        if (lyrics_.empty()) {
+            lyrics_since_ = env_.now();
+            ++lyrics_serial_;
+        }
         env_.redraw();
     }
 
@@ -1035,7 +1239,12 @@ namespace lyren {
                 std::optional<Track> listened = listen_;
                 std::optional<Track> local_listened = local_listen_;
                 report_listen(true);
-                if (mode_ == Mode::one && !radio_) {
+                if (sleep_mode_ == SleepMode::after_track) {
+                    sleep_mode_ = SleepMode::off;
+                    want_play_ = false;
+                    env_.notify(std::string(lyren::tr("Sleep timer paused playback")), "clock");
+                    touch();
+                } else if (mode_ == Mode::one && !radio_) {
                     listen_ = listened; // each time round is another listen
                     local_listen_ = local_listened;
                     listen_started_ = local_listen_started_ = player_.played_seconds();

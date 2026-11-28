@@ -531,6 +531,11 @@ namespace lyren {
                         false)) {
             shell_.set_setting("playback", "auto_fallback", auto_fallback ? "true" : "false");
         }
+        bool lyric_fallback = env_.config.playback.lyric_fallback;
+        if (rows.toggle("lyric-fallback", lyren::tr("Cross-platform lyrics fallback"), lyren::tr("Look up lyrics or word timing on other platforms when missing"), lyric_fallback,
+                        false, false)) {
+            shell_.set_setting("playback", "lyric_fallback", lyric_fallback ? "true" : "false");
+        }
         const bool has_dislikes = browser_.supports(Page::dislikes, browser_.active(), browser_.active_key().instance);
         bool normalize = norm_now;
         if (rows.toggle("normalize", lyren::tr("Volume normalization"), lyren::tr("Even out loudness between songs"), normalize, false, !has_dislikes)) {
@@ -591,8 +596,10 @@ namespace lyren {
 
         if (mode == 0) {
             const float size = t.lyric_size, sub = std::round(size * 0.58f);
-            const bool translated = shell_.stage.translation() && has_translation(playback_.lyrics());
-            const float row_height = std::round(size * 1.35f) + (translated ? std::round(sub * 1.35f) : 0) + 10;
+            const auto aux = shell_.stage.aux();
+            const int aux_rows =
+                (wants_translation(aux) && has_translation(playback_.lyrics()) ? 1 : 0) + (wants_romanization(aux) && has_romanization(playback_.lyrics()) ? 1 : 0);
+            const float row_height = std::round(size * 1.35f) + static_cast<float>(aux_rows) * std::round(sub * 1.35f) + 10;
             const Rect stage_r = rows.row(2 * row_height + 2 * std::round(size * 0.24f) + 28, true, false);
             const Rect wall = stage_r.inset(14);
             wallpaper(ui, wall, rows.radius - 4);
@@ -670,6 +677,60 @@ namespace lyren {
                 shell_.set_setting("desktop_lyrics.island", "progress", ring ? "true" : "false");
             }
         }
+
+        // Shared desktop lyrics settings: opacity and target display output.
+        rows.slider(
+            "lyric-opacity", lyren::tr("Opacity"), lyren::tr("Transparency of the desktop lyrics overlay"), env_.config.desktop_lyrics.opacity, 0.2, 1.0, 0.05,
+            [](double v) {
+                return std::format("{:.0f}%", v * 100.0);
+            },
+            "desktop_lyrics", "opacity", true, false);
+        {
+            const Rect rr = rows.row(68, false, true);
+            const float cw = 180;
+            rows.caption(rr, lyren::tr("Display"), lyren::tr("Monitor where desktop lyrics appear"), cw);
+            const auto outputs = shell_.list_outputs();
+            const std::string &current_out = env_.config.desktop_lyrics.output;
+            std::string display_label = current_out.empty() ? std::string(lyren::tr("Auto")) : current_out;
+            for (const auto &[name, desc] : outputs) {
+                if (name == current_out && !desc.empty()) {
+                    display_label = name + " · " + desc;
+                    break;
+                }
+            }
+            const Rect pill{rr.right() - 20 - cw, rr.y + (rr.h - control::medium) / 2, cw, control::medium};
+            const ui::Id id = ui.id("lyric-output");
+            const auto it = ui.interact(id, pill);
+            if (it.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+            const auto [hot, down] = ui.feel(id, it, pace::quick);
+            const Rect box = pill.inset(down);
+            p.rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
+            ui.label({box.x + 14, box.y, box.w - 38, box.h}, display_label, t.style(type::label, t.text, text::medium));
+            p.icon("chevron-down", {box.right() - 24, box.y + (box.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
+            if (it.clicked) {
+                std::vector<ui::MenuItem> menu;
+                menu.push_back({current_out.empty() ? "check" : "", std::string(lyren::tr("Auto")), [this] {
+                                    shell_.set_setting("desktop_lyrics", "output", "\"\"");
+                                }});
+                for (const auto &[name, desc] : outputs) {
+                    const std::string label = desc.empty() ? name : name + " · " + desc;
+                    menu.push_back({current_out == name ? "check" : "", label, [this, name] {
+                                        std::string escaped = "\"";
+                                        for (char ch : name) {
+                                            if (ch == '"' || ch == '\\') {
+                                                escaped.push_back('\\');
+                                            }
+                                            escaped.push_back(ch);
+                                        }
+                                        escaped.push_back('"');
+                                        shell_.set_setting("desktop_lyrics", "output", escaped);
+                                    }});
+                }
+                ui.open_menu(pill.x, pill.bottom() + 6, std::move(menu));
+            }
+        }
     }
 
     void SettingsPage::services_tab(ui::Ui &ui, Rows &rows) {
@@ -715,16 +776,32 @@ namespace lyren {
             if (active) {
                 p.rect(face.inset(-2.5f), {}, 22.5f, t.accent.with_alpha(0.85f), 1.5f);
             }
+            const bool is_local = entry.source == Source::local;
             if (account) {
                 cover(ui, face, account->avatar, 20, "user");
             } else {
                 p.rect(face, (!has_acct || in || signer_only) ? t.accent.with_alpha(0.14f) : t.fill(1.5f), 20);
-                p.icon(in ? "user" : signer_only ? "link" : "music", ui::center(face, 18, 18), (!has_acct || in || signer_only) ? t.accent : t.text_dim);
+                p.icon(is_local ? "folder" : in ? "user" : signer_only ? "link" : "music", ui::center(face, 18, 18), (!has_acct || in || signer_only) ? t.accent : t.text_dim);
             }
 
             // Right-aligned actions.
             float right = rr.right() - 20;
-            if (has_acct) {
+            if (is_local) {
+                const Rect scan_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
+                if (local_ && local_->scanning()) {
+                    ui.spinner(ui::center(scan_r, 16, 16), t.text_dim, 2);
+                } else if (local_ && ui.icon_button(ui::sub_id(rid, 6), scan_r, "refresh-cw", 15, false, lyren::tr("Rescan"))) {
+                    local_->rescan();
+                }
+                right = scan_r.x - 8;
+                const auto flbl = lyren::tr("Folders");
+                const float fw = ui.button_width(flbl, true);
+                const Rect fr{right - fw, rr.y + (rr.h - control::medium) / 2, fw, control::medium};
+                if (ui.button(ui::sub_id(rid, 7), fr, flbl, ui::ButtonKind::secondary, "folder")) {
+                    shell_.dialogs.manage_local_folders(ui);
+                }
+                right = fr.x - 10;
+            } else if (has_acct) {
                 if (in) {
                     const Rect out_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
                     if (ui.icon_button(ui::sub_id(rid, 3), out_r, "log-out", 16, false, lyren::tr("Sign out"))) {
@@ -780,7 +857,18 @@ namespace lyren {
                 ui.label(pill, badge_sv, badge_st, Align::center);
             }
 
-            const std::string_view status = !has_acct             ? lyren::tr("Ready · No sign-in required")
+            std::string local_status;
+            if (is_local && local_) {
+                if (local_->scanning()) {
+                    local_status = std::string(lyren::tr("Scanning folders..."));
+                } else if (local_->folders().empty()) {
+                    local_status = std::string(lyren::tr("No folders added"));
+                } else {
+                    local_status = lyren::trf("{} songs · {} folders", local_->all_tracks().size(), local_->folders().size());
+                }
+            }
+            const std::string_view status = is_local && local_    ? std::string_view(local_status)
+                                            : !has_acct           ? lyren::tr("Ready · No sign-in required")
                                             : account             ? std::string_view(account->name)
                                             : in                  ? lyren::tr("Loading account")
                                             : signer_only         ? lyren::tr("Signing service connected · Not signed in")

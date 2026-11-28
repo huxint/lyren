@@ -59,10 +59,10 @@ namespace lyren {
 
     Stage::Stage(Shell &shell, const SavedState &saved)
     : Part(shell),
-      translation_(saved.lyrics_translation) {}
+      aux_(saved.lyrics_aux) {}
 
     void Stage::save(SavedStateView &to) const {
-        to.lyrics_translation = translation_;
+        to.lyrics_aux = aux_;
     }
 
     float Stage::raised(ui::Ui &ui) {
@@ -79,10 +79,40 @@ namespace lyren {
         }
     }
 
-    void Stage::toggle_translation() {
-        translation_ = !translation_;
+    void Stage::set_aux(LyricAux aux) {
+        if (aux_ == aux) {
+            return;
+        }
+        aux_ = aux;
         shell_.changed();
         env_.redraw();
+    }
+
+    void Stage::cycle_aux() {
+        const bool has_t = has_translation(playback_.lyrics());
+        const bool has_r = has_romanization(playback_.lyrics());
+        LyricAux next = LyricAux::none;
+        if (has_t && has_r) {
+            switch (aux_) {
+                case LyricAux::none:
+                    next = LyricAux::translation;
+                    break;
+                case LyricAux::translation:
+                    next = LyricAux::romanization;
+                    break;
+                case LyricAux::romanization:
+                    next = LyricAux::both;
+                    break;
+                case LyricAux::both:
+                    next = LyricAux::none;
+                    break;
+            }
+        } else if (has_t) {
+            next = wants_translation(aux_) ? LyricAux::none : LyricAux::translation;
+        } else if (has_r) {
+            next = wants_romanization(aux_) ? LyricAux::none : LyricAux::romanization;
+        }
+        set_aux(next);
     }
 
     float Stage::fit(ui::Ui &ui, Rect page) {
@@ -452,8 +482,8 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &lines = playback_.lyrics();
-        const TextStyle main{.size = t.fs(lyric_size), .features = text::semibold}, sub{.size = t.fs(type::lead)};
-        const float main_lh = std::round(main.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = 20, soft = main.size * 0.8f;
+        const TextStyle main{.size = t.fs(lyric_size), .features = text::semibold}, roma{.size = t.fs(type::label)}, sub{.size = t.fs(type::lead)};
+        const float main_lh = std::round(main.size * 1.45f), roma_lh = std::round(roma.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = 20, soft = main.size * 0.8f;
         if (playback_.lyrics_loading()) {
             return ui.spinner(ui::center(r, 22, 22), t.text_dim, 2);
         }
@@ -463,22 +493,27 @@ namespace lyren {
             return ui.label({r.x + (r.w - w) / 2 * centered, r.y, w + 1, r.h}, lyren::tr("No lyrics available"), style);
         }
         if (const uint64_t serial = playback_.lyrics_serial(); layout_serial_ != serial || layout_.size() != lines.size() || layout_w_ != r.w || layout_size_ != main.size ||
-                                                               layout_font_ != env_.config.theme.font || layout_translated_ != translation_) {
+                                                               layout_font_ != env_.config.theme.font || layout_aux_ != aux_) {
             if (layout_serial_ != serial) {
                 line_y_.clear(); // another song's lines start where they belong
             }
             layout_.clear();
             float y = 0;
+            const bool show_roma = wants_romanization(aux_), show_trans = wants_translation(aux_);
             for (const auto &l : lines) {
                 Block block{.lines = p.wrap(l.text, main.size, r.w, main.features), .y = y};
-                if (translation_ && !l.translation.empty()) {
+                if (show_roma && !l.romanization.empty()) {
+                    block.romanization = p.wrap(l.romanization, roma.size, r.w);
+                }
+                if (show_trans && !l.translation.empty()) {
                     block.translation = p.wrap(l.translation, sub.size, r.w);
                 }
-                block.h = static_cast<float>(block.lines.size()) * main_lh + static_cast<float>(block.translation.size()) * sub_lh;
+                block.h = static_cast<float>(block.lines.size()) * main_lh + static_cast<float>(block.romanization.size()) * roma_lh +
+                          static_cast<float>(block.translation.size()) * sub_lh;
                 y += block.h + gap;
                 layout_.push_back(std::move(block));
             }
-            layout_serial_ = serial, layout_w_ = r.w, layout_size_ = main.size, layout_font_ = env_.config.theme.font, layout_translated_ = translation_;
+            layout_serial_ = serial, layout_w_ = r.w, layout_size_ = main.size, layout_font_ = env_.config.theme.font, layout_aux_ = aux_;
         }
         const auto &blocks = layout_;
         const float total = blocks.back().y + blocks.back().h;
@@ -649,8 +684,11 @@ namespace lyren {
             for (auto s : block.lines) {
                 row(s, main, main_lh, t.text.with_alpha(alpha), wipe);
             }
+            for (auto s : block.romanization) {
+                row(s, roma, roma_lh, t.text.with_alpha(alpha * 0.62f), false);
+            }
             for (auto s : block.translation) {
-                row(s, sub, sub_lh, t.text.with_alpha(alpha * 0.75f), false);
+                row(s, sub, sub_lh, t.text.with_alpha(alpha * 0.78f), false);
             }
             p.set_zoom(1);
             if (it.clicked) {
@@ -679,11 +717,11 @@ namespace lyren {
                 }
                 items.push_back({});
                 add("file-text", "Copy all lyrics", [this, &ui] {
-                    ui.copy = format_lyrics_text(playback_.lyrics(), translation_);
+                    ui.copy = format_lyrics_text(playback_.lyrics(), aux_);
                     ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
                 });
                 add("captions", "Copy LRC", [this, &ui] {
-                    ui.copy = format_lrc(playback_.lyrics(), translation_);
+                    ui.copy = format_lrc(playback_.lyrics(), aux_);
                     ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
                 });
                 const Track *track = playback_.current();

@@ -5,6 +5,7 @@
 #include <format>
 #include <unordered_map>
 
+#include "app/model/local_playlists.hpp"
 #include "core/i18n.hpp"
 
 namespace lyren {
@@ -28,6 +29,12 @@ namespace lyren {
         if (!env_.providers.contains(active_.source, active_.instance) && !env_.providers.empty()) {
             const auto &first = env_.providers.entries().front();
             active_ = {first.source, first.instance};
+        }
+        if (active_.source == Source::local) {
+            route_.page = Page::local;
+            const auto meta = page_meta(Page::local);
+            route_.card.title = std::string(meta.title);
+            route_.card.subtitle = std::string(meta.subtitle);
         }
         route_.card.source = active_.source;
         route_.card.instance = active_.instance;
@@ -134,6 +141,15 @@ namespace lyren {
     }
 
     bool Browser::supports(Page page, Source source, std::string_view instance) const {
+        if (page == Page::local) {
+            return source == Source::local;
+        }
+        if (page == Page::recommend) {
+            return source != Source::local;
+        }
+        if (page == Page::local_playlist) {
+            return true;
+        }
         const auto &p = env_.provider(source, instance);
         switch (page) {
             case Page::toplist:
@@ -197,6 +213,9 @@ namespace lyren {
     }
 
     void Browser::open(const Card &card) {
+        if (LocalPlaylists::is_local_playlist(card)) {
+            return open(Page::local_playlist, card);
+        }
         if (card.kind == CardKind::user) {
             return open_profile(card.source, card.id, card.title, card.cover);
         }
@@ -259,12 +278,16 @@ namespace lyren {
             route_.serial = ++serial_;
         }
         const SourceKey target{route_.card.source, route_.card.instance};
-        const bool platform_changed = active_ != target;
+        const bool keep_active = route_.page == Page::local_playlist || route_.page == Page::settings || route_.page == Page::stats || route_.page == Page::pinned;
+        const bool platform_changed = !keep_active && active_ != target && env_.providers.contains(target.source, target.instance);
         if (platform_changed) {
             active_ = target;
             if (on_change) {
                 on_change();
             }
+        }
+        if (route_.page == Page::recommend && active_.source == Source::local) {
+            route_.page = Page::local;
         }
         if (route_.page == Page::search && route_.search) {
             query = route_.search->query;
@@ -304,12 +327,14 @@ namespace lyren {
             }
             return;
         }
-        // Search keeps each platform's cached results and scroll positions; settings, stats and pinned are cross-platform.
-        if (route_.page == Page::search || route_.page == Page::settings || route_.page == Page::stats || route_.page == Page::pinned) {
+        // Search keeps each platform's cached results and scroll positions; settings, stats, pinned and local playlists are cross-platform.
+        if (route_.page == Page::search || route_.page == Page::settings || route_.page == Page::stats || route_.page == Page::pinned || route_.page == Page::local_playlist) {
             tab_direction = target.source > active_.source ? 1 : -1;
             active_ = target;
-            route_.card.source = active_.source;
-            route_.card.instance = active_.instance;
+            if (route_.page != Page::local_playlist) {
+                route_.card.source = active_.source;
+                route_.card.instance = active_.instance;
+            }
             if (route_.search) {
                 route_.search->source = active_;
                 if (!env_.provider(active_.source, active_.instance).capabilities.search[static_cast<size_t>(route_.search->tab)]) {
@@ -332,7 +357,7 @@ namespace lyren {
         }
         if (page == Page::playlist || page == Page::album || page == Page::artist || page == Page::similar || page == Page::profile ||
             !supports(page, target.source, target.instance)) {
-            page = Page::recommend;
+            page = supports(Page::recommend, target.source, target.instance) ? Page::recommend : Page::local;
         }
         open(page, {.source = target.source, .instance = target.instance});
     }
@@ -400,7 +425,7 @@ namespace lyren {
                 }
             }
         }
-        if (page == Page::recommend && !lib.recommended.loaded && !lib.recommended.loading) {
+        if (page == Page::recommend && active_.source != Source::local && !lib.recommended.loaded && !lib.recommended.loading) {
             spawn(library_.load_recommended(active_.source));
         }
         if (page == Page::toplist && !lib.toplists.loaded && !lib.toplists.loading) {
@@ -432,6 +457,9 @@ namespace lyren {
     }
 
     Task<void> Browser::warm(Source source) {
+        if (source == Source::local) {
+            co_return;
+        }
         // Visible work starts first; unvisited platforms must not fill the image budget at startup.
         co_await lyren::sleep{env_.loop, 200ms};
         auto &lib = library_.shelf(source);
@@ -1006,6 +1034,21 @@ namespace lyren {
 
     void Browser::delete_playlist(Card playlist) {
         spawn(library_.delete_playlist(std::move(playlist)));
+    }
+
+    void Browser::close_local_playlist(std::string_view card_id) {
+        auto matches = [&](const Route &route) {
+            return route.page == Page::local_playlist && route.card.id == card_id;
+        };
+        std::erase_if(history_, matches);
+        std::erase_if(forward_, matches);
+        if (matches(route_)) {
+            if (!back()) {
+                const Page fallback = supports(Page::recommend, active_.source, active_.instance) ? Page::recommend : Page::local;
+                enter({.page = fallback, .card = {.source = active_.source, .instance = active_.instance}}, -1);
+            }
+        }
+        env_.redraw();
     }
 
     void Browser::choose(const std::vector<Track> &tracks, int i, bool range) {

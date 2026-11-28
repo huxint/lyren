@@ -4,8 +4,9 @@
 
 #include <algorithm>
 #include <array>
-#include <ranges>
 #include <exception>
+#include <fstream>
+#include <ranges>
 
 #include "core/log.hpp"
 #include "media/types.hpp"
@@ -302,6 +303,52 @@ namespace lyren {
             ++in_flight_;
             background_in_flight_ += background;
             const uint32_t tier = key.variant & ~whole;
+            if (key.text.starts_with("file://") || key.text.starts_with('/')) {
+                std::string path = key.text.starts_with("file://") ? key.text.substr(7) : key.text;
+                using namespace huxint::nexus;
+                auto submitted = loader_->pool.execute(
+                    background ? task_priority::low : task_priority::high, [loader = loader_, key = std::move(key), path = std::move(path), ticket, background]() mutable noexcept {
+                        gfx::Image img;
+                        std::string error;
+                        float hue = -1;
+                        const bool blurred = key.variant == 0;
+                        std::ifstream in(path, std::ios::binary | std::ios::ate);
+                        if (!in) {
+                            error = "Could not open local image";
+                        } else {
+                            const auto sz = in.tellg();
+                            if (sz <= 0 || static_cast<size_t>(sz) > (16u << 20)) {
+                                error = "Local image is empty or too large";
+                            } else {
+                                std::vector<uint8_t> bytes(static_cast<size_t>(sz));
+                                in.seekg(0);
+                                if (!in.read(reinterpret_cast<char *>(bytes.data()), sz)) {
+                                    error = "Could not read local image";
+                                } else {
+                                    const std::span<const uint8_t> body{bytes.data(), bytes.size()};
+                                    img = key.variant & whole ? gfx::decode_fit(body, key.variant & ~whole, error) : gfx::decode_square(body, blurred ? 96 : key.variant, error);
+                                    if (img.w) {
+                                        if (blurred) {
+                                            img = gfx::downscale(img, blur_px, blur_px);
+                                            gfx::blur(img, 5);
+                                        } else if (!(key.variant & whole)) {
+                                            hue = img.w > 64 ? gfx::dominant_hue(gfx::downscale(img, blur_px, blur_px)) : gfx::dominant_hue(img);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        loader->loop.post([loader, key = std::move(key), ticket, background, img = std::move(img), hue, error = std::move(error)] {
+                            if (loader->owner) {
+                                loader->owner->complete(key, ticket, background, false, false, img, hue, error, false);
+                            }
+                        });
+                    });
+                if (!submitted && submitted.error() != submit_error::stopped) {
+                    std::terminate();
+                }
+                continue;
+            }
             std::string url = key.variant & whole ? picture_url(key.text, static_cast<int>(tier)) : cover_url(key.text, static_cast<int>(key.variant ? tier : 128));
             bool upgraded = key.text.starts_with("http://") && url.starts_with("https://");
             if (upgraded && (e.plain_http || contains_authority(http_only_hosts_, url))) {

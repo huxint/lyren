@@ -218,9 +218,12 @@ namespace lyren {
             filter_had_focus_ = false;
             filter_.clear();
             cached_data_ = nullptr;
+            drag_from_ = drag_to_ = -1;
+            dragging_ = false;
         }
         // The page's own playlist: the listener's to take songs out of and to put in order.
         const bool editable = route.page == Page::playlist && route.list && &tracks == &route.list->tracks;
+        const bool local_pl = route.page == Page::local_playlist;
         const bool ordering = editable && route.list->ordering;
         if (ordering && (sort_key_ != SortKey::none || !filter_.empty() || filter_open_)) {
             sort_key_ = SortKey::none;
@@ -233,7 +236,15 @@ namespace lyren {
         if (picked.selected >= static_cast<int>(shown.size())) {
             picked.selected = shown.empty() ? -1 : static_cast<int>(shown.size()) - 1;
         }
-        const bool can_edit_playlist = !tracks.empty() && route.page != Page::pinned && provider(tracks.front()).capabilities.playlist_edit;
+        // Every track can be added to a local mixed playlist, even without platform playlist editing or sign-in.
+        const bool can_add_playlist = !tracks.empty();
+        const bool online_order_busy =
+            ordering && (route.list->saving_order || route.list->loading || !route.list->error.empty() || library_.writing(route.card.source, route.card.id));
+        const bool draggable = shown.size() > 1 && !picked.choosing && ((ordering && !online_order_busy) || (local_pl && trim(filter_).empty() && sort_key_ == SortKey::none));
+        if (!draggable) {
+            drag_from_ = drag_to_ = -1;
+            dragging_ = false;
+        }
 
         auto toggle_selecting = [&] {
             if (picked.choosing) {
@@ -292,12 +303,12 @@ namespace lyren {
             p.rect({right - 1, tray.y + 9, 1, tray.h - 18}, t.line(0.85f));
             right -= 7;
 
-            const bool show_remove = editable && route.card.owned && can_edit_playlist;
-            const bool busy = show_remove && library_.writing(route.card.source, route.card.id);
+            const bool show_remove = local_pl || (editable && route.card.owned && !tracks.empty() && provider(tracks.front()).capabilities.playlist_edit);
+            const bool busy = !local_pl && show_remove && library_.writing(route.card.source, route.card.id);
             const std::string_view remove_key = busy ? "Saving..." : "Remove";
             float full_btns_w =
                 ui.button_width(lyren::tr("Play selected"), true) + ui.button_width(lyren::tr("Play next"), true) + ui.button_width(lyren::tr("Add to queue"), true) + 18.f;
-            if (can_edit_playlist) {
+            if (can_add_playlist) {
                 full_btns_w += ui.button_width(lyren::tr("Add to playlist"), true) + 6.f;
             }
             if (show_remove) {
@@ -316,9 +327,17 @@ namespace lyren {
             };
             const bool has_chosen = !picked.chosen.empty();
             if (show_remove && bar_button("remove-selected", remove_key, "list-minus", has_chosen && !busy)) {
-                spawn(library_.edit_playlist(route.card, picked.of(shown), false, picked.revision));
+                if (local_pl) {
+                    const int removed = local_playlists_.remove_tracks(route.card.id, picked.of(shown));
+                    browser_.reset_selection();
+                    if (removed > 0) {
+                        ui.toast(lyren::trf("Removed {} songs", removed), "list-minus");
+                    }
+                } else {
+                    spawn(library_.edit_playlist(route.card, picked.of(shown), false, picked.revision));
+                }
             }
-            if (can_edit_playlist && bar_button("add-selected", "Add to playlist", "folder-plus", has_chosen)) {
+            if (can_add_playlist && bar_button("add-selected", "Add to playlist", "folder-plus", has_chosen)) {
                 shell_.dialogs.pick_playlist(ui, picked.of(shown), picked.revision);
             }
             if (bar_button("enqueue-selected", "Add to queue", "list-plus", has_chosen)) {
@@ -483,11 +502,57 @@ namespace lyren {
         ui.push_id(ui::sub_id(id, std::bit_cast<uint64_t>(since)));
         for (int i = first; i <= last && i < count; ++i) {
             const float in = ui.cascade(since, i - first);
-            Fade fade(p, in);
+            const float dim = dragging_ && i == drag_from_ ? 0.35f : 1.f;
+            Fade fade(p, in * dim);
             const float y = ui.spring(ui::sub_id(item_id(ui, shown[static_cast<size_t>(i)]), 0x70), static_cast<float>(i) * track_row_h, pace::glide);
-            row(ui, {r.x, r.y + y - off + (1 - in) * 12, r.w, track_row_h}, shown, i, toggled_like);
+            row(ui, {r.x, r.y + y - off + (1 - in) * 12, r.w, track_row_h}, shown, i, toggled_like, draggable);
         }
         ui.pop_id();
+        if (drag_from_ >= 0 && drag_from_ < count) {
+            if (ui.input().left_down) {
+                drag_pointer_y_ = ui.input().y;
+                if (!dragging_ && std::abs(drag_pointer_y_ - drag_start_y_) >= 5.f) {
+                    dragging_ = true;
+                }
+                if (dragging_) {
+                    ui.cursor = wl::Cursor::grabbing;
+                    constexpr float edge = 36.f;
+                    if (drag_pointer_y_ < r.y + edge && off > 0.5f) {
+                        ui.scroll_to(id, std::max(0.f, off - 8.f), false);
+                        ui.keep_animating();
+                    } else if (drag_pointer_y_ > r.bottom() - edge) {
+                        ui.scroll_to(id, off + 8.f, false);
+                        ui.keep_animating();
+                    }
+                    drag_to_ = std::clamp(static_cast<int>(std::floor((drag_pointer_y_ - r.y + off) / track_row_h)), 0, count - 1);
+                    const int indicator = drag_to_ > drag_from_ ? drag_to_ + 1 : drag_to_;
+                    const float line_y = r.y + static_cast<float>(indicator) * track_row_h - off;
+                    if (line_y >= r.y - 2 && line_y <= r.bottom() + 2) {
+                        p.rect({r.x + 14, line_y - 1, r.w - 28, 2}, t.accent, 1);
+                        p.rect({r.x + 10, line_y - 3, 6, 6}, t.accent, 3);
+                    }
+                    const Track &ghost = shown[static_cast<size_t>(drag_from_)];
+                    const Rect ghost_r{r.x + 12, std::clamp(drag_pointer_y_ - track_row_h * 0.5f, r.y + 4, r.bottom() - track_row_h - 4), r.w - 24, track_row_h - 4};
+                    p.shadow({ghost_r.x, ghost_r.y + 6, ghost_r.w, ghost_r.h}, t.radius_s(), 18, t.shadow.with_alpha(0.45f));
+                    p.rect(ghost_r, t.elevated.with_alpha(0.95f), t.radius_s(), t.accent.with_alpha(0.55f), 1);
+                    const Rect gart{ghost_r.x + 12, ghost_r.y + (ghost_r.h - 36) / 2, 36, 36};
+                    cover(ui, gart, ghost.cover, t.radius_s());
+                    const float gtx = gart.right() + 12, gtw = std::max(0.f, ghost_r.right() - gtx - 16);
+                    p.text(gtx, ghost_r.y + 22, ghost.title, t.style(type::body, t.text, text::medium), gtw);
+                    p.text(gtx, ghost_r.y + 40, ghost.artist, t.style(type::caption, t.text_dim), gtw);
+                }
+            } else {
+                if (dragging_ && drag_to_ >= 0 && drag_to_ < count && drag_from_ != drag_to_) {
+                    if (ordering) {
+                        browser_.move_track(route.list, route.card, drag_from_, drag_to_);
+                    } else if (local_pl) {
+                        local_playlists_.move_track(route.card.id, drag_from_, drag_to_);
+                    }
+                }
+                drag_from_ = drag_to_ = -1;
+                dragging_ = false;
+            }
+        }
         if (off > 0.5f && t.surface.a > 0.9f) {
             p.gradient({r.x, r.y, r.w, 12}, t.surface.with_alpha(0.9f), t.surface.with_alpha(0));
         }
@@ -498,7 +563,7 @@ namespace lyren {
         return trim(filter_).empty() && sort_key_ == SortKey::none && last + 10 >= count;
     }
 
-    void Tracks::row(ui::Ui &ui, Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like) {
+    void Tracks::row(ui::Ui &ui, Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like, bool draggable) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         auto &picked = browser_.selection();
@@ -531,7 +596,12 @@ namespace lyren {
                                            }));
         if (picking) {
             p.icon(chosen ? "square-check" : "square", ui::center(c.index, 18, 18), chosen ? t.accent : t.text_dim);
+        } else if (ordering) {
+            p.icon("grip-vertical", ui::center(c.index, 15, 15), pointed ? t.text : t.text_dim);
         } else if (pointed) {
+            if (draggable) {
+                p.icon("grip-vertical", {r.x + 2, r.y + (r.h - 14) / 2, 12, 14}, t.faint());
+            }
             if (ui.icon_button(ui.id("play"), ui::center(c.index, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
                 if (on) {
                     playback_.toggle();
@@ -618,11 +688,19 @@ namespace lyren {
             hit.w = c.like.x - hit.x;
         }
         const auto it = ui.interact(row_id, hit);
+        if (it.hovered && ordering && draggable && !dragging_) {
+            ui.cursor = wl::Cursor::pointer;
+        }
         if (it.pressed) {
             if (picking) {
                 browser_.choose(tracks, i, it.mods & wl::mod_shift);
             } else {
                 picked.selected = i;
+                if (draggable) {
+                    drag_from_ = drag_to_ = i;
+                    drag_start_y_ = drag_pointer_y_ = it.py;
+                    dragging_ = false;
+                }
             }
         }
         if (it.double_clicked && !picking) {
@@ -644,9 +722,10 @@ namespace lyren {
         const auto &picked = browser_.selection();
         const auto &route = browser_.route();
         const auto &caps = provider(track).capabilities;
-        // One's own playlist can take songs out.
-        const bool removable = !in_queue && route.page == Page::playlist && route.card.owned && caps.playlist_edit && route.list &&
-                               (&tracks == &route.list->tracks || (&tracks == &view_tracks_ && view_source_ == &route.list->tracks));
+        const bool removable_local = !in_queue && route.page == Page::local_playlist;
+        const bool removable_online = !in_queue && route.page == Page::playlist && route.card.owned && caps.playlist_edit && route.list &&
+                                      (&tracks == &route.list->tracks || (&tracks == &view_tracks_ && view_source_ == &route.list->tracks));
+        const bool removable = removable_local || removable_online;
         std::vector<ui::MenuItem> items;
         auto add = [&](std::string_view icon, std::string_view label, std::move_only_function<void()> action, bool danger = false) {
             items.push_back({std::string(icon), std::string(lyren::tr(label)), std::move(action), danger});
@@ -664,23 +743,36 @@ namespace lyren {
                 playback_.enqueue(*songs);
                 ui.toast(std::string(lyren::tr("Added to queue")), "list-plus");
             });
-            const bool all_pinned = std::ranges::all_of(*songs, [&](const Track &tr) {
-                return pins_.is_pinned(tr);
-            });
-            add(all_pinned ? "pin-off" : "pin", all_pinned ? "Unpin offline" : "Pin offline", [this, songs, all_pinned] {
-                if (all_pinned) {
-                    pins_.unpin_tracks(*songs);
-                } else {
-                    pins_.pin_tracks(*songs);
-                }
-            });
-            if (caps.playlist_edit) {
-                items.push_back({});
-                add("folder-plus", "Add to playlist", [this, &ui, songs, tag = picked.revision] {
-                    shell_.dialogs.pick_playlist(ui, *songs, tag);
+            if (std::ranges::any_of(*songs, [](const Track &tr) {
+                    return tr.source != Source::local;
+                })) {
+                const bool all_pinned = std::ranges::all_of(*songs, [&](const Track &tr) {
+                    return tr.source == Source::local || pins_.is_pinned(tr);
+                });
+                add(all_pinned ? "pin-off" : "pin", all_pinned ? "Unpin offline" : "Pin offline", [this, songs, all_pinned] {
+                    if (all_pinned) {
+                        pins_.unpin_tracks(*songs);
+                    } else {
+                        pins_.pin_tracks(*songs);
+                    }
                 });
             }
-            if (removable) {
+            items.push_back({});
+            add("folder-plus", "Add to playlist", [this, &ui, songs, tag = picked.revision] {
+                shell_.dialogs.pick_playlist(ui, *songs, tag);
+            });
+            if (removable_local) {
+                add(
+                    "list-minus", "Remove from playlist",
+                    [this, &ui, id = route.card.id, songs] {
+                        const int removed = local_playlists_.remove_tracks(id, *songs);
+                        browser_.reset_selection();
+                        if (removed > 0) {
+                            ui.toast(lyren::trf("Removed {} songs", removed), "list-minus");
+                        }
+                    },
+                    true);
+            } else if (removable_online) {
                 add(
                     "list-minus", "Remove from playlist",
                     [this, playlist = route.card, songs, tag = picked.revision] {
@@ -786,12 +878,10 @@ namespace lyren {
                 library_.toggle_like(track);
             });
         }
-        if (caps.playlist_edit) {
-            add("folder-plus", "Add to playlist", [this, &ui, track] {
-                shell_.dialogs.pick_playlist(ui, {track});
-            });
-        }
-        {
+        add("folder-plus", "Add to playlist", [this, &ui, track] {
+            shell_.dialogs.pick_playlist(ui, {track});
+        });
+        if (track.source != Source::local) {
             const bool pinned = pins_.is_pinned(track);
             add(pinned ? "pin-off" : "pin", pinned ? "Unpin offline" : "Pin offline", [this, track] {
                 pins_.toggle_pin(track);
@@ -822,7 +912,17 @@ namespace lyren {
                 library_.set_dislike({.id = track.id, .name = track.title, .cover = track.cover, .source = track.source}, true);
             });
         }
-        if (removable) {
+        if (removable_local) {
+            add(
+                "list-minus", "Remove from playlist",
+                [this, &ui, id = route.card.id, track] {
+                    const Track one = track;
+                    if (local_playlists_.remove_tracks(id, {&one, 1}) > 0) {
+                        ui.toast(std::string(lyren::tr("Removed from playlist")), "list-minus");
+                    }
+                },
+                true);
+        } else if (removable_online) {
             add(
                 "list-minus", "Remove from playlist",
                 [this, playlist = route.card, track] {

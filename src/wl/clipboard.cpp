@@ -10,10 +10,40 @@
 #include <memory>
 #include <string_view>
 
+#include "core/encoding.hpp"
 #include "core/loop.hpp"
+#include "core/string_map.hpp"
 #include "wl/display.hpp"
 
 namespace lyren::wl {
+
+    namespace {
+        std::vector<std::string> parse_uri_list(std::string_view text) {
+            std::vector<std::string> out;
+            while (!text.empty()) {
+                const size_t nl = text.find('\n');
+                std::string_view line = trim(nl == text.npos ? text : text.substr(0, nl));
+                text = nl == text.npos ? std::string_view{} : text.substr(nl + 1);
+                if (line.empty() || line.starts_with('#')) {
+                    continue;
+                }
+                if (line.starts_with("file://")) {
+                    std::string_view rest = line.substr(7);
+                    // Strip optional localhost authority ("file://localhost/path" -> "/path").
+                    if (rest.starts_with("localhost/")) {
+                        rest.remove_prefix(9);
+                    }
+                    std::string decoded = encoding::url_decode(rest);
+                    if (!decoded.empty()) {
+                        out.push_back("file://" + decoded);
+                    }
+                } else {
+                    out.emplace_back(line);
+                }
+            }
+            return out;
+        }
+    } // namespace
 
     static Clipboard *self(void *data) {
         return static_cast<Clipboard *>(data);
@@ -35,17 +65,20 @@ namespace lyren::wl {
                 wl_data_offer_add_listener(o, &offer_listener, d);
             },
         .enter =
-            [](void *d, wl_data_device *, uint32_t, wl_surface *, wl_fixed_t, wl_fixed_t, wl_data_offer *o) {
-                self(d)->drag_enter(o);
+            [](void *d, wl_data_device *, uint32_t serial, wl_surface *, wl_fixed_t, wl_fixed_t, wl_data_offer *o) {
+                self(d)->drag_enter(o, serial);
             },
         .leave =
             [](void *d, wl_data_device *) {
                 self(d)->drag_leave();
             },
-        .motion = [](void *, wl_data_device *, uint32_t, wl_fixed_t, wl_fixed_t) {},
+        .motion =
+            [](void *d, wl_data_device *, uint32_t, wl_fixed_t, wl_fixed_t) {
+                self(d)->drag_motion();
+            },
         .drop =
             [](void *d, wl_data_device *) {
-                self(d)->drag_leave();
+                self(d)->drag_drop();
             },
         .selection =
             [](void *d, wl_data_device *, wl_data_offer *o) {
@@ -95,13 +128,22 @@ namespace lyren::wl {
         for (auto &[offer, mime] : mimes_) {
             wl_data_offer_destroy(offer);
         }
+        mimes_.clear();
+        uri_offers_.clear();
         if (device_) {
             wl_data_device_release(device_);
         }
     }
 
     void Clipboard::offer_mime(wl_data_offer *offer, const char *mime) {
+        if (!mime) {
+            return;
+        }
         auto &best = mimes_[offer];
+        if (std::string_view(mime) == "text/uri-list") {
+            uri_offers_.insert(offer);
+            return;
+        }
         for (const char *t : text_types) {
             if (best == t) {
                 return;
@@ -116,14 +158,55 @@ namespace lyren::wl {
     void Clipboard::new_selection(wl_data_offer *offer) {
         if (selection_ && selection_ != offer) {
             mimes_.erase(selection_);
+            uri_offers_.erase(selection_);
             wl_data_offer_destroy(selection_);
         }
         selection_ = offer;
     }
 
-    void Clipboard::drag_enter(wl_data_offer *offer) {
+    void Clipboard::drag_enter(wl_data_offer *offer, uint32_t serial) {
         drag_leave();
         drag_ = offer;
+        drag_serial_ = serial;
+        drag_motion();
+    }
+
+    void Clipboard::drag_motion() {
+        if (!drag_) {
+            return;
+        }
+        const bool accepts = on_drop && uri_offers_.contains(drag_);
+        wl_data_offer_accept(drag_, drag_serial_, accepts ? "text/uri-list" : nullptr);
+        if (accepts && wl_proxy_get_version(reinterpret_cast<wl_proxy *>(drag_)) >= 3) {
+            wl_data_offer_set_actions(drag_, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY, WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+        }
+    }
+
+    void Clipboard::drag_drop() {
+        wl_data_offer *offer = std::exchange(drag_, nullptr);
+        if (!offer) {
+            return;
+        }
+        const bool accepts = on_drop && uri_offers_.contains(offer);
+        mimes_.erase(offer);
+        uri_offers_.erase(offer);
+        if (!accepts) {
+            wl_data_offer_destroy(offer);
+            return;
+        }
+        read_offer(offer, "text/uri-list", [this, offer](std::string payload) {
+            if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>(offer)) >= 3) {
+                wl_data_offer_finish(offer);
+            }
+            wl_data_offer_destroy(offer);
+            wl_display_flush(display_.display);
+            if (on_drop) {
+                auto uris = parse_uri_list(payload);
+                if (!uris.empty()) {
+                    on_drop(std::move(uris));
+                }
+            }
+        });
     }
 
     void Clipboard::drag_leave() {
@@ -131,6 +214,7 @@ namespace lyren::wl {
             return;
         }
         mimes_.erase(drag_);
+        uri_offers_.erase(drag_);
         wl_data_offer_destroy(drag_);
         drag_ = nullptr;
     }
@@ -228,12 +312,16 @@ namespace lyren::wl {
             fn({});
             return;
         }
+        read_offer(selection_, mime->second.c_str(), std::move(fn));
+    }
+
+    void Clipboard::read_offer(wl_data_offer *offer, const char *mime, std::move_only_function<void(std::string)> fn) {
         std::array<int, 2> fds;
         if (pipe2(fds.data(), O_CLOEXEC | O_NONBLOCK) < 0) {
             fn({});
             return;
         }
-        wl_data_offer_receive(selection_, mime->second.c_str(), fds[1]);
+        wl_data_offer_receive(offer, mime, fds[1]);
         close(fds[1]);
         wl_display_flush(display_.display);
         // The owner may be this very process, so read from the loop instead of blocking.

@@ -90,38 +90,7 @@ namespace lyren {
                                     if (queued.empty()) {
                                         return;
                                     }
-                                    std::optional<Source> target;
-                                    auto has_source = [&](Source s) {
-                                        return provider(s).capabilities.playlist_edit && std::ranges::any_of(queued, [&](const Track &tr) {
-                                                   return tr.source == s;
-                                               });
-                                    };
-                                    if (has_source(browser_.active())) {
-                                        target = browser_.active();
-                                    } else if (const Track *cur = playback_.current(); cur && has_source(cur->source)) {
-                                        target = cur->source;
-                                    } else {
-                                        for (const auto &tr : queued) {
-                                            if (provider(tr).capabilities.playlist_edit) {
-                                                target = tr.source;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    if (!target) {
-                                        ui.toast(std::string(lyren::tr("This feature is not available on this platform")), "folder-plus");
-                                    } else if (!env_.signed_in(*target)) {
-                                        ui.toast(lyren::trf("Sign in to {} to edit playlists", lyren::tr(platform(*target).name)), "user");
-                                    } else {
-                                        std::vector<Track> matching;
-                                        matching.reserve(queued.size());
-                                        for (const auto &tr : queued) {
-                                            if (tr.source == *target) {
-                                                matching.push_back(tr);
-                                            }
-                                        }
-                                        shell_.dialogs.edit_playlist(ui, {}, std::move(matching));
-                                    }
+                                    shell_.dialogs.pick_playlist(ui, queued);
                                 }});
                 if (current >= 0 && songs.size() > 1) {
                     menu.push_back({"list-minus", std::string(lyren::tr("Keep only current")), [this, &ui] {
@@ -161,10 +130,48 @@ namespace lyren {
         }
         p.rect({r.x + 20, r.y + 52, r.w - 40, 1}, t.line());
         if (songs.empty()) {
+            drag_from_ = drag_target_ = -1;
+            dragging_ = false;
             return empty(ui, view, "list-music", lyren::tr("Nothing queued"), lyren::tr("Songs you play line up here"));
+        }
+        const int count = static_cast<int>(songs.size());
+        if (drag_from_ >= count) {
+            drag_from_ = drag_target_ = -1;
+            dragging_ = false;
         }
         const float off = ui.begin_scroll(scroll, view, static_cast<float>(songs.size()) * row_h);
         int remove = -1, jump = -1;
+        std::optional<std::pair<int, int>> move_op;
+
+        if (drag_from_ >= 0) {
+            if (ui.input().left_down) {
+                if (!dragging_ && std::abs(ui.input().y - drag_press_y_) > 5.f) {
+                    dragging_ = true;
+                }
+                if (dragging_) {
+                    ui.cursor = wl::Cursor::grabbing;
+                    const float rel_y = ui.input().y - view.y + off;
+                    drag_target_ = std::clamp(static_cast<int>(std::floor(rel_y / row_h + 0.5f)), 0, count);
+                    if (ui.input().y < view.y + 28.f) {
+                        ui.scroll_to(scroll, std::max(0.f, off - 6.f));
+                        ui.keep_animating();
+                    } else if (ui.input().y > view.bottom() - 28.f) {
+                        ui.scroll_to(scroll, off + 6.f);
+                        ui.keep_animating();
+                    }
+                }
+            } else {
+                if (dragging_ && drag_target_ >= 0) {
+                    const int to = drag_target_ > drag_from_ ? drag_target_ - 1 : drag_target_;
+                    if (to != drag_from_ && to >= 0 && to < count) {
+                        move_op = {drag_from_, to};
+                    }
+                }
+                drag_from_ = drag_target_ = -1;
+                dragging_ = false;
+            }
+        }
+
         // One highlight glides to the playing row.
         const float lit = ui.anim(ui.id("queue-lit"), current >= 0 ? 1 : 0, pace::steady);
         if (lit > 0) {
@@ -173,14 +180,16 @@ namespace lyren {
         }
         ui.push_id(ui.id("queue-rows"));
         const int first = static_cast<int>(off / row_h), last = static_cast<int>((off + view.h) / row_h) + 1;
-        for (int i = first; i <= last && i < static_cast<int>(songs.size()); ++i) {
+        for (int i = first; i <= last && i < count; ++i) {
             const Track &track = songs[static_cast<size_t>(i)];
             const Rect row{view.x, view.y + static_cast<float>(i) * row_h - off, view.w, row_h};
             ui.push_id(ui.id(static_cast<uint64_t>(i)));
             const ui::Id row_id = ui.id("row"), remove_id = ui.id("remove");
+            const bool is_source = dragging_ && i == drag_from_;
             // Held, the row stops counting as hovered, so the button has to keep itself alive until its release lands.
-            const bool pointed = ui.hovering(row) || ui.is_active(row_id) || ui.is_active(remove_id), on = i == current;
+            const bool pointed = !dragging_ && (ui.hovering(row) || ui.is_active(row_id) || ui.is_active(remove_id)), on = i == current;
             const float hot = ui.anim(row_id, pointed ? 1 : 0, pace::quick);
+            Fade row_fade(p, is_source ? 0.35f : 1.f);
             if (!on && hot > 0) {
                 p.rect(row.inset(2), t.fill(hot), t.radius_s());
             }
@@ -197,22 +206,49 @@ namespace lyren {
                 ui.equalizer(ui.id("playing"), {row.right() - 31, row.y + 20, 14, 14}, t.accent, playback_.playing());
             }
             const auto row_it = ui.interact(row_id, row);
-            if (row_it.hovered) {
+            if (row_it.hovered && !dragging_) {
                 ui.cursor = wl::Cursor::pointer;
             }
+            if (row_it.pressed && !row_it.double_clicked && count > 1) {
+                drag_from_ = i;
+                drag_press_y_ = ui.input().y;
+                dragging_ = false;
+            }
             if (row_it.double_clicked) {
+                drag_from_ = drag_target_ = -1;
+                dragging_ = false;
                 jump = i;
             } else if (row_it.right_clicked) {
+                drag_from_ = drag_target_ = -1;
+                dragging_ = false;
                 shell_.tracks.menu(ui, row_it.px, row_it.py, songs, i, true);
             }
             ui.pop_id();
         }
         ui.pop_id();
+
+        if (dragging_ && drag_from_ >= 0 && drag_from_ < count && drag_target_ >= 0) {
+            const float iy = view.y + static_cast<float>(drag_target_) * row_h - off;
+            if (iy >= view.y - 2 && iy <= view.bottom() + 2) {
+                p.rect({view.x + 8, iy - 1, view.w - 16, 2}, t.accent, 1);
+                p.rect({view.x + 6, iy - 3.5f, 7, 7}, t.accent, 3.5f);
+            }
+            const Track &ghost = songs[static_cast<size_t>(drag_from_)];
+            const Rect gr{view.x + 4, std::clamp(ui.input().y - row_h / 2, view.y, view.bottom() - row_h), view.w - 8, row_h};
+            p.shadow({gr.x, gr.y + 4, gr.w, gr.h}, t.radius_s(), 14, t.shadow.with_alpha(0.55f));
+            p.rect(gr, t.elevated.with_alpha(0.95f), t.radius_s(), t.accent.with_alpha(0.45f), 1);
+            cover(ui, {gr.x + 8, gr.y + 9, 36, 36}, ghost.cover, t.radius_s());
+            p.text(gr.x + 54, gr.y + 23, ghost.title, t.style(type::label, t.text, text::medium), gr.w - 66);
+            p.text(gr.x + 54, gr.y + 41, ghost.artist, t.style(type::caption, t.text_dim), gr.w - 66);
+        }
+
         if (off > 0.5f && t.surface.a > 0.9f) {
             p.gradient({view.x, view.y, view.w, 12}, t.surface.with_alpha(0.9f), t.surface.with_alpha(0));
         }
         ui.end_scroll();
-        if (remove >= 0) {
+        if (move_op) {
+            playback_.move(move_op->first, move_op->second);
+        } else if (remove >= 0) {
             playback_.remove(remove);
         } else if (jump >= 0) {
             playback_.jump(jump);

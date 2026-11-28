@@ -1,9 +1,12 @@
 #pragma once
 #include <array>
+#include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "app/env.hpp"
 #include "app/images.hpp"
@@ -11,6 +14,7 @@
 #include "app/model/browser.hpp"
 #include "app/model/comments.hpp"
 #include "app/model/library.hpp"
+#include "app/model/local_playlists.hpp"
 #include "app/model/pins.hpp"
 #include "app/model/playback.hpp"
 #include "app/model/social.hpp"
@@ -30,6 +34,7 @@
 #include "app/view/stage.hpp"
 #include "app/view/tracks.hpp"
 #include "audio/player.hpp"
+#include "local/local.hpp"
 #include "sys/bus.hpp"
 #include "ui/ui.hpp"
 
@@ -53,6 +58,8 @@ namespace lyren {
         bool silent;                                                 // scripted runs: the stream volume stays 0
         Bus &bus;                                                    // for the media controls; get() is null without a session bus
         std::move_only_function<void(std::string_view token)> raise; // bring the window forward
+        local::LocalProvider *local = nullptr;                       // local music library provider (optional in tests)
+        std::move_only_function<std::vector<std::pair<std::string, std::string>>()> list_outputs;
     };
 
     // The window's content. It owns what the app knows (the models) and what it shows (the parts), lays the parts out,
@@ -100,8 +107,13 @@ namespace lyren {
         void desktop_changed() {
             desktop_changed_();
         }
-        // Opens a supported share URL directly (song, playlist, album, artist, or user). Returns false if unrecognized.
+        std::vector<std::pair<std::string, std::string>> list_outputs() {
+            return list_outputs_ ? list_outputs_() : std::vector<std::pair<std::string, std::string>>{};
+        }
+        // Opens a supported share URL or local file/directory path. Returns false if unrecognized.
         bool open_uri(std::string_view input);
+        // Opens one or more URIs/paths (share URLs, local audio files/directories, or playlist files).
+        bool open_uris(std::span<const std::string> uris);
         // Opens the keyboard shortcut reference sheet modal.
         void show_shortcuts(ui::Ui &ui);
         // Binary clipboard payload queued from async completions, flushed into ui.copy_data on the next frame.
@@ -116,6 +128,8 @@ namespace lyren {
         Comments comments;
         Browser browser;
         Accounts accounts;
+        LocalPlaylists local_playlists;
+        local::LocalProvider *local = nullptr;
 
         Chrome chrome;
         Pages pages;
@@ -137,10 +151,17 @@ namespace lyren {
         void page(ui::Ui &ui, ui::Rect area);
         void keys(ui::Ui &ui);
 
+        struct PendingImport {
+            std::string content;
+            std::string name;
+            std::filesystem::path base_dir;
+        };
         std::shared_ptr<int> life_ = std::make_shared<int>(0);
         uint64_t uri_gen_ = 0;
         std::move_only_function<void(std::span<const SettingChange>)> set_settings_;
         std::move_only_function<void()> open_config_, desktop_changed_;
+        std::move_only_function<std::vector<std::pair<std::string, std::string>>()> list_outputs_;
+        std::optional<PendingImport> pending_import_;
         const ui::Theme *stage_theme_ = nullptr;
         bool compact_ = false;
         uint64_t visit_ = 0; // the page visit on show last frame

@@ -612,3 +612,44 @@ TEST_CASE("Player reports the position after a load failure and Spool reuses per
         CHECK(off_bytes == audio_bytes);
     }
 }
+
+TEST_CASE("MicroRamp applies smooth anti-pop fade-in, fade-out, and reversal without step jumps") {
+    MicroRamp ramp;
+    ramp.configure(48000, 10); // 480 frames
+    REQUIRE(ramp.step == doctest::Approx(1.f / 480.f));
+    ramp.value = 0.f;
+
+    // Fade in across 600 stereo frames: ramps monotonically over the first 480 frames, then stays unity.
+    std::vector<float> buf(600 * 2, 1.f);
+    CHECK(ramp.apply(buf.data(), 600, 2, 1.f));
+    CHECK(ramp.value == doctest::Approx(1.f));
+    CHECK(buf[0] == doctest::Approx(1.f / 480.f));
+    CHECK(buf[1] == buf[0]);
+    CHECK(buf[239 * 2] == doctest::Approx(240.f / 480.f));
+    for (size_t i = 1; i < 480; ++i) {
+        CHECK(buf[i * 2] >= buf[(i - 1) * 2]);
+    }
+    CHECK(buf[479 * 2] == doctest::Approx(1.f));
+    CHECK(buf[599 * 2] == doctest::Approx(1.f));
+
+    // Partial fade out across 240 frames leaves ramp halfway without zeroing remaining samples prematurely.
+    std::vector<float> half(240 * 2, 1.f);
+    CHECK(ramp.fade_out(half.data(), 240, 2) == 240);
+    CHECK(ramp.value == doctest::Approx(0.5f).epsilon(0.01));
+    CHECK(half.back() == doctest::Approx(0.5f).epsilon(0.01));
+
+    // Reversing back to fade-in continues smoothly from ~0.5 rather than jumping to 0.
+    std::vector<float> rev(300 * 2, 1.f);
+    CHECK(ramp.apply(rev.data(), 300, 2, 1.f));
+    CHECK(rev[0] > 0.49f);
+    CHECK(rev[0] < 0.52f);
+    CHECK(ramp.value == doctest::Approx(1.f));
+
+    // Complete fade out zeroes the terminal frame and reports exact frame count.
+    std::vector<float> out(600 * 2, 1.f);
+    const size_t used = ramp.fade_out(out.data(), 600, 2);
+    CHECK(used == 480);
+    CHECK(ramp.value == 0.f);
+    CHECK(out[(used - 1) * 2] == 0.f);
+    CHECK(out[(used - 1) * 2 + 1] == 0.f);
+}

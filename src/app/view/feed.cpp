@@ -30,7 +30,7 @@ namespace lyren {
             constexpr float picture_w = 400, picture_h = 300, thumb = 148;
         } // namespace look
 
-        std::tm local(int64_t ms) {
+        std::tm local_tm(int64_t ms) {
             const auto at = static_cast<std::time_t>(ms / 1000);
             std::tm out{};
             localtime_r(&at, &out);
@@ -38,7 +38,7 @@ namespace lyren {
         }
 
         int post_year(int64_t ms) {
-            return ms > 0 ? local(ms).tm_year + 1900 : 0;
+            return ms > 0 ? local_tm(ms).tm_year + 1900 : 0;
         }
 
         SmallText<8> two_digits(int value) {
@@ -516,7 +516,7 @@ namespace lyren {
         } else if (post.time > 0 && timeline) {
             // On one listener's timeline the year lives in the sticky rail; each entry carries only day, month and time
             // locked to the same typographic baseline.
-            const std::tm when = local(post.time);
+            const std::tm when = local_tm(post.time);
             const float day_x = x + timeline->year_rail_w;
             const float base = head_y + timeline->baseline;
             const SmallText<8> day = two_digits(when.tm_mday);

@@ -19,7 +19,38 @@ namespace lyren::audio {
                                    return;
                                }
                                state_ = State::ended;
-                               out_.set_active(false);
+                               out_.set_active(false, true);
+                               changed();
+                           });
+                       },
+                   .transitioned =
+                       [this](uint64_t gen) {
+                           loop_.post([this, gen] {
+                               if (gen != next_gen_ || state_ != State::playing) {
+                                   return;
+                               }
+                               std::optional<GaplessInfo> info;
+                               {
+                                   std::lock_guard lk(m_);
+                                   if (gapless_ready_ && gapless_ready_->gen == gen) {
+                                       info = std::move(gapless_ready_);
+                                       gapless_ready_.reset();
+                                   }
+                               }
+                               if (!info) {
+                                   return;
+                               }
+                               gen_ = gen;
+                               next_gen_ = 0;
+                               format_ = info->format;
+                               codec_ = info->codec;
+                               duration_ = static_cast<double>(info->length) / info->format.rate;
+                               last_pos_ = 0;
+                               spool_ = std::move(info->spool);
+                               key_ = info->key;
+                               if (on_gapless_advance) {
+                                   on_gapless_advance();
+                               }
                                changed();
                            });
                        },
@@ -33,16 +64,17 @@ namespace lyren::audio {
                    .error =
                        [this](uint64_t gen, std::string err) {
                            loop_.post([this, gen, err = std::move(err)] {
-                               if (gen != gen_ || state_ == State::idle || state_ == State::failed) {
+                               if ((gen != gen_ && gen != next_gen_) || state_ == State::idle || state_ == State::failed) {
                                    return;
                                }
                                log::warn("playback failed: {}", err);
                                if (spool_) {
                                    spool_->close();
                                }
+                               next_gen_ = 0;
                                state_ = State::failed;
                                error_ = err;
-                               out_.set_active(false);
+                               out_.set_active(false, true);
                                push({.kind = Cmd::stop, .gen = gen_});
                                changed();
                            });
@@ -81,8 +113,14 @@ namespace lyren::audio {
             spool_->close();
         }
         spool_ = std::move(spool);
-        ++gen_;
+        key_ = key;
+        gen_ = ++next_gen_id_;
+        next_gen_ = 0;
         ++seek_seq_;
+        {
+            std::lock_guard lk(m_);
+            gapless_ready_.reset();
+        }
         state_ = State::loading;
         want_play_ = play;
         duration_ = last_pos_ = 0;
@@ -91,6 +129,29 @@ namespace lyren::audio {
         out_.set_active(false);
         push({.kind = Cmd::open, .gen = gen_, .spool = spool_, .seq = seek_seq_, .key = key});
         changed();
+    }
+
+    void Player::queue_next(NextTrack next) {
+        if (!next.spool || state_ == State::idle || state_ == State::failed) {
+            return;
+        }
+        clear_next();
+        next_gen_ = ++next_gen_id_;
+        push({.kind = Cmd::queue_next, .gen = next_gen_, .spool = std::move(next.spool), .seq = seek_seq_, .key = next.key, .gain = next.gain});
+    }
+
+    void Player::clear_next() {
+        if (next_gen_ == 0) {
+            return;
+        }
+        const uint64_t g = std::exchange(next_gen_, 0);
+        {
+            std::lock_guard lk(m_);
+            if (gapless_ready_ && gapless_ready_->gen == g) {
+                gapless_ready_.reset();
+            }
+        }
+        push({.kind = Cmd::clear_next, .gen = g, .seq = seek_seq_});
     }
 
     void Player::play() {
@@ -119,7 +180,12 @@ namespace lyren::audio {
             return;
         }
         seconds = std::max(0.0, duration_ > 0 ? std::min(seconds, duration_) : seconds);
-        push({.kind = Cmd::seek, .gen = gen_, .seconds = seconds, .seq = ++seek_seq_});
+        if (next_gen_ != 0) {
+            next_gen_ = 0;
+            std::lock_guard lk(m_);
+            gapless_ready_.reset();
+        }
+        push({.kind = Cmd::seek, .gen = gen_, .spool = spool_, .seconds = seconds, .seq = ++seek_seq_, .key = key_});
         if (state_ == State::ended) {
             state_ = State::paused;
         }
@@ -131,7 +197,13 @@ namespace lyren::audio {
             spool_->close();
         }
         spool_.reset();
-        ++gen_;
+        key_.reset();
+        gen_ = ++next_gen_id_;
+        next_gen_ = 0;
+        {
+            std::lock_guard lk(m_);
+            gapless_ready_.reset();
+        }
         state_ = State::idle;
         duration_ = last_pos_ = 0;
         out_.set_active(false);
@@ -171,6 +243,15 @@ namespace lyren::audio {
         std::unique_ptr<Decoder> dec;
         std::shared_ptr<Spool> spool;
         uint64_t gen = 0, sequence = 0;
+        uint64_t prev_gen = 0, prev_seq = 0;
+        struct Queued {
+            uint64_t gen = 0;
+            uint64_t seq = 0;
+            std::shared_ptr<Spool> spool;
+            std::optional<crypto::Aes128Key> key;
+            float gain = 1.f;
+        };
+        std::optional<Queued> queued;
         bool done = true;
         std::vector<float> buf;
         auto fail = [this](uint64_t gen, std::string error) {
@@ -181,7 +262,7 @@ namespace lyren::audio {
                 log::warn("playback failed: {}", error);
                 state_ = State::failed;
                 error_ = error;
-                out_.set_active(false);
+                out_.set_active(false, true);
                 changed();
             });
         };
@@ -199,9 +280,26 @@ namespace lyren::audio {
                     return;
                 }
                 if (c.kind == Cmd::stop) {
-                    dec.reset(), spool.reset(), done = true;
+                    dec.reset(), spool.reset(), queued.reset(), prev_gen = 0, done = true;
+                } else if (c.kind == Cmd::queue_next) {
+                    if (gen != 0) {
+                        queued = Queued{.gen = c.gen, .seq = c.seq, .spool = std::move(c.spool), .key = c.key, .gain = c.gain};
+                    }
+                } else if (c.kind == Cmd::clear_next) {
+                    if (queued && queued->gen == c.gen) {
+                        queued.reset();
+                    } else if (prev_gen != 0 && gen == c.gen) {
+                        // Already spliced into the ring; cancel the boundary so track A drains cleanly instead.
+                        out_.cancel_boundary(c.gen, prev_seq);
+                        dec.reset();
+                        spool.reset();
+                        gen = prev_gen;
+                        sequence = prev_seq;
+                        prev_gen = 0;
+                        done = true;
+                    }
                 } else if (c.kind == Cmd::open) {
-                    dec.reset(), done = true;
+                    dec.reset(), queued.reset(), prev_gen = 0, done = true;
                     spool = std::move(c.spool), gen = c.gen;
                     std::string error;
                     dec = open_decoder(*spool, error, c.key);
@@ -238,7 +336,22 @@ namespace lyren::audio {
                 } else if (c.kind == Cmd::seek) {
                     // While the slider is dragged only the newest of a burst matters.
                     bool superseded = i + 1 < cmds.size() && cmds[i + 1].kind == Cmd::seek;
-                    if (!dec || c.gen != gen || superseded) {
+                    if (superseded) {
+                        continue;
+                    }
+                    queued.reset();
+                    if (c.gen != gen && c.gen == prev_gen && c.spool) {
+                        // The decoder had already spliced ahead to the next track; reopen the audible track to seek it.
+                        std::string error;
+                        auto reopened = open_decoder(*c.spool, error, c.key);
+                        if (reopened) {
+                            dec = std::move(reopened);
+                            spool = std::move(c.spool);
+                            gen = c.gen;
+                            prev_gen = 0;
+                        }
+                    }
+                    if (!dec || c.gen != gen) {
                         continue;
                     }
                     uint64_t frame = static_cast<uint64_t>(c.seconds * dec->format.rate);
@@ -274,7 +387,7 @@ namespace lyren::audio {
                         if (!positioned) {
                             state_ = State::failed;
                             error_ = "Could not resume audio after seeking";
-                            out_.set_active(false);
+                            out_.set_active(false, true);
                         } else if (on_seeked) {
                             on_seeked(at);
                         }
@@ -299,8 +412,6 @@ namespace lyren::audio {
             }
             size_t n = dec->read(buf.data(), std::min(space, chunk));
             if (!n) {
-                done = true;
-                out_.finish(sequence);
                 std::string e = spool->error();
                 if (e.empty() && !spool->closed()) {
                     e = std::move(dec->error);
@@ -308,6 +419,41 @@ namespace lyren::audio {
                         spool->invalidate_cache();
                     }
                 }
+                if (e.empty() && !spool->closed() && queued && out_.can_mark_boundary()) {
+                    Queued next = std::move(*queued);
+                    queued.reset();
+                    std::string next_err;
+                    auto next_dec = open_decoder(*next.spool, next_err, next.key);
+                    if (next_dec && next_dec->format == dec->format) {
+                        {
+                            std::lock_guard lk(m_);
+                            gapless_ready_ = GaplessInfo{
+                                .gen = next.gen,
+                                .format = next_dec->format,
+                                .length = next_dec->length,
+                                .codec = next_dec->codec,
+                                .spool = next.spool,
+                                .key = next.key,
+                            };
+                        }
+                        if (out_.mark_boundary(next.gen, next.gain)) {
+                            log::debug("gapless splice: {} {} Hz {} ch, {} frames", next_dec->codec, next_dec->format.rate, next_dec->format.channels, next_dec->length);
+                            prev_gen = gen;
+                            prev_seq = sequence;
+                            dec = std::move(next_dec);
+                            spool = std::move(next.spool);
+                            gen = next.gen;
+                            sequence = next.seq;
+                            continue;
+                        }
+                        std::lock_guard lk(m_);
+                        gapless_ready_.reset();
+                    } else if (!next_dec && !next.spool->closed() && next.spool->error().empty()) {
+                        next.spool->invalidate_cache();
+                    }
+                }
+                done = true;
+                out_.finish(sequence);
                 if (!e.empty()) {
                     fail(gen, std::move(e));
                 }

@@ -4,10 +4,13 @@
 #include <sys/signalfd.h>
 #include <unistd.h>
 
+#include <filesystem>
 #include <fstream>
+#include <optional>
 #include <print>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #include "app/app.hpp"
@@ -16,6 +19,21 @@
 #include "media/types.hpp"
 #include "sys/mpris.hpp"
 
+namespace {
+    std::optional<std::string> normalize_target(std::string_view arg) {
+        if (arg.starts_with("http://") || arg.starts_with("https://") || arg.starts_with("file://") || lyren::parse_share_url(arg).has_value()) {
+            return std::string(arg);
+        }
+        std::error_code ec;
+        const std::filesystem::path p(arg);
+        if (std::filesystem::exists(p, ec)) {
+            const auto canon = std::filesystem::weakly_canonical(p, ec);
+            return "file://" + (ec ? p.lexically_normal().string() : canon.string());
+        }
+        return std::nullopt;
+    }
+} // namespace
+
 // --debug     debug logging
 // --script F  replay synthetic input from F, one command per line (window geometry coordinates):
 //             wait MS | move X Y | click X Y [right|double|back|ctrl|shift] | press X Y | release X Y | scroll DY [wheel]
@@ -23,16 +41,36 @@
 //             exec SHELL-COMMAND | resize W H | quit; "lyrics move|click|press|release|shot …" targets the desktop lyrics
 int main(int argc, char **argv) {
     std::vector<std::string> script;
-    std::string initial_uri;
+    std::vector<std::string> initial_uris;
+    std::optional<lyren::RemoteCommand> remote_cmd;
     bool scripted = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
         if (a == "--help" || a == "-h") {
-            std::println("Usage: lyren [--debug] [--script FILE] [URL]");
+            std::println("Usage: lyren [--toggle | --next | --prev | --lyrics | --open URL|PATH] [--debug] [--script FILE] [URL|PATH...]");
             return 0;
         }
         if (a == "--debug") {
             lyren::log::min_level = lyren::log::Level::debug;
+        } else if (a == "--toggle") {
+            remote_cmd = lyren::RemoteCommand::toggle;
+        } else if (a == "--next") {
+            remote_cmd = lyren::RemoteCommand::next;
+        } else if (a == "--prev" || a == "--previous") {
+            remote_cmd = lyren::RemoteCommand::previous;
+        } else if (a == "--lyrics") {
+            remote_cmd = lyren::RemoteCommand::lyrics;
+        } else if (a == "--open") {
+            if (i + 1 >= argc) {
+                std::println(stderr, "lyren: --open requires a URL or file path");
+                return 2;
+            }
+            std::string_view val = argv[++i];
+            if (auto target = normalize_target(val)) {
+                initial_uris.push_back(std::move(*target));
+            } else {
+                initial_uris.emplace_back(val);
+            }
         } else if (a == "--script") {
             if (i + 1 >= argc) {
                 std::println(stderr, "lyren: --script requires a file path");
@@ -48,8 +86,13 @@ int main(int argc, char **argv) {
             for (std::string line; std::getline(in, line);) {
                 script.push_back(std::move(line));
             }
-        } else if (!a.starts_with('-') && (a.starts_with("http://") || a.starts_with("https://") || lyren::parse_share_url(a).has_value())) {
-            initial_uri = std::string(a);
+        } else if (!a.starts_with('-')) {
+            if (auto target = normalize_target(a)) {
+                initial_uris.push_back(std::move(*target));
+            } else {
+                std::println(stderr, "lyren: not a recognized URL or existing path: {}", a);
+                return 2;
+            }
         } else {
             std::println(stderr, "lyren: unknown option: {}", a);
             return 2;
@@ -75,8 +118,15 @@ int main(int argc, char **argv) {
 
     lyren::Loop loop;
     lyren::Bus bus(loop);
+    if (remote_cmd) {
+        if (!bus.get() || !lyren::send_remote_command(bus, *remote_cmd)) {
+            std::println(stderr, "lyren: no running instance responded");
+            return 1;
+        }
+        return 0;
+    }
     // One Lyren per session: a second launch brings the running one forward and leaves. Scripted runs never do.
-    if (!scripted && bus.get() && lyren::hand_over_to_running(bus, initial_uri)) {
+    if (!scripted && bus.get() && lyren::hand_over_to_running(bus, initial_uris)) {
         lyren::log::info("Lyren is already running; brought it forward");
         return 0;
     }
@@ -88,7 +138,7 @@ int main(int argc, char **argv) {
         read(sfd, &info, sizeof info);
         loop.quit();
     });
-    lyren::App app(loop, bus, std::move(config), std::move(script), std::move(initial_uri));
+    lyren::App app(loop, bus, std::move(config), std::move(script), std::move(initial_uris));
     loop.run();
     return 0;
 }

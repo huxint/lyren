@@ -84,10 +84,44 @@ namespace lyren {
                 return r;
             }
             Mpris &s = self(u);
-            if (!s.h_.open_uri) {
+            if (!s.h_.open_uris) {
                 return sd_bus_error_set(e, SD_BUS_ERROR_NOT_SUPPORTED, "Lyren does not open URIs");
             }
-            s.h_.open_uri(uri ? uri : "");
+            std::string owned = uri ? uri : "";
+            s.h_.open_uris(std::span<const std::string>{&owned, 1});
+            return sd_bus_reply_method_return(m, "");
+        }
+
+        static int open_uris(sd_bus_message *m, void *u, sd_bus_error *e) {
+            int r = sd_bus_message_enter_container(m, 'a', "s");
+            if (r < 0) {
+                return r;
+            }
+            std::vector<std::string> uris;
+            const char *item = nullptr;
+            while ((r = sd_bus_message_read_basic(m, 's', &item)) > 0) {
+                if (item && *item) {
+                    uris.emplace_back(item);
+                }
+            }
+            if (r < 0) {
+                return r;
+            }
+            if ((r = sd_bus_message_exit_container(m)) < 0) {
+                return r;
+            }
+            Mpris &s = self(u);
+            if (!s.h_.open_uris) {
+                return sd_bus_error_set(e, SD_BUS_ERROR_NOT_SUPPORTED, "Lyren does not open URIs");
+            }
+            s.h_.open_uris(uris);
+            return sd_bus_reply_method_return(m, "");
+        }
+
+        static int toggle_lyrics(sd_bus_message *m, void *u, sd_bus_error *) {
+            if (self(u).h_.toggle_lyrics) {
+                self(u).h_.toggle_lyrics();
+            }
             return sd_bus_reply_method_return(m, "");
         }
 
@@ -102,10 +136,44 @@ namespace lyren {
             if (!s.track.empty()) {
                 put("mpris:length", "x", static_cast<int64_t>(s.length * 1e6));
                 put("xesam:title", "s", s.title.c_str());
-                put("xesam:artist", "as", 1, s.artist.c_str());
+                if (r >= 0) {
+                    r = sd_bus_message_open_container(m, 'e', "sv");
+                    if (r >= 0) {
+                        r = sd_bus_message_append(m, "s", "xesam:artist");
+                    }
+                    if (r >= 0) {
+                        r = sd_bus_message_open_container(m, 'v', "as");
+                    }
+                    if (r >= 0) {
+                        r = sd_bus_message_open_container(m, 'a', "s");
+                    }
+                    if (r >= 0) {
+                        if (!s.artists.empty()) {
+                            for (const auto &a : s.artists) {
+                                if (r >= 0) {
+                                    r = sd_bus_message_append(m, "s", a.c_str());
+                                }
+                            }
+                        } else {
+                            r = sd_bus_message_append(m, "s", s.artist.c_str());
+                        }
+                    }
+                    if (r >= 0) {
+                        r = sd_bus_message_close_container(m);
+                    }
+                    if (r >= 0) {
+                        r = sd_bus_message_close_container(m);
+                    }
+                    if (r >= 0) {
+                        r = sd_bus_message_close_container(m);
+                    }
+                }
                 put("xesam:album", "s", s.album.c_str());
                 if (!s.art.empty()) {
                     put("mpris:artUrl", "s", s.art.c_str());
+                }
+                if (!s.url.empty()) {
+                    put("xesam:url", "s", s.url.c_str());
                 }
             }
             return r < 0 ? r : sd_bus_message_close_container(m);
@@ -161,9 +229,9 @@ namespace lyren {
                 return sd_bus_message_append(m, "s", p == "Identity" ? "Lyren" : "lyren");
             }
             if (p == "SupportedUriSchemes") {
-                return sd_bus_message_append(m, "as", 2, "http", "https");
+                return sd_bus_message_append(m, "as", 3, "http", "https", "file");
             }
-            return sd_bus_message_append(m, "as", 0); // SupportedMimeTypes
+            return sd_bus_message_append(m, "as", 6, "audio/flac", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/x-flac", "audio/aac"); // SupportedMimeTypes
         }
 
         static int set(sd_bus *, const char *, const char *, const char *property, sd_bus_message *m, void *u, sd_bus_error *) {
@@ -245,6 +313,8 @@ namespace lyren {
     static const sd_bus_vtable instance_vtable[] = {
         SD_BUS_VTABLE_START(0),
         SD_BUS_METHOD_WITH_NAMES("Activate", "s", SD_BUS_PARAM(Token), "", , C::activate, 0),
+        SD_BUS_METHOD_WITH_NAMES("OpenUris", "as", SD_BUS_PARAM(Uris), "", , C::open_uris, 0),
+        SD_BUS_METHOD("ToggleLyrics", "", "", C::toggle_lyrics, 0),
         SD_BUS_VTABLE_END,
     };
 
@@ -278,7 +348,9 @@ namespace lyren {
         };
         const MprisState &o = state_;
         check(s.status != o.status, "PlaybackStatus");
-        check(s.track != o.track || s.title != o.title || s.artist != o.artist || s.album != o.album || s.art != o.art || s.length != o.length, "Metadata");
+        check(s.track != o.track || s.title != o.title || s.artist != o.artist || s.artists != o.artists || s.album != o.album || s.art != o.art || s.url != o.url ||
+                  s.length != o.length,
+              "Metadata");
         check(s.volume != o.volume, "Volume");
         check(s.loop_one != o.loop_one, "LoopStatus");
         check(s.shuffle != o.shuffle, "Shuffle");
@@ -301,15 +373,47 @@ namespace lyren {
         bus_.arm();
     }
 
-    bool hand_over_to_running(Bus &bus, std::string_view uri) {
+    bool send_remote_command(Bus &bus, RemoteCommand cmd) {
+        if (!bus.get()) {
+            return false;
+        }
+        sd_bus_set_method_call_timeout(bus.get(), 2'000'000);
+        switch (cmd) {
+            case RemoteCommand::toggle:
+                return sd_bus_call_method(bus.get(), name, path, player_iface, "PlayPause", nullptr, nullptr, "") >= 0;
+            case RemoteCommand::next:
+                return sd_bus_call_method(bus.get(), name, path, player_iface, "Next", nullptr, nullptr, "") >= 0;
+            case RemoteCommand::previous:
+                return sd_bus_call_method(bus.get(), name, path, player_iface, "Previous", nullptr, nullptr, "") >= 0;
+            case RemoteCommand::lyrics:
+                return sd_bus_call_method(bus.get(), name, path, instance_iface, "ToggleLyrics", nullptr, nullptr, "") >= 0;
+        }
+        return false;
+    }
+
+    bool hand_over_to_running(Bus &bus, std::span<const std::string> uris) {
+        if (!bus.get()) {
+            return false;
+        }
         const char *token = std::getenv("XDG_ACTIVATION_TOKEN");
         sd_bus_set_method_call_timeout(bus.get(), 2'000'000);
         if (sd_bus_call_method(bus.get(), name, path, instance_iface, "Activate", nullptr, nullptr, "s", token ? token : "") < 0) {
             return false;
         }
-        if (!uri.empty()) {
-            const std::string owned(uri);
-            sd_bus_call_method(bus.get(), name, path, player_iface, "OpenUri", nullptr, nullptr, "s", owned.c_str());
+        if (uris.size() == 1) {
+            sd_bus_call_method(bus.get(), name, path, player_iface, "OpenUri", nullptr, nullptr, "s", uris.front().c_str());
+        } else if (uris.size() > 1) {
+            sd_bus_message *msg = nullptr;
+            if (sd_bus_message_new_method_call(bus.get(), &msg, name, path, instance_iface, "OpenUris") >= 0) {
+                if (sd_bus_message_open_container(msg, 'a', "s") >= 0) {
+                    for (const auto &u : uris) {
+                        sd_bus_message_append(msg, "s", u.c_str());
+                    }
+                    sd_bus_message_close_container(msg);
+                    sd_bus_call(bus.get(), msg, 2'000'000, nullptr, nullptr);
+                }
+                sd_bus_message_unref(msg);
+            }
         }
         return true;
     }

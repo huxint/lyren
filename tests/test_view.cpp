@@ -1509,14 +1509,14 @@ TEST_CASE("global shortcuts, keyboard list navigation, multi-select without play
     REQUIRE_FALSE(played.empty());
     CHECK(played.front() == "Alpha Song");
 
-    // Ctrl+A works even when playlist_edit is false; playlist actions stay hidden while queue actions show.
+    // Ctrl+A works even when playlist_edit is false; Add to playlist stays available for cross-platform local playlists.
     const auto multi = scene.key(XKB_KEY_a, wl::mod_ctrl);
     CHECK(scene.shell.browser.selection().choosing);
     CHECK(scene.shell.browser.selection().chosen.size() == 16);
     CHECK(drew(multi, "Play selected"));
     CHECK(drew(multi, "Play next"));
     CHECK(drew(multi, "Add to queue"));
-    CHECK_FALSE(drew(multi, "Add to playlist"));
+    CHECK(drew(multi, "Add to playlist"));
 
     // Exit selection via Escape, then test header sort (Title asc -> desc -> default).
     scene.key(XKB_KEY_Escape);

@@ -37,6 +37,7 @@ namespace lyren {
         void collection_page(ui::Ui &ui, ui::Rect r);
         void dislikes_page(ui::Ui &ui, ui::Rect r);
         void stats_page(ui::Ui &ui, ui::Rect r);
+        void local_page(ui::Ui &ui, ui::Rect r);
         void artist_page(ui::Ui &ui, ui::Rect r);
         void search_page(ui::Ui &ui, ui::Rect r);
         void list_page(ui::Ui &ui, ui::Rect r, const std::vector<Track> &tracks, bool loading, std::string_view error, double since);
@@ -73,6 +74,10 @@ namespace lyren {
         double pinned_cache_checked_ = -100;
         size_t pinned_cache_count_ = 0;
         bool pinned_was_caching_ = false;
+        int local_tab_ = 0;
+        std::string local_pl_id_;
+        uint64_t local_pl_serial_ = 0;
+        std::vector<Track> local_pl_tracks_;
     };
 
 } // namespace lyren

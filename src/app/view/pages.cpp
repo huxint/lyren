@@ -355,7 +355,7 @@ namespace lyren {
     float Pages::hue(ui::Ui &ui) {
         const auto &route = browser_.route();
         const float size = 148 * ui.painter().scale();
-        if (route.page == Page::playlist || route.page == Page::album || route.page == Page::similar) {
+        if (route.page == Page::playlist || route.page == Page::local_playlist || route.page == Page::album || route.page == Page::similar) {
             return cover_hue(route.card.cover, size);
         }
         if (route.page == Page::artist && route.artist && route.artist->info) {
@@ -367,6 +367,8 @@ namespace lyren {
     void Pages::draw(ui::Ui &ui, Rect r) {
         auto &route = browser_.route();
         switch (route.page) {
+            case Page::local:
+                return local_page(ui, r);
             case Page::recommend:
                 return recommend_page(ui, r);
             case Page::toplist:
@@ -393,6 +395,18 @@ namespace lyren {
                 return;
             default:
                 break;
+        }
+        if (route.page == Page::local_playlist) {
+            const uint64_t serial = env_.store ? env_.store->playlists_serial() : 0;
+            if (local_pl_id_ != route.card.id || local_pl_serial_ != serial) {
+                local_pl_id_ = route.card.id;
+                local_pl_serial_ = serial;
+                local_pl_tracks_ = local_playlists_.tracks(route.card.id);
+                if (auto fresh = local_playlists_.card(route.card.id)) {
+                    route.card = std::move(*fresh);
+                }
+            }
+            return list_page(ui, r, local_pl_tracks_, false, "", browser_.entered);
         }
         if (route.page == Page::pinned) {
             return list_page(ui, r, pins_.tracks(), false, "", browser_.entered);
@@ -1799,6 +1813,99 @@ namespace lyren {
         }
     }
 
+    void Pages::local_page(ui::Ui &ui, Rect r) {
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        const Rect body = page_frame(r);
+        static const std::vector<Track> no_tracks;
+        static const std::vector<Card> no_cards;
+        static const std::vector<std::string> no_folders;
+        const bool has_local = local_ != nullptr;
+        const bool scanning = has_local && local_->scanning();
+        const auto &tracks = has_local ? local_->all_tracks() : no_tracks;
+        const auto &albums = has_local ? local_->all_albums() : no_cards;
+        const auto &artists = has_local ? local_->all_artists() : no_cards;
+        const auto &folders = has_local ? local_->folders() : no_folders;
+
+        std::string sub;
+        if (scanning) {
+            sub = std::string(lyren::tr("Scanning folders..."));
+        } else if (folders.empty() && tracks.empty()) {
+            sub = std::string(lyren::tr("Audio files on this device"));
+        } else {
+            sub = lyren::trf("{} songs · {} albums · {} artists", tracks.size(), albums.size(), artists.size());
+        }
+        page_title(ui, body, r.y + 28, lyren::tr("Local library"), sub);
+
+        const Rect tab_bar{body.x, r.y + 96, body.w, 38};
+        p.rect({tab_bar.x, tab_bar.bottom() - 1, tab_bar.w, 1}, t.line());
+
+        float right = tab_bar.right();
+        const Rect scan_r{right - control::medium, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, control::medium, control::medium};
+        if (scanning) {
+            ui.spinner(ui::center(scan_r, 16, 16), t.text_dim, 2);
+        } else if (has_local && ui.icon_button(ui.id("local-rescan"), scan_r, "refresh-cw", 16, false, lyren::tr("Rescan"))) {
+            local_->rescan();
+        }
+        right = scan_r.x - 8;
+
+        const auto folders_lbl = lyren::tr("Folders");
+        const bool compact = r.w < 640;
+        const float fw = compact ? control::medium : ui.button_width(folders_lbl, true);
+        const Rect folders_r{right - fw, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, fw, control::medium};
+        if (ui.button(ui.id("local-folders"), folders_r, compact ? std::string_view{} : folders_lbl, ui::ButtonKind::secondary, "folder",
+                      compact ? folders_lbl : std::string_view{})) {
+            shell_.dialogs.manage_local_folders(ui);
+        }
+        right = folders_r.x - 10;
+
+        const std::array<std::string_view, 3> tabs = {lyren::tr("Songs"), lyren::tr("Albums"), lyren::tr("Artists")};
+        page_tabs(ui, ui.id("local-tabs"), {tab_bar.x, tab_bar.y, std::max(0.f, right - tab_bar.x), tab_bar.h}, tabs, local_tab_);
+
+        if (folders.empty() && tracks.empty()) {
+            const Rect area{body.x, tab_bar.bottom() + 12, body.w, std::max(0.f, r.bottom() - tab_bar.bottom() - 24)};
+            const Rect box = ui::center(area, std::min(area.w, 380.f), 172);
+            empty(ui, {box.x, box.y, box.w, 118}, "folder", lyren::tr("No music folders configured"), lyren::tr("Add folders to scan your local audio library"));
+            const auto add_lbl = lyren::tr("Add music folder");
+            const float bw = ui.button_width(add_lbl, true);
+            if (ui.button(ui.id("local-add-folder"), {box.x + (box.w - bw) / 2, box.bottom() - control::large, bw, control::large}, add_lbl, ui::ButtonKind::primary,
+                          "folder-plus")) {
+                shell_.dialogs.manage_local_folders(ui);
+            }
+            return;
+        }
+
+        if (tracks.empty() && scanning) {
+            page_status(ui, {body.x, tab_bar.bottom() + 16, body.w, std::max(0.f, r.bottom() - tab_bar.bottom() - 24)}, true, "", false,
+                        local_tab_ == 0   ? Placeholder::rows
+                        : local_tab_ == 1 ? Placeholder::cards
+                                          : Placeholder::faces);
+            return;
+        }
+
+        Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, std::max(0.f, r.bottom() - tab_bar.bottom() - 18)};
+        Fade fade(p, tab_enter(ui, content));
+        const double since = std::max(browser_.entered, browser_.tab_since);
+        if (local_tab_ == 0) {
+            if (tracks.empty()) {
+                return empty(ui, content, "music", lyren::tr("No audio files found"), lyren::tr("Supported formats: MP3, FLAC, OGG, M4A"));
+            }
+            const Rect bar = ui::cut_top(content, control::medium + 10);
+            play_buttons(ui, bar.x + 12, bar.y + 2, tracks, control::medium, compact);
+            shell_.tracks.list(ui, content, ui::sub_id(scroll_id(ui, "local-songs"), 0), tracks, since);
+            return;
+        }
+        const auto &cards = local_tab_ == 1 ? albums : artists;
+        if (cards.empty()) {
+            return empty(ui, content, local_tab_ == 1 ? "disc-album" : "mic-vocal", lyren::tr(local_tab_ == 1 ? "No albums found" : "No artists found"));
+        }
+        bool near_end = false;
+        const int clicked = grid_view(ui, content, ui::sub_id(scroll_id(ui, "local-grid"), static_cast<uint64_t>(local_tab_)), cards, local_tab_ == 2, since, false, near_end);
+        if (clicked >= 0) {
+            browser_.open(cards[static_cast<size_t>(clicked)]);
+        }
+    }
+
     int Pages::grid_view(ui::Ui &ui, Rect r, ui::Id id, const std::vector<Card> &cards, bool round, double since, bool loading, bool &near_end) {
         const Rect inner = r.inset(12, 0);
         const CardGrid g(ui, id, inner.w, round ? 130 : 150);
@@ -1866,9 +1973,12 @@ namespace lyren {
 
         const float tx = cov.right() + (compact ? 20.f : 28.f), tw = head.right() - tx;
         const TextStyle sub = t.style(type::label, t.text_dim);
-        const bool has_eyebrow = page == Page::playlist || page == Page::album || page == Page::similar;
+        const bool has_eyebrow = page == Page::playlist || page == Page::local_playlist || page == Page::album || page == Page::similar;
         if (has_eyebrow) {
-            const std::string_view kind = page == Page::album ? lyren::tr("Albums") : page == Page::similar ? lyren::tr("Similar songs") : lyren::tr("Playlists");
+            const std::string_view kind = page == Page::album            ? lyren::tr("Albums")
+                                          : page == Page::similar        ? lyren::tr("Similar songs")
+                                          : page == Page::local_playlist ? lyren::tr("Local playlists")
+                                                                         : lyren::tr("Playlists");
             ui.label({tx, head.y + 2, tw, 16}, kind, t.style(type::micro, t.faint(), text::semibold));
         }
         const bool built_in = page == Page::daily || page == Page::radar || page == Page::cloud || page == Page::liked || page == Page::recent || page == Page::pinned;
@@ -1942,6 +2052,8 @@ namespace lyren {
                 }
             } else if (page == Page::cloud && browser_.route().list) {
                 subtitle = lyren::trf("Cloud uploads · {} songs", tracks.size());
+            } else if (page == Page::local_playlist) {
+                subtitle = lyren::trf("{} songs · Drag to reorder", tracks.size());
             } else if (built_in) {
                 subtitle = std::string(lyren::tr(c.subtitle));
             } else {
@@ -1969,6 +2081,9 @@ namespace lyren {
         if (tracks.empty()) {
             if (page == Page::pinned) {
                 return empty(ui, body, "pin", lyren::tr("No pinned songs yet"), lyren::tr("Pin songs or playlists to keep them available offline"));
+            }
+            if (page == Page::local_playlist) {
+                return empty(ui, body, "list-music", lyren::tr("No songs here yet"), lyren::tr("Add songs from any platform or import a playlist"));
             }
             return empty(ui, body, "music", lyren::tr(page == Page::similar ? "No similar songs found" : "No songs here yet"));
         }
@@ -2064,6 +2179,28 @@ namespace lyren {
             if (labelled("open-stats", stats_lbl, "bar-chart", ui.button_width(stats_lbl, true))) {
                 browser_.open(Page::stats);
             }
+        } else if (browser_.route().page == Page::local_playlist) {
+            if (!local_pl_tracks_.empty() && square("local-pl-export", "download", lyren::tr("Export"))) {
+                shell_.dialogs.export_playlist_menu(ui, x - height - gap, y + height + 6, c.title, local_pl_tracks_);
+            }
+            if (!local_pl_tracks_.empty() && square("local-pl-migrate", "arrow-left-right", lyren::tr("Migrate to platform"))) {
+                shell_.dialogs.migrate_playlist(ui, c.title, local_pl_tracks_);
+            }
+            if (square("local-pl-more", "ellipsis", lyren::tr("More"))) {
+                std::vector<ui::MenuItem> items;
+                items.push_back({"upload", std::string(lyren::tr("Import playlist")), [this, &ui] {
+                                     shell_.dialogs.import_playlist(ui);
+                                 }});
+                items.push_back({"pencil", std::string(lyren::tr("Rename")), [this, &ui, c] {
+                                     shell_.dialogs.edit_local_playlist(ui, c);
+                                 }});
+                items.push_back({"trash", std::string(lyren::tr("Delete playlist")),
+                                 [this, &ui, c] {
+                                     shell_.dialogs.confirm_delete(ui, c);
+                                 },
+                                 true});
+                ui.open_menu(x - height - gap, y + height + 6, std::move(items));
+            }
         } else if (browser_.route().page == Page::playlist) {
             if (provider(c).capabilities.collect_playlists && c.collectable && !c.owned && browser_.route().list) {
                 const bool on = std::ranges::any_of(library_.shelf(c.source).playlists, [&](const Card &card) {
@@ -2087,12 +2224,13 @@ namespace lyren {
                 square("playlist-refresh", "refresh-cw", lyren::tr("Refresh"))) {
                 spawn(browser_.load_list(browser_.route().list, Page::playlist, c));
             }
-            if (c.owned && provider(c).capabilities.playlist_edit && square("playlist-more", "ellipsis", lyren::tr("More"))) {
-                if (library_.shelf(c.source).playlist_writes.contains(c.id)) {
+            const bool can_more = (c.owned && provider(c).capabilities.playlist_edit) || (browser_.route().list && !browser_.route().list->tracks.empty());
+            if (can_more && square("playlist-more", "ellipsis", lyren::tr("More"))) {
+                if (c.owned && library_.shelf(c.source).playlist_writes.contains(c.id)) {
                     return env_.notify(std::string(lyren::tr("The playlist is still saving")), "list-music");
                 }
                 std::vector<ui::MenuItem> items;
-                if (provider(c).capabilities.playlist_order && browser_.route().list && !browser_.route().list->loading) {
+                if (c.owned && provider(c).capabilities.playlist_edit && provider(c).capabilities.playlist_order && browser_.route().list && !browser_.route().list->loading) {
                     items.push_back(
                         {"list-ordered", std::string(lyren::tr(browser_.route().list->ordering ? "Done reordering" : "Reorder songs")), [this, c, list = browser_.route().list] {
                              if (!provider(c).logged_in()) {
@@ -2105,14 +2243,26 @@ namespace lyren {
                              }
                              browser_.reset_selection();
                              if (list->ordering) {
-                                 env_.notify(std::string(lyren::tr("Use the arrows to move songs")), "list-ordered");
+                                 env_.notify(std::string(lyren::tr("Drag rows or use the arrows to move songs")), "list-ordered");
                              }
                          }});
                 }
-                if (browser_.route().list && !browser_.route().list->loading && !browser_.route().list->saving_order) {
+                if (c.owned && provider(c).capabilities.playlist_edit && browser_.route().list && !browser_.route().list->loading && !browser_.route().list->saving_order) {
                     items.push_back({"refresh-cw", std::string(lyren::tr("Refresh")), [this, c, list = browser_.route().list] {
                                          spawn(browser_.load_list(list, Page::playlist, c));
                                          spawn(library_.load(c.source));
+                                     }});
+                }
+                if (browser_.route().list && !browser_.route().list->tracks.empty()) {
+                    const auto tracks_copy = browser_.route().list->tracks;
+                    const float mx = x - height - gap, my = y + height + 6;
+                    items.push_back({"download", std::string(lyren::tr("Export")),
+                                     [this, &ui, mx, my, title = c.title, tracks_copy] {
+                                         shell_.dialogs.export_playlist_menu(ui, mx, my, title, tracks_copy);
+                                     },
+                                     false, true});
+                    items.push_back({"arrow-left-right", std::string(lyren::tr("Migrate to platform")), [this, &ui, title = c.title, tracks_copy] {
+                                         shell_.dialogs.migrate_playlist(ui, title, tracks_copy);
                                      }});
                 }
                 if (auto link = share_url(c); !link.empty()) {
@@ -2121,15 +2271,20 @@ namespace lyren {
                                          ui.toast(std::string(lyren::tr("Link copied")), "copy");
                                      }});
                 }
-                items.push_back({"pencil", std::string(lyren::tr("Rename")), [this, &ui, c] {
-                                     shell_.dialogs.edit_playlist(ui, c);
-                                 }});
-                items.push_back({"trash", std::string(lyren::tr("Delete playlist")),
-                                 [this, &ui, c] {
-                                     shell_.dialogs.confirm_delete(ui, c);
-                                 },
-                                 true});
-                ui.open_menu(x - height - gap, y + height + 6, std::move(items));
+                if (c.owned && provider(c).capabilities.playlist_edit) {
+                    items.push_back({});
+                    items.push_back({"pencil", std::string(lyren::tr("Rename")), [this, &ui, c] {
+                                         shell_.dialogs.edit_playlist(ui, c);
+                                     }});
+                    items.push_back({"trash", std::string(lyren::tr("Delete playlist")),
+                                     [this, &ui, c] {
+                                         shell_.dialogs.confirm_delete(ui, c);
+                                     },
+                                     true});
+                }
+                if (!items.empty()) {
+                    ui.open_menu(x - height - gap, y + height + 6, std::move(items));
+                }
             }
         }
     }

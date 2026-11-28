@@ -32,6 +32,9 @@ namespace lyren {
 
         Kind panel_ = Kind::none, panel_last_ = Kind::queue, panel_from_ = Kind::none; // last: the one drawn while it closes
         double panel_time_ = -10;
+        int drag_from_ = -1, drag_target_ = -1;
+        bool dragging_ = false;
+        float drag_press_y_ = 0;
     };
 
 } // namespace lyren

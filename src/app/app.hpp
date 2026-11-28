@@ -15,9 +15,11 @@
 #include "qishui/qishui.hpp"
 #include "kugou/kugou.hpp"
 #include "bodian/bodian.hpp"
+#include "local/local.hpp"
 #include "net/http.hpp"
 #include "core/loop.hpp"
 #include "sys/bus.hpp"
+#include "sys/tray.hpp"
 #include "gfx/renderer.hpp"
 #include "sys/config.hpp"
 #include "text/atlas.hpp"
@@ -37,7 +39,7 @@ namespace lyren {
     public:
         // select_driver() must already have run for config.gpu. script: lines for run_script(), may be empty; a scripted
         // run never makes a sound and never takes focus.
-        App(Loop &loop, Bus &bus, ConfigFile config, std::vector<std::string> script, std::string initial_uri = {});
+        App(Loop &loop, Bus &bus, ConfigFile config, std::vector<std::string> script, std::vector<std::string> initial_uris = {});
         ~App();
 
     private:
@@ -75,6 +77,8 @@ namespace lyren {
         void handle_close();
         void hide_window();
         void show_window(std::string_view token);
+        void toggle_window();
+        void update_tray();
         void request_redraw();
         template <class Prepare>
         void present(Surface &surf, uint32_t bw, uint32_t bh, bool force, Prepare &&prepare);
@@ -125,8 +129,12 @@ namespace lyren {
         qishui::Qishui qishui_;
         kugou::Kugou kugou_;
         bodian::Bodian bodian_;
+        local::LocalProvider local_;
         Images images_;
         Shell shell_;
+        std::unique_ptr<Tray> tray_;
+        wl_output *lyrics_output_ = nullptr;
+        std::string lyrics_output_name_;
 
         uint32_t resize_edges_ = 0; // pointer is in the resize band outside the geometry
         uint32_t last_press_time_ = 0, last_press_button_ = 0;

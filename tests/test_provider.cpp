@@ -69,7 +69,7 @@ TEST_CASE("saved state view serializes queue and recent spans identically to own
         .lyrics_locked = true,
         .lyrics_enabled = true,
         .lyrics_island = true,
-        .lyrics_translation = false,
+        .lyrics_aux = LyricAux::both,
     };
     const SavedStateView view{
         .width = owned.width,
@@ -89,7 +89,7 @@ TEST_CASE("saved state view serializes queue and recent spans identically to own
         .lyrics_locked = owned.lyrics_locked,
         .lyrics_enabled = owned.lyrics_enabled,
         .lyrics_island = owned.lyrics_island,
-        .lyrics_translation = owned.lyrics_translation,
+        .lyrics_aux = owned.lyrics_aux,
     };
     std::string owned_json;
     REQUIRE_FALSE(glz::write_json(owned, owned_json));

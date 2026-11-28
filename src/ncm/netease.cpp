@@ -104,7 +104,7 @@ namespace lyren::ncm {
             Str lyric;
         };
         struct LyricReply {
-            std::optional<NLyric> lrc, tlyric, yrc, ytlrc;
+            std::optional<NLyric> lrc, tlyric, yrc, ytlrc, romalrc, yromalrc;
         };
 
         struct NTrackId {
@@ -763,9 +763,9 @@ namespace lyren::ncm {
                 auto text = [](const std::optional<NLyric> &l) -> std::string_view {
                     return l && l->lyric ? std::string_view{*l->lyric} : std::string_view{};
                 };
-                const auto lrc = text(r.lrc), yrc = text(r.yrc), ytlrc = text(r.ytlrc);
-                // The word-timed translation follows the yrc line starts.
-                return parse_lyrics(lrc, yrc.empty() || ytlrc.empty() ? text(r.tlyric) : ytlrc, yrc);
+                const auto lrc = text(r.lrc), yrc = text(r.yrc), ytlrc = text(r.ytlrc), yromalrc = text(r.yromalrc);
+                // The word-timed translation and romanization follow the yrc line starts.
+                return parse_lyrics(lrc, yrc.empty() || ytlrc.empty() ? text(r.tlyric) : ytlrc, yrc, yrc.empty() || yromalrc.empty() ? text(r.romalrc) : yromalrc);
             });
     }
 

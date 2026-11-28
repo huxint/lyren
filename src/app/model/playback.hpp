@@ -26,6 +26,11 @@ namespace lyren {
     public:
         using State = audio::Player::State;
         using Mode = PlayMode;
+        enum class SleepMode : uint8_t {
+            off,
+            timed,
+            after_track
+        };
 
         // silent: a scripted run, whose stream volume stays 0. Takes the queue and the history out of saved.
         Playback(Env &env, audio::Player &player, bool silent, SavedState &saved);
@@ -34,13 +39,15 @@ namespace lyren {
         Playback &operator=(const Playback &) = delete;
 
         std::move_only_function<void()> on_change;                        // something worth saving changed
+        std::move_only_function<void()> on_publish;                       // playback metadata or status changed (tray, etc.)
         std::move_only_function<void(Source)> on_radio_skip;              // a radio is asked for its next song
         std::move_only_function<void(const Track &, bool)> on_cloud_play; // a cloud-reported listen started or settled
 
         // Answers the desktop's media controls from now on. raise brings the window forward.
         void connect(Library &library);
         void connect(Pins &pins);
-        void connect(Bus &bus, std::move_only_function<void(std::string_view token)> raise, std::move_only_function<void(std::string_view uri)> open_uri = {});
+        void connect(Bus &bus, std::move_only_function<void(std::string_view token)> raise, std::move_only_function<void(std::span<const std::string> uris)> open_uris = {},
+                     std::move_only_function<void()> toggle_lyrics = {});
         void save(SavedStateView &to);
         void config_changed();
         // An account left: its radio and the listen being counted for it end.
@@ -128,6 +135,15 @@ namespace lyren {
         void toggle_mute();
         uint64_t random();
 
+        // Sleep timer: pauses after a duration or once the current song finishes.
+        SleepMode sleep_mode() const {
+            return sleep_mode_;
+        }
+        int sleep_remaining_seconds() const;
+        void set_sleep_timer(std::chrono::seconds duration);
+        void set_sleep_after_track();
+        void cancel_sleep_timer();
+
         // Where the song stands. A preview is a part of its song: positions are in the file, times in the song.
         Timeline timeline() const {
             return {current() ? static_cast<double>(current()->duration) : 0, player_.duration(), clip_start_};
@@ -204,6 +220,7 @@ namespace lyren {
             std::shared_ptr<audio::Spool> spool;
             uint64_t gen = 0;
             Stream stream;
+            bool gapless_queued = false;
         };
 
         void set_current(int i, bool replacing_queue = false);
@@ -224,9 +241,13 @@ namespace lyren {
         void drop_lyrics();
         Task<void> prefetch(Track t);
         void schedule_prefetch();
+        void invalidate_gapless();
+        void on_gapless_advance();
         void on_player();
         void apply_volume();
         void apply_gain();
+        float gain_for(float track_gain, float track_peak) const;
+        std::shared_ptr<audio::Spool> make_spool(const Track &t, const Stream &s, std::move_only_function<void(bool)> on_cached = {});
         void sort_history();
         void publish(); // the state the media controls show
         void touch();   // published and saved
@@ -266,6 +287,9 @@ namespace lyren {
 
         Prefetched prefetch_;
         Loop::TimerId prefetch_timer_ = 0;
+        SleepMode sleep_mode_ = SleepMode::off;
+        Clock::time_point sleep_until_{};
+        Loop::TimerId sleep_timer_ = 0;
         float track_gain_ = 0, track_peak_ = 0;        // loudness of the current stream
         bool trial_ = false;                           // the current stream is a preview clip
         std::string stream_level_;                     // the quality actually granted by the service

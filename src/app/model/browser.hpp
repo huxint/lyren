@@ -30,6 +30,8 @@ namespace lyren {
         cloud,
         collection,
         dislikes,
+        local,
+        local_playlist,
         playlist,
         album,
         artist,
@@ -195,6 +197,7 @@ namespace lyren {
         void add_to_playlist(std::vector<Track> tracks, Card playlist, uint64_t selection_tag = 0);
         void move_track(std::shared_ptr<TrackList> list, Card playlist, int from, int to);
         void delete_playlist(Card playlist);
+        void close_local_playlist(std::string_view card_id);
 
         Selection &selection() {
             return selection_;
@@ -241,6 +244,8 @@ namespace lyren {
                     return {.title = "Listening stats", .subtitle = "Local listening across all platforms"};
                 case Page::pinned:
                     return {.title = "Pinned offline", .subtitle = "Kept in local audio cache"};
+                case Page::local:
+                    return {.title = "Local library", .subtitle = "Audio files on this device"};
                 case Page::fm:
                 case Page::collection:
                 case Page::dislikes:

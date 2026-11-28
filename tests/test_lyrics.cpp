@@ -1,5 +1,6 @@
 #include <doctest/doctest.h>
 
+#include "core/encoding.hpp"
 #include "media/lyrics.hpp"
 
 using namespace lyren;
@@ -152,22 +153,61 @@ TEST_CASE("adjacent lyric lines reserve a translation for its exact timestamp") 
     CHECK(lines.back().translation == "translation");
 }
 
-TEST_CASE("format_lyrics_text and format_lrc preserve text, translations, and rounded timestamps") {
+TEST_CASE("format_lyrics_text and format_lrc preserve text, translations, romanization, and rounded timestamps") {
     const std::vector<LyricLine> lines{
         {.time = 0.0, .text = "Intro"},
-        {.time = 59.996, .text = "Bridge line", .translation = "副歌之前"},
-        {.time = 125.4, .text = "Chorus", .translation = "副歌"},
+        {.time = 59.996, .text = "Bridge line", .translation = "副歌之前", .romanization = "bu ri jji"},
+        {.time = 125.4, .text = "Chorus", .translation = "副歌", .romanization = "ko ra su"},
     };
-    CHECK(format_lyrics_text(lines, false) == "Intro\nBridge line\nChorus");
-    CHECK(format_lyrics_text(lines, true) == "Intro\nBridge line\n副歌之前\nChorus\n副歌");
+    CHECK(format_lyrics_text(lines, LyricAux::none) == "Intro\nBridge line\nChorus");
+    CHECK(format_lyrics_text(lines, LyricAux::translation) == "Intro\nBridge line\n副歌之前\nChorus\n副歌");
+    CHECK(format_lyrics_text(lines, LyricAux::romanization) == "Intro\nBridge line\nbu ri jji\nChorus\nko ra su");
+    CHECK(format_lyrics_text(lines, LyricAux::both) == "Intro\nBridge line\nbu ri jji\n副歌之前\nChorus\nko ra su\n副歌");
 
-    const std::string lrc = format_lrc(lines, false);
+    const std::string lrc = format_lrc(lines, LyricAux::none);
     CHECK(lrc == "[00:00.00]Intro\n[01:00.00]Bridge line\n[02:05.40]Chorus");
     const auto roundtrip = parse_lyrics(lrc);
     REQUIRE(roundtrip.size() == 3);
     CHECK(roundtrip[1].time == doctest::Approx(60.0));
     CHECK(roundtrip[2].text == "Chorus");
 
-    const std::string lrc_trans = format_lrc(lines, true);
+    const std::string lrc_trans = format_lrc(lines, LyricAux::translation);
     CHECK(lrc_trans == "[00:00.00]Intro\n[01:00.00]Bridge line\n[01:00.00]副歌之前\n[02:05.40]Chorus\n[02:05.40]副歌");
+
+    const std::string lrc_both = format_lrc(lines, LyricAux::both);
+    CHECK(lrc_both == "[00:00.00]Intro\n[01:00.00]Bridge line\n[01:00.00]bu ri jji\n[01:00.00]副歌之前\n[02:05.40]Chorus\n[02:05.40]ko ra su\n[02:05.40]副歌");
+}
+
+TEST_CASE("romanization tracks parse across NetEase LRC/YRC, QQ QRC, and Kugou KRC") {
+    SUBCASE("NetEase YRC with translation and romanization") {
+        const auto lines = parse_lyrics("", "[00:10.00]夜晚的列车\n", "[10000,2000](10000,1000,0)夜(11000,1000,0)行\n", "[00:10.00]ya kou\n");
+        REQUIRE(lines.size() == 1);
+        CHECK(has_word_timing(lines));
+        CHECK(has_translation(lines));
+        CHECK(has_romanization(lines));
+        CHECK(lines[0].text == "夜行");
+        CHECK(lines[0].translation == "夜晚的列车");
+        CHECK(lines[0].romanization == "ya kou");
+    }
+
+    SUBCASE("QQ QRC with translation and romanization") {
+        const auto lines = parse_qrc("[10000,2000]夢(10000,1000)見(11000,1000)\n", "[00:10.00]做梦\n", "[10000,2000]yu(10000,1000) me(11000,1000)\n");
+        REQUIRE(lines.size() == 1);
+        CHECK(has_word_timing(lines));
+        CHECK(has_translation(lines));
+        CHECK(has_romanization(lines));
+        CHECK(lines[0].translation == "做梦");
+        CHECK(lines[0].romanization == "yu me");
+    }
+
+    SUBCASE("Kugou KRC parses type 0 romanization and type 1 translation") {
+        const std::string json = R"({"content":[{"language":0,"lyricContent":[["yo","ru","ni"]],"type":0},{"language":0,"lyricContent":[["在夜里"]],"type":1}]})";
+        const std::string krc = "[language:" + encoding::base64(json) + "]\n[1000,1500]<0,500,0>夜<500,500,0>に<1000,500,0>駆";
+        const auto lines = parse_krc(krc);
+        REQUIRE(lines.size() == 1);
+        CHECK(lines[0].text == "夜に駆");
+        CHECK(lines[0].translation == "在夜里");
+        CHECK(lines[0].romanization == "yo ru ni");
+        CHECK(has_romanization(lines));
+    }
 }

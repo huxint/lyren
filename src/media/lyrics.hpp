@@ -21,20 +21,27 @@ namespace lyren {
     };
     static_assert(sizeof(LyricWord) == 16);
 
+    enum class LyricAux : uint8_t {
+        none,
+        translation,
+        romanization,
+        both
+    };
+
     struct LyricLine {
         double time; // finite, nonnegative seconds; lines are sorted in increasing time
-        std::string text, translation;
+        std::string text, translation, romanization;
         std::vector<LyricWord> words; // empty without word timing
     };
 
-    // LRC with NetEase's JSON credit lines ({"t":ms,"c":[{"tx":...}]}); the translation is matched by timestamp.
+    // LRC with NetEase's JSON credit lines ({"t":ms,"c":[{"tx":...}]}); translation and romanization match by timestamp.
     // Word-timed lyrics (NetEase yrc: "[start,duration](start,duration,0)word…" in ms) replace the LRC lines when present.
     // Lines are sorted by time; empty ones are dropped.
-    std::vector<LyricLine> parse_lyrics(std::string_view lrc, std::string_view translation = {}, std::string_view yrc = {});
+    std::vector<LyricLine> parse_lyrics(std::string_view lrc, std::string_view translation = {}, std::string_view yrc = {}, std::string_view romanization = {});
     // QQ Music QRC once decoded: plain text or an XML wrapper whose LyricContent holds "[start,duration]word(start,duration)word…" lines
-    // (ms, the word before its timing) among LRC tags. The translation is LRC, matched by timestamp like above.
-    std::vector<LyricLine> parse_qrc(std::string_view qrc, std::string_view translation = {});
-    // Uncompressed KRC: relative <offset,duration,0> word timing and an optional Base64 translation payload.
+    // (ms, the word before its timing) among LRC tags. Translation and romanization are matched by timestamp like above.
+    std::vector<LyricLine> parse_qrc(std::string_view qrc, std::string_view translation = {}, std::string_view romanization = {});
+    // Uncompressed KRC: relative <offset,duration,0> word timing and optional Base64 translation/romanization payload.
     std::vector<LyricLine> parse_krc(std::string_view text);
     // LRC mixed with "[start,duration]text<start,duration>word…" absolute ms lines (Qishui).
     std::vector<LyricLine> parse_timed_lrc(std::string_view text);
@@ -51,8 +58,26 @@ namespace lyren {
             return !line.translation.empty();
         });
     }
+    // True when any lyric line carries a romanization / transliteration.
+    inline bool has_romanization(std::span<const LyricLine> lines) {
+        return std::ranges::any_of(lines, [](const LyricLine &line) {
+            return !line.romanization.empty();
+        });
+    }
+    // True when any lyric line has per-word timestamps.
+    inline bool has_word_timing(std::span<const LyricLine> lines) {
+        return std::ranges::any_of(lines, [](const LyricLine &line) {
+            return !line.words.empty();
+        });
+    }
+    inline bool wants_translation(LyricAux aux) {
+        return aux == LyricAux::translation || aux == LyricAux::both;
+    }
+    inline bool wants_romanization(LyricAux aux) {
+        return aux == LyricAux::romanization || aux == LyricAux::both;
+    }
     // Plain text or LRC export of parsed lyrics.
-    std::string format_lyrics_text(std::span<const LyricLine> lines, bool include_translation = false);
-    std::string format_lrc(std::span<const LyricLine> lines, bool include_translation = false);
+    std::string format_lyrics_text(std::span<const LyricLine> lines, LyricAux aux = LyricAux::none);
+    std::string format_lrc(std::span<const LyricLine> lines, LyricAux aux = LyricAux::none);
 
 } // namespace lyren

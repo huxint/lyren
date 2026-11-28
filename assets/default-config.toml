@@ -29,6 +29,8 @@ normalize = false
 cache_size = 512
 # Automatically match and play from another platform when a song is unavailable.
 auto_fallback = false
+# Fetch lyrics from another platform when missing or lacking word-by-word timing.
+lyric_fallback = true
 
 [theme]
 # dark | light
@@ -62,8 +64,16 @@ font_size = 30
 highlight = "accent"
 color = "#ffffff"
 outline = "#000000a0"
+# Overall desktop lyrics opacity (0.2 to 1.0).
+opacity = 1.0
+# Preferred display output name (e.g. "DP-1", "eDP-1"); empty follows the compositor default.
+output = ""
 
 [desktop_lyrics.island]
 cover = true
 # The progress ring goes around the cover and is hidden without it.
 progress = true
+
+[local]
+# Folders scanned for the local music library.
+folders = []

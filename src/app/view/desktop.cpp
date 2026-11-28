@@ -105,12 +105,54 @@ namespace lyren {
         }
     }
 
-    float DesktopLyrics::show_line(ui::Ui &ui, LineChange &c, std::string_view text, std::string_view sub, bool timed) {
-        if (text != c.shown.text || sub != c.shown.sub || timed != c.shown.timed) {
-            c.prev = std::exchange(c.shown, {std::string(text), std::string(sub), timed});
+    float DesktopLyrics::show_line(ui::Ui &ui, LineChange &c, std::string_view text, bool timed) {
+        if (text != c.shown.text || timed != c.shown.timed) {
+            c.prev = std::exchange(c.shown, {std::string(text), {}, {}, timed});
             c.prev_since = c.since, c.since = ui.now;
         }
         return ui.progress(c.since, 360, ease::standard);
+    }
+
+    void DesktopLyrics::handle_scroll_volume(ui::Ui &ui, Rect panel, bool enabled) {
+        if (!enabled || !ui.pointing(panel)) {
+            return;
+        }
+        float &dy = ui.input().scroll_y;
+        if (dy == 0) {
+            return;
+        }
+        const float step = ui.input().wheel ? (dy < 0 ? 0.05f : -0.05f) : (-dy * 0.002f);
+        playback_.set_volume(playback_.volume() + step);
+        dy = 0;
+        volume_shown_at_ = ui.now;
+        ui.redraw();
+    }
+
+    void DesktopLyrics::draw_volume_pill(ui::Ui &ui, float center, float y) {
+        const double age = ui.now - volume_shown_at_;
+        if (age < 0 || age >= 1.25) {
+            return;
+        }
+        const float alpha = age < 0.85 ? 1.f : smooth01(static_cast<float>((1.25 - age) / 0.40));
+        if (alpha <= 0.01f) {
+            return;
+        }
+        auto &p = ui.painter();
+        const float vol = playback_.volume();
+        const auto pct = small_format<12>("{}%", static_cast<int>(std::lround(vol * 100.f)));
+        const TextStyle st{.size = 12, .color = white.with_alpha(0.95f), .features = text::medium | text::tabular_nums};
+        const float w = std::ceil(p.measure(pct, st)) + 38;
+        const Rect pill{std::round(center - w / 2), std::round(y), w, 26};
+        Fade fade(p, alpha);
+        p.rect(pill, ink.with_alpha(0.86f), 13, white.with_alpha(0.08f), 1);
+        const std::string_view icon = vol <= 0.001f ? "volume-x" : vol < 0.5f ? "volume-1" : "volume-2";
+        p.icon(icon, {pill.x + 10, pill.y + 6, 14, 14}, white.with_alpha(0.85f));
+        ui.label({pill.x + 28, pill.y, pill.w - 36, pill.h}, pct, st);
+        if (age < 0.85) {
+            ui.wake(volume_shown_at_ + 0.85);
+        } else {
+            ui.keep_animating();
+        }
     }
 
     void DesktopLyrics::lyric_frames(ui::Ui &ui, int line, bool timed) {
@@ -143,6 +185,7 @@ namespace lyren {
     Rect DesktopLyrics::island(ui::Ui &ui, float center, float top, bool movable) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
+        Fade opacity_fade(p, t.lyric_opacity);
         const auto &options = env_.config.desktop_lyrics.island;
         const bool art = options.cover, ring = art && options.progress;
         const Track *track = playback_.current();
@@ -152,7 +195,7 @@ namespace lyren {
         const LyricLine *line = at >= 0 ? &playback_.lyrics()[static_cast<size_t>(at)] : nullptr;
         const std::string_view text = line ? std::string_view(line->text) : track ? std::string_view(track->title) : lyren::tr("Nothing playing");
         const bool timed = line && !line->words.empty();
-        const float change = show_line(ui, island_.line, text, {}, timed);
+        const float change = show_line(ui, island_.line, text, timed);
         const double duration = clock.duration();
         const float done = clock.progress(elapsed);
 
@@ -408,6 +451,10 @@ namespace lyren {
         }
         drag_island(ui.interact(ui.id("island-move"), panel));
         ui.pop_clip();
+        handle_scroll_volume(ui, panel, movable);
+        if (movable) {
+            draw_volume_pill(ui, center, panel.bottom() + 8);
+        }
         lyric_frames(ui, at, timed);
         return panel;
     }
@@ -449,40 +496,53 @@ namespace lyren {
     Rect DesktopLyrics::floating(ui::Ui &ui, Rect area, bool movable) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
+        Fade opacity_fade(p, t.lyric_opacity);
         const Track *track = playback_.current();
         const double now = playback_.song_time();
+        const LyricAux aux = shell_.stage.aux();
+        const bool show_roma = wants_romanization(aux);
+        const bool show_trans = wants_translation(aux);
         // The waiting row anticipates the cue; promotion follows the actual start of the line.
         const int at = lyric_at(playback_.lyrics(), now);
         const LyricLine *line = at >= 0 ? &playback_.lyrics()[static_cast<size_t>(at)] : nullptr;
         const std::string_view text = line ? std::string_view(line->text) : track ? std::string_view(track->title) : lyren::tr("Nothing playing");
-        const std::string_view below = line && shell_.stage.translation() ? std::string_view(line->translation) : std::string_view{};
+        const std::string_view roma0 = line && show_roma ? std::string_view(line->romanization) : std::string_view{};
+        const std::string_view trans0 = line && show_trans ? std::string_view(line->translation) : std::string_view{};
         const size_t next = static_cast<size_t>(at + 1);
         const LyricLine *following = next < playback_.lyrics().size() ? &playback_.lyrics()[next] : nullptr;
         const std::array<std::string_view, 2> texts{text, following ? std::string_view(following->text) : !line && track ? std::string_view(track->artist) : std::string_view{}};
-        const std::array<std::string_view, 2> subs{below, following && shell_.stage.translation() ? std::string_view(following->translation) : std::string_view{}};
+        const std::array<std::string_view, 2> romas{roma0, following && show_roma ? std::string_view(following->romanization) : std::string_view{}};
+        const std::array<std::string_view, 2> trans{trans0, following && show_trans ? std::string_view(following->translation) : std::string_view{}};
         const bool timed = line && !line->words.empty();
         auto &c = floating_.lines;
-        if (at != c.line || texts[0] != c.shown[0].text || texts[1] != c.shown[1].text || subs[0] != c.shown[0].sub || subs[1] != c.shown[1].sub || timed != c.shown[0].timed) {
+        if (at != c.line || texts[0] != c.shown[0].text || texts[1] != c.shown[1].text || romas[0] != c.shown[0].roma || romas[1] != c.shown[1].roma ||
+            trans[0] != c.shown[0].trans || trans[1] != c.shown[1].trans || timed != c.shown[0].timed) {
             // Sequential lines carry the preview into the current row; jumps and replacements cross-fade.
             c.advance = at >= 0 && at == c.line + 1 && c.shown[1].text == text;
             c.from = c.pose;
             c.prev = std::move(c.shown);
-            c.shown = {ShownLine{std::string(texts[0]), std::string(subs[0]), timed}, ShownLine{std::string(texts[1]), std::string(subs[1])}};
+            c.shown = {ShownLine{std::string(texts[0]), std::string(romas[0]), std::string(trans[0]), timed},
+                       ShownLine{std::string(texts[1]), std::string(romas[1]), std::string(trans[1])}};
             c.line = at, c.since = ui.now;
             // A fast passage settles before the following cue, including with slower motion enabled.
             c.duration = following && t.motion > 0 ? std::min(620.f, static_cast<float>((following->time - now) * 800 / t.motion)) : 620;
         }
         const float change = ui.progress(c.since, c.duration, ease::linear);
-        const bool translated = has_translation(playback_.lyrics());
+        const bool has_trans = has_translation(playback_.lyrics());
+        const bool has_roma = has_romanization(playback_.lyrics());
+        const bool has_aux = has_trans || has_roma;
 
-        const float size = t.lyric_size, sub = std::round(size * 0.58f), line_height = std::round(size * 1.35f), pad = std::round(size * 0.24f);
-        const float row_height = ui.spring(ui.id("floating-row-height"), line_height + (shell_.stage.translation() && translated ? std::round(sub * 1.35f) : 0) + 10, 320);
+        const float size = t.lyric_size, roma_sz = std::round(size * 0.50f), sub = std::round(size * 0.58f);
+        const float line_height = std::round(size * 1.35f), pad = std::round(size * 0.24f);
+        const float extra_h = (show_roma && has_roma ? std::round(roma_sz * 1.3f) : 0) + (show_trans && has_trans ? std::round(sub * 1.35f) : 0);
+        const float row_height = ui.spring(ui.id("floating-row-height"), line_height + extra_h + 10, 320);
         const float max_width = area.w - (movable ? 64 + 2 * desktop_edge : 32);
         float text_width = 0;
         for (size_t i = 0; i < texts.size(); ++i) {
-            text_width = std::max({text_width, p.measure(texts[i], {.size = size}), p.measure(subs[i], {.size = sub})});
+            text_width = std::max({text_width, p.measure(texts[i], {.size = size}), p.measure(romas[i], {.size = roma_sz}), p.measure(trans[i], {.size = sub})});
             if (change < 1) {
-                text_width = std::max({text_width, p.measure(c.prev[i].text, {.size = size}), p.measure(c.prev[i].sub, {.size = sub})});
+                text_width =
+                    std::max({text_width, p.measure(c.prev[i].text, {.size = size}), p.measure(c.prev[i].roma, {.size = roma_sz}), p.measure(c.prev[i].trans, {.size = sub})});
             }
         }
         const float panel_width = movable ? ui.spring(ui.id("floating-width"), std::clamp(text_width + 64, 360.f, area.w - 2 * desktop_edge), 320) : area.w;
@@ -526,8 +586,14 @@ namespace lyren {
             const float halo = active ? 1.f : 0.45f;
             floating_text(ui, center, baseline, live ? std::string_view(live->text) : std::string_view(shown.text), active ? live : nullptr, size, max_width, lead_color,
                           t.lyric_text, pose.focus, weight, halo);
-            if (!shown.sub.empty()) {
-                floating_text(ui, center, top + line_height + sub * 1.1f, shown.sub, nullptr, sub, max_width, t.lyric_text.with_alpha(active ? 0.8f : 0.65f), t.lyric_text, 0, 0,
+            float sub_y = top + line_height;
+            if (!shown.roma.empty()) {
+                floating_text(ui, center, sub_y + roma_sz * 1.05f, shown.roma, nullptr, roma_sz, max_width, t.lyric_text.with_alpha(active ? 0.72f : 0.56f), t.lyric_text, 0, 0,
+                              halo * 0.6f);
+                sub_y += std::round(roma_sz * 1.3f);
+            }
+            if (!shown.trans.empty()) {
+                floating_text(ui, center, sub_y + sub * 1.05f, shown.trans, nullptr, sub, max_width, t.lyric_text.with_alpha(active ? 0.82f : 0.65f), t.lyric_text, 0, 0,
                               halo * 0.7f);
             }
             p.set_zoom(1);
@@ -584,11 +650,12 @@ namespace lyren {
                 shell_.changed();
             }
         } else if (movable) {
+            handle_scroll_volume(ui, panel, true);
             const float visible = ui.anim(ui.id("floating-tools"), ui.pointing(panel) || floating_.dragging ? 1 : 0, 180);
             if (visible > 0) {
-                // The toolbar: the transport, then translation, the island, locking and hiding.
+                // The toolbar: the transport, then secondary lyric track, the island, locking and hiding.
                 Fade tools(p, visible);
-                const float n = translated ? 7 : 6, bar_w = n * 34 + 26;
+                const float n = has_aux ? 7 : 6, bar_w = n * 34 + 26;
                 const Rect bar{center - bar_w / 2, panel.y, bar_w, 36};
                 p.rect(bar, ink.with_alpha(0.82f), 18);
                 float x = bar.x + 8;
@@ -611,8 +678,9 @@ namespace lyren {
                 }
                 p.rect({x + 4, panel.y + 10, 1, 16}, white.with_alpha(0.16f));
                 x += 10;
-                if (translated && button("floating-translation", next_slot(), "languages", shell_.stage.translation())) {
-                    shell_.stage.toggle_translation();
+                const bool aux_active = (show_trans && has_trans) || (show_roma && has_roma);
+                if (has_aux && button("floating-translation", next_slot(), "languages", aux_active)) {
+                    shell_.stage.cycle_aux();
                 }
                 if (button("floating-island", next_slot(), "panel-top")) {
                     set_island(true);
@@ -625,6 +693,7 @@ namespace lyren {
                     set_enabled(false);
                 }
             }
+            draw_volume_pill(ui, center, panel.y - 32);
             const auto drag = ui.interact(ui.id("floating-drag"), panel);
             const float x = ui.input().x, y = ui.input().y;
             if (drag.pressed) {

@@ -127,6 +127,7 @@ find_package(GIF REQUIRED)
 pkg_check_modules(QRENCODE REQUIRED IMPORTED_TARGET libqrencode)
 pkg_check_modules(SDBUS REQUIRED IMPORTED_TARGET libsystemd)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
+pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib)
 add_library(
     lyren_ui STATIC
     ${CMAKE_BINARY_DIR}/generated/icon_data.cpp
@@ -158,10 +159,13 @@ add_library(
     lyren_model STATIC
     src/sys/bus.cpp
     src/sys/mpris.cpp
+    src/sys/tray.cpp
+    src/local/local.cpp
     src/app/state.cpp
     src/app/store.cpp
     src/app/model/playback.cpp
     src/app/model/matcher.cpp
+    src/app/model/local_playlists.cpp
     src/app/model/pins.cpp
     src/app/model/library.cpp
     src/app/model/catalog.cpp
@@ -169,7 +173,7 @@ add_library(
     src/app/model/comments.cpp
     src/app/model/browser.cpp
     src/app/model/accounts.cpp)
-target_link_libraries(lyren_model PUBLIC lyren_base PkgConfig::SDBUS glaze PRIVATE PkgConfig::QRENCODE PkgConfig::SQLITE3)
+target_link_libraries(lyren_model PUBLIC lyren_base PkgConfig::SDBUS glaze PRIVATE PkgConfig::QRENCODE PkgConfig::SQLITE3 PkgConfig::TAGLIB)
 
 add_library(
     lyren_lib STATIC

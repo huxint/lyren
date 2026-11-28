@@ -13,12 +13,14 @@
 #include "app/model/browser.hpp"
 #include "app/model/fetch.hpp"
 #include "app/model/library.hpp"
+#include "app/model/local_playlists.hpp"
 #include "app/model/matcher.hpp"
 #include "app/model/pins.hpp"
 #include "app/model/playback.hpp"
 #include "app/model/social.hpp"
 #include "app/state.hpp"
 #include "app/store.hpp"
+#include "local/local.hpp"
 
 using namespace lyren;
 
@@ -1278,4 +1280,230 @@ TEST_CASE("Browser search source switcher caches results per provider and cancel
     CHECK(qq_calls == calls_before);
     REQUIRE(browser.results(0).tracks.size() == 1);
     CHECK(browser.results(0).tracks[0].id == "q-second");
+}
+
+TEST_CASE("Playback sleep timer supports timed countdown, cancel, and after-track mode") {
+    ModelRig rig;
+    audio::Player player(rig.loop, rig.http);
+    SavedState saved;
+    Playback playback(rig.env, player, true, saved);
+
+    CHECK(playback.sleep_mode() == Playback::SleepMode::off);
+    CHECK(playback.sleep_remaining_seconds() == 0);
+
+    playback.set_sleep_after_track();
+    CHECK(playback.sleep_mode() == Playback::SleepMode::after_track);
+    playback.cancel_sleep_timer();
+    CHECK(playback.sleep_mode() == Playback::SleepMode::off);
+
+    playback.set_sleep_timer(std::chrono::seconds(1));
+    CHECK(playback.sleep_mode() == Playback::SleepMode::timed);
+    CHECK(playback.sleep_remaining_seconds() == 1);
+
+    const auto guard = rig.loop.after(std::chrono::milliseconds(1500), [&] {
+        rig.loop.quit();
+    });
+    playback.on_change = [&] {
+        if (playback.sleep_mode() == Playback::SleepMode::off) {
+            rig.loop.quit();
+        }
+    };
+    rig.loop.run();
+    rig.loop.cancel(guard);
+    CHECK(playback.sleep_mode() == Playback::SleepMode::off);
+    CHECK(playback.sleep_remaining_seconds() == 0);
+}
+
+TEST_CASE("Playback cross-platform lyrics fallback fills missing lyrics and upgrades to word-timed lyrics") {
+    Loop loop;
+    net::Http http;
+    Config config;
+    config.playback.lyric_fallback = true;
+    double clock = 100.0;
+
+    test::Service ncm, qq;
+    ncm.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "http://127.0.0.1:1/track.mp3", .level = "standard"};
+    };
+    // Primary returns line-only LRC without word timing.
+    ncm.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return parse_lyrics("[00:10.00]Night Train\n");
+    };
+    // QQ Music has a strict match with word-timed QRC + romanization.
+    qq.on_search = [](std::string, SearchKind, int, int) -> Task<Result<Batch>> {
+        Track match{.id = "qq-1", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::qq};
+        co_return Batch{.tracks = {std::move(match)}, .total = 1};
+    };
+    qq.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return parse_qrc("[10000,2000]Night (10000,1000)Train(11000,1000)\n", "[00:10.00]夜行列车\n", "[10000,2000]nait (10000,1000)torein(11000,1000)\n");
+    };
+
+    ProviderRegistry reg;
+    reg.add(Source::netease, ncm);
+    reg.add(Source::qq, qq);
+    Env env{.loop = loop,
+            .http = http,
+            .providers = std::move(reg),
+            .config = config,
+            .redraw = [] {},
+            .now =
+                [&] {
+                    return clock;
+                }};
+
+    audio::Player player(loop, http);
+    SavedState saved;
+    Playback playback(env, player, true, saved);
+
+    const Track song{.id = "n-1", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::netease};
+    playback.play({song}, 0);
+
+    REQUIRE(playback.lyrics().size() == 1);
+    CHECK(has_word_timing(playback.lyrics()));
+    CHECK(has_translation(playback.lyrics()));
+    CHECK(has_romanization(playback.lyrics()));
+
+    // With lyric_fallback disabled, primary line-only lyrics stay untouched for a new track.
+    config.playback.lyric_fallback = false;
+    const Track song2{.id = "n-2", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::netease};
+    playback.play({song2}, 0);
+    REQUIRE(playback.lyrics().size() == 1);
+    CHECK_FALSE(has_word_timing(playback.lyrics()));
+}
+
+TEST_CASE("LocalPlaylists persist mixed-platform playlists and roundtrip M3U8, JSON, and plain text") {
+    ModelRig rig;
+    Store store(":memory:");
+    rig.env.store = &store;
+    LocalPlaylists playlists(rig.env);
+
+    const Track t1{.id = "n1", .title = "晴天", .artist = "周杰伦", .album = "叶惠美", .duration = 269, .source = Source::netease};
+    const Track t2{.id = "q2", .title = "夜に駆ける", .artist = "YOASOBI", .album = "THE BOOK", .duration = 261, .source = Source::qq};
+    const Track t3{.id = "/tmp/local.flac", .title = "Local Demo", .artist = "Indies", .duration = 180, .source = Source::local};
+
+    const std::array init_tracks{t1, t2};
+    const std::string id = playlists.create("Road Trip", init_tracks);
+    REQUIRE_FALSE(id.empty());
+    CHECK(playlists.cards().size() == 1);
+    CHECK(playlists.cards()[0].title == "Road Trip");
+    CHECK(playlists.cards()[0].count == 2);
+
+    // Duplicate add is ignored while new track is appended.
+    const std::array more_tracks{t1, t3};
+    CHECK(playlists.add_tracks(id, more_tracks) == 1);
+    auto list = playlists.tracks(id);
+    REQUIRE(list.size() == 3);
+    CHECK(list[0].id == "n1");
+    CHECK(list[1].id == "q2");
+    CHECK(list[2].id == "/tmp/local.flac");
+
+    // Reorder persists across reads.
+    REQUIRE(playlists.move_track(id, 2, 0));
+    list = playlists.tracks(id);
+    REQUIRE(list.size() == 3);
+    CHECK(list[0].id == "/tmp/local.flac");
+    CHECK(list[1].id == "n1");
+    CHECK(list[2].id == "q2");
+
+    // M3U8 roundtrip preserves exact Lyren track metadata.
+    const std::string m3u8 = export_playlist_m3u8("Road Trip", list);
+    const auto parsed_m3u8 = parse_playlist_import(m3u8);
+    CHECK(parsed_m3u8.name == "Road Trip");
+    REQUIRE(parsed_m3u8.entries.size() == 3);
+    REQUIRE(parsed_m3u8.entries[1].track.has_value());
+    CHECK(parsed_m3u8.entries[1].track->source == Source::netease);
+    CHECK(parsed_m3u8.entries[1].track->id == "n1");
+
+    // JSON roundtrip preserves full mixed track list.
+    const std::string json = export_playlist_json("Road Trip", list);
+    const auto parsed_json = parse_playlist_import(json);
+    CHECK(parsed_json.name == "Road Trip");
+    REQUIRE(parsed_json.entries.size() == 3);
+    REQUIRE(parsed_json.entries[2].track.has_value());
+    CHECK(parsed_json.entries[2].track->source == Source::qq);
+
+    // Plain text export/import parses "Artist - Title" lines cleanly.
+    const std::string txt = export_playlist_text(list);
+    const auto parsed_txt = parse_playlist_import(txt);
+    REQUIRE(parsed_txt.entries.size() == 3);
+    CHECK(parsed_txt.entries[1].artist == "周杰伦");
+    CHECK(parsed_txt.entries[1].title == "晴天");
+
+    // Rename, remove track, and delete playlist.
+    REQUIRE(playlists.rename(id, "Late Night"));
+    CHECK(playlists.card(id)->title == "Late Night");
+    const std::array rem_tracks{t1};
+    CHECK(playlists.remove_tracks(id, rem_tracks) == 1);
+    CHECK(playlists.tracks(id).size() == 2);
+    REQUIRE(playlists.remove(id));
+    CHECK(playlists.cards().empty());
+}
+
+TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, and loads sibling LRC") {
+    test::TempDir dir;
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", dir.path / "Demo Song.flac");
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.mp3", dir.path / "Second.mp3");
+    {
+        std::ofstream lrc(dir.path / "Demo Song.lrc");
+        lrc << "[00:00.50]Hello local world\n";
+    }
+
+    const auto single = local::read_local_track(dir.path / "Demo Song.flac", dir.path / "covers");
+    REQUIRE(single.has_value());
+    CHECK(single->source == Source::local);
+    CHECK(single->duration >= 1);
+    CHECK(single->title == "Demo Song");
+
+    const auto lyrics = local::read_local_lyrics(dir.path / "Demo Song.flac");
+    REQUIRE(lyrics.size() == 1);
+    CHECK(lyrics[0].text == "Hello local world");
+
+    Loop loop;
+    Store store(":memory:");
+    local::LocalProvider provider(loop, &store, dir.path / "covers");
+    bool done = false;
+    provider.on_change = [&] {
+        done = true;
+        loop.quit();
+    };
+    const auto guard = loop.after(std::chrono::seconds(5), [&] {
+        loop.quit();
+    });
+    provider.set_folders({dir.path.string()});
+    if (!done) {
+        loop.run();
+    }
+    loop.cancel(guard);
+
+    REQUIRE(provider.all_tracks().size() == 2);
+    CHECK(store.local_tracks().size() == 2);
+
+    // Resolve paths (CLI/DnD) returns tracks directly.
+    const std::string dir_str = dir.path.string();
+    const auto resolved = provider.resolve_paths({&dir_str, 1});
+    CHECK(resolved.size() == 2);
+
+    // LocalProvider search and stream work seamlessly.
+    std::optional<Batch> search_res;
+    auto run_search = [&]() -> Task<void> {
+        auto r = co_await provider.search("Demo", SearchKind::tracks, 0, 10);
+        if (r) {
+            search_res = std::move(*r);
+        }
+    };
+    spawn(run_search());
+    REQUIRE(search_res.has_value());
+    REQUIRE(search_res->tracks.size() == 1);
+    CHECK(search_res->tracks[0].title == "Demo Song");
+
+    std::optional<Stream> stream_res;
+    auto run_stream = [&]() -> Task<void> {
+        auto r = co_await provider.stream(search_res->tracks[0], Quality::lossless);
+        if (r) {
+            stream_res = std::move(*r);
+        }
+    };
+    spawn(run_stream());
+    REQUIRE(stream_res.has_value());
+    CHECK(stream_res->url.starts_with("file://"));
 }
