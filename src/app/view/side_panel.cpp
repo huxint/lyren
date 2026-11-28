@@ -72,72 +72,90 @@ namespace lyren {
         constexpr float row_h = 54;
         const Rect view{r.x + 8, r.y + 58, r.w - 16, r.h - 66};
         const ui::Id scroll = ui.id("queue");
+
+        float right = r.right() - 14;
+        if (ui.icon_button(ui.id("queue-close"), {right - 30, r.y + 15, 30, 30}, "x", 16, false, lyren::tr("Close"))) {
+            shell_.panel.show(Kind::none);
+            return;
+        }
+        right -= 34;
+
         if (!songs.empty()) {
             ui.label({r.x + 28 + title_w, r.y + 17, 48, 28}, int_text(songs.size()), t.style(type::label, t.faint(), text::tabular_nums));
-            const std::string_view clear = lyren::tr("Clear");
-            const float clear_w = ui.button_width(clear);
-            float right = r.right() - 14;
-            if (ui.button(ui.id("queue-clear"), {right - clear_w, r.y + 16, clear_w, ui::control::small}, clear, ui::ButtonKind::ghost)) {
-                auto snap = playback_.snapshot();
-                playback_.clear();
-                ui.toast(std::string(lyren::tr("Queue cleared")), "trash", false, std::string(lyren::tr("Undo")), [this, snap = std::move(snap)]() mutable {
-                    playback_.restore(std::move(snap));
-                });
-                return;
-            }
-            right -= clear_w + 6;
-            p.rect({right - 1, r.y + 23, 1, 14}, t.line(0.85f));
-            right -= 7;
-            {
-                ui::Enabled can_trim(ui, current >= 0 && songs.size() > 1, 0.35f);
-                if (ui.icon_button(ui.id("queue-keep-current"), {right - 28, r.y + 16, 28, 28}, "list-minus", 15, false, lyren::tr("Keep only current"))) {
-                    auto snap = playback_.snapshot();
-                    playback_.keep_only_current();
-                    ui.toast(std::string(lyren::tr("Kept current song")), "list-minus", false, std::string(lyren::tr("Undo")), [this, snap = std::move(snap)]() mutable {
-                        playback_.restore(std::move(snap));
-                    });
+            const Rect more_r{right - 30, r.y + 15, 30, 30};
+            if (ui.icon_button(ui.id("queue-more"), more_r, "ellipsis", 16, false, lyren::tr("More"))) {
+                std::vector<ui::MenuItem> menu;
+                menu.push_back({"folder-plus", std::string(lyren::tr("Save queue as playlist")), [this, &ui] {
+                                    const auto &queued = playback_.queue();
+                                    if (queued.empty()) {
+                                        return;
+                                    }
+                                    std::optional<Source> target;
+                                    auto has_source = [&](Source s) {
+                                        return provider(s).capabilities.playlist_edit && std::ranges::any_of(queued, [&](const Track &tr) {
+                                                   return tr.source == s;
+                                               });
+                                    };
+                                    if (has_source(browser_.active())) {
+                                        target = browser_.active();
+                                    } else if (const Track *cur = playback_.current(); cur && has_source(cur->source)) {
+                                        target = cur->source;
+                                    } else {
+                                        for (const auto &tr : queued) {
+                                            if (provider(tr).capabilities.playlist_edit) {
+                                                target = tr.source;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if (!target) {
+                                        ui.toast(std::string(lyren::tr("This feature is not available on this platform")), "folder-plus");
+                                    } else if (!env_.signed_in(*target)) {
+                                        ui.toast(lyren::trf("Sign in to {} to edit playlists", lyren::tr(platform(*target).name)), "user");
+                                    } else {
+                                        std::vector<Track> matching;
+                                        matching.reserve(queued.size());
+                                        for (const auto &tr : queued) {
+                                            if (tr.source == *target) {
+                                                matching.push_back(tr);
+                                            }
+                                        }
+                                        shell_.dialogs.edit_playlist(ui, {}, std::move(matching));
+                                    }
+                                }});
+                if (current >= 0 && songs.size() > 1) {
+                    menu.push_back({"list-minus", std::string(lyren::tr("Keep only current")), [this, &ui] {
+                                        auto snap = playback_.snapshot();
+                                        playback_.keep_only_current();
+                                        ui.toast(std::string(lyren::tr("Kept current song")), "list-minus", false, std::string(lyren::tr("Undo")),
+                                                 [this, snap = std::move(snap)]() mutable {
+                                                     playback_.restore(std::move(snap));
+                                                 });
+                                    }});
                 }
+                menu.push_back({});
+                menu.push_back({"trash", std::string(lyren::tr("Clear")),
+                                [this, &ui] {
+                                    auto snap = playback_.snapshot();
+                                    playback_.clear();
+                                    ui.toast(std::string(lyren::tr("Queue cleared")), "trash", false, std::string(lyren::tr("Undo")), [this, snap = std::move(snap)]() mutable {
+                                        playback_.restore(std::move(snap));
+                                    });
+                                },
+                                true});
+                ui.open_menu(more_r.x, more_r.bottom() + 6, std::move(menu));
             }
-            right -= 30;
-            if (ui.icon_button(ui.id("queue-save-playlist"), {right - 28, r.y + 16, 28, 28}, "folder-plus", 15, false, lyren::tr("Save queue as playlist"))) {
-                std::optional<Source> target;
-                auto has_source = [&](Source s) {
-                    return provider(s).capabilities.playlist_edit && std::ranges::any_of(songs, [&](const Track &tr) {
-                               return tr.source == s;
-                           });
-                };
-                if (has_source(browser_.active())) {
-                    target = browser_.active();
-                } else if (const Track *cur = playback_.current(); cur && has_source(cur->source)) {
-                    target = cur->source;
-                } else {
-                    for (const auto &tr : songs) {
-                        if (provider(tr).capabilities.playlist_edit) {
-                            target = tr.source;
-                            break;
-                        }
-                    }
-                }
-                if (!target) {
-                    ui.toast(std::string(lyren::tr("This feature is not available on this platform")), "folder-plus");
-                } else if (!env_.signed_in(*target)) {
-                    ui.toast(lyren::trf("Sign in to {} to edit playlists", lyren::tr(platform(*target).name)), "user");
-                } else {
-                    std::vector<Track> matching;
-                    matching.reserve(songs.size());
-                    for (const auto &tr : songs) {
-                        if (tr.source == *target) {
-                            matching.push_back(tr);
-                        }
-                    }
-                    shell_.dialogs.edit_playlist(ui, {}, std::move(matching));
-                }
-            }
-            right -= 30;
-            {
-                ui::Enabled has_cur(ui, current >= 0, 0.35f);
-                if (ui.icon_button(ui.id("queue-locate"), {right - 28, r.y + 16, 28, 28}, "locate", 15, false, lyren::tr("Locate current song"))) {
-                    ui.scroll_to(scroll, std::max(0.f, static_cast<float>(current) * row_h - (view.h - row_h) / 2), true);
+            right -= 34;
+
+            // Surface the locate action only when the playing track has scrolled out of view.
+            const float cur_off = ui.scroll_offset(scroll);
+            const float cur_top = static_cast<float>(current) * row_h;
+            const bool offscreen = current >= 0 && view.h > row_h && (cur_top + row_h * 0.5f < cur_off || cur_top + row_h * 0.5f > cur_off + view.h);
+            if (const float loc_a = ui.anim(ui.id("queue-loc-a"), offscreen ? 1.f : 0.f, pace::steady); loc_a > 0.01f) {
+                Fade fade(p, loc_a);
+                ui::Enabled reachable(ui, offscreen, 1);
+                if (ui.icon_button(ui.id("queue-locate"), {right - 30, r.y + 15, 30, 30}, "locate", 15, false, lyren::tr("Locate current song"))) {
+                    ui.scroll_to(scroll, std::max(0.f, cur_top - (view.h - row_h) / 2), true);
                 }
             }
         }

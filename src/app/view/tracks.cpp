@@ -1,6 +1,7 @@
 #include "app/view/tracks.hpp"
 
 #include <linux/input-event-codes.h>
+#include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
 #include <bit>
@@ -22,7 +23,6 @@ namespace lyren {
 
     namespace {
         constexpr float track_row_h = 56;
-        constexpr size_t auto_filter_threshold = 15;
 
         unsigned char ascii_lower(unsigned char c) {
             return c >= 'A' && c <= 'Z' ? static_cast<unsigned char>(c - 'A' + 'a') : c;
@@ -67,7 +67,8 @@ namespace lyren {
                     break;
                 }
                 const std::string_view token = query.substr(start, pos - start);
-                if (!contains_ci(track.title, token) && !contains_ci(track.alias, token) && !contains_ci(track.artist, token) && !contains_ci(track.album, token)) {
+                if (!contains_ci(track.title, token) && !contains_ci(track.alias, token) && !contains_ci(track.artist, token) && !contains_ci(track.album, token) &&
+                    !contains_ci(platform(track.source).short_name, token) && !contains_ci(lyren::tr(platform(track.source).short_name), token)) {
                     return false;
                 }
             }
@@ -196,7 +197,7 @@ namespace lyren {
         env_.redraw();
     }
 
-    bool Tracks::list(ui::Ui &ui, Rect r, ui::Id id, const std::vector<Track> &tracks, double since, bool show_source) {
+    bool Tracks::list(ui::Ui &ui, Rect r, ui::Id id, const std::vector<Track> &tracks, double since) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         auto &picked = browser_.selection();
@@ -214,6 +215,7 @@ namespace lyren {
             sort_desc_ = false;
             filter_open_ = false;
             filter_focus_ = false;
+            filter_had_focus_ = false;
             filter_.clear();
             cached_data_ = nullptr;
         }
@@ -224,17 +226,14 @@ namespace lyren {
             sort_key_ = SortKey::none;
             sort_desc_ = false;
             filter_.clear();
-            filter_open_ = false;
+            filter_open_ = filter_focus_ = filter_had_focus_ = false;
         }
 
         const std::vector<Track> &shown = displayed_tracks(tracks);
         if (picked.selected >= static_cast<int>(shown.size())) {
             picked.selected = shown.empty() ? -1 : static_cast<int>(shown.size()) - 1;
         }
-        const bool can_edit_playlist = !tracks.empty() && !show_source && provider(tracks.front()).capabilities.playlist_edit;
-        // On search results the global search bar sits right above; keep filter tucked in the header icon unless opened.
-        const bool auto_toolbar = route.page != Page::search && tracks.size() >= auto_filter_threshold;
-        const bool show_toolbar = !ordering && !tracks.empty() && (auto_toolbar || filter_open_ || !filter_.empty());
+        const bool can_edit_playlist = !tracks.empty() && route.page != Page::pinned && provider(tracks.front()).capabilities.playlist_edit;
 
         auto toggle_selecting = [&] {
             if (picked.choosing) {
@@ -247,38 +246,19 @@ namespace lyren {
             }
         };
 
-        if (show_toolbar) {
-            ui::cut_top(r, 6);
-            const Rect bar = ui::cut_top(r, 36).inset(12, 0);
-            ui::cut_top(r, 4);
-            const auto select_label = lyren::tr(picked.choosing ? "Done selecting" : "Select songs");
-            const float select_w = ui.button_width(select_label);
-            if (ui.button(ui.id("select-songs"), {bar.right() - select_w, bar.y + (bar.h - control::small) / 2, select_w, control::small}, select_label, ui::ButtonKind::ghost)) {
-                toggle_selecting();
-            }
-            const float avail = std::max(0.f, bar.w - select_w - 12);
-            const float fw = std::min(260.f, avail);
-            if (fw >= 96) {
-                const ui::Id filter_id = ui.id("track-filter");
-                if (std::exchange(filter_focus_, false)) {
-                    ui.focus = filter_id;
-                }
-                const std::string before = filter_;
-                ui.text_box(filter_id, {bar.x, bar.y + (bar.h - control::small) / 2, fw, control::small}, filter_, lyren::tr("Filter songs"), "search");
-                if (filter_ != before) {
-                    ui.scroll_to(id, 0);
-                }
-                if (!trim(filter_).empty() && avail - fw > 48) {
-                    const auto count_text = small_format<24>("{} / {}", shown.size(), tracks.size());
-                    ui.label({bar.x + fw + 12, bar.y, avail - fw - 14, bar.h}, count_text, t.style(type::caption, t.text_dim, text::tabular_nums));
-                }
-            }
-        }
-
-        const Rect head = ui::cut_top(r, 34);
-        const TrackColumns c = track_columns(head, show_source);
+        // One stationary 38px header strip: calm column labels at rest, an inline-expanding filter capsule when
+        // searching within the list, and an in-place contextual action bar while multi-selecting (zero vertical jump).
+        const Rect head = ui::cut_top(r, 38);
+        const TrackColumns c = track_columns(head);
         const auto caption = t.style(type::caption, t.faint());
-        if (picked.choosing) {
+        const bool choosing = !ordering && picked.choosing;
+        const float choose_k = ui.anim(ui::sub_id(id, 0xba), choosing ? 1.f : 0.f, pace::steady);
+
+        if (choosing) {
+            Fade fade(p, choose_k);
+            const Rect tray = head.inset(4, 1);
+            p.rect(tray, t.fill(0.82f), t.radius, t.surface_edge(1.05f), 1);
+
             const bool all = !shown.empty() && std::ranges::all_of(shown, [&](const Track &track) {
                 return picked.chosen.contains(track.id);
             });
@@ -294,90 +274,37 @@ namespace lyren {
                     }
                 }
             }
-        } else {
-            ui.label(c.index, "#", caption, Align::center);
-        }
 
-        auto sort_header = [&](std::string_view wid, Rect cell, std::string_view label, SortKey key, Align align) {
-            if (ordering || tracks.empty()) {
-                return ui.label(cell, label, caption, align);
-            }
-            const bool active = sort_key_ == key;
-            const auto st = t.style(type::caption, active ? t.text : t.faint(), active ? text::medium : 0);
-            const float lw = std::ceil(p.measure(label, st));
-            constexpr float icon_sz = 12.f, icon_gap = 3.f;
-            const float icon_w = active ? icon_sz + icon_gap : 0.f;
-            const float hit_w = std::min(cell.w, lw + icon_w + 10);
-            const Rect hit = align == Align::right ? Rect{cell.right() - hit_w, cell.y, hit_w, cell.h} : Rect{cell.x, cell.y, hit_w, cell.h};
-            const ui::Id hid = ui.id(wid);
-            const auto it = ui.interact(hid, hit);
-            if (it.hovered) {
-                ui.cursor = wl::Cursor::pointer;
-            }
-            const float hot = ui.anim(hid, it.hovered ? 1.f : 0.f, pace::quick);
-            const ui::Color ink = active ? t.text : t.faint().mix(t.text, hot * 0.85f);
-            const ui::TextStyle draw_st = t.style(type::caption, ink, active ? text::medium : 0);
-            const float icon_y = std::round(hit.y + (hit.h - icon_sz) / 2 + 0.5f);
-            if (align == Align::right) {
-                ui.label({hit.right() - lw, hit.y, lw + 1, hit.h}, label, draw_st, Align::right);
-                if (active && hit.right() - lw - icon_gap - icon_sz >= cell.x) {
-                    p.icon(sort_desc_ ? "chevron-down" : "chevron-up", {hit.right() - lw - icon_gap - icon_sz, icon_y, icon_sz, icon_sz}, t.accent);
+            float right = tray.right() - 6;
+            const auto done_text = lyren::tr("Done selecting");
+            if (tray.w >= 460) {
+                const float done_w = ui.button_width(done_text);
+                if (ui.button(ui.id("done-selecting"), {right - done_w, tray.y + (tray.h - control::small) / 2, done_w, control::small}, done_text, ui::ButtonKind::ghost)) {
+                    toggle_selecting();
                 }
+                right -= done_w + 5;
             } else {
-                ui.label({hit.x, hit.y, std::min(lw + 1, hit.w), hit.h}, label, draw_st);
-                if (active && hit.x + lw + icon_gap + icon_sz <= cell.right()) {
-                    p.icon(sort_desc_ ? "chevron-down" : "chevron-up", {hit.x + lw + icon_gap, icon_y, icon_sz, icon_sz}, t.accent);
+                if (ui.icon_button(ui.id("done-selecting"), {right - 28, tray.y + (tray.h - 28) / 2, 28, 28}, "x", 15, false, done_text)) {
+                    toggle_selecting();
                 }
+                right -= 32;
             }
-            if (it.clicked) {
-                if (sort_key_ != key) {
-                    sort_key_ = key;
-                    sort_desc_ = false;
-                } else if (!sort_desc_) {
-                    sort_desc_ = true;
-                } else {
-                    sort_key_ = SortKey::none;
-                    sort_desc_ = false;
-                }
-                ui.scroll_to(id, 0);
-            }
-        };
+            p.rect({right - 1, tray.y + 9, 1, tray.h - 18}, t.line(0.85f));
+            right -= 7;
 
-        sort_header("sort-title", c.title, lyren::tr("Title"), SortKey::title, Align::left);
-        if (c.album.w > 0) {
-            sort_header("sort-album", c.album, lyren::tr("Album"), SortKey::album, Align::left);
-        }
-        if (c.source.w > 0) {
-            ui.label(c.source, lyren::tr("Source"), caption);
-        }
-        if (!show_toolbar && !ordering && !tracks.empty()) {
-            const float bx = c.duration.x - 6;
-            if (ui.icon_button(ui.id("select-songs"), {bx - 26, head.y + (head.h - 26) / 2, 26, 26}, picked.choosing ? "square-check" : "square", 15, picked.choosing,
-                               lyren::tr(picked.choosing ? "Done selecting" : "Select songs"))) {
-                toggle_selecting();
+            const bool show_remove = editable && route.card.owned && can_edit_playlist;
+            const bool busy = show_remove && library_.writing(route.card.source, route.card.id);
+            const std::string_view remove_key = busy ? "Saving..." : "Remove";
+            float full_btns_w =
+                ui.button_width(lyren::tr("Play selected"), true) + ui.button_width(lyren::tr("Play next"), true) + ui.button_width(lyren::tr("Add to queue"), true) + 18.f;
+            if (can_edit_playlist) {
+                full_btns_w += ui.button_width(lyren::tr("Add to playlist"), true) + 6.f;
             }
-            if (ui.icon_button(ui.id("open-filter"), {bx - 54, head.y + (head.h - 26) / 2, 26, 26}, "search", 15, false, lyren::tr("Filter songs"))) {
-                filter_open_ = filter_focus_ = true;
+            if (show_remove) {
+                full_btns_w += ui.button_width(lyren::tr(remove_key), true) + 6.f;
             }
-        }
-        if (ordering) {
-            ui.label(c.duration, lyren::tr("Order"), caption, Align::right);
-        } else {
-            sort_header("sort-duration", c.duration, lyren::tr("Time"), SortKey::duration, Align::right);
-        }
-        p.rect({head.x + 12, head.bottom() - 1, head.w - 24, 1}, t.line());
-        ui::cut_top(r, 4);
+            const bool compact_bar = right - c.title.x - 104 < full_btns_w;
 
-        // What to do with the picked songs comes in above the rows.
-        if (const float bar_h = ui.spring(ui::sub_id(id, 0xba), picked.choosing ? 48.f : 0.f, pace::glide); bar_h > 0.5f) {
-            const Rect bar = ui::cut_top(r, bar_h).inset(4, 0);
-            Fade fade(p, std::clamp(bar_h / 48, 0.f, 1.f));
-            ui::Enabled live(ui, picked.choosing, 1);
-            ui.push_clip({bar.x, bar.y, bar.w, bar_h});
-            const Rect tray{bar.x, bar.y + 2, bar.w, 40};
-            p.rect(tray, t.fill(0.75f), t.radius, t.surface_edge(1.1f), 1);
-            const bool compact_bar = tray.w < 680;
-            float right = tray.right() - 8;
             auto bar_button = [&](std::string_view bid, std::string_view label_key, std::string_view icon, bool enabled, ui::ButtonKind kind = ui::ButtonKind::secondary) {
                 const auto text = lyren::tr(label_key);
                 const float w = compact_bar ? control::small : ui.button_width(text, true);
@@ -388,16 +315,11 @@ namespace lyren {
                 return clicked;
             };
             const bool has_chosen = !picked.chosen.empty();
-            if (editable && route.card.owned && can_edit_playlist) {
-                const bool busy = library_.writing(route.card.source, route.card.id);
-                if (bar_button("remove-selected", busy ? "Saving..." : "Remove", "list-minus", has_chosen && !busy)) {
-                    spawn(library_.edit_playlist(route.card, picked.of(shown), false, picked.revision));
-                }
+            if (show_remove && bar_button("remove-selected", remove_key, "list-minus", has_chosen && !busy)) {
+                spawn(library_.edit_playlist(route.card, picked.of(shown), false, picked.revision));
             }
-            if (can_edit_playlist) {
-                if (bar_button("add-selected", "Add to playlist", "folder-plus", has_chosen)) {
-                    shell_.dialogs.pick_playlist(ui, picked.of(shown), picked.revision);
-                }
+            if (can_edit_playlist && bar_button("add-selected", "Add to playlist", "folder-plus", has_chosen)) {
+                shell_.dialogs.pick_playlist(ui, picked.of(shown), picked.revision);
             }
             if (bar_button("enqueue-selected", "Add to queue", "list-plus", has_chosen)) {
                 playback_.enqueue(picked.of(shown));
@@ -410,10 +332,133 @@ namespace lyren {
             if (bar_button("play-selected", "Play selected", "play", has_chosen, ui::ButtonKind::tonal)) {
                 playback_.play(picked.of(shown), 0);
             }
-            ui.label({tray.x + 14, tray.y, std::max(0.f, right - tray.x - 22), tray.h}, lyren::trf("{} selected", picked.chosen.size()),
+            ui.label({c.title.x, tray.y, std::max(0.f, right - c.title.x - 8), tray.h}, lyren::trf("{} selected", picked.chosen.size()),
                      t.style(type::label, has_chosen ? t.text : t.text_dim, (has_chosen ? text::medium : 0) | text::tabular_nums));
-            ui.pop_clip();
+        } else {
+            ui.label(c.index, "#", caption, Align::center);
+
+            float tools_left = c.duration.x - 4;
+            if (!ordering && !tracks.empty()) {
+                const float sel_x = c.duration.x - 32;
+                if (ui.icon_button(ui.id("select-songs"), {sel_x, head.y + (head.h - 28) / 2, 28, 28}, "square-check", 15, false, lyren::tr("Select songs"))) {
+                    toggle_selecting();
+                }
+                const float filter_right = sel_x - 4;
+                const ui::Id filter_id = ui.id("track-filter");
+                if (std::exchange(filter_focus_, false)) {
+                    ui.focus = filter_id;
+                    filter_had_focus_ = true;
+                }
+                if (ui.focus == filter_id && !ui.modal_open() && !ui.menu_open()) {
+                    auto &keys = ui.input().keys;
+                    if (const auto esc = std::ranges::find_if(keys,
+                                                              [](const wl::KeyEvent &k) {
+                                                                  return k.keysym == XKB_KEY_Escape;
+                                                              });
+                        esc != keys.end()) {
+                        keys.erase(esc);
+                        clear_filter();
+                        ui.focus = 0;
+                        ui.scroll_to(id, 0);
+                        ui.redraw();
+                    }
+                }
+                const bool want_filter = filter_open_ || !filter_.empty();
+                const float open_w = std::min(224.f, std::max(132.f, std::min(head.w * 0.30f, filter_right - c.title.x - 68)));
+                const float fw = ui.spring(ui::sub_id(id, 0xf1), want_filter ? open_w : 28.f, 240);
+                tools_left = filter_right - fw;
+                if (want_filter || fw > 31.f) {
+                    ui::Enabled live(ui, want_filter, 1);
+                    const std::string before = filter_;
+                    ui.text_box(filter_id, {filter_right - fw, head.y + (head.h - 28) / 2, fw, 28}, filter_, want_filter ? lyren::tr("Filter songs") : std::string_view{},
+                                "search");
+                    if (filter_ != before) {
+                        ui.scroll_to(id, 0);
+                    }
+                    if (ui.focus == filter_id) {
+                        filter_had_focus_ = true;
+                    } else if (filter_had_focus_) {
+                        filter_had_focus_ = false;
+                        if (trim(filter_).empty()) {
+                            filter_open_ = false;
+                        }
+                    }
+                    if (!trim(filter_).empty()) {
+                        const auto count_text = small_format<24>("{} / {}", shown.size(), tracks.size());
+                        const auto cst = t.style(type::micro, t.text_dim, text::tabular_nums);
+                        const float cw = std::ceil(p.measure(count_text, cst)) + 4;
+                        if (tools_left - cw - 8 > c.title.x + 56) {
+                            ui.label({tools_left - cw - 8, head.y, cw, head.h}, count_text, cst, Align::right);
+                            tools_left -= cw + 10;
+                        }
+                    }
+                } else if (ui.icon_button(ui.id("open-filter"), {filter_right - 28, head.y + (head.h - 28) / 2, 28, 28}, "search", 15, false, lyren::tr("Filter songs"))) {
+                    filter_open_ = filter_focus_ = true;
+                }
+            }
+
+            auto sort_header = [&](std::string_view wid, Rect cell, std::string_view label, SortKey key, Align align) {
+                if (cell.w <= 0) {
+                    return;
+                }
+                if (ordering || tracks.empty()) {
+                    return ui.label(cell, label, caption, align);
+                }
+                const bool active = sort_key_ == key;
+                const auto st = t.style(type::caption, active ? t.text : t.faint(), active ? text::medium : 0);
+                const float lw = std::ceil(p.measure(label, st));
+                constexpr float icon_sz = 12.f, icon_gap = 3.f;
+                const float icon_w = active ? icon_sz + icon_gap : 0.f;
+                const float hit_w = std::min(cell.w, lw + icon_w + 10);
+                const Rect hit = align == Align::right ? Rect{cell.right() - hit_w, cell.y, hit_w, cell.h} : Rect{cell.x, cell.y, hit_w, cell.h};
+                const ui::Id hid = ui.id(wid);
+                const auto it = ui.interact(hid, hit);
+                if (it.hovered) {
+                    ui.cursor = wl::Cursor::pointer;
+                }
+                const float hot = ui.anim(hid, it.hovered ? 1.f : 0.f, pace::quick);
+                const ui::Color ink = active ? t.text : t.faint().mix(t.text, hot * 0.85f);
+                const ui::TextStyle draw_st = t.style(type::caption, ink, active ? text::medium : 0);
+                const float icon_y = std::round(hit.y + (hit.h - icon_sz) / 2 + 0.5f);
+                if (align == Align::right) {
+                    ui.label({hit.right() - lw, hit.y, lw + 1, hit.h}, label, draw_st, Align::right);
+                    if (active && hit.right() - lw - icon_gap - icon_sz >= cell.x) {
+                        p.icon(sort_desc_ ? "chevron-down" : "chevron-up", {hit.right() - lw - icon_gap - icon_sz, icon_y, icon_sz, icon_sz}, t.accent);
+                    }
+                } else {
+                    ui.label({hit.x, hit.y, std::min(lw + 1, hit.w), hit.h}, label, draw_st);
+                    if (active && hit.x + lw + icon_gap + icon_sz <= cell.right()) {
+                        p.icon(sort_desc_ ? "chevron-down" : "chevron-up", {hit.x + lw + icon_gap, icon_y, icon_sz, icon_sz}, t.accent);
+                    }
+                }
+                if (it.clicked) {
+                    if (sort_key_ != key) {
+                        sort_key_ = key;
+                        sort_desc_ = false;
+                    } else if (!sort_desc_) {
+                        sort_desc_ = true;
+                    } else {
+                        sort_key_ = SortKey::none;
+                        sort_desc_ = false;
+                    }
+                    ui.scroll_to(id, 0);
+                }
+            };
+
+            const Rect title_cell{c.title.x, c.title.y, std::max(0.f, std::min(c.title.right(), tools_left - 8) - c.title.x), c.title.h};
+            sort_header("sort-title", title_cell, lyren::tr("Title"), SortKey::title, Align::left);
+            if (c.album.w > 0 && tools_left - c.album.x > 44) {
+                const Rect album_cell{c.album.x, c.album.y, std::min(c.album.w, tools_left - c.album.x - 8), c.album.h};
+                sort_header("sort-album", album_cell, lyren::tr("Album"), SortKey::album, Align::left);
+            }
+            if (ordering) {
+                ui.label(c.duration, lyren::tr("Order"), caption, Align::right);
+            } else {
+                sort_header("sort-duration", c.duration, lyren::tr("Time"), SortKey::duration, Align::right);
+            }
+            p.rect({head.x + 12, head.bottom() - 1, head.w - 24, 1}, t.line(1 - choose_k));
         }
+        ui::cut_top(r, 4);
 
         active_tracks_ = &shown;
         active_scroll_id_ = id;
@@ -440,7 +485,7 @@ namespace lyren {
             const float in = ui.cascade(since, i - first);
             Fade fade(p, in);
             const float y = ui.spring(ui::sub_id(item_id(ui, shown[static_cast<size_t>(i)]), 0x70), static_cast<float>(i) * track_row_h, pace::glide);
-            row(ui, {r.x, r.y + y - off + (1 - in) * 12, r.w, track_row_h}, shown, i, toggled_like, show_source);
+            row(ui, {r.x, r.y + y - off + (1 - in) * 12, r.w, track_row_h}, shown, i, toggled_like);
         }
         ui.pop_id();
         if (off > 0.5f && t.surface.a > 0.9f) {
@@ -453,12 +498,13 @@ namespace lyren {
         return trim(filter_).empty() && sort_key_ == SortKey::none && last + 10 >= count;
     }
 
-    void Tracks::row(ui::Ui &ui, Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like, bool show_source) {
+    void Tracks::row(ui::Ui &ui, Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         auto &picked = browser_.selection();
         const auto &route = browser_.route();
         const Track &track = tracks[static_cast<size_t>(i)];
+
         ui.push_id(item_id(ui, track));
         const ui::Id row_id = ui.id("row");
         const bool pointed = ui.hovering(r) || ui.is_active(row_id), on = playback_.is_current(track);
@@ -475,7 +521,7 @@ namespace lyren {
             }
         }
 
-        const TrackColumns c = track_columns(r, show_source);
+        const TrackColumns c = track_columns(r);
         const auto number = t.style(type::label, t.faint(), text::tabular_nums);
         const bool ordering = route.page == Page::playlist && route.list && &tracks == &route.list->tracks && route.list->ordering;
         // Ctrl and Shift pick rows on every platform, as the checkboxes do.
@@ -500,57 +546,49 @@ namespace lyren {
         }
         const Rect art{c.title.x, r.y + (r.h - 40) / 2, 40, 40};
         cover(ui, art, track.cover, t.radius_s());
-        const float tx = art.right() + 14, tw = c.title.right() - tx - 8;
+        const float tx = art.right() + 14, tw = std::max(0.f, c.title.right() - tx - 8);
         const auto title = t.style(type::body, on ? t.accent : t.text, on ? text::medium : 0);
-        const auto vip_style = t.style(type::micro, t.text_dim, text::medium);
-        const float vip_h = std::round(vip_style.size * 1.36f);
+        const auto alias_style = t.style(type::body, t.faint());
+        const bool zh = language() == Language::zh;
+        const std::string_view open_p = zh ? "（" : " (", close_p = zh ? "）" : ")";
+        const float mid_y = r.y + 25 - p.ascent(title.size) * 0.5f;
+
+        const auto vip_style = t.style(type::micro, t.text_dim, text::semibold);
+        const float vip_h = std::round(vip_style.size * 1.34f);
         const float vip_w = track.paid ? std::ceil(p.measure("VIP", vip_style)) + 10 : 0.f;
-        const float title_max = track.paid && tw > vip_w + 32 ? tw - vip_w - 7 : tw;
-        const float w = p.text(tx, r.y + 25, track.title, title, title_max);
+        const float vip_reserve = track.paid && tw > vip_w + 36 ? vip_w + 7 : 0.f;
+        const float lim = std::max(0.f, tw - vip_reserve);
+        const float w = p.text(tx, r.y + 25, track.title, title, lim);
         float after_x = tx + w;
-        if (track.paid && after_x + 7 + vip_w <= tx + tw) {
-            const float mid = r.y + 25 - p.ascent(title.size) * 0.5f;
-            const Rect badge{after_x + 7, std::round(mid - vip_h / 2), vip_w, vip_h};
-            p.rect(badge, t.fill(0.95f), std::min(4.f, t.radius_s() * 0.7f), t.surface_edge(1.5f), 1);
-            ui.label(badge, "VIP", vip_style, Align::center);
-            after_x = badge.right();
-        }
-        if (!track.alias.empty() && after_x + 24 < tx + tw) {
-            const auto alias_style = t.style(type::body, t.faint());
-            const float rem = tx + tw - after_x - 6;
-            const float open_w = p.measure("（", alias_style);
+        if (!track.alias.empty() && after_x + 24 < tx + lim) {
+            const float rem = tx + lim - after_x - (zh ? 2.f : 0.f);
+            const float open_w = p.measure(open_p, alias_style);
             const float alias_w = p.measure(track.alias, alias_style);
-            const float close_w = p.measure("）", alias_style);
-            float ax = after_x + 6;
-            ax += p.text(ax, r.y + 25, "（", alias_style, rem);
+            const float close_w = p.measure(close_p, alias_style);
+            float ax = after_x + (zh ? 2.f : 0.f);
+            ax += p.text(ax, r.y + 25, open_p, alias_style, rem);
             if (open_w + alias_w + close_w <= rem) {
                 ax += p.text(ax, r.y + 25, track.alias, alias_style);
-                p.text(ax, r.y + 25, "）", alias_style);
+                ax += p.text(ax, r.y + 25, close_p, alias_style);
             } else if (rem > open_w) {
-                p.text(ax, r.y + 25, track.alias, alias_style, rem - open_w);
+                ax += p.text(ax, r.y + 25, track.alias, alias_style, rem - open_w);
             }
+            after_x = ax;
         }
-        const auto *source_entry = show_source ? env_.providers.entry(track.source, track.instance) : nullptr;
-        const std::string_view source_tag = show_source ? (source_entry ? lyren::tr(source_entry->short_name) : lyren::tr(platform(track.source).short_name)) : std::string_view{};
+        if (track.paid && after_x + 7 + vip_w <= tx + tw + 0.5f) {
+            const Rect badge{after_x + 7, std::round(mid_y - vip_h / 2), vip_w, vip_h};
+            p.rect(badge, t.fill(1.15f), std::min(4.f, t.radius_s() * 0.7f));
+            ui.label(badge, "VIP", vip_style, Align::center);
+        }
+
         float sub_x = tx;
         if (pins_.is_pinned(track)) {
             p.icon("pin", {sub_x, r.y + 33, 11, 11}, pins_.is_cached(track) ? t.accent.with_alpha(0.85f) : t.faint());
             sub_x += 15;
         }
-        const float sub_max = std::max(0.f, tx + tw - sub_x);
-        const float artist_w = p.text(sub_x, r.y + 43, track.artist, t.style(type::caption, t.text_dim), sub_max);
-        // When the dedicated Source column is hidden on narrow windows, append a quiet muted tag after the artist.
-        if (show_source && c.source.w == 0 && !source_tag.empty() && artist_w + 24 < sub_max) {
-            const float sx = sub_x + artist_w;
-            const auto sep_st = t.style(type::caption, t.faint());
-            const float sep_w = p.text(sx, r.y + 43, " · ", sep_st, sub_max - artist_w);
-            p.text(sx + sep_w, r.y + 43, source_tag, sep_st, std::max(0.f, sub_max - artist_w - sep_w));
-        }
+        p.text(sub_x, r.y + 43, track.artist, t.style(type::caption, t.text_dim), std::max(0.f, tx + tw - sub_x));
         if (c.album.w > 0) {
             ui.label(c.album, track.album, t.style(type::label, t.text_dim));
-        }
-        if (c.source.w > 0) {
-            ui.label(c.source, source_tag, t.style(type::caption, t.faint()));
         }
         if (ordering) {
             const auto &list = *route.list;
@@ -706,16 +744,19 @@ namespace lyren {
             } else if (linked.size() > 1) {
                 // Keep the main menu compact: one "View artist" row opens a focused collaborator picker.
                 std::vector<ArtistRef> list(linked.begin(), linked.end());
-                add("mic-vocal", "View artist", [this, &ui, x, y, source = track.source, inst = track.instance, list = std::move(list)] {
-                    std::vector<ui::MenuItem> pick;
-                    pick.reserve(list.size());
-                    for (const auto &a : list) {
-                        pick.push_back({"mic-vocal", a.name, [this, source, inst, a] {
-                                            browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
-                                        }});
-                    }
-                    ui.open_menu(x, y, std::move(pick));
-                });
+                items.push_back({"mic-vocal", std::string(lyren::tr("View artist")),
+                                 [this, &ui, x, y, source = track.source, inst = track.instance, list = std::move(list)] {
+                                     std::vector<ui::MenuItem> pick;
+                                     pick.reserve(list.size());
+                                     for (const auto &a : list) {
+                                         pick.push_back({"mic-vocal", a.name, [this, source, inst, a] {
+                                                             browser_.open(Page::artist,
+                                                                           {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
+                                                         }});
+                                     }
+                                     ui.open_menu(x, y, std::move(pick));
+                                 },
+                                 false, true});
             }
         }
         if (env_.providers.entries().size() > 1) {
@@ -766,13 +807,17 @@ namespace lyren {
                 ui.toast(std::string(lyren::tr("Link copied")), "link");
             });
         }
-        if (!in_queue && route.page == Page::daily && route.list && (&tracks == &route.list->tracks || (&tracks == &view_tracks_ && view_source_ == &route.list->tracks)) &&
-            provider(track).features.daily.dislike) {
+        const bool daily_dislike = !in_queue && route.page == Page::daily && route.list &&
+                                   (&tracks == &route.list->tracks || (&tracks == &view_tracks_ && view_source_ == &route.list->tracks)) && provider(track).features.daily.dislike;
+        const bool can_exclude = !daily_dislike && provider(track).features.exclusions.set;
+        if (daily_dislike || can_exclude || removable) {
+            items.push_back({});
+        }
+        if (daily_dislike) {
             add("thumbs-down", "Not interested", [this, list = route.list, track] {
                 browser_.dislike_daily(list, track);
             });
-        }
-        if (provider(track).features.exclusions.set) {
+        } else if (can_exclude) {
             add("thumbs-down", "Dislike this song", [this, track] {
                 library_.set_dislike({.id = track.id, .name = track.title, .cover = track.cover, .source = track.source}, true);
             });

@@ -129,19 +129,19 @@ namespace lyren {
             const float x = std::clamp(center_x - w / 2, r.x + 12, r.right() - 12 - w);
             const ui::Id search_id = ui.id("search");
             const Rect search_box{x, bar.y + (bar.h - control::medium) / 2, w, control::medium};
-            const bool search_active = ui.focus == search_id && !ui.modal_open() && !ui.menu_open();
-            if (search_active) {
+            auto sync_suggestions = [&] {
                 browser_.update_suggestions(browser_.query);
                 if (browser_.query != last_search_query_) {
                     last_search_query_ = browser_.query;
                     search_sel_ = -1;
                 }
-                const auto &suggestions = browser_.suggestions();
-                const int count = static_cast<int>(suggestions.size());
-                if (search_sel_ >= count) {
+                if (search_sel_ >= static_cast<int>(browser_.suggestions().size())) {
                     search_sel_ = -1;
                 }
-                if (count > 0) {
+            };
+            if (ui.focus == search_id && !ui.modal_open() && !ui.menu_open()) {
+                sync_suggestions();
+                if (const int count = static_cast<int>(browser_.suggestions().size()); count > 0) {
                     auto &keys = ui.input().keys;
                     for (auto k = keys.begin(); k != keys.end();) {
                         if (k->keysym == XKB_KEY_Down || k->keysym == XKB_KEY_KP_Down) {
@@ -172,16 +172,9 @@ namespace lyren {
                 search_sel_ = -1;
             }
             if (ui.focus == search_id && !ui.modal_open() && !ui.menu_open()) {
-                browser_.update_suggestions(browser_.query);
-                if (browser_.query != last_search_query_) {
-                    last_search_query_ = browser_.query;
-                    search_sel_ = -1;
-                }
+                sync_suggestions();
                 const auto &suggestions = browser_.suggestions();
                 const int count = static_cast<int>(suggestions.size());
-                if (search_sel_ >= count) {
-                    search_sel_ = -1;
-                }
                 if (count > 0) {
                     if (!search_was_open_) {
                         search_pop_since_ = ui.now;
@@ -271,10 +264,11 @@ namespace lyren {
                             if (it.clicked) {
                                 pick_term = entry.text;
                             }
-                            pp.icon(entry.from_history ? "history" : "search", {row.x + 10, row.y + (row.h - 14) / 2, 14, 14},
-                                    kb_sel ? th.accent : th.text_dim.mix(th.text, hot * 0.5f));
-                            u.label({row.x + 32, row.y, std::max(0.f, row.w - 32 - right_pad), row.h}, entry.text,
-                                    th.style(type::label, kb_sel ? th.text : th.text.with_alpha(0.92f), kb_sel ? text::medium : 0));
+                            const std::string_view icon = entry.is_link ? "link" : entry.from_history ? "history" : "search";
+                            pp.icon(icon, {row.x + 10, row.y + (row.h - 14) / 2, 14, 14}, kb_sel || entry.is_link ? th.accent : th.text_dim.mix(th.text, hot * 0.5f));
+                            const std::string_view shown_label = entry.label.empty() ? std::string_view(entry.text) : std::string_view(entry.label);
+                            u.label({row.x + 32, row.y, std::max(0.f, row.w - 32 - right_pad), row.h}, shown_label,
+                                    th.style(type::label, kb_sel || entry.is_link ? th.text : th.text.with_alpha(0.92f), kb_sel || entry.is_link ? text::medium : 0));
                             y += krow_h;
                         }
                         u.pop_id();
@@ -293,8 +287,12 @@ namespace lyren {
                             search_sel_ = -1;
                             u.keep_focus(search_id);
                         } else if (pick_term) {
-                            browser_.query = std::move(*pick_term);
-                            browser_.search();
+                            if (shell_.open_uri(*pick_term)) {
+                                browser_.query.clear();
+                            } else {
+                                browser_.query = std::move(*pick_term);
+                                browser_.search();
+                            }
                             u.focus = 0;
                             search_sel_ = -1;
                         }
@@ -316,18 +314,17 @@ namespace lyren {
             Page page;
             std::string_view icon, label;
         };
+        // Keep "My music" focused on playable collections so user playlists stay above the fold; profile lives on the
+        // top-bar avatar, stats lives alongside Recently played, and recommendation exclusions live in Playback settings.
         const auto entries = std::to_array<Nav>({{Page::recommend, "compass", lyren::tr("For you")},
                                                  {Page::toplist, "list-ordered", lyren::tr("Charts")},
                                                  {Page::square, "layout-grid", lyren::tr("Browse")},
                                                  {Page::fm, "radio", lyren::tr(provider().radio_title)},
-                                                 {Page::profile, "user", lyren::tr("My profile")},
                                                  {Page::liked, "heart", lyren::tr("Liked songs")},
                                                  {Page::recent, "history", lyren::tr("Recently played")},
-                                                 {Page::stats, "bar-chart", lyren::tr("Listening stats")},
-                                                 {Page::pinned, "pin", lyren::tr("Pinned offline")},
-                                                 {Page::cloud, "cloud", lyren::tr("My cloud")},
                                                  {Page::collection, "star", lyren::tr("My collection")},
-                                                 {Page::dislikes, "thumbs-down", lyren::tr("Disliked")}});
+                                                 {Page::pinned, "pin", lyren::tr("Pinned offline")},
+                                                 {Page::cloud, "cloud", lyren::tr("My cloud")}});
         constexpr size_t discover = 4; // the entries before "My music"
         std::inplace_vector<Nav, entries.size()> nav;
         size_t mine = 0;
@@ -349,10 +346,11 @@ namespace lyren {
 
         int selected = -1;
         for (size_t k = 0; k < nav.size(); ++k) {
-            // Today's mix, the radar and the new releases are reached from "For you".
+            // Today's mix, the radar and the new releases are reached from "For you"; listening stats pair with "Recently played".
             const bool under_first = k == 0 && (route.page == Page::daily || route.page == Page::radar || route.page == Page::releases);
-            const bool here = nav[k].page == route.page && (route.page != Page::profile || library_.own(route.card));
-            if (here || under_first) {
+            const bool under_recent = nav[k].page == Page::recent && route.page == Page::stats;
+            const bool here = nav[k].page == route.page;
+            if (here || under_first || under_recent) {
                 selected = static_cast<int>(k);
             }
         }
@@ -460,11 +458,7 @@ namespace lyren {
         }
         for (size_t k = 0; k < nav.size(); ++k) {
             if (item(ui.id(nav[k].icon), k, nav[k].label, nav[k].icon, nullptr)) {
-                if (nav[k].page != Page::profile) {
-                    browser_.open(nav[k].page);
-                } else if (!browser_.open_own_profile()) {
-                    shell_.account.open(ui);
-                }
+                browser_.open(nav[k].page);
             }
         }
         ui.push_id(ui.id("playlists"));

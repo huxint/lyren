@@ -531,9 +531,14 @@ namespace lyren {
                         false)) {
             shell_.set_setting("playback", "auto_fallback", auto_fallback ? "true" : "false");
         }
+        const bool has_dislikes = browser_.supports(Page::dislikes, browser_.active(), browser_.active_key().instance);
         bool normalize = norm_now;
-        if (rows.toggle("normalize", lyren::tr("Volume normalization"), lyren::tr("Even out loudness between songs"), normalize, false, true)) {
+        if (rows.toggle("normalize", lyren::tr("Volume normalization"), lyren::tr("Even out loudness between songs"), normalize, false, !has_dislikes)) {
             shell_.set_setting("playback", "normalize", normalize ? "true" : "false");
+        }
+        if (has_dislikes &&
+            rows.button("open-dislikes", lyren::tr("Disliked"), lyren::tr("Manage what you hear in recommendations"), lyren::tr("Open"), "thumbs-down", false, true)) {
+            browser_.open(Page::dislikes);
         }
     }
 

@@ -440,8 +440,6 @@ namespace lyren {
         const bool scrolls = list_h > view.h + 1;
         const float content_w = view.w - (scrolls ? 10.f : 0.f);
         const float off = ui.begin_scroll(ui.id("alternatives-scroll"), view, list_h);
-        const auto play_label = lyren::tr("Play");
-        const float play_w = ui.button_width(play_label, true);
 
         std::optional<Track> play_now_track, play_next_track;
         ui.push_id(ui.id("alternatives-rows"));
@@ -451,17 +449,21 @@ namespace lyren {
             const bool active = row.searching || row.probing;
             const bool playable = !active && row.match && row.stream;
             const ui::Id rid = ui.id(static_cast<uint64_t>(i));
-            if (playable) {
-                const float hot = ui.anim(rid, ui.hovering(rr) ? 1.f : 0.f, pace::quick);
-                if (hot > 0) {
-                    p.rect(rr.inset(0, 2), t.fill(0.7f * hot), t.radius_s());
-                }
+            const float hot = playable ? ui.anim(rid, ui.pointing(rr) ? 1.f : 0.f, pace::quick) : 0.f;
+            if (hot > 0) {
+                p.rect(rr.inset(0, 2), t.fill(0.85f * hot), t.radius_s());
             }
 
             const Rect art{rr.x + 6, rr.y + (rr.h - 40) / 2, 40, 40};
             if (row.match) {
                 Fade f(p, playable || active ? 1.f : 0.55f);
                 cover(ui, art, row.match->cover, t.radius_s());
+                if (hot > 0) {
+                    p.rect(art, ui::Color{0, 0, 0, 0.36f * hot}, t.radius_s());
+                    Rect glyph = ui::center(art, 14, 14);
+                    glyph.x += 1;
+                    p.icon("play-fill", glyph, white.with_alpha(hot));
+                }
             } else {
                 p.rect(art, t.fill(0.65f), t.radius_s());
                 p.icon("music", ui::center(art, 16, 16), t.faint());
@@ -476,11 +478,7 @@ namespace lyren {
                 if (ui.icon_button(ui::sub_id(rid, 0x2), next_r, "list-start", 15, false, lyren::tr("Play next"))) {
                     play_next_track = *row.match;
                 }
-                const Rect play_r{next_r.x - 6 - play_w, rr.y + (rr.h - ui::control::small) / 2, play_w, ui::control::small};
-                if (ui.button(ui::sub_id(rid, 0x1), play_r, play_label, ui::ButtonKind::secondary, "play-fill")) {
-                    play_now_track = *row.match;
-                }
-                right_x = play_r.x - 10;
+                right_x = next_r.x - 10;
             }
 
             const float tx = art.right() + 12;
@@ -528,8 +526,18 @@ namespace lyren {
             }
             p.text(tx, rr.y + 47, detail, sub_st, tw);
 
+            if (playable) {
+                const auto it = ui.interact(rid, rr);
+                if (it.hovered) {
+                    ui.cursor = wl::Cursor::pointer;
+                }
+                if (it.clicked) {
+                    play_now_track = *row.match;
+                }
+            }
+
             if (i + 1 < state->rows.size()) {
-                p.rect({tx, rr.bottom() - 1, std::max(0.f, rr.right() - 6 - tx), 1}, t.line(0.45f));
+                p.rect({tx, rr.bottom() - 1, std::max(0.f, rr.right() - 6 - tx), 1}, t.line(0.42f));
             }
         }
         ui.pop_id();

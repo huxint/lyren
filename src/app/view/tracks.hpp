@@ -18,8 +18,7 @@ namespace lyren {
             active_tracks_ = nullptr;
         }
         // since: when the list appeared, for the staggered entrance. Returns true when the last rows are visible.
-        // show_source: show a quiet platform badge on each row (e.g. cross-platform aggregated search).
-        bool list(ui::Ui &ui, ui::Rect r, ui::Id id, const std::vector<Track> &tracks, double since, bool show_source = false);
+        bool list(ui::Ui &ui, ui::Rect r, ui::Id id, const std::vector<Track> &tracks, double since);
         // What can be done with the i-th song, or with the picked ones when it is among them.
         void menu(ui::Ui &ui, float x, float y, const std::vector<Track> &tracks, int i, bool in_queue = false);
 
@@ -31,6 +30,14 @@ namespace lyren {
         void move_selection(ui::Ui &ui, int delta);
         bool play_selected();
         void select_all();
+        bool filtering() const {
+            return filter_open_ || !filter_.empty();
+        }
+        void clear_filter() {
+            filter_.clear();
+            filter_open_ = filter_focus_ = filter_had_focus_ = false;
+            env_.redraw();
+        }
 
     private:
         enum class SortKey : uint8_t {
@@ -42,7 +49,7 @@ namespace lyren {
 
         bool is_picked_list(const std::vector<Track> &tracks) const;
         const std::vector<Track> &displayed_tracks(const std::vector<Track> &tracks);
-        void row(ui::Ui &ui, ui::Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like, bool show_source);
+        void row(ui::Ui &ui, ui::Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like);
 
         ui::Id view_id_ = 0;
         const std::vector<Track> *view_source_ = nullptr;
@@ -50,7 +57,7 @@ namespace lyren {
         double view_tab_since_ = -10;
         SortKey sort_key_ = SortKey::none;
         bool sort_desc_ = false;
-        bool filter_open_ = false, filter_focus_ = false;
+        bool filter_open_ = false, filter_focus_ = false, filter_had_focus_ = false;
         std::string filter_;
 
         std::vector<Track> view_tracks_;

@@ -267,14 +267,11 @@ namespace lyren {
                 }
                 const float format_y = y + cap.gap + 24 * k;
                 const float fs = t.fs(type::caption) * k;
-                const float max_w = cap.w > 40 ? cap.w - 18 : cap.w;
-                const float est_w = std::min(p.measure(format, {.size = fs}), max_w);
-                const bool show_icon = est_w > 0 && est_w + 17 <= cap.w;
-                const float chip_w = est_w + (show_icon ? 17.f : 0.f);
+                const float est_w = std::min(p.measure(format, {.size = fs}), cap.w);
                 float fhot = 0;
-                if (settled && np >= 1 && chip_w > 0) {
+                if (settled && np >= 1 && est_w > 0) {
                     const ui::Id fid = ui.id("stage-audio-info");
-                    const Rect fr{cap.x - 6, std::round(format_y - p.ascent(fs) - 4), chip_w + 12, std::round(fs + 10)};
+                    const Rect fr{cap.x - 6, std::round(format_y - p.ascent(fs) - 4), est_w + 12, std::round(fs + 10)};
                     const auto fit = ui.interact(fid, fr);
                     fhot = ui.anim(fid, fit.hovered ? 1.f : 0.f, ui::pace::quick);
                     if (fit.hovered) {
@@ -291,11 +288,7 @@ namespace lyren {
                     }
                 }
                 const ui::Color ink = t.faint().mix(t.text.with_alpha(0.86f), fhot);
-                const float format_w = line(cap.x, format_y, format, fs, t.fs(type::caption), ink, max_w);
-                if (format_w > 0 && format_w + 17 <= cap.w) {
-                    const float icon_y = std::round(format_y - p.ascent(fs) * 0.46f - 6.f);
-                    p.icon("info", {cap.x + format_w + 5, icon_y, 12, 12}, ink.with_alpha(0.75f + 0.25f * fhot));
-                }
+                line(cap.x, format_y, format, fs, t.fs(type::caption), ink, cap.w);
             }
             // The heart follows the title.
             if (!likes) {
@@ -369,9 +362,13 @@ namespace lyren {
                         p.rect({alr.x, cap.y + cap.gap + 3, alb_w, 1}, t.text_dim.with_alpha(0.6f));
                     }
                     if (bit.clicked) {
-                        browser_.open(
-                            Page::album,
-                            {.kind = CardKind::album, .source = track->source, .id = track->album_id, .title = track->album, .subtitle = track->artist, .cover = track->cover});
+                        browser_.open(Page::album, {.kind = CardKind::album,
+                                                    .source = track->source,
+                                                    .instance = track->instance,
+                                                    .id = track->album_id,
+                                                    .title = track->album,
+                                                    .subtitle = track->artist,
+                                                    .cover = track->cover});
                     }
                 }
             }

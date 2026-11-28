@@ -450,12 +450,17 @@ namespace lyren {
             struct ArtistAgg {
                 ArtistStat stat;
                 int64_t best_id_secs = -1;
+                int64_t best_cover_secs = -1;
                 std::unordered_set<std::string> tracks;
             };
             std::unordered_map<std::string, ArtistAgg> by_artist;
-            Stmt st(db_, "SELECT source_id, track_id, artist, artist_id, COUNT(*), SUM(seconds) "
-                         "FROM listen_events WHERE played_at >= ?1 "
-                         "GROUP BY source_id, track_id;");
+            Stmt st(db_, "SELECT e.source_id, e.track_id, e.artist, e.artist_id, agg.plays, agg.secs, e.cover "
+                         "FROM ("
+                         "  SELECT source_id, track_id, COUNT(*) AS plays, SUM(seconds) AS secs, MAX(id) AS latest_id "
+                         "  FROM listen_events WHERE played_at >= ?1 "
+                         "  GROUP BY source_id, track_id"
+                         ") agg "
+                         "JOIN listen_events e ON e.id = agg.latest_id;");
             if (st) {
                 st.bind(1, since);
                 while (st.step_row()) {
@@ -465,6 +470,7 @@ namespace lyren {
                     const std::string aid = st.text(3);
                     const int plays = st.i32(4);
                     const int64_t secs = st.i64(5);
+                    const std::string cov = st.text(6);
                     const auto sk = parse_source_key(sid).value_or(SourceKey{});
                     const auto names = split_artists(artist_raw);
                     for (size_t i = 0; i < names.size(); ++i) {
@@ -485,6 +491,10 @@ namespace lyren {
                             agg.stat.source = sk.source;
                             agg.stat.instance = sk.instance;
                         }
+                        if (!cov.empty() && secs > agg.best_cover_secs) {
+                            agg.best_cover_secs = secs;
+                            agg.stat.cover = cov;
+                        }
                     }
                 }
             }
@@ -500,6 +510,26 @@ namespace lyren {
             if (out.top_artists.size() > 12) {
                 out.top_artists.resize(12);
             }
+        }
+
+        // 5. 24-hour local listening rhythm and active day count.
+        {
+            std::unordered_set<int> days;
+            Stmt st(db_, "SELECT played_at, seconds FROM listen_events WHERE played_at >= ?1;");
+            if (st) {
+                st.bind(1, since);
+                while (st.step_row()) {
+                    const std::time_t at = static_cast<std::time_t>(st.i64(0));
+                    std::tm local{};
+                    if (localtime_r(&at, &local) != nullptr && local.tm_hour >= 0 && local.tm_hour < 24) {
+                        const auto h = static_cast<size_t>(local.tm_hour);
+                        out.by_hour[h] += std::max<int64_t>(0, st.i64(1));
+                        ++out.plays_by_hour[h];
+                        days.insert(local.tm_year * 512 + local.tm_yday);
+                    }
+                }
+            }
+            out.active_days = static_cast<int>(days.size());
         }
         return out;
     }

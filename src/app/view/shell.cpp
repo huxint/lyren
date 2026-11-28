@@ -312,7 +312,7 @@ namespace lyren {
     }
 
     void Shell::show_shortcuts(ui::Ui &ui) {
-        ui.open_modal(560, 460, [](ui::Ui &u, Rect r) {
+        ui.open_modal(640, 360, [](ui::Ui &u, Rect r) {
             auto &p = u.painter();
             const auto &t = u.theme();
             struct Entry {
@@ -340,23 +340,19 @@ namespace lyren {
             }};
             dialog_title(u, r, lyren::tr("Keyboard shortcuts"));
             p.rect({r.x, r.y + 40, r.w, 1}, t.line(0.8f));
-            const Rect view{r.x, r.y + 48, r.w, std::max(0.f, r.h - 48)};
-            constexpr float group_h = 24, row_h = 30, gap = 14, cap_h = 22;
-            float total_h = 0;
-            for (size_t gi = 0; gi < groups.size(); ++gi) {
-                if (gi > 0) {
-                    total_h += gap;
-                }
-                total_h += group_h + static_cast<float>(groups[gi].items.size()) * row_h;
-            }
-            u.resize_modal(std::min(560.f, u.width - 40), std::min(u.height - 64, total_h + 100));
+            const Rect view{r.x, r.y + 52, r.w, std::max(0.f, r.h - 52)};
+            constexpr float group_h = 24, row_h = 29, gap = 16, cap_h = 22, col_gap = 32;
+            const bool two_col = u.width >= 600;
+            const float left_h = group_h + static_cast<float>(playback_keys.size()) * row_h + gap + group_h + static_cast<float>(view_keys.size()) * row_h;
+            const float right_h = group_h + static_cast<float>(nav_keys.size()) * row_h;
+            const float total_h = two_col ? std::max(left_h, right_h) : left_h + gap + right_h;
+            u.resize_modal(std::min(two_col ? 640.f : 480.f, u.width - 40), std::min(u.height - 64, total_h + 108));
             const bool scrolls = total_h + 4 > view.h;
             const float content_w = view.w - (scrolls ? 10.f : 0.f);
             const float off = u.begin_scroll(u.id("shortcuts-scroll"), view, total_h + 4);
-            float y = view.y - off;
-            const auto head_st = t.style(ui::type::caption, t.text_dim, text::semibold);
+            const auto head_st = t.style(ui::type::caption, t.faint(), text::semibold);
             const auto desc_st = t.style(ui::type::label, t.text);
-            const auto key_st = t.style(ui::type::micro, t.text.with_alpha(0.84f), text::medium);
+            const auto key_st = t.style(ui::type::micro, t.text.with_alpha(0.86f), text::medium);
             const auto sep_st = t.style(ui::type::micro, t.faint());
             const float cap_r = std::min(5.f, t.radius_s());
             constexpr std::string_view sep_slash = " / ", sep_dot = " · ";
@@ -388,35 +384,45 @@ namespace lyren {
                 }
                 return std::max(24.f, std::ceil(p.measure(tok, key_st)) + 12.f);
             };
-            for (size_t gi = 0; gi < groups.size(); ++gi) {
-                if (gi > 0) {
-                    y += gap;
-                }
-                u.label({view.x, y, content_w, group_h}, lyren::tr(groups[gi].title), head_st);
-                y += group_h;
-                for (size_t i = 0; i < groups[gi].items.size(); ++i) {
-                    const auto &item = groups[gi].items[i];
+            auto draw_group = [&](const Group &g, float gx, float &gy, float gw) {
+                u.label({gx, gy, gw, group_h}, lyren::tr(g.title), head_st);
+                gy += group_h;
+                for (const auto &item : g.items) {
                     float keys_w = 0;
                     for_each_token(item.key, [&](std::string_view tok, bool sep) {
                         keys_w += token_w(tok, sep);
                     });
-                    u.label({view.x, y, std::max(0.f, content_w - keys_w - 16), row_h}, lyren::tr(item.label), desc_st);
-                    float kx = view.x + content_w - keys_w;
+                    u.label({gx, gy, std::max(0.f, gw - keys_w - 12), row_h}, lyren::tr(item.label), desc_st);
+                    float kx = gx + gw - keys_w;
                     for_each_token(item.key, [&](std::string_view tok, bool sep) {
                         const float w = token_w(tok, sep);
                         if (sep) {
-                            u.label({kx, y, w, row_h}, tok, sep_st, ui::Align::center);
+                            u.label({kx, gy, w, row_h}, tok, sep_st, ui::Align::center);
                         } else {
-                            const Rect cap{kx, y + (row_h - cap_h) / 2, w, cap_h};
-                            p.rect(cap, t.fill(1.1f), cap_r, t.surface_edge(1.8f), 1);
+                            const Rect cap{kx, gy + (row_h - cap_h) / 2, w, cap_h};
+                            p.rect(cap, t.fill(1.1f), cap_r, t.surface_edge(1.5f), 1);
                             u.label(cap, tok, key_st, ui::Align::center);
                         }
                         kx += w;
                     });
-                    if (i + 1 < groups[gi].items.size()) {
-                        p.rect({view.x, y + row_h - 1, content_w, 1}, t.line(0.5f));
+                    gy += row_h;
+                }
+            };
+            if (two_col) {
+                const float col_w = (content_w - col_gap) / 2;
+                float ly = view.y - off, ry = view.y - off;
+                draw_group(groups[0], view.x, ly, col_w);
+                ly += gap;
+                draw_group(groups[1], view.x, ly, col_w);
+                p.rect({view.x + col_w + col_gap / 2, view.y - off + 4, 1, total_h - 8}, t.line(0.45f));
+                draw_group(groups[2], view.x + col_w + col_gap, ry, col_w);
+            } else {
+                float y = view.y - off;
+                for (size_t gi = 0; gi < groups.size(); ++gi) {
+                    if (gi > 0) {
+                        y += gap;
                     }
-                    y += row_h;
+                    draw_group(groups[gi], view.x, y, content_w);
                 }
             }
             u.end_scroll();
@@ -455,6 +461,8 @@ namespace lyren {
                 stage.show(false);
             } else if (escape && browser.selection().choosing) {
                 browser.reset_selection();
+            } else if (escape && tracks.filtering()) {
+                tracks.clear_filter();
             } else if (escape && browser.selection().selected >= 0) {
                 browser.selection().selected = -1;
             } else if (ctrl && (key->keysym == XKB_KEY_a || key->keysym == XKB_KEY_A) && tracks.has_list() && no_input && !stage.open()) {

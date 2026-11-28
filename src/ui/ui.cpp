@@ -404,7 +404,7 @@ namespace lyren::ui {
         constexpr float item_h = 34, sep_h = 9, pad = 6;
         float w = 0, h = pad * 2;
         for (auto &m : menu_) {
-            w = std::max(w, p_->measure(m.label, st));
+            w = std::max(w, p_->measure(m.label, st) + (m.submenu ? 18.f : 0.f));
             h += m.action ? item_h : sep_h;
         }
         w = std::clamp(w + 68, 176.f, 320.f);
@@ -441,7 +441,10 @@ namespace lyren::ui {
             if (!m.icon.empty()) {
                 p_->icon(m.icon, {row.x + 10, row.y + (row.h - 16) / 2, 16, 16}, m.danger ? t.danger : t.text_dim);
             }
-            p_->text_in({row.x + 36, row.y, row.w - 44, row.h}, m.label, {.size = st.size, .color = fg});
+            p_->text_in({row.x + 36, row.y, row.w - (m.submenu ? 62.f : 44.f), row.h}, m.label, {.size = st.size, .color = fg});
+            if (m.submenu) {
+                p_->icon("chevron-right", {row.right() - 22, row.y + (row.h - 14) / 2, 14, 14}, t.faint());
+            }
             if (it.clicked) {
                 chosen = std::move(m.action);
             }

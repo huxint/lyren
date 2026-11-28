@@ -68,6 +68,7 @@ namespace lyren {
             net::Http::Id request = 0;
             uint64_t ticket = 0;
             uint8_t retries = 0; // quick retries spent on dropped connections and server errors
+            bool plain_http = false;
         };
         struct Loader;
         Cached &request(CacheKey::View key, Priority priority);
@@ -81,7 +82,8 @@ namespace lyren {
         void schedule_evict();
         size_t budget() const;
         // transient: the download failed in the network or on the server, not in the image itself.
-        void complete(CacheKey::View key, uint64_t ticket, bool background, const gfx::Image &image, float hue, const std::string &error, bool transient);
+        void complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const std::string &error,
+                      bool transient);
 
         Loop &loop_;
         net::Http &http_;
@@ -89,7 +91,8 @@ namespace lyren {
         std::move_only_function<void()> redraw_;
         std::move_only_function<double()> now_;
         CacheMap<Cached> entries_;
-        std::vector<CacheKey> queue_; // newest visible image first
+        StringHashSet http_only_hosts_; // hosts whose opportunistic http->https upgrade failed TLS
+        std::vector<CacheKey> queue_;   // newest visible image first
         std::deque<CacheKey> preloads_;
         std::shared_ptr<Loader> loader_;
         int in_flight_ = 0, background_in_flight_ = 0;

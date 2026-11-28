@@ -89,24 +89,6 @@ namespace lyren {
         const bool has_chorus = chorus_to > chorus_from && duration > 0;
         const float chorus_left = has_chorus ? std::clamp(r.x + r.w * clock.fraction(chorus_from), sx, sx + width) : 0.f;
         const float chorus_right = has_chorus ? std::clamp(r.x + r.w * clock.fraction(chorus_to), chorus_left, sx + width) : 0.f;
-        const Rect chorus_hit{chorus_left - 2, cy + 4, std::max(chorus_right - chorus_left, 10.f) + 4, 10};
-        const ui::Id chorus_id = ui.id("chorus");
-        ui::Interaction chorus_it;
-        if (has_chorus && seekable && !dragging_) {
-            chorus_it = ui.interact(chorus_id, chorus_hit);
-            if (chorus_it.hovered) {
-                ui.cursor = wl::Cursor::pointer;
-                if (!chorus_it.held) {
-                    ui.tooltip(chorus_id, chorus_hit, lyren::trf("Chorus · {}", std::string_view(mmss(chorus_from))));
-                }
-            }
-            if (chorus_it.clicked) {
-                const double target = std::clamp(chorus_from, static_cast<double>(from) * duration, static_cast<double>(to) * duration);
-                pluck_time_ = ui.now;
-                pluck_at_ = static_cast<float>(target / duration);
-                playback_.seek(target);
-            }
-        }
 
         const ui::Id id = ui.id("progress");
         ui::Interaction it;
@@ -124,13 +106,16 @@ namespace lyren {
             dragged_ |= std::abs(ui.input().x - press_x_) > 3.f;
             drag_v_ = std::clamp(pointer, from, to);
         }
+        const bool snap_chorus = has_chorus && !(dragging_ && dragged_) && std::abs((dragging_ ? press_x_ : ui.input().x) - chorus_left) <= 8.f;
         const bool released = dragging_ && !ui.is_active(id);
         if (released) {
             dragging_ = false;
-            pluck_time_ = ui.now, pluck_at_ = drag_v_;
-            playback_.seek(drag_v_ * duration);
+            const double target_sec = snap_chorus ? std::clamp(chorus_from, static_cast<double>(from) * duration, static_cast<double>(to) * duration) : drag_v_ * duration;
+            pluck_time_ = ui.now;
+            pluck_at_ = static_cast<float>(target_sec / duration);
+            playback_.seek(target_sec);
         }
-        const bool reaching = (it.hovered && !chorus_it.hovered) || it.held;
+        const bool reaching = it.hovered || it.held;
         if (reaching) {
             ui.cursor = wl::Cursor::pointer;
         }
@@ -181,12 +166,17 @@ namespace lyren {
                 }
             }
         }
-        // The chorus, marked under the string; clicking it jumps to the chorus start.
+        // Chorus span integrated directly onto the rail: a subtle accent tint along the unplayed chorus segment and a
+        // quiet cue dot at the chorus entrance, never colliding with the wave or stealing drag hits.
         if (has_chorus && chorus_right > chorus_left) {
-            const float chorus_hot = ui.anim(chorus_id, chorus_it.hovered ? 1.f : 0.f, pace::quick);
-            const float ch = 2.f + 1.5f * chorus_hot;
-            p.rect({chorus_left, cy + 5 - 0.5f * chorus_hot, std::max(chorus_right - chorus_left, 2.f), ch}, t.accent.with_alpha(0.32f + 0.53f * chorus_hot + 0.12f * hot_clamped),
-                   ch / 2);
+            const float unplayed_l = std::max(chorus_left, sx + filled);
+            if (chorus_right > unplayed_l) {
+                p.rect({unplayed_l, cy - thickness / 2, chorus_right - unplayed_l, thickness}, t.accent.with_alpha(0.28f + 0.22f * hot_clamped), thickness / 2);
+            }
+            if (chorus_left >= sx + filled - 1.f) {
+                const float dot = 3.6f + 1.4f * (snap_chorus && reaching ? 1.f : hot_clamped * 0.5f);
+                p.rect({chorus_left - dot / 2, cy - dot / 2, dot, dot}, t.accent.with_alpha(0.72f + 0.28f * hot_clamped), dot / 2);
+            }
         }
         if (seekable) {
             // An elastic bead rides the string where the song stands, swelling under the pointer and rebounding on release.
@@ -211,29 +201,34 @@ namespace lyren {
             ui.wake(ui.now + std::max(std::min(duration / std::max(r.w, 1.f), 1 - std::fmod(song, 1.0)), 0.02));
         }
 
-        // The time under the pointer and the line sung then stand over the console, clear of the transport.
+        // The time under the pointer (with chorus cue when over the chorus) and the line sung then stand over the console.
         const float preview = ui.anim(ui.id("seek-preview"), reaching && seekable ? 1.f : 0.f, 140);
         if (preview <= 0) {
             return;
         }
-        const double at = std::clamp(pointer, 0.f, 1.f) * duration;
-        const auto time = mmss(at);
+        const double at = snap_chorus ? chorus_from : std::clamp(pointer, 0.f, 1.f) * duration;
+        const bool in_chorus = has_chorus && (snap_chorus || (at >= chorus_from - 0.5 && at <= chorus_to));
+        const auto raw_time = mmss(at);
+        const std::string chorus_time = in_chorus ? lyren::trf("Chorus · {}", std::string_view(raw_time)) : std::string{};
+        const std::string_view time_label = in_chorus ? std::string_view(chorus_time) : std::string_view(raw_time);
         const LyricLine *line = playback_.line_at(*playback_.current(), at);
         const std::string_view words = line ? std::string_view(line->text) : std::string_view{};
-        const auto time_style = t.style(type::caption, t.text_dim, text::tabular_nums), words_style = t.style(type::label, t.text, text::medium);
-        const float w = std::clamp(std::max(p.measure(time, time_style), p.measure(words, words_style)) + 28, 74.f, std::min(360.f, ui.width - 32));
+        const auto time_style = t.style(type::caption, in_chorus ? t.accent : t.text_dim, (in_chorus ? text::medium : 0) | text::tabular_nums);
+        const auto words_style = t.style(type::label, t.text, text::medium);
+        const float w = std::clamp(std::max(p.measure(time_label, time_style), p.measure(words, words_style)) + 28, 74.f, std::min(360.f, ui.width - 32));
         const float h = words.empty() ? 30.f : 54.f;
-        const Rect bubble{std::round(std::clamp(ui.input().x - w / 2, 16.f, ui.width - 16 - w)), std::round(above - h + 4 * (1 - preview)), w, h};
+        const float guide_x = snap_chorus ? chorus_left : std::clamp(ui.input().x, r.x, r.right());
+        const Rect bubble{std::round(std::clamp(guide_x - w / 2, 16.f, ui.width - 16 - w)), std::round(above - h + 4 * (1 - preview)), w, h};
         Fade fade(p, preview);
         p.shadow({bubble.x, bubble.y + 4, bubble.w, bubble.h}, t.radius, 18, t.shadow.with_alpha(0.6f));
         ui::Color paper = t.elevated;
         paper.a = 1;
         p.rect(bubble, paper, t.radius, t.surface_edge(1.3f), 1);
-        ui.label({bubble.x + 14, bubble.y + 5, bubble.w - 28, 20}, time, time_style, Align::center);
+        ui.label({bubble.x + 14, bubble.y + 5, bubble.w - 28, 20}, time_label, time_style, Align::center);
         if (!words.empty()) {
             ui.label({bubble.x + 14, bubble.y + 27, bubble.w - 28, 20}, words, words_style, Align::center);
         }
-        p.rect({std::clamp(ui.input().x, r.x, r.right()), cy - 7, 1, 14}, t.text.with_alpha(0.3f));
+        p.rect({guide_x, cy - 7, 1, 14}, (in_chorus ? t.accent : t.text).with_alpha(0.35f));
     }
 
     void PlayerBar::tools(ui::Ui &ui, Rect r, float stage) {

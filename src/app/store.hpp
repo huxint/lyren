@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -39,6 +40,7 @@ namespace lyren {
             std::string name;
             std::string artist_id;
             std::string instance;
+            std::string cover;
             Source source = Source::netease;
             int plays = 0;
             int64_t seconds = 0;
@@ -56,6 +58,9 @@ namespace lyren {
             int total_plays = 0;
             int unique_tracks = 0;
             int unique_artists = 0;
+            int active_days = 0;
+            std::array<int64_t, 24> by_hour{};
+            std::array<int, 24> plays_by_hour{};
             std::vector<TrackStat> top_tracks;
             std::vector<ArtistStat> top_artists;
             std::vector<SourceStat> by_source;

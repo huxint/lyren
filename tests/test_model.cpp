@@ -904,6 +904,15 @@ TEST_CASE("Store persists KV, search history, cross-platform listening stats, an
     CHECK(week.unique_artists == 2); // Mira Chen + YOASOBI
     REQUIRE(week.by_source.size() == 1);
     CHECK(week.by_source[0].source_id == "netease");
+    int64_t hour_sec_sum = 0;
+    int hour_play_sum = 0;
+    for (size_t h = 0; h < 24; ++h) {
+        hour_sec_sum += week.by_hour[h];
+        hour_play_sum += week.plays_by_hour[h];
+    }
+    CHECK(hour_sec_sum == 270);
+    CHECK(hour_play_sum == 2);
+    CHECK(week.active_days >= 1);
 
     const auto month = store.listening_stats(Store::StatsRange::month, now);
     CHECK(month.total_plays == 3);
@@ -917,6 +926,7 @@ TEST_CASE("Store persists KV, search history, cross-platform listening stats, an
     CHECK(all.total_seconds == 590);
     CHECK(all.unique_tracks == 3);
     CHECK(all.by_source.size() == 3);
+    CHECK(all.active_days >= 3);
 
     // Offline pins: unpinning a playlist preserves manually pinned tracks and tracks in other pinned playlists.
     Card pl_a{.kind = CardKind::playlist, .source = Source::netease, .id = "pl-a", .title = "List A"};
@@ -1196,7 +1206,7 @@ TEST_CASE("Playback auto_fallback switches only the audio stream while preservin
     CHECK_FALSE(playback.fallback_source().has_value());
 }
 
-TEST_CASE("Browser aggregated search fans out across providers and cancels stale responses") {
+TEST_CASE("Browser search source switcher caches results per provider and cancels stale responses") {
     Loop loop;
     net::Http http;
     Config config;
@@ -1204,11 +1214,13 @@ TEST_CASE("Browser aggregated search fans out across providers and cancels stale
 
     test::Service ncm, qq;
     test::Gate qq_gate;
+    int qq_calls = 0;
     ncm.on_search = [](std::string q, SearchKind, int, int) -> Task<Result<Batch>> {
         Track t{.id = "n-" + q, .title = "NCM " + q, .artist = "Artist", .duration = 200, .source = Source::netease};
         co_return Batch{.tracks = {std::move(t)}, .total = 1};
     };
     qq.on_search = [&](std::string q, SearchKind, int, int) -> Task<Result<Batch>> {
+        ++qq_calls;
         if (q == "first") {
             co_await qq_gate;
         }
@@ -1236,20 +1248,34 @@ TEST_CASE("Browser aggregated search fans out across providers and cancels stale
 
     browser.query = "first";
     browser.search();
-    CHECK_FALSE(browser.search_aggregated());
-    browser.set_search_aggregated(true);
-    CHECK(browser.search_aggregated());
-    CHECK(browser.results(Source::netease, "", 0).tracks.size() == 1);
-    CHECK(browser.results(Source::qq, "", 0).loading);
+    CHECK(browser.search_source().source == Source::netease);
+    CHECK(browser.active() == Source::netease);
+    REQUIRE(browser.results(0).tracks.size() == 1);
+    CHECK(browser.results(0).tracks[0].id == "n-first");
 
-    // Submitting a new search while aggregated preserves aggregated mode and discards late results from the first search.
+    // Switching search source loads QQ results without disturbing the global active platform.
+    browser.switch_search_source(Source::qq);
+    CHECK(browser.search_source().source == Source::qq);
+    CHECK(browser.active() == Source::netease);
+    CHECK(browser.results(0).loading);
+
+    // Submitting a new search preserves the chosen search source and discards late responses from the prior query.
     browser.query = "second";
     browser.search();
-    CHECK(browser.search_aggregated());
+    CHECK(browser.search_source().source == Source::qq);
+    CHECK(browser.active() == Source::netease);
     qq_gate.release();
 
-    REQUIRE(browser.results(Source::netease, "", 0).tracks.size() == 1);
-    CHECK(browser.results(Source::netease, "", 0).tracks[0].id == "n-second");
-    REQUIRE(browser.results(Source::qq, "", 0).tracks.size() == 1);
-    CHECK(browser.results(Source::qq, "", 0).tracks[0].id == "q-second");
+    REQUIRE(browser.results(0).tracks.size() == 1);
+    CHECK(browser.results(0).tracks[0].id == "q-second");
+
+    // Switching back and forth caches each platform's results without redundant reloads.
+    browser.switch_search_source(Source::netease);
+    REQUIRE(browser.results(0).tracks.size() == 1);
+    CHECK(browser.results(0).tracks[0].id == "n-second");
+    const int calls_before = qq_calls;
+    browser.switch_search_source(Source::qq);
+    CHECK(qq_calls == calls_before);
+    REQUIRE(browser.results(0).tracks.size() == 1);
+    CHECK(browser.results(0).tracks[0].id == "q-second");
 }

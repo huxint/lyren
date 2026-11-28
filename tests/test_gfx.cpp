@@ -1017,3 +1017,69 @@ TEST_CASE("clearing image cache mid-frame defers Vulkan texture destruction unti
     CHECK(images.bytes() == 0);
     g.renderer.destroy_target(target);
 }
+
+TEST_CASE("image loader falls back to original http on TLS upgrade failure but never downgrades explicit https") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    net::Http http;
+    double clock = 1.0;
+    std::atomic<int> tls_probes = 0;
+    std::atomic<int> http_hits = 0;
+    test::Server server([&](std::string_view request) {
+        if (!request.empty() && static_cast<unsigned char>(request[0]) == 0x16) {
+            ++tls_probes;
+            return std::string("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+        }
+        if (request.starts_with("GET /cover")) {
+            ++http_hits;
+            return test::ok(cover_body());
+        }
+        return test::ok("pong");
+    });
+
+    std::string wait_url;
+    Images images(
+        g.loop, http, g.renderer,
+        [&] {
+            if (!wait_url.empty()) {
+                const auto &e = images.get(wait_url, 128);
+                if (e.ready || e.failed) {
+                    g.loop.quit();
+                }
+            }
+        },
+        [&] {
+            return clock;
+        });
+
+    auto wait_for = [&](const std::string &url) {
+        wait_url = url;
+        (void)images.get(url, 128);
+        auto timeout = g.loop.after(3s, [&] {
+            g.loop.quit();
+        });
+        g.loop.run();
+        g.loop.cancel(timeout);
+        wait_url.clear();
+        return images.get(url, 128);
+    };
+
+    // 1. Originally http:// URL fails its opportunistic HTTPS upgrade, falls back to http://, and loads cleanly.
+    const auto first = wait_for(server.url() + "/cover1");
+    CHECK(first.ready);
+    CHECK(tls_probes.load() == 1);
+    CHECK(http_hits.load() == 1);
+
+    // 2. Subsequent http:// URL on the same host skips HTTPS completely using the cached http-only host set.
+    const auto second = wait_for(server.url() + "/cover2");
+    CHECK(second.ready);
+    CHECK(tls_probes.load() == 1);
+    CHECK(http_hits.load() == 2);
+
+    // 3. An originally https:// URL on the same host never downgrades to plain http://.
+    const std::string strict_https = "https://" + server.url().substr(7) + "/cover3";
+    const auto strict = wait_for(strict_https);
+    CHECK_FALSE(strict.ready);
+    CHECK(strict.failed);
+    CHECK(http_hits.load() == 2);
+}

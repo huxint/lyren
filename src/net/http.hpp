@@ -62,6 +62,7 @@ namespace lyren::net {
         std::string url;                  // the final response's URL
         CookieJar cookie_jar;
         Verification verification = Verification::none;
+        bool tls_error = false;
     };
 
     // Called on the network thread; keep them short.

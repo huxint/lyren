@@ -20,6 +20,42 @@ namespace lyren {
     static constexpr uint32_t blur_px = 48;
     // Set in the key's variant for pictures that keep their aspect; the rest of it is the size tier.
     static constexpr uint32_t whole = 1u << 31;
+    static constexpr size_t max_http_only_hosts = 64;
+
+    namespace {
+        std::string_view url_authority_view(std::string_view url) {
+            const size_t scheme = url.find("://");
+            if (scheme == url.npos) {
+                return {};
+            }
+            const std::string_view rest = url.substr(scheme + 3);
+            return rest.substr(0, rest.find_first_of("/?#"));
+        }
+
+        std::string lower_ascii(std::string_view text) {
+            std::string out(text);
+            for (char &ch : out) {
+                if (ch >= 'A' && ch <= 'Z') {
+                    ch = static_cast<char>(ch - 'A' + 'a');
+                }
+            }
+            return out;
+        }
+
+        bool contains_authority(const StringHashSet &hosts, std::string_view url) {
+            if (hosts.empty()) {
+                return false;
+            }
+            const std::string_view raw = url_authority_view(url);
+            if (raw.empty()) {
+                return false;
+            }
+            const bool has_upper = std::ranges::any_of(raw, [](char ch) {
+                return ch >= 'A' && ch <= 'Z';
+            });
+            return has_upper ? hosts.contains(lower_ascii(raw)) : hosts.contains(raw);
+        }
+    } // namespace
 
     struct Images::Loader {
         Loop &loop;
@@ -267,12 +303,20 @@ namespace lyren {
             background_in_flight_ += background;
             const uint32_t tier = key.variant & ~whole;
             std::string url = key.variant & whole ? picture_url(key.text, static_cast<int>(tier)) : cover_url(key.text, static_cast<int>(key.variant ? tier : 128));
-            e.request = http_.request({.url = std::move(url), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, background](net::Response r) mutable {
-                using namespace huxint::nexus;
-                auto submitted = loader->pool.execute(
-                    background ? task_priority::low : task_priority::high, [loader, key = std::move(key), ticket, background, r = std::move(r)]() mutable noexcept {
+            bool upgraded = key.text.starts_with("http://") && url.starts_with("https://");
+            if (upgraded && (e.plain_http || contains_authority(http_only_hosts_, url))) {
+                url.erase(4, 1);
+                e.plain_http = true;
+                upgraded = false;
+            }
+            e.request =
+                http_.request({.url = std::move(url), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, background, upgraded](net::Response r) mutable {
+                    using namespace huxint::nexus;
+                    auto submitted = loader->pool.execute(background ? task_priority::low : task_priority::high, [loader, key = std::move(key), ticket, background, upgraded,
+                                                                                                                  r = std::move(r)]() mutable noexcept {
                         gfx::Image img;
                         std::string error = std::move(r.error);
+                        const bool tls_error = r.tls_error;
                         const bool transient = !error.empty() || r.status >= 500;
                         float hue = -1;
                         const bool blurred = key.variant == 0;
@@ -290,20 +334,21 @@ namespace lyren {
                         } else if (error.empty()) {
                             error = "HTTP " + std::to_string(r.status);
                         }
-                        loader->loop.post([loader, key = std::move(key), ticket, background, img = std::move(img), hue, error = std::move(error), transient] {
+                        loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, tls_error, img = std::move(img), hue, error = std::move(error), transient] {
                             if (loader->owner) {
-                                loader->owner->complete(key, ticket, background, img, hue, error, transient);
+                                loader->owner->complete(key, ticket, background, upgraded, tls_error, img, hue, error, transient);
                             }
                         });
                     });
-                if (!submitted && submitted.error() != submit_error::stopped) {
-                    std::terminate();
-                }
-            });
+                    if (!submitted && submitted.error() != submit_error::stopped) {
+                        std::terminate();
+                    }
+                });
         }
     }
 
-    void Images::complete(CacheKey::View key, uint64_t ticket, bool background, const gfx::Image &img, float hue, const std::string &error, bool transient) {
+    void Images::complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &img, float hue, const std::string &error,
+                          bool transient) {
         --in_flight_;
         background_in_flight_ -= background;
         auto it = entries_.find(key);
@@ -321,6 +366,23 @@ namespace lyren {
                 e.w = img.w, e.h = img.h;
                 e.hue = hue;
                 e.retries = 0;
+            } else if (upgraded && tls_error) {
+                // Only fall back when the upstream service gave an http:// URL and our opportunistic HTTPS upgrade
+                // failed TLS verification or handshake (e.g. legacy avatar CDN nodes or LAN HTTP servers).
+                if (auto host = lower_ascii(url_authority_view(key.text)); !host.empty() && http_only_hosts_.size() < max_http_only_hosts) {
+                    http_only_hosts_.insert(std::move(host));
+                }
+                e.plain_http = true;
+                e.retries = 0;
+                e.bytes = static_cast<size_t>(e.px) * e.px * 4;
+                bytes_ += e.bytes;
+                e.queued = background ? Priority::background : Priority::foreground;
+                if (background) {
+                    preloads_.emplace_back(key);
+                } else {
+                    queue_.emplace_back(key);
+                }
+                log::debug("cover {}: TLS upgrade failed ({}), falling back to http", key.text.substr(0, 80), error);
             } else if (transient && e.retries < 2) {
                 // A reset stream or a busy server usually serves the image a moment later; the next frame that wants
                 // it asks again.

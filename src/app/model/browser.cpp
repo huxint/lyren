@@ -268,7 +268,11 @@ namespace lyren {
         }
         if (route_.page == Page::search && route_.search) {
             query = route_.search->query;
-            if (!route_.search->aggregate && !env_.provider(active_.source, active_.instance).capabilities.search[static_cast<size_t>(route_.search->tab)]) {
+            if (!env_.providers.contains(route_.search->source.source, route_.search->source.instance)) {
+                route_.search->source = active_;
+            }
+            const auto &sk = route_.search->source;
+            if (!env_.provider(sk.source, sk.instance).capabilities.search[static_cast<size_t>(route_.search->tab)]) {
                 route_.search->tab = 0;
             }
         }
@@ -295,8 +299,8 @@ namespace lyren {
             return;
         }
         if (target == active_) {
-            if (route_.page == Page::search && search_aggregated()) {
-                set_search_aggregated(false);
+            if (route_.page == Page::search && route_.search && route_.search->source != active_) {
+                switch_search_source(active_.source, active_.instance);
             }
             return;
         }
@@ -307,7 +311,7 @@ namespace lyren {
             route_.card.source = active_.source;
             route_.card.instance = active_.instance;
             if (route_.search) {
-                route_.search->aggregate = false;
+                route_.search->source = active_;
                 if (!env_.provider(active_.source, active_.instance).capabilities.search[static_cast<size_t>(route_.search->tab)]) {
                     route_.search->tab = 0;
                 }
@@ -338,9 +342,7 @@ namespace lyren {
         auto &lib = shelf();
         const bool signed_in = env_.signed_in(active_.source, active_.instance);
         if (page == Page::search && route_.search) {
-            if (route_.search->aggregate) {
-                load_all_results(route_.search->tab);
-            } else if (!results(route_.search->tab).loaded) {
+            if (!results(route_.search->tab).loaded) {
                 load_results(route_.search->tab);
             }
         }
@@ -457,10 +459,21 @@ namespace lyren {
     }
 
     void Browser::search() {
-        search_on(active_.source, std::string(query), 0, route_.page == Page::search && search_aggregated());
+        if (route_.page == Page::search && route_.search) {
+            const SourceKey sk = route_.search->source;
+            start_search(sk, active_, std::string(query), 0);
+            return;
+        }
+        start_search(active_, active_, std::string(query), 0);
     }
 
-    void Browser::search_on(Source source, std::string term, int tab, bool aggregate) {
+    void Browser::search_on(Source source, std::string term, int tab) {
+        const std::string inst = source == active_.source ? active_.instance : std::string{};
+        const SourceKey target{source, inst};
+        start_search(target, target, std::move(term), tab);
+    }
+
+    void Browser::start_search(SourceKey search_src, SourceKey card_src, std::string term, int tab) {
         const std::string_view clean = trim(term);
         if (clean.empty()) {
             return;
@@ -470,52 +483,49 @@ namespace lyren {
             env_.store->record_search(query);
         }
         reset_selection();
-        const std::string inst = source == active_.source ? active_.instance : std::string{};
-        const bool agg = aggregate && env_.providers.entries().size() > 1;
-        auto tab_ok = [&](int k) {
-            if (k < 0 || k >= 5) {
-                return false;
-            }
-            if (!agg) {
-                return env_.provider(source, inst).capabilities.search[static_cast<size_t>(k)];
-            }
-            return std::ranges::any_of(env_.providers.entries(), [&](const auto &e) {
-                return e.provider->capabilities.search[static_cast<size_t>(k)];
-            });
-        };
-        const int safe_tab = tab_ok(tab) ? tab : 0;
-        if (route_.page == Page::search && route_.search && route_.search->query == query && active_.source == source && active_.instance == inst) {
+        if (!env_.providers.contains(search_src.source, search_src.instance)) {
+            search_src = active_;
+        }
+        if (!env_.providers.contains(card_src.source, card_src.instance)) {
+            card_src = active_;
+        }
+        const auto &caps = env_.provider(search_src.source, search_src.instance).capabilities.search;
+        const int safe_tab = tab >= 0 && tab < 5 && caps[static_cast<size_t>(tab)] ? tab : 0;
+        if (route_.page == Page::search && route_.search && route_.search->query == query && route_.search->source == search_src && active_ == card_src) {
             route_.search->results.clear();
             route_.search->tab = safe_tab;
-            route_.search->aggregate = agg;
             route_.search->serial = ++search_gen_;
-            ++route_.search->version;
             ++navigations_;
-            if (agg) {
-                load_all_results(safe_tab);
-            } else {
-                load_results(safe_tab);
-            }
+            load_results(safe_tab);
             return env_.redraw();
         }
         forward_.clear();
         history_.push_back(route_);
         trim_history(history_);
-        auto session = std::make_shared<Search>(Search{.query = query, .tab = safe_tab, .serial = ++search_gen_, .version = 1, .aggregate = agg});
-        enter({.page = Page::search, .card = {.source = source, .instance = inst}, .search = std::move(session)}, 1);
+        auto session = std::make_shared<Search>(Search{.query = query, .tab = safe_tab, .serial = ++search_gen_, .source = std::move(search_src)});
+        enter({.page = Page::search, .card = {.source = card_src.source, .instance = std::move(card_src.instance)}, .search = std::move(session)}, 1);
     }
 
-    void Browser::set_search_aggregated(bool on) {
-        if (!route_.search || (on && env_.providers.entries().size() <= 1)) {
+    void Browser::switch_search_source(Source source, std::string instance) {
+        if (!route_.search) {
             return;
         }
-        if (route_.search->aggregate == on) {
+        const SourceKey target{source, std::move(instance)};
+        if (!env_.providers.contains(target.source, target.instance) || route_.search->source == target) {
             return;
         }
-        route_.search->aggregate = on;
-        ++route_.search->version;
-        tab_direction = on ? -1 : 1;
-        if (!on && !env_.provider(active_.source, active_.instance).capabilities.search[static_cast<size_t>(route_.search->tab)]) {
+        const auto &entries = env_.providers.entries();
+        auto rank = [&](const SourceKey &k) {
+            for (size_t i = 0; i < entries.size(); ++i) {
+                if (entries[i].source == k.source && entries[i].instance == k.instance) {
+                    return static_cast<int>(i);
+                }
+            }
+            return -1;
+        };
+        tab_direction = rank(target) >= rank(route_.search->source) ? 1 : -1;
+        route_.search->source = target;
+        if (!env_.provider(target.source, target.instance).capabilities.search[static_cast<size_t>(route_.search->tab)]) {
             route_.search->tab = 0;
         }
         reset_selection();
@@ -526,6 +536,15 @@ namespace lyren {
 
     void Browser::rebuild_suggestions(std::string_view input) {
         suggestions_.clear();
+        const std::string_view trimmed_input = trim(input);
+        if (const auto link = parse_share_url(trimmed_input)) {
+            suggestions_.push_back({
+                .text = std::string(trimmed_input),
+                .label = lyren::trf("Open {} link", lyren::tr(platform(link->source).name)),
+                .is_link = true,
+            });
+            return;
+        }
         StringHashSet seen;
         auto fold = [](std::string_view s) {
             std::string out(s);
@@ -544,14 +563,14 @@ namespace lyren {
             if (!seen.insert(fold(trimmed)).second) {
                 return;
             }
-            suggestions_.push_back({std::string(trimmed), history});
+            suggestions_.push_back({.text = std::string(trimmed), .from_history = history});
         };
         if (env_.store) {
             for (auto &h : env_.store->search_history(input, 8)) {
                 push(std::move(h.query), true);
             }
         }
-        if (!trim(input).empty()) {
+        if (!trimmed_input.empty()) {
             for (const auto &s : remote_suggestions_) {
                 push(s, false);
             }
@@ -573,7 +592,7 @@ namespace lyren {
             env_.loop.cancel(suggest_timer_);
             suggest_timer_ = 0;
             const uint64_t gen = ++suggest_gen_;
-            if (const std::string_view trimmed = trim(input); !trimmed.empty()) {
+            if (const std::string_view trimmed = trim(input); !trimmed.empty() && !parse_share_url(trimmed)) {
                 suggest_timer_ = env_.loop.after(180ms, [this, gen, src = active_, q = std::string(trimmed)]() mutable {
                     suggest_timer_ = 0;
                     spawn(fetch_suggestions(gen, std::move(src), std::move(q)));
@@ -678,46 +697,16 @@ namespace lyren {
         if (!route_.search || route_.search->query.empty()) {
             return;
         }
+        if (!env_.providers.contains(route_.search->source.source, route_.search->source.instance)) {
+            route_.search->source = active_;
+        }
         Listing &listing = results(tab);
         if (!listing.open(retry)) {
             return;
         }
         listing.loading = true;
         listing.error.clear();
-        spawn(fetch_results(route_.search, route_.search->serial, tab, active_, listing.next_offset));
-    }
-
-    void Browser::load_all_results(int tab, bool retry) {
-        if (!route_.search || route_.search->query.empty()) {
-            return;
-        }
-        for (const auto &entry : env_.providers.entries()) {
-            if (!entry.provider->capabilities.search[static_cast<size_t>(tab)]) {
-                continue;
-            }
-            Listing &listing = route_.search->results[source_id(entry.source, entry.instance)][static_cast<size_t>(tab)];
-            if (listing.loaded && !retry) {
-                continue;
-            }
-            if (!listing.open(retry)) {
-                continue;
-            }
-            listing.loading = true;
-            listing.error.clear();
-            spawn(fetch_results(route_.search, route_.search->serial, tab, {entry.source, entry.instance}, listing.next_offset));
-        }
-    }
-
-    void Browser::reset_all_results(int tab) {
-        if (!route_.search) {
-            return;
-        }
-        for (const auto &entry : env_.providers.entries()) {
-            route_.search->results[source_id(entry.source, entry.instance)][static_cast<size_t>(tab)] = {};
-        }
-        ++route_.search->version;
-        reset_selection();
-        load_all_results(tab, true);
+        spawn(fetch_results(route_.search, route_.search->serial, tab, route_.search->source, listing.next_offset));
     }
 
     Task<void> Browser::fetch_results(std::shared_ptr<Search> session, uint64_t serial, int tab, SourceKey source, int offset) {
@@ -732,7 +721,6 @@ namespace lyren {
         if (!listing.more()) {
             listing.total = static_cast<int>(listing.size());
         }
-        ++session->version;
         env_.redraw();
     }
 

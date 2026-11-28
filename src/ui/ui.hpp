@@ -132,6 +132,7 @@ namespace lyren::ui {
         std::string label;
         std::move_only_function<void()> action; // empty = separator
         bool danger = false;
+        bool submenu = false;
     };
 
     // Immediate-mode UI: widgets are functions called every frame; per-widget state lives in maps keyed by Id.
@@ -268,8 +269,8 @@ namespace lyren::ui {
         bool slider(Id id, Rect r, float &value, bool accent = true);
         bool tabs(Id id, Rect r, std::span<const std::string_view> labels, int &selected);
         bool toggle(Id id, Rect r, bool &on);
-        // Equal segments under a thumb that glides to the selected one; -1 selects none. True when one is picked.
-        bool segmented(Id id, Rect r, std::span<const std::string_view> labels, int &selected);
+        // Segments under a thumb that glides to the selected one; -1 selects none. proportional sizes each cell to its label.
+        bool segmented(Id id, Rect r, std::span<const std::string_view> labels, int &selected, bool proportional = false);
         void spinner(Rect r, Color color, float thickness = 2);
         // A placeholder for content on its way: it breathes in a wave that sweeps diagonally across the window.
         void skeleton(Rect r, float radius);

@@ -219,20 +219,57 @@ namespace lyren::ui {
         return it.clicked;
     }
 
-    bool Ui::segmented(Id id, Rect r, std::span<const std::string_view> labels, int &selected) {
+    bool Ui::segmented(Id id, Rect r, std::span<const std::string_view> labels, int &selected, bool proportional) {
+        if (labels.empty()) {
+            return false;
+        }
         const Theme &t = *theme_;
-        const float n = static_cast<float>(labels.size()), w = r.w / n;
         p_->rect(r, t.text.with_alpha(t.dark ? 0.07f : 0.055f), t.round(r.h));
-        float shown = anim(sub_id(id, 2), selected >= 0 ? 1 : 0, 150);
-        float x = r.x + w * spring(sub_id(id, 1), static_cast<float>(std::max(selected, 0)), 260);
+        const float shown = anim(sub_id(id, 2), selected >= 0 ? 1 : 0, 150);
+
+        std::array<float, 16> widths{};
+        std::array<float, 16> offsets{};
+        const size_t n = labels.size();
+        const float eq_w = r.w / static_cast<float>(n);
+        const bool use_prop = proportional && n <= widths.size();
+        if (use_prop) {
+            const TextStyle measure_st = t.style(type::label, {}, text::medium);
+            float sum = 0.f;
+            for (size_t i = 0; i < n; ++i) {
+                widths[i] = std::ceil(p_->measure(labels[i], measure_st)) + 24.f;
+                sum += widths[i];
+            }
+            const float scale = sum > 0.f ? r.w / sum : 1.f;
+            float cx = 0.f;
+            for (size_t i = 0; i < n; ++i) {
+                offsets[i] = cx;
+                widths[i] = i + 1 == n ? std::max(0.f, r.w - cx) : widths[i] * scale;
+                cx += widths[i];
+            }
+        }
+        auto seg_x = [&](size_t i) {
+            return use_prop ? offsets[i] : eq_w * static_cast<float>(i);
+        };
+        auto seg_w = [&](size_t i) {
+            return use_prop ? widths[i] : eq_w;
+        };
+
         if (shown > 0) {
-            Rect thumb = Rect{x, r.y, w, r.h}.inset(3);
+            const size_t cur = static_cast<size_t>(std::clamp(selected, 0, static_cast<int>(n) - 1));
+            float tx = 0.f, tw = eq_w;
+            if (use_prop) {
+                tx = r.x + spring(sub_id(id, 1), seg_x(cur), 260);
+                tw = spring(sub_id(id, 3), seg_w(cur), 260);
+            } else {
+                tx = r.x + eq_w * spring(sub_id(id, 1), static_cast<float>(cur), 260);
+            }
+            const Rect thumb = Rect{tx, r.y, tw, r.h}.inset(3);
             p_->rect(thumb, (t.dark ? t.elevated.mix(t.text, 0.1f) : t.surface).with_alpha(shown), t.round(thumb.h));
         }
         bool changed = false;
-        for (size_t i = 0; i < labels.size(); ++i) {
-            Rect cell{r.x + w * static_cast<float>(i), r.y, w, r.h};
-            Id cid = sub_id(id, 0x100 + i);
+        for (size_t i = 0; i < n; ++i) {
+            const Rect cell{r.x + seg_x(i), r.y, seg_w(i), r.h};
+            const Id cid = sub_id(id, 0x100 + i);
             auto it = interact(cid, cell);
             if (it.hovered) {
                 cursor = wl::Cursor::pointer;
@@ -240,8 +277,8 @@ namespace lyren::ui {
             if (it.clicked && selected != static_cast<int>(i)) {
                 selected = static_cast<int>(i), changed = true;
             }
-            float hot = anim(cid, it.hovered ? 1 : 0, 120);
-            bool on = selected == static_cast<int>(i);
+            const float hot = anim(cid, it.hovered ? 1 : 0, 120);
+            const bool on = selected == static_cast<int>(i);
             label(cell, labels[i], t.style(type::label, on ? t.text : t.text_dim.mix(t.text, 0.5f * hot), on ? text::medium : 0), Align::center);
         }
         return changed;

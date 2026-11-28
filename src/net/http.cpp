@@ -487,6 +487,8 @@ namespace lyren::net {
                 if (owned->done) {
                     owned->resp.status = status;
                     owned->resp.error = std::move(err);
+                    owned->resp.tls_error = rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_PEER_FAILED_VERIFICATION || rc == CURLE_SSL_CERTPROBLEM || rc == CURLE_SSL_CIPHER ||
+                                            rc == CURLE_SSL_CACERT_BADFILE || rc == CURLE_SSL_INVALIDCERTSTATUS || rc == CURLE_SSL_PINNEDPUBKEYNOTMATCH;
                     char *url = nullptr;
                     curl_easy_getinfo(owned->easy, CURLINFO_EFFECTIVE_URL, &url);
                     owned->resp.url = url;

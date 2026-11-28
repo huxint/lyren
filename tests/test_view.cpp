@@ -1436,9 +1436,25 @@ TEST_CASE("global shortcuts, keyboard list navigation, multi-select without play
     scene.draw();
     const auto list_runs = scene.draw();
 
-    // Long lists (>= 15) auto-show the keyword filter; paid tracks render a quiet VIP badge.
-    CHECK(drew(list_runs, "Filter songs"));
+    // Track lists stay calm by default (inline filter collapsed); clicking the header search icon expands it in place,
+    // and Escape clears and collapses it cleanly without vertical layout jump.
+    CHECK_FALSE(drew(list_runs, "Filter songs"));
     CHECK(drew(list_runs, "VIP"));
+    const ui::Painter::Run *filter_icon = nullptr;
+    for (const auto &run : list_runs) {
+        if (run.icon && run.text == "search" && run.box.x > 800.f && run.box.y > 180.f && run.box.y < 320.f) {
+            filter_icon = &run;
+            break;
+        }
+    }
+    REQUIRE(filter_icon != nullptr);
+    const auto filter_open_runs = scene.click(*filter_icon);
+    CHECK(scene.shell.tracks.filtering());
+    CHECK(drew(filter_open_runs, "Filter songs"));
+    scene.point(10, 10);
+    scene.key(XKB_KEY_Escape);
+    CHECK_FALSE(scene.shell.tracks.filtering());
+    CHECK_FALSE(drew(scene.draw(), "Filter songs"));
 
     // Global shortcuts: M mute, L stage, Q queue, C comments, D desktop lyrics, ? shortcuts modal, Up/Down volume when no row selected.
     const float vol0 = scene.shell.playback.volume();
@@ -1542,7 +1558,18 @@ TEST_CASE("queue panel reorders rows, trims to current, and restores cleared que
     CHECK(scene.shell.playback.queue()[0].id == "song-2");
     CHECK(scene.shell.playback.index() == 2);
 
-    // Clear queue shows an actionable Undo toast; clicking Undo restores the snapshot.
+    // Queue header keeps batch actions in the overflow menu; Clear shows an actionable Undo toast.
+    const ui::Painter::Run *queue_more = nullptr;
+    for (const auto &run : scene.draw()) {
+        if (run.icon && run.text == "ellipsis" && run.box.x > 800.f && run.box.y < 120.f) {
+            queue_more = &run;
+            break;
+        }
+    }
+    REQUIRE(queue_more != nullptr);
+    const auto more_runs = scene.click(*queue_more);
+    CHECK(drew(more_runs, "Save queue as playlist"));
+    CHECK(drew(more_runs, "Keep only current"));
     const auto *clear_btn = scene.find("Clear");
     REQUIRE(clear_btn != nullptr);
     const auto after_clear = scene.click(*clear_btn);
@@ -1663,16 +1690,23 @@ TEST_CASE("stage lyric menu, audio info modal, comment mentions/copy, and settin
     CHECK(scene.shell.browser.route().page == Page::profile);
     CHECK(scene.shell.browser.route().card.id == "ada");
 
-    // Click chorus highlight marker under the progress bar to seek to chorus start (60s).
+    // Hovering near the on-rail chorus start cue shows Chorus in the seek preview bubble, and clicking snaps to 60s.
     scene.draw();
     {
         const ui::Rect strip{0, 760 - PlayerBar::height, 1180, PlayerBar::height};
         const auto bar_l = PlayerBar::layout(strip);
         const ui::Rect centre = ui::center(bar_l.centre, std::min(bar_l.centre.w, 600.f), bar_l.centre.h);
-        const float cy = bar_l.card.y + 46 + 10;
-        // 60..90s out of 200s sits around 30%..45% of the progress string.
-        const float cx = centre.x + centre.w * 0.375f;
-        scene.click(cx, cy + 5);
+        // Reserve clock labels on both ends (approx 30px each + 10px inset); chorus start 60s / 200s = 30% of string.
+        const auto clock_st = scene.ui.theme().style(ui::type::micro, scene.ui.theme().faint(), text::tabular_nums);
+        const float clock_w = std::ceil(std::max(scene.painter.measure("3:20", clock_st), scene.painter.measure("0:00", clock_st))) + 2;
+        ui::Rect r{centre.x + clock_w, bar_l.card.y + 46, centre.w - 2 * clock_w, 20};
+        r = r.inset(10, 0);
+        const float cx = r.x + r.w * 0.30f;
+        const float cy = r.y + r.h / 2;
+        scene.point(cx, cy);
+        const auto hover_runs = scene.draw();
+        CHECK(drew(hover_runs, "Chorus · 1:00"));
+        scene.click(cx, cy);
         CHECK(scene.shell.playback.song_time() == doctest::Approx(60.0));
     }
 
@@ -1731,15 +1765,21 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     scene.button(cx, cy, false);
     CHECK(scene.shell.browser.suggestions().empty());
 
-    // 2. Listening stats page renders summary, platform distribution, top artists, and top tracks in Dark and Light.
+    // 2. Listening stats page: single-platform shows Time of day; multi-platform shows By platform and inner dial arcs.
     REQUIRE(scene.shell.env.store != nullptr);
     Track t1 = test::Service::song(0);
     t1.artist_id = "art-1";
+    scene.shell.env.store->record_listen(t1, 210, true);
+    scene.shell.browser.open(Page::stats);
+    const auto single_stats = scene.draw();
+    CHECK(drew(single_stats, "Listening stats"));
+    CHECK(drew(single_stats, "Artists"));
+    CHECK(drew(single_stats, "Time of day"));
+    CHECK_FALSE(drew(single_stats, "By platform"));
+
     Track t2 = test::Service::song(1);
     t2.source = Source::qq;
-    scene.shell.env.store->record_listen(t1, 210, true);
     scene.shell.env.store->record_listen(t2, 180, true);
-    scene.shell.browser.open(Page::stats);
     const auto stats_runs = scene.draw();
     CHECK(drew(stats_runs, "Listening stats"));
     CHECK(drew(stats_runs, "Listening time"));
@@ -1753,7 +1793,29 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     const auto *all_time = scene.find("All time");
     REQUIRE(all_time != nullptr);
     scene.click(*all_time);
-    CHECK(drew(scene.draw(), "Listening stats"));
+    CHECK(drew(scene.draw(), "1 plays"));
+
+    // Compact width renders the stacked layout cleanly too.
+    const auto narrow_settled = scene.draw(640, 820);
+    CHECK(drew(narrow_settled, "Listening stats"));
+    CHECK(drew(narrow_settled, "By platform"));
+    CHECK(drew(narrow_settled, "Most played"));
+    scene.draw(1180, 760);
+
+    // With motion enabled, resizing across the wide <-> compact breakpoint drives an in-flight spring morph.
+    {
+        Scene animated({.motion = 1.0});
+        REQUIRE(animated.shell.env.store != nullptr);
+        animated.shell.env.store->record_listen(t1, 210, true);
+        animated.shell.env.store->record_listen(t2, 180, true);
+        animated.shell.browser.open(Page::stats);
+        animated.draw(1180, 760);
+        animated.draw(1180, 760);
+        const auto mid = animated.draw_dt(640, 820, 0.016);
+        CHECK(animated.ui.animating());
+        CHECK(drew(mid, "Listening stats"));
+        CHECK(drew(mid, "Most played"));
+    }
 
     // 3. Offline pinning: pin an album from its header button and inspect Pinned offline page.
     scene.shell.browser.open(Card{.kind = CardKind::album, .source = Source::netease, .id = "alb-1", .title = "Harbour Tapes"});
@@ -1797,7 +1859,7 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     CHECK(drew(svc_runs, "Ready · No sign-in required"));
 }
 
-TEST_CASE("Batch 3A: share URL redirect, aggregated search, alternatives modal, multi-artist navigation, and fallback UI") {
+TEST_CASE("Batch 3A: share URL redirect, search source switcher, alternatives modal, multi-artist navigation, and fallback UI") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene;
 
@@ -1815,10 +1877,11 @@ TEST_CASE("Batch 3A: share URL redirect, aggregated search, alternatives modal, 
     };
     scene.shell.env.providers.add(Source::qq, qq);
 
-    // 1. Pasting a share URL into the top search box opens the resource directly without polluting search history.
+    // 1. Pasting a share URL into the top search box shows a direct link action in the popover and opens without polluting history.
     scene.shell.browser.query = "https://music.163.com/album?id=alb-url-1";
     scene.ui.focus = scene.ui.id("search");
-    scene.draw();
+    const auto url_pop = scene.draw();
+    CHECK(drew(url_pop, "Open NetEase Music link"));
     scene.key(XKB_KEY_Return);
     CHECK(scene.shell.browser.route().page == Page::album);
     CHECK(scene.shell.browser.route().card.id == "alb-url-1");
@@ -1856,7 +1919,7 @@ TEST_CASE("Batch 3A: share URL redirect, aggregated search, alternatives modal, 
     CHECK(scene.shell.browser.route().page == Page::artist);
     CHECK(scene.shell.browser.route().card.id == "art-2");
 
-    // 3. Aggregated search quick-switch bar + source badges + "Find on other platforms" modal.
+    // 3. Lightweight header platform switcher + pure single-platform rows + "Find on other platforms" modal.
     scene.service.on_search = [](std::string q, SearchKind kind, int, int) -> Task<Result<Batch>> {
         if (kind == SearchKind::tracks) {
             Track t = test::Service::song(0);
@@ -1871,24 +1934,53 @@ TEST_CASE("Batch 3A: share URL redirect, aggregated search, alternatives modal, 
     scene.shell.browser.query = "Night Train";
     scene.shell.browser.search();
     const auto search_runs = scene.draw();
-    CHECK(drew(search_runs, "All platforms"));
-    const auto *all_chip = scene.find("All platforms");
-    REQUIRE(all_chip != nullptr);
-    const auto agg_runs = scene.click(*all_chip);
-    CHECK(scene.shell.browser.search_aggregated());
-    CHECK(drew(agg_runs, "NetEase"));
-    CHECK(drew(agg_runs, "QQ Music"));
+    auto drew_in_list = [](std::span<const ui::Painter::Run> runs, std::string_view text) {
+        return std::ranges::any_of(runs, [&](const ui::Painter::Run &run) {
+            return !run.icon && run.text == text && run.box.x > 260.f && run.box.y > 160.f && run.box.y < 600.f;
+        });
+    };
+    CHECK(drew_in_list(search_runs, "Mira Chen / YOASOBI"));
+    // Track rows keep pure title/artist typography without source capsules; platform switcher sits cleanly in the page header.
+    CHECK_FALSE(drew_in_list(search_runs, "NetEase"));
+    CHECK_FALSE(drew_in_list(search_runs, "QQ Music"));
+
+    const ui::Painter::Run *qq_tab = nullptr;
+    for (const auto &run : search_runs) {
+        if (!run.icon && run.text == "QQ Music" && run.box.y < 140.f) {
+            qq_tab = &run;
+            break;
+        }
+    }
+    REQUIRE(qq_tab != nullptr);
+    const auto qq_runs = scene.click(*qq_tab);
+    CHECK(scene.shell.browser.search_source().source == Source::qq);
+    CHECK(scene.shell.browser.active() == Source::netease);
+    CHECK_FALSE(drew_in_list(qq_runs, "Mira Chen / YOASOBI"));
+    CHECK(drew_in_list(qq_runs, "Mira Chen"));
+
+    const ui::Painter::Run *ncm_tab = nullptr;
+    for (const auto &run : qq_runs) {
+        if (!run.icon && run.text == "NetEase" && run.box.x > 260.f && run.box.y < 140.f) {
+            ncm_tab = &run;
+            break;
+        }
+    }
+    REQUIRE(ncm_tab != nullptr);
+    const auto restored_runs = scene.click(*ncm_tab);
+    CHECK(scene.shell.browser.search_source().source == Source::netease);
+    CHECK(drew_in_list(restored_runs, "Mira Chen / YOASOBI"));
 
     // Right-clicking a multi-artist track row shows compact "View artist" (which opens a collaborator picker) and "Find on other platforms".
     const ui::Painter::Run *row = nullptr;
-    for (const auto &run : agg_runs) {
+    for (const auto &run : restored_runs) {
         if (!run.icon && run.text == "Night Train" && run.box.x > 260.f && run.box.y > 160.f && run.box.y < 600.f) {
             row = &run;
             break;
         }
     }
     REQUIRE(row != nullptr);
-    const auto tmenu = scene.click(row->box.x + 12, row->box.y + 8, 1180, 760, BTN_RIGHT);
+    const float row_x = row->box.x + 12, row_y = row->box.y + 8;
+    const auto tmenu = scene.click(row_x, row_y, 1180, 760, BTN_RIGHT);
     CHECK(drew(tmenu, "View artist"));
     CHECK(drew(tmenu, "Find on other platforms"));
 
@@ -1901,17 +1993,32 @@ TEST_CASE("Batch 3A: share URL redirect, aggregated search, alternatives modal, 
     scene.key(XKB_KEY_Escape);
     scene.draw();
 
-    // Re-open menu and launch "Find on other platforms" modal.
-    scene.click(row->box.x + 12, row->box.y + 8, 1180, 760, BTN_RIGHT);
+    // Re-open menu and launch "Find on other platforms" modal; clicking a playable platform row plays it directly.
+    scene.click(row_x, row_y, 1180, 760, BTN_RIGHT);
     const auto *find_alt = scene.find("Find on other platforms");
     REQUIRE(find_alt != nullptr);
     const auto alt_modal = scene.click(*find_alt);
     CHECK(drew(alt_modal, "Find on other platforms"));
     CHECK(drew(alt_modal, "QQ Music"));
     CHECK(drew(alt_modal, "Lossless"));
-    CHECK(drew(alt_modal, "Play"));
-    scene.ui.close_modal();
+    const ui::Painter::Run *qq_row = nullptr;
+    for (size_t ri = alt_modal.size(); ri > 0; --ri) {
+        const auto &run = alt_modal[ri - 1];
+        if (!run.icon && run.text == "QQ Music" && run.box.x > 300.f) {
+            qq_row = &run;
+            break;
+        }
+    }
+    REQUIRE(qq_row != nullptr);
+    scene.click(*qq_row);
+    CHECK_FALSE(scene.ui.modal_open());
+    REQUIRE(scene.shell.playback.current() != nullptr);
+    CHECK(scene.shell.playback.current()->id == "qq-1");
     scene.draw();
+
+    // Narrow viewport keeps the search platform switcher reachable without clipping.
+    const auto narrow_search = scene.draw(720, 600);
+    CHECK(drew(narrow_search, "NetEase"));
 
     // 4. Settings -> Playback exposes Auto source fallback toggle.
     scene.shell.browser.open(Page::settings);

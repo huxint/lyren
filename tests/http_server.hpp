@@ -39,6 +39,10 @@ namespace lyren::test {
                             break;
                         }
                         request.append(buffer, static_cast<size_t>(n));
+                        // A TLS ClientHello record never carries HTTP headers; break immediately so TLS probes fail fast.
+                        if (!request.empty() && static_cast<unsigned char>(request[0]) == 0x16) {
+                            break;
+                        }
                         const auto header_end = request.find("\r\n\r\n");
                         if (header_end != std::string::npos) {
                             size_t body_size = 0;

@@ -8,6 +8,7 @@
 #include <format>
 #include <functional>
 #include <inplace_vector>
+#include <numbers>
 
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
@@ -72,6 +73,28 @@ namespace lyren {
                 y += gap;
             }
             ui.end_scroll();
+        }
+
+        std::string_view source_short_label(const Providers &providers, Source source, std::string_view instance) {
+            if (const auto *entry = providers.entry(source, instance)) {
+                return lyren::tr(entry->short_name);
+            }
+            return lyren::tr(platform(source).short_name);
+        }
+
+        SmallText<24> format_listen_time(int64_t seconds) {
+            if (seconds <= 0) {
+                return small_format<24>("0m");
+            }
+            if (seconds < 60) {
+                return small_format<24>("{}s", seconds);
+            }
+            const int64_t mins = seconds / 60;
+            if (mins < 60) {
+                return small_format<24>("{}m", mins);
+            }
+            const int64_t hours = mins / 60, rem = mins % 60;
+            return rem > 0 ? small_format<24>("{}h {:02}m", hours, rem) : small_format<24>("{}h", hours);
         }
     } // namespace
 
@@ -937,286 +960,602 @@ namespace lyren {
         const auto &t = ui.theme();
         const Rect body = page_frame(r);
 
-        if (env_.store) {
+        auto load_stats = [&] {
+            if (!env_.store) {
+                return;
+            }
             const uint64_t serial = env_.store->stats_serial();
-            if (stats_cached_range_ != stats_range_ || stats_serial_ != serial) {
-                const auto range = stats_range_ == 0 ? Store::StatsRange::week : stats_range_ == 1 ? Store::StatsRange::month : Store::StatsRange::all;
-                stats_cache_ = env_.store->listening_stats(range);
-                stats_tracks_.clear();
-                stats_tracks_.reserve(stats_cache_.top_tracks.size());
-                for (const auto &ts : stats_cache_.top_tracks) {
-                    stats_tracks_.push_back(ts.track);
-                }
-                stats_cached_range_ = stats_range_;
-                stats_serial_ = serial;
+            if (stats_cached_range_ == stats_range_ && stats_serial_ == serial) {
+                return;
             }
-        }
-        const auto &stats = stats_cache_;
-
-        auto format_listen_time = [](int64_t seconds) -> SmallText<24> {
-            if (seconds <= 0) {
-                return small_format<24>("0m");
+            const auto range = stats_range_ == 0 ? Store::StatsRange::week : stats_range_ == 1 ? Store::StatsRange::month : Store::StatsRange::all;
+            stats_cache_ = env_.store->listening_stats(range);
+            stats_tracks_.clear();
+            stats_tracks_.reserve(stats_cache_.top_tracks.size());
+            for (const auto &ts : stats_cache_.top_tracks) {
+                stats_tracks_.push_back(ts.track);
             }
-            if (seconds < 60) {
-                return small_format<24>("{}s", seconds);
-            }
-            const int64_t mins = seconds / 60;
-            if (mins < 60) {
-                return small_format<24>("{}m", mins);
-            }
-            const int64_t hours = mins / 60, rem = mins % 60;
-            return rem > 0 ? small_format<24>("{}h {}m", hours, rem) : small_format<24>("{}h", hours);
+            stats_cached_range_ = stats_range_;
+            stats_serial_ = serial;
         };
+        load_stats();
 
-        auto source_label = [&](std::string_view sid) -> std::string_view {
-            if (const auto sk = parse_source_key(sid)) {
-                if (const auto *entry = env_.providers.entry(sk->source, sk->instance)) {
-                    return lyren::tr(entry->name);
-                }
-                return lyren::tr(platform(sk->source).name);
-            }
-            return sid;
-        };
-
+        constexpr float row_h = 56.f, col_gap = 32.f, hero_wide_h = 252.f, hero_stack_h = 460.f, dock_h = 56.f;
         const std::array<std::string_view, 3> range_labels{lyren::tr("7 days"), lyren::tr("30 days"), lyren::tr("All time")};
-        float widest = 0;
-        for (auto l : range_labels) {
+        float widest = 0.f;
+        for (const auto l : range_labels) {
             widest = std::max(widest, p.measure(l, t.style(type::label, {}, text::medium)));
         }
-        const float seg_w = std::min(std::max(204.f, (std::ceil(widest) + 26) * 3), body.w);
-        const bool stacked_hdr = body.w < seg_w + 260;
-        const float hdr_h = stacked_hdr ? 114.f : 74.f;
+        const float seg_w = std::min(std::max(204.f, (std::ceil(widest) + 26.f) * 3.f), body.w);
+        const auto recent_lbl = lyren::tr("Recently played");
+        const float recent_full_w = ui.button_width(recent_lbl, true);
 
-        const size_t n_sources = stats.by_source.size();
-        const size_t n_artists = std::min<size_t>(stats.top_artists.size(), 8);
-        const size_t n_tracks = std::min<size_t>(stats.top_tracks.size(), 15);
-        const int artist_cols = body.w >= 620 ? 2 : 1;
-        const size_t artist_rows = n_artists ? (n_artists + static_cast<size_t>(artist_cols) - 1) / static_cast<size_t>(artist_cols) : 0;
+        const uint64_t visit = browser_.route().serial;
+        const bool new_visit = stats_visit_ != visit;
+        auto latch = [&](bool &flag, float v, float mid, bool below) {
+            if (new_visit) {
+                flag = below ? v < mid : v >= mid;
+            } else if (v >= mid + 12.f) {
+                flag = !below;
+            } else if (v < mid - 12.f) {
+                flag = below;
+            }
+        };
+        latch(stats_two_col_, body.w, 720.f, false);
+        latch(stats_compact_recent_, body.w, seg_w + 380.f, true);
+        latch(stats_stacked_hdr_, body.w, (stats_compact_recent_ ? control::medium : recent_full_w) + 10.f + seg_w + 220.f, true);
+        if (new_visit) {
+            stats_visit_ = visit;
+            stats_seg_slot_.reset();
+            stats_recent_slot_.reset();
+        }
 
-        float content_h = 28.f + hdr_h;
-        if (stats.total_plays == 0) {
-            content_h += 280.f;
-        } else {
-            content_h += 86.f + 24.f; // 3 summary metric cards
-            if (n_sources > 0) {
-                content_h += 34.f + 20.f + static_cast<float>(n_sources) * 34.f + 26.f;
-            }
-            if (n_artists > 0) {
-                content_h += 34.f + static_cast<float>(artist_rows) * 52.f - 6.f + 26.f;
-            }
-            if (n_tracks > 0) {
-                content_h += 34.f + static_cast<float>(n_tracks) * 54.f + 28.f;
-            }
+        const float recent_w = ui.spring(ui.id("stats-recent-w"), stats_compact_recent_ ? control::medium : recent_full_w, 260.f);
+        const float hdr_stack_k = ui.spring(ui.id("stats-hdr-stack"), stats_stacked_hdr_ ? 1.f : 0.f, 300.f);
+        const float wide_k = ui.spring(ui.id("stats-wide-k"), stats_two_col_ ? 1.f : 0.f, 320.f);
+        const float hdr_h = std::lerp(76.f, 114.f, hdr_stack_k);
+        const float hero_h = std::lerp(hero_stack_h, hero_wide_h, smooth01((wide_k - 0.15f) / 0.85f));
+
+        size_t n_tracks = std::min<size_t>(stats_cache_.top_tracks.size(), 15);
+        size_t n_artists = std::min<size_t>(stats_cache_.top_artists.size(), 10);
+        float split_k = n_tracks > 0 && n_artists > 0 ? wide_k : 0.f;
+        float tracks_block_h = n_tracks > 0 ? 36.f + static_cast<float>(n_tracks) * row_h : 0.f;
+        const float artists_block_h = n_artists > 0 ? 36.f + static_cast<float>(n_artists) * row_h : 0.f;
+        float content_h = 28.f + hdr_h + (stats_cache_.total_plays == 0 ? 280.f : hero_h + 28.f);
+        if (stats_cache_.total_plays > 0) {
+            const float stacked_h = (tracks_block_h > 0 ? tracks_block_h + (artists_block_h > 0 ? 26.f : 28.f) : 0.f) + (artists_block_h > 0 ? artists_block_h + 28.f : 0.f);
+            content_h += std::lerp(stacked_h, std::max(tracks_block_h, artists_block_h) + 28.f, split_k);
         }
 
         const float off = ui.begin_scroll(ui.id("stats-scroll"), r, content_h);
-        float y = r.y + 28 - off;
-        const Rect title_box{body.x, y, stacked_hdr ? body.w : std::max(140.f, body.w - seg_w - 16), 66};
-        page_title(ui, title_box, y, lyren::tr("Listening stats"), lyren::tr("Local listening across all platforms"));
-        const Rect seg_r = stacked_hdr ? Rect{body.x, y + 72, std::min(seg_w, body.w), control::medium} : Rect{body.right() - seg_w, y + 6, seg_w, control::medium};
+        const Rect scroll_clip = ui.clip();
+        const float corner = t.radius_l();
+        if (const float wash_a = (1.f - smooth01(off / 180.f)) * ui.progress(browser_.entered, pace::glide); wash_a > 0.01f) {
+            p.gradient({scroll_clip.x, scroll_clip.y, scroll_clip.w, 240.f}, t.accent.with_alpha((t.dark ? 0.10f : 0.055f) * wash_a), t.accent.with_alpha(0), corner);
+        }
+
+        // Scroll-latched sticky header bar raised above body content so range switching stays reachable while scrolling.
+        const float pinned = (1.f - hdr_stack_k) * smooth01((off - 22.f) / 34.f);
+        const size_t hdr_mark = p.mark();
+        if (pinned > 0.01f) {
+            ui.push_clip({scroll_clip.x, scroll_clip.y, scroll_clip.w, dock_h});
+            p.rect({scroll_clip.x, scroll_clip.y, scroll_clip.w, std::max(dock_h, corner * 2)}, t.surface.with_alpha(pinned), {corner, corner, 0, 0});
+            ui.pop_clip();
+            const float x0 = std::lerp(body.x, scroll_clip.x, pinned), x1 = std::lerp(body.right(), scroll_clip.right(), pinned);
+            p.rect({x0, r.y + dock_h - 1.f, std::max(0.f, x1 - x0), 1.f}, t.line(pinned));
+        }
+
+        float y = r.y + 28.f - off;
+        if (const float title_a = 1.f - (1.f - hdr_stack_k) * smooth01((off - 8.f) / 36.f); title_a > 0.01f) {
+            Fade tf(p, title_a);
+            const float title_w = std::lerp(std::max(140.f, body.w - recent_w - 10.f - seg_w - 16.f), body.w, hdr_stack_k);
+            page_title(ui, {body.x, y, title_w, 66.f}, y, lyren::tr("Listening stats"), lyren::tr("Local listening across all platforms"));
+        }
+
+        const int hdr_mode = stats_stacked_hdr_ ? 1 : 0;
+        const Rect seg_target = stats_stacked_hdr_ ? Rect{body.x, r.y + 100.f, std::min(seg_w, body.w - recent_w - 10.f), control::medium}
+                                                   : Rect{body.right() - seg_w, r.y + 32.f, seg_w, control::medium};
+        const Rect recent_target = stats_stacked_hdr_ ? Rect{seg_target.right() + 10.f, r.y + 100.f, recent_w, control::medium}
+                                                      : Rect{seg_target.x - 10.f - recent_w, r.y + 32.f, recent_w, control::medium};
+        Rect seg_r = stats_seg_slot_.resolve(ui, seg_target, hdr_mode, 320.f);
+        Rect recent_r = stats_recent_slot_.resolve(ui, recent_target, hdr_mode, 320.f);
+        const float dock_ctrl_y = r.y + (dock_h - control::medium) * 0.5f;
+        seg_r.y = std::lerp(std::max(dock_ctrl_y, seg_r.y - off), seg_r.y - off, hdr_stack_k);
+        recent_r.y = std::lerp(std::max(dock_ctrl_y, recent_r.y - off), recent_r.y - off, hdr_stack_k);
+        const bool show_recent_label = !stats_compact_recent_ && recent_r.w >= recent_full_w - 12.f;
+        const bool go_recent = ui.button(ui.id("stats-to-recent"), recent_r, show_recent_label ? recent_lbl : std::string_view{}, ui::ButtonKind::secondary, "history",
+                                         show_recent_label ? std::string_view{} : recent_lbl);
+        const int prev_range = stats_range_;
         if (ui.segmented(ui.id("stats-range"), seg_r, range_labels, stats_range_)) {
+            browser_.tab_direction = stats_range_ > prev_range ? 1 : -1;
             browser_.tab_since = ui.now;
+            stats_inspect_kind_ = 0;
+            load_stats();
+            n_tracks = std::min<size_t>(stats_cache_.top_tracks.size(), 15);
+            n_artists = std::min<size_t>(stats_cache_.top_artists.size(), 10);
+            split_k = n_tracks > 0 && n_artists > 0 ? wide_k : 0.f;
+            tracks_block_h = n_tracks > 0 ? 36.f + static_cast<float>(n_tracks) * row_h : 0.f;
             ui.redraw();
         }
+
+        const auto &stats = stats_cache_;
+        if (pinned > 0.01f) {
+            Fade pf(p, pinned);
+            const auto dock_title = lyren::tr("Listening stats");
+            const auto dock_st = t.style(type::heading, t.text, text::semibold);
+            const float dtw = std::ceil(p.measure(dock_title, dock_st)) + 2.f;
+            const float dock_avail = std::max(0.f, recent_r.x - body.x - 16.f);
+            ui.label({body.x, r.y, std::min(dtw, dock_avail), dock_h}, dock_title, dock_st);
+            if (stats.total_plays > 0 && dock_avail > dtw + 90.f) {
+                const auto sum = small_format<64>("{} · {}", std::string_view(format_listen_time(stats.total_seconds)), lyren::trf("{} plays", stats.total_plays));
+                ui.label({body.x + dtw + 12.f, r.y, dock_avail - dtw - 12.f, dock_h}, sum, t.style(type::caption, t.text_dim, text::tabular_nums));
+            }
+        }
+        const size_t hdr_end = p.mark();
         y += hdr_h;
 
+        const float cut_y = pinned > 0.01f ? (r.y + dock_h) : scroll_clip.y;
+        ui.push_clip({scroll_clip.x, cut_y, scroll_clip.w, std::max(0.f, scroll_clip.bottom() - cut_y)});
+
+        std::optional<Track> toggled_like;
+        std::optional<Card> open_artist;
         if (stats.total_plays == 0) {
             empty(ui, {body.x, y, body.w, std::max(240.f, r.bottom() - y)}, "bar-chart", lyren::tr("No listening stats yet"),
                   lyren::tr("Play songs on any platform to build your listening overview"));
-            ui.end_scroll();
-            return;
-        }
+        } else {
+            ui.push_id(ui.id(browser_.route().serial));
 
-        const double since = std::max(browser_.entered, browser_.tab_since);
-        const ui::Color card_bg = t.dark ? t.fill(0.90f) : t.bg.mix(t.surface, 0.35f);
-        const ui::Color card_edge = t.dark ? t.surface_edge(0.9f) : t.border.with_alpha(0.75f);
-
-        // Summary metric cards.
-        {
-            constexpr float gap = 12.f, card_h = 86.f;
-            const float cw = (body.w - gap * 2) / 3.f;
-            const auto time_text = format_listen_time(stats.total_seconds);
-            const auto plays_text = int_text(stats.total_plays);
-            const auto songs_text = int_text(stats.unique_tracks);
-            const std::string artists_sub = lyren::trf("{} artists", stats.unique_artists);
-            struct Metric {
-                std::string_view label, value, sub;
+            auto source_by_id = [&](std::string_view source_id) -> std::string_view {
+                if (const auto sk = parse_source_key(source_id)) {
+                    return source_short_label(env_.providers, sk->source, sk->instance);
+                }
+                return source_id;
             };
-            const std::array<Metric, 3> metrics{{
-                {lyren::tr("Listening time"), time_text, {}},
-                {lyren::tr("Plays"), plays_text, {}},
-                {lyren::tr("Songs played"), songs_text, artists_sub},
-            }};
-            for (size_t i = 0; i < metrics.size(); ++i) {
-                const float in = ui.cascade(since, static_cast<int>(i), pace::arrive);
-                Fade fade(p, in);
-                const Rect card{body.x + static_cast<float>(i) * (cw + gap), y + (1 - in) * 6, cw, card_h};
-                p.rect(card, card_bg, t.radius, card_edge, 1);
-                ui.label({card.x + 16, card.y + 13, card.w - 32, 18}, metrics[i].label, t.style(type::caption, t.text_dim));
-                if (metrics[i].sub.empty()) {
-                    ui.label({card.x + 16, card.y + 38, card.w - 32, 32}, metrics[i].value, t.style(type::display, t.text, text::semibold | text::tabular_nums));
-                } else {
-                    const auto val_st = t.style(type::display, t.text, text::semibold | text::tabular_nums);
-                    const float vw = std::min(std::ceil(p.measure(metrics[i].value, val_st)) + 1, card.w - 32);
-                    ui.label({card.x + 16, card.y + 38, vw, 32}, metrics[i].value, val_st);
-                    if (card.w - 32 - vw > 54) {
-                        ui.label({card.x + 16 + vw + 10, card.y + 46, card.w - 42 - vw, 20}, metrics[i].sub, t.style(type::caption, t.faint(), text::tabular_nums));
-                    }
-                }
-            }
-            y += card_h + 24.f;
-        }
+            constexpr std::array<std::string_view, 4> period_keys{"Dawn", "Morning", "Afternoon", "Night"};
+            const std::array<ui::Color, 4> seg_colors{t.accent, t.accent.mix(t.text, 0.42f).with_alpha(0.72f), t.text_dim.with_alpha(0.72f), t.faint()};
 
-        // Platform distribution.
-        if (n_sources > 0) {
-            section_heading(ui, body.x, y, body.w, lyren::tr("By platform"));
-            y += 34.f;
-            const float box_h = 20.f + static_cast<float>(n_sources) * 34.f;
-            const Rect box{body.x, y, body.w, box_h};
-            p.rect(box, card_bg, t.radius, card_edge, 1);
+            const size_t n_sources = stats.by_source.size();
+            const bool multi_source = n_sources > 1;
             const int64_t total_sec = std::max<int64_t>(1, stats.total_seconds);
-            float sy = box.y + 10.f;
-            for (const auto &src : stats.by_source) {
-                const Rect row{box.x + 16, sy, box.w - 32, 34.f};
-                const float ratio = std::clamp(static_cast<float>(src.seconds) / static_cast<float>(total_sec), 0.f, 1.f);
-                const int pct = static_cast<int>(std::lround(ratio * 100.f));
-                const auto dur = format_listen_time(src.seconds);
-                const auto detail = small_format<40>("{} · {}%", std::string_view(dur), pct);
-                const float name_w = std::min(150.f, row.w * 0.34f);
-                const float stat_w = 112.f;
-                ui.label({row.x, row.y, name_w, row.h}, source_label(src.source_id), t.style(type::label, t.text, text::medium));
-                const float bar_x = row.x + name_w + 12;
-                const float bar_w = std::max(0.f, row.right() - stat_w - 12 - bar_x);
-                if (bar_w >= 40) {
-                    const Rect track{bar_x, row.y + (row.h - 5) / 2, bar_w, 5};
-                    p.rect(track, t.fill(1.5f), 2.5f);
-                    if (const float fw = std::max(ratio > 0 ? 5.f : 0.f, bar_w * ratio); fw > 0) {
-                        p.rect({track.x, track.y, fw, track.h}, t.accent.with_alpha(0.75f), 2.5f);
+            size_t peak_hour = 0;
+            int64_t peak_sec = 0;
+            std::array<int64_t, 4> period_sec{};
+            std::array<int, 4> period_plays{};
+            for (size_t h = 0; h < 24; ++h) {
+                const int64_t s = stats.by_hour[h];
+                period_sec[h / 6] += s;
+                period_plays[h / 6] += stats.plays_by_hour[h];
+                if (s > peak_sec) {
+                    peak_sec = s;
+                    peak_hour = h;
+                }
+            }
+
+            const float roll_in = ui.progress(browser_.entered, 540.f, ease::emphasized);
+            const float tab_wave = ui.progress(browser_.tab_since, 520.f, ease::standard);
+            const auto shown_secs = static_cast<int64_t>(std::llround(std::max(0.f, ui.spring(ui.id("roll-sec"), static_cast<float>(stats.total_seconds), 340.f) * roll_in)));
+            const int shown_plays = static_cast<int>(std::lround(std::max(0.f, ui.spring(ui.id("roll-plays"), static_cast<float>(stats.total_plays), 320.f) * roll_in)));
+            const int shown_songs = static_cast<int>(std::lround(std::max(0.f, ui.spring(ui.id("roll-songs"), static_cast<float>(stats.unique_tracks), 320.f) * roll_in)));
+            const int shown_artists = static_cast<int>(std::lround(std::max(0.f, ui.spring(ui.id("roll-artists"), static_cast<float>(stats.unique_artists), 320.f) * roll_in)));
+
+            // Acoustic Chronometer hero card: canonical card surface + two-phase L-curve wide <-> narrow morph.
+            const float hero_in = ui.cascade(browser_.entered, 0, pace::arrive);
+            const Rect hero_card{body.x, y + (1.f - hero_in) * 10.f, body.w, hero_h};
+            {
+                Fade hero_fade(p, hero_in);
+                p.rect(hero_card, t.dark ? t.fill(0.85f) : t.bg.mix(t.surface, 0.36f), t.radius_l() * 0.8f);
+                ui.push_clip(hero_card);
+
+                const Rect dial_area =
+                    mix(Rect{hero_card.x, hero_card.y, hero_card.w, 228.f}, Rect{hero_card.x, hero_card.y, 256.f, hero_wide_h}, smooth01((wide_k - 0.25f) / 0.75f));
+                const float info_x = std::lerp(hero_card.x, hero_card.x + 257.f, smooth01(wide_k / 0.55f));
+                const float info_y = std::lerp(hero_card.y + 229.f, hero_card.y, smooth01((wide_k - 0.45f) / 0.55f));
+                const Rect info_area{info_x, info_y, std::max(0.f, hero_card.right() - info_x), std::max(0.f, hero_card.bottom() - info_y)};
+
+                if (wide_k > 0.01f) {
+                    p.rect({dial_area.right(), hero_card.y + 22.f, 1.f, std::max(0.f, hero_card.h - 44.f)}, t.line(0.55f * smooth01((wide_k - 0.5f) / 0.5f)));
+                }
+                if (const float hdiv_a = smooth01((0.5f - wide_k) / 0.5f); hdiv_a > 0.01f) {
+                    p.rect({hero_card.x + 20.f, dial_area.bottom(), std::max(0.f, hero_card.w - 40.f), 1.f}, t.line(0.55f * hdiv_a));
+                }
+
+                const float ix = info_area.x + 24.f, iw = std::max(0.f, info_area.w - 48.f);
+                const float band3_y = info_area.y + std::lerp(148.f, 168.f, wide_k), strip_y = band3_y + 20.f;
+                const size_t shown_segs = multi_source ? std::min<size_t>(n_sources, 4) : 4;
+                constexpr float tile_gap = 20.f, strip_h = 44.f;
+                const float tile_w = std::max(0.f, (iw - tile_gap * static_cast<float>(shown_segs - 1)) / static_cast<float>(shown_segs));
+
+                constexpr float tau = 2.f * std::numbers::pi_v<float>, slot = tau / 24.f;
+                constexpr float r_track_in = 70.f, r_plat_out = 61.f, plat_base_th = 4.5f;
+                const float cx = dial_area.x + dial_area.w * 0.5f, cy = dial_area.y + dial_area.h * 0.5f;
+                const float plat_gap_rad = (plat_base_th + 5.5f) / (r_plat_out - plat_base_th * 0.5f);
+                const float plat_usable = std::max(0.1f, tau - static_cast<float>(shown_segs) * plat_gap_rad);
+
+                std::array<float, 4> src_starts{}, src_sweeps{};
+                if (multi_source) {
+                    float cur = 0.f;
+                    for (size_t i = 0; i < shown_segs; ++i) {
+                        const float sw = std::max(0.04f, plat_usable * std::clamp(static_cast<float>(stats.by_source[i].seconds) / static_cast<float>(total_sec), 0.f, 1.f));
+                        src_starts[i] = cur;
+                        src_sweeps[i] = sw;
+                        cur += sw + plat_gap_rad;
                     }
                 }
-                ui.label({row.right() - stat_w, row.y, stat_w, row.h}, detail, t.style(type::caption, t.text_dim, text::tabular_nums), Align::right);
-                sy += 34.f;
-            }
-            y += box_h + 26.f;
-        }
 
-        // Top artists.
-        std::optional<Card> open_artist;
-        if (n_artists > 0) {
-            section_heading(ui, body.x, y, body.w, lyren::tr("Top artists"), int_text(n_artists));
-            y += 34.f;
-            constexpr float col_gap = 12.f, row_h = 46.f, row_gap = 6.f;
-            const float col_w = (body.w - col_gap * static_cast<float>(artist_cols - 1)) / static_cast<float>(artist_cols);
-            const int64_t peak = std::max<int64_t>(1, stats.top_artists.front().seconds);
-            ui.push_id(ui.id("stats-artists"));
-            for (size_t i = 0; i < n_artists; ++i) {
-                const auto &art = stats.top_artists[i];
-                const size_t r_idx = i / static_cast<size_t>(artist_cols), c_idx = i % static_cast<size_t>(artist_cols);
-                const Rect row{body.x + static_cast<float>(c_idx) * (col_w + col_gap), y + static_cast<float>(r_idx) * (row_h + row_gap), col_w, row_h};
-                const ui::Id aid = ui.id(static_cast<uint64_t>(i));
-                const bool clickable = !art.artist_id.empty();
-                const auto it = clickable ? ui.interact(aid, row) : ui::Interaction{};
-                if (clickable && it.hovered) {
-                    ui.cursor = wl::Cursor::pointer;
-                }
-                const float hot = clickable ? ui.anim(aid, it.hovered ? 1.f : 0.f, pace::quick) : 0.f;
-                p.rect(row, card_bg.mix(t.fill(1.5f), hot * 0.55f), t.radius_s(), card_edge, 1);
-
-                ui.label({row.x + 12, row.y, 24, row.h}, int_text(i + 1), t.style(type::caption, i < 3 ? t.accent : t.faint(), text::semibold | text::tabular_nums), Align::center);
-                const auto dur = format_listen_time(art.seconds);
-                const std::string right_txt = std::format("{} · {}", lyren::trf("{} plays", art.plays), std::string_view(dur));
-                const float rw = std::min(132.f, std::ceil(p.measure(right_txt, t.style(type::caption, {}, text::tabular_nums))) + 6);
-                const float nx = row.x + 40;
-                const float nw = std::max(0.f, row.right() - 14 - rw - nx - 8);
-                ui.label({nx, row.y + 8, nw, 20}, art.name, t.style(type::body, t.text, text::medium));
-                ui.label({row.right() - 14 - rw, row.y + 8, rw, 20}, right_txt, t.style(type::caption, t.text_dim, text::tabular_nums), Align::right);
-                const float bw = std::max(0.f, row.right() - 14 - nx);
-                const float ratio = std::clamp(static_cast<float>(art.seconds) / static_cast<float>(peak), 0.f, 1.f);
-                p.rect({nx, row.bottom() - 11, bw, 3}, t.fill(1.4f), 1.5f);
-                if (const float fw = std::max(ratio > 0 ? 4.f : 0.f, bw * ratio); fw > 0) {
-                    p.rect({nx, row.bottom() - 11, fw, 3}, t.accent.with_alpha(0.62f), 1.5f);
-                }
-                if (clickable && it.clicked) {
-                    open_artist = Card{.kind = CardKind::artist, .source = art.source, .instance = art.instance, .id = art.artist_id, .title = art.name};
-                }
-            }
-            ui.pop_id();
-            y += static_cast<float>(artist_rows) * (row_h + row_gap) - row_gap + 26.f;
-        }
-
-        // Most played songs.
-        if (n_tracks > 0) {
-            section_heading(ui, body.x, y, body.w, lyren::tr("Most played"), int_text(n_tracks));
-            y += 34.f;
-            constexpr float row_h = 54.f;
-            const Rect clip = ui.clip();
-            ui.push_id(ui.id("stats-tracks"));
-            for (size_t i = 0; i < n_tracks; ++i) {
-                const Rect row{body.x - 4, y + static_cast<float>(i) * row_h, body.w + 8, row_h};
-                if (row.bottom() < clip.y || row.y > clip.bottom()) {
-                    continue;
-                }
-                const auto &item = stats.top_tracks[i];
-                const Track &track = item.track;
-                const ui::Id tid = ui.id(static_cast<uint64_t>(i));
-                const bool on = playback_.is_current(track);
-                const bool pointed = ui.hovering(row);
-                const float hot = ui.anim(tid, pointed ? 1.f : 0.f, pace::quick);
-                if (hot > 0 || on) {
-                    p.rect(row.inset(0, 2), on ? t.accent.with_alpha(0.065f + 0.045f * hot) : t.fill(hot), t.radius_s());
-                }
-                const Rect idx_r{row.x + 6, row.y, 34, row.h};
-                if (pointed) {
-                    if (ui.icon_button(ui::sub_id(tid, 1), ui::center(idx_r, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
-                        if (on) {
-                            playback_.toggle();
-                        } else {
-                            playback_.play(stats_tracks_, static_cast<int>(i));
+                int hovered_hour = -1, hovered_source = -1, hovered_period = -1;
+                if (const auto dial_it = ui.interact(ui.id("stats-dial"), {cx - 102.f, cy - 102.f, 204.f, 204.f}); dial_it.hovered) {
+                    const float dx = dial_it.px - cx, dy = dial_it.py - cy, dist = std::hypot(dx, dy);
+                    float angle = std::atan2(dx, -dy);
+                    if (angle < 0.f) {
+                        angle += tau;
+                    }
+                    if (dist >= r_track_in - 4.f && dist <= r_track_in + 24.f) {
+                        hovered_hour = static_cast<int>(std::floor(angle / slot)) % 24;
+                        ui.cursor = wl::Cursor::pointer;
+                    } else if (multi_source && dist >= r_plat_out - 10.f && dist < r_track_in - 4.f) {
+                        for (size_t i = 0; i < shown_segs; ++i) {
+                            if (angle >= src_starts[i] && angle <= src_starts[i] + src_sweeps[i] + plat_gap_rad) {
+                                hovered_source = static_cast<int>(i);
+                                ui.cursor = wl::Cursor::pointer;
+                                break;
+                            }
                         }
                     }
-                } else if (on) {
-                    ui.equalizer(ui::sub_id(tid, 2), ui::center(idx_r, 14, 14), t.accent, playback_.playing());
-                } else {
-                    ui.label(idx_r, int_text(i + 1), t.style(type::label, t.faint(), text::tabular_nums), Align::center);
+                }
+                for (size_t i = 0; i < shown_segs; ++i) {
+                    if (ui.hovering({ix + static_cast<float>(i) * (tile_w + tile_gap), strip_y, tile_w, strip_h})) {
+                        (multi_source ? hovered_source : hovered_period) = static_cast<int>(i);
+                        ui.cursor = wl::Cursor::pointer;
+                    }
+                }
+                if (hovered_hour >= 0) {
+                    stats_inspect_kind_ = 1, stats_inspect_idx_ = hovered_hour;
+                } else if (hovered_source >= 0) {
+                    stats_inspect_kind_ = 2, stats_inspect_idx_ = hovered_source;
+                } else if (hovered_period >= 0) {
+                    stats_inspect_kind_ = 3, stats_inspect_idx_ = hovered_period;
                 }
 
-                const Rect art{idx_r.right() + 4, row.y + (row.h - 38) / 2, 38, 38};
-                cover(ui, art, track.cover, t.radius_s());
+                // Concentric vinyl grooves + 24-hour radial spectrogram petals.
+                p.rect({cx - r_track_in, cy - r_track_in, r_track_in * 2.f, r_track_in * 2.f}, {}, r_track_in, t.line(0.42f), 1.f);
+                p.rect({cx - 54.f, cy - 54.f, 108.f, 108.f}, {}, 54.f, t.line(0.32f), 1.f);
 
-                const auto dur = format_listen_time(item.seconds);
-                const std::string right_txt = std::format("{} · {}", lyren::trf("{} plays", item.plays), std::string_view(dur));
-                const float right_w = std::min(152.f, std::ceil(p.measure(right_txt, t.style(type::caption, {}, text::tabular_nums))) + 6);
-                ui.label({row.right() - 12 - right_w, row.y, right_w, row.h}, right_txt, t.style(type::caption, t.text_dim, text::tabular_nums), Align::right);
+                const bool any_hour_focus = hovered_hour >= 0 || hovered_period >= 0;
+                ui.push_id(ui.id("stats-dial-hours"));
+                for (size_t h = 0; h < 24; ++h) {
+                    const ui::Id bid = ui.id(static_cast<uint64_t>(h));
+                    const float h_in = ui.progress(browser_.entered + static_cast<double>(h) * 0.015, 360.f, ease::emphasized);
+                    const float wave_pulse =
+                        tab_wave < 1.f && t.motion > 0.f
+                            ? std::sin(std::clamp(tab_wave * 1.45f - static_cast<float>(h) / 24.f * 0.45f, 0.f, 1.f) * std::numbers::pi_v<float>) * (1.f - tab_wave)
+                            : 0.f;
+                    const bool hour_focus = (hovered_hour == static_cast<int>(h)) || (hovered_period >= 0 && static_cast<int>(h) / 6 == hovered_period);
+                    const float hot = std::max(0.f, ui.spring(ui::sub_id(bid, 3), hour_focus ? 1.f : 0.f, 180.f, 0.18f));
+                    const int64_t sec = stats.by_hour[h];
+                    const float ratio = peak_sec > 0 && sec > 0 ? static_cast<float>(sec) / static_cast<float>(peak_sec) : 0.f;
+                    const float th_spring = ui.spring(ui::sub_id(bid, 1), sec > 0 ? (4.2f + 6.4f * std::pow(ratio, 0.85f)) : 2.2f, 320.f, 0.14f);
+                    const float th = std::max(2.0f, th_spring * h_in + 3.6f * hot + 2.6f * wave_pulse);
+                    const float r_out = r_track_in + th;
+                    const float sweep = std::max(0.025f, slot - (th + 3.8f) / (r_track_in + th * 0.5f));
+                    const float active_a = ui.anim(ui::sub_id(bid, 2), sec > 0 ? (h == peak_hour ? 1.f : (0.34f + 0.58f * ratio)) : 0.f, pace::steady);
+                    const float dim_k = ui.anim(ui::sub_id(bid, 4), any_hour_focus && !hour_focus ? 0.34f : 1.f, pace::quick);
+                    const ui::Color quiet_col = (t.dark ? t.fill(1.75f) : t.border.with_alpha(0.92f)).mix(t.accent, 0.45f * hot).with_alpha(dim_k);
+                    const ui::Color col = active_a > 0.01f ? t.accent.with_alpha(std::clamp((active_a + 0.28f * hot + 0.18f * wave_pulse) * dim_k, 0.08f, 1.f)) : quiet_col;
+                    p.arc({cx - r_out, cy - r_out, r_out * 2.f, r_out * 2.f}, th, (static_cast<float>(h) + 0.5f) * slot - sweep * 0.5f, sweep, col);
+                }
+                ui.pop_id();
 
-                float right_edge = row.right() - 12 - right_w - 10;
-                if (n_sources > 1 && body.w >= 540) {
-                    const auto *entry = env_.providers.entry(track.source, track.instance);
-                    const std::string_view src_short = entry ? lyren::tr(entry->short_name) : lyren::tr(platform(track.source).short_name);
-                    const auto pill_st = t.style(type::micro, t.text_dim);
-                    const float pw = std::ceil(p.measure(src_short, pill_st)) + 14;
-                    const Rect pill{right_edge - pw, row.y + (row.h - 20) / 2, pw, 20};
-                    p.rect(pill, t.fill(1.0f), 10);
-                    ui.label(pill, src_short, pill_st, Align::center);
-                    right_edge = pill.x - 10;
+                if (multi_source) {
+                    const float plat_in = ui.progress(browser_.entered + 0.08, 480.f, ease::emphasized);
+                    const ui::Id plat_id = ui.id("stats-dial-plat");
+                    for (size_t i = 0; i < shown_segs; ++i) {
+                        const float s_start = ui.spring(ui::sub_id(plat_id, i * 4), src_starts[i], 320.f);
+                        const float s_sweep = ui.spring(ui::sub_id(plat_id, i * 4 + 1), src_sweeps[i], 320.f) * plat_in;
+                        const float shot = std::max(0.f, ui.spring(ui::sub_id(plat_id, i * 4 + 2), hovered_source == static_cast<int>(i) ? 1.f : 0.f, 180.f, 0.16f));
+                        const float sdim = ui.anim(ui::sub_id(plat_id, i * 4 + 3), hovered_source >= 0 && hovered_source != static_cast<int>(i) ? 0.28f : 1.f, pace::quick);
+                        const float sr = r_plat_out + 1.4f * shot;
+                        if (s_sweep > 0.01f) {
+                            p.arc({cx - sr, cy - sr, sr * 2.f, sr * 2.f}, plat_base_th + 2.8f * shot, s_start + plat_gap_rad * 0.5f, s_sweep, seg_colors[i].with_alpha(sdim));
+                        }
+                    }
                 }
 
-                const float tx = art.right() + 12;
-                const float tw = std::max(0.f, right_edge - tx);
-                ui.label({tx, row.y + 8, tw, 20}, track.title, t.style(type::body, on ? t.accent : t.text, on ? text::medium : 0));
-                ui.label({tx, row.y + 29, tw, 18}, track.artist, t.style(type::caption, t.text_dim));
-
-                const auto it = ui.interact(tid, row);
-                if (it.double_clicked) {
-                    playback_.play(stats_tracks_, static_cast<int>(i));
-                } else if (it.right_clicked) {
-                    shell_.tracks.menu(ui, it.px, it.py, stats_tracks_, static_cast<int>(i));
+                struct Cardinal {
+                    float dx, dy;
+                    int quad;
+                    std::string_view lbl;
+                };
+                constexpr std::array<Cardinal, 4> cardinals{{{0.f, -97.f, 0, "00"}, {97.f, 0.f, 1, "06"}, {0.f, 97.f, 2, "12"}, {-97.f, 0.f, 3, "18"}}};
+                for (const auto &[dx, dy, quad, lbl] : cardinals) {
+                    const bool lit = (hovered_hour >= 0 && hovered_hour / 6 == quad) || hovered_period == quad;
+                    ui.label({cx + dx - 12.f, cy + dy - 8.f, 24.f, 16.f}, lbl, t.style(type::micro, lit ? t.text : t.faint(), text::tabular_nums), Align::center);
                 }
+
+                // Split-phase center readout so resting and hovered labels never ghost over each other.
+                const float inspect_k = ui.anim(ui.id("stats-dial-inspect"), (hovered_hour >= 0 || hovered_source >= 0 || hovered_period >= 0) ? 1.f : 0.f, pace::quick);
+                const Rect ctr{cx - 50.f, cy - 34.f, 100.f, 68.f};
+                auto draw_ctr = [&](float alpha, float dy, std::string_view top, ui::Color top_col, uint8_t top_f, std::string_view mid, std::string_view bot, ui::Color bot_col,
+                                    uint8_t bot_f) {
+                    Fade f(p, alpha);
+                    ui.label({ctr.x, ctr.y + 2.f + dy, ctr.w, 15.f}, top, t.style(type::micro, top_col, top_f), Align::center);
+                    ui.label({ctr.x, ctr.y + 18.f + dy, ctr.w, 30.f}, mid, t.style(22.f, t.text, text::semibold | text::tabular_nums), Align::center);
+                    if (!bot.empty()) {
+                        ui.label({ctr.x, ctr.y + 50.f + dy, ctr.w, 15.f}, bot, t.style(type::micro, bot_col, bot_f), Align::center);
+                    }
+                };
+                if (const float rest_a = std::clamp(1.f - inspect_k * 2.f, 0.f, 1.f); rest_a > 0.01f) {
+                    const std::string peak_lbl = peak_sec > 0 ? lyren::trf("Peak {:02}:00", peak_hour) : std::string{};
+                    draw_ctr(rest_a, -(1.f - rest_a) * 3.f, lyren::tr("Listening time"), t.text_dim, 0, format_listen_time(shown_secs), peak_lbl, t.accent,
+                             text::medium | text::tabular_nums);
+                }
+                if (const float insp_a = std::clamp(inspect_k * 2.f - 1.f, 0.f, 1.f); insp_a > 0.01f && stats_inspect_kind_ > 0) {
+                    const float dy = (1.f - insp_a) * 3.f;
+                    if (stats_inspect_kind_ == 1 && stats_inspect_idx_ >= 0 && stats_inspect_idx_ < 24) {
+                        const auto h = static_cast<size_t>(stats_inspect_idx_);
+                        draw_ctr(insp_a, dy, small_format<24>("{:02}:00–{:02}:00", h, (h + 1) % 24), t.accent, text::semibold | text::tabular_nums,
+                                 format_listen_time(stats.by_hour[h]), lyren::trf("{} plays", stats.plays_by_hour[h]), t.text_dim, text::tabular_nums);
+                    } else if (stats_inspect_kind_ == 2 && stats_inspect_idx_ >= 0 && static_cast<size_t>(stats_inspect_idx_) < n_sources) {
+                        const auto &src = stats.by_source[static_cast<size_t>(stats_inspect_idx_)];
+                        const int pct = static_cast<int>(std::lround(static_cast<double>(src.seconds) * 100.0 / static_cast<double>(total_sec)));
+                        draw_ctr(insp_a, dy, source_by_id(src.source_id), t.accent, text::semibold | text::tabular_nums, small_format<16>("{}%", pct),
+                                 format_listen_time(src.seconds), t.text_dim, text::tabular_nums);
+                    } else if (stats_inspect_kind_ == 3 && stats_inspect_idx_ >= 0 && stats_inspect_idx_ < 4) {
+                        const auto pi = static_cast<size_t>(stats_inspect_idx_);
+                        const int pct = static_cast<int>(std::lround(static_cast<double>(period_sec[pi]) * 100.0 / static_cast<double>(total_sec)));
+                        draw_ctr(insp_a, dy, lyren::tr(period_keys[pi]), t.accent, text::semibold | text::tabular_nums, format_listen_time(period_sec[pi]),
+                                 small_format<48>("{}% · {}", pct, lyren::trf("{} plays", period_plays[pi])), t.text_dim, text::tabular_nums);
+                    }
+                }
+
+                // Right side: editorial habit identity + spring counters + cross-brushed breakdown strip.
+                {
+                    ui.push_clip(info_area);
+                    Rect info_slide = info_area;
+                    Fade info_fade(p, tab_enter(ui, info_slide));
+                    const float sx = info_slide.x + 24.f, top_y = info_slide.y + std::lerp(14.f, 20.f, wide_k);
+
+                    const std::string_view habit_key = peak_hour < 6    ? "Midnight listener"
+                                                       : peak_hour < 12 ? "Morning rhythm"
+                                                       : peak_hour < 18 ? "Afternoon flow"
+                                                       : peak_hour < 22 ? "Evening unwind"
+                                                                        : "Late-night repeat";
+                    ui.label({sx, top_y, iw * 0.58f, 26.f}, lyren::tr(habit_key), t.style(type::title, t.text, text::semibold));
+                    if (peak_sec > 0) {
+                        const int peak_pct = static_cast<int>(std::lround(static_cast<double>(peak_sec) * 100.0 / static_cast<double>(total_sec)));
+                        ui.label({sx + iw * 0.42f, top_y + 4.f, iw * 0.58f, 20.f}, small_format<32>("{:02}:00 – {:02}:00 · {}%", peak_hour, (peak_hour + 1) % 24, peak_pct),
+                                 t.style(type::caption, t.accent, text::medium | text::tabular_nums), Align::right);
+                    }
+                    if (stats.active_days > 0) {
+                        const auto pace = small_format<64>("{} · {}", lyren::trf("Active {}d", stats.active_days),
+                                                           lyren::trf("Avg {}/d", std::string_view(format_listen_time(stats.total_seconds / stats.active_days))));
+                        ui.label({sx, top_y + 29.f, iw, 18.f}, pace, t.style(type::caption, t.text_dim, text::tabular_nums));
+                    }
+
+                    const float div1_y = info_area.y + std::lerp(68.f, 78.f, wide_k);
+                    p.rect({ix, div1_y, iw, 1.f}, t.line(0.55f));
+                    const auto plays_text = grouped(shown_plays), songs_text = grouped(shown_songs), artists_text = grouped(shown_artists);
+                    const std::array<std::pair<std::string_view, std::string_view>, 3> pillars{
+                        {{lyren::tr("Plays"), plays_text}, {lyren::tr("Songs played"), songs_text}, {lyren::tr("Artists"), artists_text}}};
+                    const float cell_w = iw / 3.f;
+                    for (size_t i = 0; i < 3; ++i) {
+                        const float px = sx + static_cast<float>(i) * cell_w;
+                        ui.label({px, div1_y + 12.f, cell_w - 8.f, 16.f}, pillars[i].first, t.style(type::micro, t.text_dim));
+                        ui.label({px, div1_y + 30.f, cell_w - 8.f, 26.f}, pillars[i].second, t.style(type::title, t.text, text::semibold | text::tabular_nums));
+                    }
+
+                    p.rect({ix, info_area.y + std::lerp(138.f, 154.f, wide_k), iw, 1.f}, t.line(0.55f));
+                    ui.label({sx, band3_y, iw, 16.f}, lyren::tr(multi_source ? "By platform" : "Time of day"), t.style(type::micro, t.faint(), text::semibold));
+
+                    const float tile_in = ui.progress(browser_.entered + 0.12, 420.f, ease::emphasized);
+                    ui.push_id(ui.id("stats-tiles"));
+                    for (size_t i = 0; i < shown_segs; ++i) {
+                        const Rect tile{sx + static_cast<float>(i) * (tile_w + tile_gap), strip_y, tile_w, strip_h};
+                        const ui::Id tid = ui.id(static_cast<uint64_t>(i));
+                        const bool focused = (multi_source ? hovered_source : hovered_period) == static_cast<int>(i);
+                        const float hot = ui.anim(tid, focused ? 1.f : 0.f, pace::quick);
+                        if (hot > 0.01f) {
+                            p.rect(tile.inset(-4.f, -2.f), t.fill(hot * 0.9f), t.radius_s());
+                        }
+                        const int64_t item_sec = multi_source ? stats.by_source[i].seconds : period_sec[i];
+                        const float ratio = std::clamp(static_cast<float>(item_sec) / static_cast<float>(total_sec), 0.f, 1.f);
+                        const int pct = static_cast<int>(std::lround(static_cast<double>(item_sec) * 100.0 / static_cast<double>(total_sec)));
+                        const std::string_view name = multi_source ? source_by_id(stats.by_source[i].source_id) : lyren::tr(period_keys[i]);
+                        const ui::Color dot_col = multi_source ? seg_colors[i] : t.accent.with_alpha(item_sec > 0 ? (0.42f + 0.58f * ratio) : 0.25f);
+
+                        p.rect({tile.x, tile.y + 8.f, 6.f, 6.f}, dot_col, 3.f);
+                        const auto pct_txt = small_format<16>("{}%", pct);
+                        const auto pct_st = t.style(type::caption, focused ? t.accent : t.text_dim, (focused ? text::medium : 0) | text::tabular_nums);
+                        const float pw = std::ceil(p.measure(pct_txt, pct_st)) + 2.f;
+                        ui.label({tile.x + 11.f, tile.y + 1.f, std::max(0.f, tile.w - 11.f - pw - 4.f), 20.f}, name,
+                                 t.style(type::caption, i == 0 || focused ? t.text : t.text_dim, focused ? text::medium : 0));
+                        ui.label({tile.right() - pw, tile.y + 1.f, pw, 20.f}, pct_txt, pct_st, Align::right);
+
+                        const Rect bar_track{tile.x, tile.y + 27.f, tile.w, 3.5f};
+                        p.rect(bar_track, t.fill(1.45f), 1.75f);
+                        if (const float bw = std::max(item_sec > 0 ? 4.f : 0.f, ui.spring(ui::sub_id(tid, 1), tile.w * ratio, 320.f) * tile_in); bw > 0.5f) {
+                            p.rect({bar_track.x, bar_track.y, std::min(bw, bar_track.w), bar_track.h}, dot_col.mix(t.accent, 0.35f * hot), 1.75f);
+                        }
+                    }
+                    ui.pop_id();
+                    ui.pop_clip();
+                }
+                ui.pop_clip();
+            }
+
+            y += hero_h + 28.f;
+            const double since = std::max(browser_.entered, browser_.tab_since);
+            const float rank_x_k = smooth01(split_k / 0.55f), rank_y_k = smooth01((split_k - 0.35f) / 0.65f);
+            const float wide_left_w = std::round((body.w - col_gap) * 0.60f);
+            const float left_w = std::lerp(body.w, wide_left_w, rank_x_k);
+            const float right_x = std::lerp(body.x, body.x + wide_left_w + col_gap, rank_x_k);
+            const float right_w = std::lerp(body.w, body.w - col_gap - wide_left_w, rank_x_k);
+            const float tab_k = ui.progress(browser_.tab_since, pace::arrive, ease::emphasized);
+            const float rank_dx = (1.f - tab_k) * 20.f * static_cast<float>(browser_.tab_direction);
+            Fade rank_fade(p, tab_k);
+            const Rect clip = ui.clip();
+
+            if (n_tracks > 0) {
+                section_heading(ui, body.x + rank_dx, y, left_w, lyren::tr("Most played"), int_text(n_tracks));
+                const float list_y = y + 36.f;
+                const auto plays_st = t.style(type::label, t.text, text::medium | text::tabular_nums);
+                const auto dur_st = t.style(type::caption, t.faint(), text::tabular_nums);
+                const auto src_st = t.style(type::caption, t.faint());
+                struct RowMeta {
+                    std::string plays;
+                    SmallText<24> dur;
+                    float pw = 0.f, dw = 0.f;
+                    std::string_view src;
+                };
+                std::array<RowMeta, 15> rows;
+                float metric_col_w = 0.f, source_col_w = 0.f;
+                const bool show_src = multi_source && left_w >= 430.f;
+                for (size_t i = 0; i < n_tracks; ++i) {
+                    const auto &item = stats.top_tracks[i];
+                    auto &m = rows[i];
+                    m.plays = lyren::trf("{} plays", item.plays);
+                    m.dur = format_listen_time(item.seconds);
+                    m.pw = p.measure(m.plays, plays_st);
+                    m.dw = p.measure(m.dur, dur_st);
+                    metric_col_w = std::max({metric_col_w, std::ceil(m.pw), std::ceil(m.dw)});
+                    if (show_src) {
+                        m.src = source_short_label(env_.providers, item.track.source, item.track.instance);
+                        source_col_w = std::max(source_col_w, std::ceil(p.measure(m.src, src_st)) + 4.f);
+                    }
+                }
+                metric_col_w = std::min(metric_col_w + 4.f, 92.f);
+                source_col_w = std::min(source_col_w, 72.f);
+
+                ui.push_id(ui.id("stats-tracks"));
+                for (size_t i = 0; i < n_tracks; ++i) {
+                    const float in = ui.cascade(since, static_cast<int>(i));
+                    const Rect row{body.x + rank_dx - 4.f, list_y + static_cast<float>(i) * row_h + (1 - in) * 12.f, left_w + 8.f, row_h};
+                    if (row.bottom() < clip.y || row.y > clip.bottom()) {
+                        continue;
+                    }
+                    Fade row_fade(p, in);
+                    const Track &track = stats.top_tracks[i].track;
+                    const auto &m = rows[i];
+                    const ui::Id tid = ui.id(static_cast<uint64_t>(i));
+                    const bool on = playback_.is_current(track), pointed = ui.hovering(row);
+                    const float hot = ui.anim(tid, pointed ? 1.f : 0.f, pace::quick);
+                    if (hot > 0 || on) {
+                        p.rect(row.inset(0, 2), on ? t.accent.with_alpha(0.065f + 0.045f * hot) : t.fill(hot), t.radius_s());
+                    }
+                    const Rect idx_r{row.x + 4, row.y, 32, row.h};
+                    if (pointed) {
+                        if (ui.icon_button(ui::sub_id(tid, 1), ui::center(idx_r, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
+                            on ? playback_.toggle() : playback_.play(stats_tracks_, static_cast<int>(i));
+                        }
+                    } else if (on) {
+                        ui.equalizer(ui::sub_id(tid, 2), ui::center(idx_r, 14, 14), t.accent, playback_.playing());
+                    } else {
+                        ui.label(idx_r, int_text(i + 1), t.style(type::label, i < 3 ? t.accent : t.faint(), (i < 3 ? text::semibold : 0) | text::tabular_nums), Align::center);
+                    }
+                    const Rect art{idx_r.right() + 4, row.y + (row.h - 40) / 2, 40, 40};
+                    cover(ui, art, track.cover, t.radius_s());
+
+                    const float metric_right = row.right() - 10.f;
+                    p.text(metric_right - std::min(m.pw, metric_col_w), row.y + 25.f, m.plays, plays_st, metric_col_w);
+                    p.text(metric_right - std::min(m.dw, metric_col_w), row.y + 43.f, m.dur, dur_st, metric_col_w);
+
+                    float right_edge = metric_right - metric_col_w - 8.f;
+                    if (pointed || library_.liked(track)) {
+                        heart(ui, ui::sub_id(tid, 3), {right_edge - 32.f, row.y + (row.h - 32.f) / 2, 32.f, 32.f}, track, 16, &toggled_like);
+                    }
+                    right_edge -= 36.f;
+                    if (source_col_w > 0.f) {
+                        ui.label({right_edge - source_col_w, row.y, source_col_w, row.h}, m.src, src_st, Align::right);
+                        right_edge -= source_col_w + 12.f;
+                    }
+                    const float tx = art.right() + 12.f, tw = std::max(0.f, right_edge - tx);
+                    p.text(tx, row.y + 25.f, track.title, t.style(type::body, on ? t.accent : t.text, on ? text::medium : 0), tw);
+                    p.text(tx, row.y + 43.f, track.artist, t.style(type::caption, t.text_dim), tw);
+
+                    const auto it = ui.interact(tid, row);
+                    if (it.double_clicked) {
+                        playback_.play(stats_tracks_, static_cast<int>(i));
+                    } else if (it.right_clicked) {
+                        shell_.tracks.menu(ui, it.px, it.py, stats_tracks_, static_cast<int>(i));
+                    }
+                }
+                ui.pop_id();
+            }
+
+            if (n_artists > 0) {
+                const float artists_y = std::lerp(tracks_block_h > 0 ? y + tracks_block_h + 26.f : y, y, rank_y_k);
+                section_heading(ui, right_x + rank_dx, artists_y, right_w, lyren::tr("Top artists"), int_text(n_artists));
+                const float list_y = artists_y + 36.f;
+                const auto dur_st = t.style(type::label, t.text, text::medium | text::tabular_nums);
+                const auto sub_st = t.style(type::caption, t.text_dim, text::tabular_nums);
+                std::array<std::pair<SmallText<24>, float>, 10> durs;
+                float dur_col_w = 0.f;
+                for (size_t i = 0; i < n_artists; ++i) {
+                    durs[i].first = format_listen_time(stats.top_artists[i].seconds);
+                    durs[i].second = p.measure(durs[i].first, dur_st);
+                    dur_col_w = std::max(dur_col_w, std::ceil(durs[i].second));
+                }
+                dur_col_w = std::min(dur_col_w + 4.f, 88.f);
+
+                const int64_t top_artist_sec = std::max<int64_t>(1, stats.top_artists.front().seconds);
+                ui.push_id(ui.id("stats-artists"));
+                for (size_t i = 0; i < n_artists; ++i) {
+                    const float in = ui.cascade(since, static_cast<int>(i));
+                    const Rect row{right_x + rank_dx - 4.f, list_y + static_cast<float>(i) * row_h + (1 - in) * 12.f, right_w + 8.f, row_h};
+                    if (row.bottom() < clip.y || row.y > clip.bottom()) {
+                        continue;
+                    }
+                    Fade row_fade(p, in);
+                    const auto &art = stats.top_artists[i];
+                    const ui::Id aid = ui.id(static_cast<uint64_t>(i));
+                    const bool clickable = !art.artist_id.empty();
+                    const auto it = clickable ? ui.interact(aid, row) : ui::Interaction{};
+                    if (clickable && it.hovered) {
+                        ui.cursor = wl::Cursor::pointer;
+                    }
+                    const auto [hot, down] = clickable ? ui.feel(aid, it, pace::quick) : ui::Feel{};
+                    if (hot > 0) {
+                        p.rect(row.inset(down, 2 + down), t.fill(hot), t.radius_s());
+                    }
+                    ui.label({row.x + 4, row.y, 24, row.h}, int_text(i + 1), t.style(type::label, i < 3 ? t.accent : t.faint(), (i < 3 ? text::semibold : 0) | text::tabular_nums),
+                             Align::center);
+                    const Rect disc = Rect{row.x + 32.f, row.y + (row.h - 36.f) / 2 - hot, 36.f, 36.f}.inset(down * 0.8f);
+                    cover(ui, disc, art.cover, disc.w * 0.5f, "user");
+
+                    const float dur_right = row.right() - 10.f, nx = row.x + 80.f;
+                    p.text(dur_right - std::min(durs[i].second, dur_col_w), row.y + 25.f, durs[i].first, dur_st, dur_col_w);
+                    p.text(nx, row.y + 25.f, art.name, t.style(type::body, t.text, text::medium), std::max(0.f, dur_right - dur_col_w - nx - 10.f));
+                    const auto sub = art.tracks > 1 ? small_format<64>("{} · {}", lyren::trf("{} plays", art.plays), lyren::trf("{} songs", art.tracks))
+                                                    : small_format<64>("{}", lyren::trf("{} plays", art.plays));
+                    const float sub_w = p.text(nx, row.y + 43.f, sub, sub_st, std::max(0.f, dur_right - nx));
+
+                    if (const float bar_max_w = std::min(96.f, dur_right - (nx + sub_w + 14.f)); bar_max_w >= 28.f) {
+                        const float share = std::clamp(static_cast<float>(art.seconds) / static_cast<float>(top_artist_sec), 0.f, 1.f);
+                        const float bw = std::max(3.f, ui.spring(ui::sub_id(aid, 1), bar_max_w * share, 300.f) * in);
+                        const Rect meter{dur_right - bar_max_w, row.y + 38.f, bar_max_w, 3.f};
+                        p.rect(meter, t.fill(1.4f), 1.5f);
+                        p.rect({meter.x, meter.y, std::min(bw, meter.w), meter.h}, t.accent.with_alpha(i < 3 ? 0.80f : 0.48f), 1.5f);
+                    }
+                    if (clickable && it.clicked) {
+                        open_artist = Card{.kind = CardKind::artist, .source = art.source, .instance = art.instance, .id = art.artist_id, .title = art.name};
+                    }
+                }
+                ui.pop_id();
             }
             ui.pop_id();
+        }
+
+        ui.pop_clip();
+        if (pinned > 0.01f) {
+            p.raise(hdr_mark, hdr_end);
         }
         ui.end_scroll();
 
-        if (open_artist) {
+        if (toggled_like) {
+            library_.toggle_like(std::move(*toggled_like));
+        }
+        if (go_recent) {
+            browser_.open(Page::recent);
+        } else if (open_artist) {
             browser_.open(Page::artist, *open_artist);
         }
     }
@@ -1314,9 +1653,10 @@ namespace lyren {
         }
     }
 
-    // Each search starts its lists from the top; a platform's tabs keep their own places.
+    // Each search starts its lists from the top; each platform's tabs keep their own places.
     ui::Id Pages::search_scroll_id(ui::Ui &ui, int tab) const {
-        const uint64_t source_hash = browser_.search_aggregated() ? 0x9e3779b97f4a7c15ull : std::hash<std::string_view>{}(browser_.active_id());
+        const auto &sk = browser_.search_source();
+        const uint64_t source_hash = static_cast<uint64_t>(std::to_underlying(sk.source)) ^ (std::hash<std::string_view>{}(sk.instance) * 0x9e3779b97f4a7c15ull);
         return ui::sub_id(ui::sub_id(ui.id("search-results"), browser_.search_serial()), source_hash * 5 + static_cast<uint64_t>(tab));
     }
 
@@ -1325,199 +1665,85 @@ namespace lyren {
         const auto &t = ui.theme();
         const Rect body = page_frame(r);
         const auto &entries = env_.providers.entries();
-        const bool multi_provider = entries.size() > 1;
-        const bool aggregated = multi_provider && browser_.search_aggregated();
-        const auto *active_entry = env_.providers.entry(browser_.active(), browser_.active_key().instance);
-        const std::string_view source_short = active_entry ? lyren::tr(active_entry->short_name) : lyren::tr(platform(browser_.active()).short_name);
+        SourceKey sk = browser_.search_source();
+        if (!env_.providers.contains(sk.source, sk.instance)) {
+            sk = browser_.active_key();
+        }
+        const auto &search_provider = env_.provider(sk.source, sk.instance);
+        const std::string_view source_short = source_short_label(env_.providers, sk.source, sk.instance);
         const std::array<std::string_view, 5> tabs = {lyren::tr("Tracks"), lyren::tr("Albums"), lyren::tr("Artists"), lyren::tr("Playlists"), lyren::tr("Users")};
         const std::array kinds = {lyren::tr("songs"), lyren::tr("albums"), lyren::tr("artists"), lyren::tr("playlists"), lyren::tr("users")};
 
+        std::inplace_vector<const SourceEntry *, 16> searchable;
+        int active_src_idx = 0;
+        for (const auto &entry : entries) {
+            if (std::ranges::any_of(entry.provider->capabilities.search, std::identity{})) {
+                if (entry.source == sk.source && entry.instance == sk.instance) {
+                    active_src_idx = static_cast<int>(searchable.size());
+                }
+                if (searchable.size() < searchable.capacity()) {
+                    searchable.push_back(&entry);
+                }
+            }
+        }
+
+        const std::string heading = '"' + browser_.searched() + '"';
+        int &tab = browser_.search_tab();
+        const auto tab_enabled = search_provider.capabilities.search;
+        const ui::Id scroll = search_scroll_id(ui, tab);
+        Listing &shown = browser_.results(tab);
+
+        // Native proportional Lyren segmented switcher aligned with the page title; collapses to a native chip menu when narrow.
+        float title_max_w = body.w;
+        if (searchable.size() > 1) {
+            const auto sw_st = t.style(type::label, {}, text::medium);
+            const float sw_y = r.y + 32.f;
+            std::inplace_vector<std::string_view, 16> labels;
+            float inline_w = 0.f;
+            for (const auto *entry : searchable) {
+                const std::string_view lbl = lyren::tr(entry->short_name);
+                labels.push_back(lbl);
+                inline_w += std::ceil(p.measure(lbl, sw_st)) + 24.f;
+            }
+            const float title_natural = std::ceil(p.measure(heading, t.style(type::display, {}, text::semibold)));
+            const float min_title_w = std::min(title_natural + 16.f, 220.f);
+            const bool inline_switcher = searchable.size() <= 6 && inline_w + min_title_w + 24.f <= body.w;
+            if (inline_switcher) {
+                const float sw_x = body.right() - inline_w;
+                int picked_src = active_src_idx;
+                if (ui.segmented(ui.id("search-source"), {sw_x, sw_y, inline_w, control::medium}, labels, picked_src, true)) {
+                    const auto *entry = searchable[static_cast<size_t>(picked_src)];
+                    browser_.switch_search_source(entry->source, entry->instance);
+                }
+                title_max_w = std::max(100.f, sw_x - body.x - 20.f);
+            } else {
+                const float cw = std::min(ui.chip_width(source_short, true), std::max(84.f, body.w - 140.f));
+                const Rect pill{body.right() - cw, sw_y + (control::medium - 30.f) / 2, cw, 30.f};
+                if (ui.chip(ui.id("search-source"), pill, source_short, true, "chevron-down")) {
+                    std::vector<ui::MenuItem> menu;
+                    menu.reserve(searchable.size());
+                    for (size_t i = 0; i < searchable.size(); ++i) {
+                        const auto *entry = searchable[i];
+                        menu.push_back({static_cast<int>(i) == active_src_idx ? "check" : "music", std::string(lyren::tr(entry->name)),
+                                        [this, source = entry->source, inst = entry->instance] {
+                                            browser_.switch_search_source(source, inst);
+                                        }});
+                    }
+                    ui.open_menu(pill.x, pill.bottom() + 6, std::move(menu));
+                }
+                title_max_w = std::max(100.f, pill.x - body.x - 16.f);
+            }
+        }
+
+        ui.label({body.x, r.y + 28, title_max_w, 38}, heading, t.style(type::display, t.text, text::semibold));
+        const std::string sub_text =
+            shown.loaded ? lyren::trf("{}{} {} found", shown.more() ? lyren::tr("About ") : "", shown.total, kinds[tab]) : lyren::trf("Searching {}", source_short);
+        ui.label({body.x, r.y + 70, body.w, 20}, sub_text, t.style(type::label, t.text_dim));
+
         const Rect tab_bar{body.x, r.y + 96.f, body.w, 38};
         p.rect({tab_bar.x, tab_bar.bottom() - 1, tab_bar.w, 1}, t.line());
-        int &tab = browser_.search_tab();
-        std::array<bool, 5> tab_enabled{};
-        if (aggregated) {
-            for (const auto &entry : entries) {
-                for (size_t k = 0; k < 5; ++k) {
-                    tab_enabled[k] |= entry.provider->capabilities.search[k];
-                }
-            }
-        } else {
-            tab_enabled = provider().capabilities.search;
-        }
-        const ui::Id scroll = search_scroll_id(ui, tab);
-
-        // Compact right-aligned scope toggle on the same row as the content tabs: no extra stacked chrome.
-        float right_edge = tab_bar.right();
-        const std::array<std::string_view, 2> scope_labels{source_short, lyren::tr("All platforms")};
-        float scope_w = 0;
-        if (multi_provider && body.w >= 540) {
-            const auto seg_st = t.style(type::label, {}, text::medium);
-            const float widest = std::max(p.measure(scope_labels[0], seg_st), p.measure(scope_labels[1], seg_st));
-            scope_w = std::min(210.f, std::ceil((widest + 24) * 2));
-        }
-
-        if (aggregated) {
-            bool any_loading = false, any_loaded = false, any_error = false;
-            int total_found = 0;
-            double newest_since = browser_.entered;
-            for (const auto &entry : entries) {
-                if (!entry.provider->capabilities.search[static_cast<size_t>(tab)]) {
-                    continue;
-                }
-                Listing &l = browser_.results(entry.source, entry.instance, tab);
-                if (!l.loaded && !l.loading && l.error.empty()) {
-                    browser_.load_all_results(tab);
-                }
-                any_loading |= l.loading;
-                any_loaded |= l.loaded;
-                any_error |= !l.error.empty();
-                if (l.loaded) {
-                    total_found += static_cast<int>(l.size());
-                    newest_since = std::max(newest_since, l.since);
-                }
-            }
-            const float action_w = any_error && !any_loaded ? ui.button_width(lyren::tr("Retry"), true) : control::medium;
-            const Rect action_r{right_edge - action_w, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, action_w, control::medium};
-            if (any_loading) {
-                ui.spinner(ui::center({right_edge - control::medium, action_r.y, control::medium, control::medium}, 16, 16), t.text_dim, 2);
-            } else if (any_error && !any_loaded) {
-                if (ui.button(ui.id("search-refresh"), action_r, lyren::tr("Retry"), ui::ButtonKind::secondary, "refresh-cw")) {
-                    browser_.load_all_results(tab, true);
-                }
-            } else if (ui.icon_button(ui.id("search-refresh"), action_r, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
-                ui.scroll_to(scroll, 0);
-                browser_.reset_all_results(tab);
-            }
-            right_edge = action_r.x - 10;
-            if (scope_w > 0) {
-                int scope = 1;
-                if (ui.segmented(ui.id("search-scope"), {right_edge - scope_w, tab_bar.y + (tab_bar.h - 28) / 2 - 2, scope_w, 28}, scope_labels, scope)) {
-                    browser_.set_search_aggregated(scope == 1);
-                }
-                right_edge -= scope_w + 16;
-            }
-            if (page_tabs(ui, ui.id("search-tabs"), {tab_bar.x, tab_bar.y, std::max(0.f, right_edge - tab_bar.x), tab_bar.h}, tabs, tab, tab_enabled)) {
-                browser_.ensure();
-            }
-
-            page_title(ui, body, r.y + 28, '"' + browser_.searched() + '"',
-                       any_loaded ? lyren::trf("{} {} across platforms", total_found, kinds[tab]) : std::string(lyren::tr("Searching all platforms")));
-
-            Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, r.bottom() - tab_bar.bottom() - 18};
-            Fade fade(p, tab_enter(ui, content));
-            const double since = std::max({browser_.entered, browser_.tab_since, newest_since});
-            const std::array looks{Placeholder::rows, Placeholder::cards, Placeholder::faces, Placeholder::cards, Placeholder::faces};
-
-            if (tab == 0) {
-                if (agg_serial_ != browser_.search_serial() || agg_version_ != browser_.search_version()) {
-                    agg_serial_ = browser_.search_serial();
-                    agg_version_ = browser_.search_version();
-                    agg_tracks_.clear();
-                    std::vector<const std::vector<Track> *> buckets;
-                    buckets.reserve(entries.size());
-                    for (bool want_signed_in : {true, false}) {
-                        for (const auto &entry : entries) {
-                            if (env_.signed_in(entry.source, entry.instance) != want_signed_in) {
-                                continue;
-                            }
-                            if (!entry.provider->capabilities.search[0]) {
-                                continue;
-                            }
-                            const auto &list = browser_.results(entry.source, entry.instance, 0).tracks;
-                            if (!list.empty()) {
-                                buckets.push_back(&list);
-                            }
-                        }
-                    }
-                    size_t max_len = 0, sum_len = 0;
-                    for (const auto *b : buckets) {
-                        max_len = std::max(max_len, b->size());
-                        sum_len += b->size();
-                    }
-                    agg_tracks_.reserve(sum_len);
-                    for (size_t idx = 0; idx < max_len; ++idx) {
-                        for (const auto *b : buckets) {
-                            if (idx < b->size()) {
-                                agg_tracks_.push_back((*b)[idx]);
-                            }
-                        }
-                    }
-                }
-                if (agg_tracks_.empty()) {
-                    if (page_status(ui, content, any_loading, any_error && !any_loaded ? lyren::tr("Could not search all platforms") : std::string_view{}, false,
-                                    Placeholder::rows)) {
-                        return;
-                    }
-                    return empty(ui, content, "search", lyren::tr("No results found"));
-                }
-                shell_.tracks.list(ui, content, scroll, agg_tracks_, since, true);
-                return;
-            }
-
-            // Aggregated cards (albums, artists, playlists, users): grouped cleanly by platform.
-            struct Group {
-                std::string_view name;
-                const std::vector<Card> *cards;
-                double since;
-            };
-            std::vector<Group> groups;
-            groups.reserve(entries.size());
-            for (const auto &entry : entries) {
-                if (!entry.provider->capabilities.search[static_cast<size_t>(tab)]) {
-                    continue;
-                }
-                const Listing &l = browser_.results(entry.source, entry.instance, tab);
-                if (!l.cards.empty()) {
-                    groups.push_back({lyren::tr(entry.name), &l.cards, l.since});
-                }
-            }
-            if (groups.empty()) {
-                if (page_status(ui, content.inset(12, 12), any_loading, any_error && !any_loaded ? lyren::tr("Could not search all platforms") : std::string_view{}, false,
-                                looks[static_cast<size_t>(tab)])) {
-                    return;
-                }
-                return empty(ui, content, "search", lyren::tr("No results found"));
-            }
-            const bool round = tab == 2 || tab == 4;
-            const Rect inner = content.inset(12, 0);
-            const CardGrid g(ui, scroll, inner.w, round ? 130 : 150);
-            float total_h = 12.f;
-            for (size_t gi = 0; gi < groups.size(); ++gi) {
-                if (gi > 0) {
-                    total_h += 24.f;
-                }
-                total_h += 42.f + g.height(groups[gi].cards->size());
-            }
-            total_h += any_loading ? 56.f : 20.f;
-            const float off = ui.begin_scroll(scroll, content, total_h);
-            float y = content.y + 12.f - off;
-            std::optional<Card> opened;
-            for (size_t gi = 0; gi < groups.size(); ++gi) {
-                if (gi > 0) {
-                    y += 24.f;
-                }
-                section_heading(ui, inner.x, y, inner.w, groups[gi].name, int_text(groups[gi].cards->size()));
-                y += 42.f;
-                const ui::Id gid = ui::sub_id(scroll, static_cast<uint64_t>(gi) + 1);
-                if (int picked = card_grid(ui, {inner.x, y, inner.w, 0}, gid, *groups[gi].cards, round, std::max(since, groups[gi].since)); picked >= 0) {
-                    opened = (*groups[gi].cards)[static_cast<size_t>(picked)];
-                }
-                y += g.height(groups[gi].cards->size());
-            }
-            if (any_loading) {
-                ui.spinner(ui::center({inner.x, y, inner.w, 48}, 18, 18), t.text_dim, 2);
-            }
-            ui.end_scroll();
-            if (opened) {
-                browser_.open(*opened);
-            }
-            return;
-        }
-
-        Listing &shown = browser_.results(tab);
         const float action_w = shown.error.empty() ? control::medium : ui.button_width(lyren::tr("Retry"), true);
-        const Rect action_r{right_edge - action_w, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, action_w, control::medium};
+        const Rect action_r{tab_bar.right() - action_w, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, action_w, control::medium};
         auto reload = [&] {
             if (shown.error.empty()) {
                 shown = {};
@@ -1527,7 +1753,7 @@ namespace lyren {
             browser_.load_results(tab, true);
         };
         if (shown.loading) {
-            ui.spinner(ui::center({right_edge - control::medium, action_r.y, control::medium, control::medium}, 16, 16), t.text_dim, 2);
+            ui.spinner(ui::center({tab_bar.right() - control::medium, action_r.y, control::medium, control::medium}, 16, 16), t.text_dim, 2);
         } else if (shown.error.empty()) {
             if (ui.icon_button(ui.id("search-refresh"), action_r, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
                 reload();
@@ -1535,20 +1761,11 @@ namespace lyren {
         } else if (ui.button(ui.id("search-refresh"), action_r, lyren::tr("Retry"), ui::ButtonKind::secondary, "refresh-cw")) {
             reload();
         }
-        right_edge = action_r.x - 10;
-        if (scope_w > 0) {
-            int scope = 0;
-            if (ui.segmented(ui.id("search-scope"), {right_edge - scope_w, tab_bar.y + (tab_bar.h - 28) / 2 - 2, scope_w, 28}, scope_labels, scope)) {
-                browser_.set_search_aggregated(scope == 1);
-            }
-            right_edge -= scope_w + 16;
-        }
-        if (page_tabs(ui, ui.id("search-tabs"), {tab_bar.x, tab_bar.y, std::max(0.f, right_edge - tab_bar.x), tab_bar.h}, tabs, tab, tab_enabled)) {
+        if (page_tabs(ui, ui.id("search-tabs"), {tab_bar.x, tab_bar.y, std::max(0.f, action_r.x - 10 - tab_bar.x), tab_bar.h}, tabs, tab, tab_enabled)) {
             browser_.ensure();
         }
-        page_title(ui, body, r.y + 28, '"' + browser_.searched() + '"',
-                   shown.loaded ? lyren::trf("{}{} {} found", shown.more() ? lyren::tr("About ") : "", shown.total, kinds[tab]) : lyren::trf("Searching {}", source_short));
-        // Tab content slides toward the tab that was picked.
+
+        // Tab content slides toward the tab or platform that was picked.
         Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, r.bottom() - tab_bar.bottom() - 18};
         Fade fade(p, tab_enter(ui, content));
         const double since = std::max({browser_.entered, browser_.tab_since, shown.since});
@@ -1736,6 +1953,7 @@ namespace lyren {
         list_actions(ui, next_x, head.bottom() - btn_h, btn_h, compact);
 
         Rect body{head.x - 12, head.bottom() + 24, head.w + 24, r.bottom() - head.bottom() - 32};
+        Fade tab_fade(p, page == Page::recent ? tab_enter(ui, body) : 1.f);
         const bool login = Browser::needs_login(page) && !signed_in();
         if (tracks.empty() && page_status(ui, body, loading, list_error, login, Placeholder::rows)) {
             if (!loading && !login && !list_error.empty()) {
@@ -1826,10 +2044,12 @@ namespace lyren {
                 spawn(browser_.load_list(browser_.route().list, Page::cloud, c));
             }
         } else if (browser_.route().page == Page::recent) {
-            const std::array<std::string_view, 2> tabs = {lyren::tr("This device"), lyren::tr("Cloud")};
-            const float tabs_w = std::max(160.f, ui.button_width(tabs[0], false) + ui.button_width(tabs[1], false) - 12);
             if (provider().features.recent_plays && signed_in()) {
-                if (ui.segmented(ui.id("recent-tabs"), {x, y + (height - control::medium) / 2, tabs_w, control::medium}, tabs, shelf().recent_tab)) {
+                const std::array<std::string_view, 2> tabs = {lyren::tr("This device"), lyren::tr("Cloud")};
+                const float tabs_w = std::max(160.f, ui.button_width(tabs[0], false) + ui.button_width(tabs[1], false) - 12);
+                const int prev_tab = shelf().recent_tab;
+                if (ui.segmented(ui.id("recent-tabs"), {x, y, tabs_w, height}, tabs, shelf().recent_tab)) {
+                    browser_.tab_direction = shelf().recent_tab > prev_tab ? 1 : -1;
                     browser_.tab_since = ui.now;
                     browser_.reset_selection();
                     ui.scroll_to(scroll_id(ui, "tracks"), 0);
@@ -1839,6 +2059,10 @@ namespace lyren {
                 if (shelf().recent_tab == 1 && !shelf().recent_plays.loading && square("recent-refresh", "refresh-cw", lyren::tr("Refresh"))) {
                     spawn(library_.load_recent_plays(browser_.active(), true));
                 }
+            }
+            const auto stats_lbl = lyren::tr("Listening stats");
+            if (labelled("open-stats", stats_lbl, "bar-chart", ui.button_width(stats_lbl, true))) {
+                browser_.open(Page::stats);
             }
         } else if (browser_.route().page == Page::playlist) {
             if (provider(c).capabilities.collect_playlists && c.collectable && !c.owned && browser_.route().list) {
