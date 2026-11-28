@@ -122,6 +122,18 @@ namespace lyren {
                                                  });
                                     }});
                 }
+                const auto smode = playback_.sleep_mode();
+                std::string sleep_label;
+                if (smode == Playback::SleepMode::after_track) {
+                    sleep_label = std::string(lyren::tr("Sleep timer: after current song"));
+                } else if (smode == Playback::SleepMode::timed) {
+                    sleep_label = lyren::trf("Sleep timer: {}", std::string_view(mmss(playback_.sleep_remaining_seconds())));
+                } else {
+                    sleep_label = std::string(lyren::tr("Sleep timer"));
+                }
+                menu.push_back({"clock", std::move(sleep_label), [this, &ui] {
+                                    shell_.dialogs.sleep_timer(ui);
+                                }});
                 menu.push_back({});
                 menu.push_back({"trash", std::string(lyren::tr("Clear")),
                                 [this, &ui] {

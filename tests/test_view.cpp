@@ -1567,9 +1567,33 @@ TEST_CASE("queue panel reorders rows, trims to current, and restores cleared que
         }
     }
     REQUIRE(queue_more != nullptr);
-    const auto more_runs = scene.click(*queue_more);
+    const ui::Rect more_box = queue_more->box;
+    const auto more_runs = scene.click(more_box.x + more_box.w / 2, more_box.y + more_box.h / 2);
     CHECK(drew(more_runs, "Save queue as playlist"));
     CHECK(drew(more_runs, "Keep only current"));
+    CHECK(drew(more_runs, "Sleep timer"));
+
+    // Sleep timer stays hidden on the player bar while inactive, surfaces while active, and clears on cancel.
+    auto bar_has_clock = [&](std::span<const ui::Painter::Run> runs) {
+        return std::ranges::any_of(runs, [](const ui::Painter::Run &run) {
+            return run.icon && run.text == "clock" && run.box.x > 860.f && run.box.y > 672.f;
+        });
+    };
+    CHECK_FALSE(bar_has_clock(qruns));
+    const auto *sleep_item = scene.find("Sleep timer");
+    REQUIRE(sleep_item != nullptr);
+    const auto sleep_modal = scene.click(*sleep_item);
+    CHECK(drew(sleep_modal, "After current song"));
+    const auto *after_chip = scene.find("After current song");
+    REQUIRE(after_chip != nullptr);
+    const auto after_sleep = scene.click(*after_chip);
+    CHECK(scene.shell.playback.sleep_mode() == Playback::SleepMode::after_track);
+    CHECK(bar_has_clock(after_sleep));
+    scene.shell.playback.cancel_sleep_timer();
+    CHECK_FALSE(bar_has_clock(scene.draw()));
+
+    // Re-open queue overflow menu and test Clear + Undo toast.
+    scene.click(more_box.x + more_box.w / 2, more_box.y + more_box.h / 2);
     const auto *clear_btn = scene.find("Clear");
     REQUIRE(clear_btn != nullptr);
     const auto after_clear = scene.click(*clear_btn);

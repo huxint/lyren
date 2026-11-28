@@ -340,8 +340,19 @@ namespace lyren {
     void Dialogs::sleep_timer(ui::Ui &ui) {
         sleep_input_ = "30";
         sleep_focus_ = true;
-        ui.open_modal(360, 240, [this](ui::Ui &u, Rect r) {
-            dialog_title(u, r, lyren::tr("Sleep timer"), lyren::tr("Pause playback after a set duration"));
+        ui.open_modal(360, 272, [this](ui::Ui &u, Rect r) {
+            const auto smode = playback_.sleep_mode();
+            const bool active = smode != Playback::SleepMode::off;
+            std::string sub;
+            if (smode == Playback::SleepMode::after_track) {
+                sub = std::string(lyren::tr("Sleep timer: after current song"));
+            } else if (smode == Playback::SleepMode::timed) {
+                sub = lyren::trf("Sleep timer: {}", std::string_view(mmss(playback_.sleep_remaining_seconds())));
+                u.wake(u.now + 1.0);
+            } else {
+                sub = std::string(lyren::tr("Pause playback after a set duration"));
+            }
+            dialog_title(u, r, lyren::tr("Sleep timer"), sub);
             const ui::Id field = u.id("sleep-minutes");
             if (std::exchange(sleep_focus_, false)) {
                 u.focus = field;
@@ -349,7 +360,7 @@ namespace lyren {
             bool submit = u.text_box(field, {r.x, r.y + 66, r.w, 38}, sleep_input_, lyren::tr("Minutes (e.g. 25)"));
             constexpr std::array<int, 4> presets{15, 30, 45, 60};
             float cx = r.x;
-            const float cy = r.y + 116;
+            const float cy = r.y + 114;
             for (int m : presets) {
                 const auto lbl = small_format<16>("{}m", m);
                 const float cw = u.chip_width(lbl);
@@ -360,6 +371,25 @@ namespace lyren {
                     return;
                 }
                 cx += cw + 8;
+            }
+            const float row2_y = r.y + 150;
+            const std::string_view after_lbl = lyren::tr("After current song");
+            const float after_w = u.chip_width(after_lbl, true);
+            if (u.chip(u.id("sleep-after-track"), {r.x, row2_y, after_w, 28}, after_lbl, smode == Playback::SleepMode::after_track, "skip-forward")) {
+                playback_.set_sleep_after_track();
+                u.toast(std::string(lyren::tr("Will pause after current song")), "clock");
+                u.close_modal();
+                return;
+            }
+            if (active) {
+                const std::string_view cancel_lbl = lyren::tr("Cancel timer");
+                const float cancel_w = u.chip_width(cancel_lbl, true);
+                if (u.chip(u.id("sleep-cancel"), {r.x + after_w + 8, row2_y, cancel_w, 28}, cancel_lbl, false, "x")) {
+                    playback_.cancel_sleep_timer();
+                    u.toast(std::string(lyren::tr("Sleep timer cancelled")), "clock");
+                    u.close_modal();
+                    return;
+                }
             }
             int mins = 0;
             const std::string_view sv = trim(sleep_input_);

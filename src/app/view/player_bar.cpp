@@ -233,20 +233,22 @@ namespace lyren {
 
     void PlayerBar::tools(ui::Ui &ui, Rect r, float stage) {
         auto &p = ui.painter();
+        const auto &t = ui.theme();
         const float cy = r.y + r.h / 2;
         const Track *track = playback_.current();
+        const bool compact = shell_.compact();
 
-        // The volume: a narrow window keeps only its icon, and the wheel turns it over either.
-        const float slider_w = ui.spring(ui.id("volume-w"), shell_.compact() ? 0 : 84, pace::glide);
+        // Group 1: Volume (a narrow window keeps only its icon, and the wheel turns it over either).
+        const float slider_w = ui.spring(ui.id("volume-w"), compact ? 0.f : 76.f, pace::glide);
         const Rect slider{r.right() - 2 - slider_w, cy - 10, slider_w, 20};
         float volume = playback_.volume();
         if (slider_w > 8) {
-            Fade fade(p, std::clamp(slider_w / 84, 0.f, 1.f));
+            Fade fade(p, std::clamp(slider_w / 76.f, 0.f, 1.f));
             if (ui.slider(ui.id("volume"), slider, volume, false)) {
                 playback_.set_volume(volume);
             }
         }
-        const Rect speaker{slider.x - (slider_w > 8 ? 38.f : 32.f), cy - 16, 32, 32};
+        const Rect speaker{slider.x - (slider_w > 8 ? 36.f : 32.f), cy - 16, 32, 32};
         const bool silent = volume == 0;
         if (ui.icon_button(ui.id("mute"), speaker, silent ? "volume-x" : volume < 0.5f ? "volume-1" : "volume-2", 18, false, lyren::tr(silent ? "Unmute" : "Mute"))) {
             playback_.toggle_mute();
@@ -257,8 +259,18 @@ namespace lyren {
             wheel = 0;
             ui.redraw();
         }
-        const float step = shell_.compact() ? 34.f : 36.f;
-        float x = speaker.x - (shell_.compact() ? 2.f : 4.f);
+
+        const float step = compact ? 34.f : 36.f;
+        const float group_gap = compact ? 10.f : 14.f;
+        auto draw_divider = [&](float right_edge, float alpha = 1.f) {
+            if (alpha > 0.01f) {
+                p.rect({std::round(right_edge - group_gap * 0.5f), std::round(cy - 7), 1, 14}, t.line(0.75f * alpha));
+            }
+        };
+
+        // Group 2: Queue, desktop lyrics, and the sleep timer indicator while a timer is active.
+        draw_divider(speaker.x);
+        float x = speaker.x - group_gap;
         if (ui.icon_button(ui.id("queue"), {x - 32, cy - 16, 32, 32}, "list-music", 18, shell_.panel.kind() == SidePanel::Kind::queue, lyren::tr("Queue"))) {
             shell_.panel.toggle(SidePanel::Kind::queue);
         }
@@ -293,73 +305,84 @@ namespace lyren {
             x -= step;
         }
         {
-            // Sleep timer: pause after a chosen duration or when the current song ends.
-            const Rect at{x - 32, cy - 16, 32, 32};
+            // Sleep timer: configured from the Queue menu; surfaces here while active so countdown and cancel stay one click away.
             const auto smode = playback_.sleep_mode();
             const bool active = smode != Playback::SleepMode::off;
-            std::string tip;
-            if (smode == Playback::SleepMode::after_track) {
-                tip = std::string(lyren::tr("Pause after current song"));
-            } else if (smode == Playback::SleepMode::timed) {
-                const int rem = playback_.sleep_remaining_seconds();
-                tip = lyren::trf("Sleep timer · {}", std::string_view(mmss(rem)));
-                if (ui.hovering(at)) {
-                    ui.wake(ui.now + 1.0);
+            const float present = ui.spring(ui.id("sleep-present"), active ? 1.f : 0.f, 240);
+            if (present > 0.01f) {
+                Fade appear(p, std::clamp(present, 0.f, 1.f));
+                ui::Enabled there(ui, active && present >= 0.5f, 1);
+                const Rect at{x - 32, cy - 16, 32, 32};
+                std::string tip;
+                if (smode == Playback::SleepMode::after_track) {
+                    tip = std::string(lyren::tr("Sleep timer: after current song"));
+                } else if (smode == Playback::SleepMode::timed) {
+                    const int rem = playback_.sleep_remaining_seconds();
+                    tip = lyren::trf("Sleep timer: {}", std::string_view(mmss(rem)));
+                    if (ui.hovering(at)) {
+                        ui.wake(ui.now + 1.0);
+                    }
+                } else {
+                    tip = std::string(lyren::tr("Sleep timer"));
                 }
-            } else {
-                tip = std::string(lyren::tr("Sleep timer"));
-            }
-            if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 17, active, tip)) {
-                std::vector<ui::MenuItem> menu;
-                for (int mins : {15, 30, 45, 60}) {
-                    menu.push_back({"clock", lyren::trf("{} min", mins), [this, &ui, mins] {
-                                        playback_.set_sleep_timer(std::chrono::minutes(mins));
-                                        ui.toast(lyren::trf("Sleep timer set for {} min", mins), "clock");
+                if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 17, active, tip)) {
+                    std::vector<ui::MenuItem> menu;
+                    for (int mins : {15, 30, 45, 60}) {
+                        menu.push_back({"clock", lyren::trf("{} min", mins), [this, &ui, mins] {
+                                            playback_.set_sleep_timer(std::chrono::minutes(mins));
+                                            ui.toast(lyren::trf("Sleep timer set for {} min", mins), "clock");
+                                        }});
+                    }
+                    menu.push_back({smode == Playback::SleepMode::after_track ? "check" : "skip-forward", std::string(lyren::tr("After current song")), [this, &ui] {
+                                        playback_.set_sleep_after_track();
+                                        ui.toast(std::string(lyren::tr("Will pause after current song")), "clock");
                                     }});
+                    menu.push_back({"pencil", std::string(lyren::tr("Custom...")), [this, &ui] {
+                                        shell_.dialogs.sleep_timer(ui);
+                                    }});
+                    if (active) {
+                        menu.push_back({});
+                        menu.push_back({"x", std::string(lyren::tr("Cancel timer")),
+                                        [this, &ui] {
+                                            playback_.cancel_sleep_timer();
+                                            ui.toast(std::string(lyren::tr("Sleep timer cancelled")), "clock");
+                                        },
+                                        true});
+                    }
+                    ui.open_menu(at.x, at.y - 6, std::move(menu));
                 }
-                menu.push_back({smode == Playback::SleepMode::after_track ? "check" : "skip-forward", std::string(lyren::tr("After current song")), [this, &ui] {
-                                    playback_.set_sleep_after_track();
-                                    ui.toast(std::string(lyren::tr("Will pause after current song")), "clock");
-                                }});
-                menu.push_back({"pencil", std::string(lyren::tr("Custom...")), [this, &ui] {
-                                    shell_.dialogs.sleep_timer(ui);
-                                }});
-                if (active) {
-                    menu.push_back({});
-                    menu.push_back({"x", std::string(lyren::tr("Cancel timer")),
-                                    [this, &ui] {
-                                        playback_.cancel_sleep_timer();
-                                        ui.toast(std::string(lyren::tr("Sleep timer cancelled")), "clock");
-                                    },
-                                    true});
-                }
-                ui.open_menu(at.x, at.y - 6, std::move(menu));
+                x -= step * std::clamp(present, 0.f, 1.f);
             }
-            x -= step;
         }
 
-        // On the stage the console also holds what belongs to the song on show: its comments, and secondary lyric tracks
-        // (translation / romanization) when available. They come in once the stage is nearly up.
+        // Group 3 (Stage only): comments and secondary lyric tracks (translation / romanization) when available.
         const float shown = smooth01((stage - 0.7f) / 0.3f);
         if (!track || shown <= 0) {
             return;
         }
+        const bool has_comments = provider(*track).capabilities.comments[0];
+        // The button keeps its place while the next song's lyrics load.
+        const bool has_t = has_translation(playback_.lyrics());
+        const bool has_r = has_romanization(playback_.lyrics());
+        const bool has_aux = has_t || has_r;
+        const ui::Id id = ui.id("translation"), present_id = ui::sub_id(id, 1);
+        const float present = ui.spring(present_id, playback_.lyrics_loading() ? ui.spring_value(present_id, 0) : has_aux ? 1.f : 0.f, 260);
+        const float group_alpha = shown * std::max(has_comments ? 1.f : 0.f, std::clamp(present, 0.f, 1.f));
+        if (group_alpha <= 0.01f) {
+            return;
+        }
+        const float last_left = x + (step - 32.f);
+        draw_divider(last_left, group_alpha);
         Fade fade(p, shown);
         ui::Enabled reachable(ui, shown >= 0.9f, 1);
-        x += 8 * (1 - shown);
-        if (provider(*track).capabilities.comments[0]) {
+        x = last_left - group_gap + 8 * (1 - shown);
+        if (has_comments) {
             const bool on = shell_.comments_open(track->source, Subject::song, track->id, true);
             if (ui.icon_button(ui.id("comments"), {x - 32, cy - 16, 32, 32}, "message-square", 17, on, lyren::tr("Comments"))) {
                 shell_.toggle_comments(track->source, Subject::song, track->id, track->title + " · " + track->artist, track->cover, true);
             }
             x -= step;
         }
-        // The button keeps its place while the next song's lyrics load.
-        const bool has_t = has_translation(playback_.lyrics());
-        const bool has_r = has_romanization(playback_.lyrics());
-        const bool has_aux = has_t || has_r;
-        const ui::Id id = ui.id("translation"), present_id = ui::sub_id(id, 1);
-        const float present = ui.spring(present_id, playback_.lyrics_loading() ? ui.spring_value(present_id, 0) : has_aux ? 1 : 0, 260);
         if (present > 0.01f) {
             Fade appear(p, std::clamp(present, 0.f, 1.f));
             ui::Enabled there(ui, present >= 0.5f, 1);
