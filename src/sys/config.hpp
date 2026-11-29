@@ -6,6 +6,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "core/i18n.hpp"
 #include "core/result.hpp"
@@ -51,6 +52,7 @@ namespace lyren {
             bool normalize = false;     // apply the loudness gain the service reports for each track
             int cache_size = 512;       // persistent audio cache limit in MiB; 0 disables keeping tracks on disk
             bool auto_fallback = false; // match and play from another platform when unavailable
+            bool lyric_fallback = true; // match and load lyrics from another platform when missing or lacking word timing
         } playback;
         struct Theme {
             ThemeMode mode = ThemeMode::dark;
@@ -69,10 +71,15 @@ namespace lyren {
             std::string highlight = "accent";
             std::string color = "#ffffff";
             std::string outline = "#000000a0";
+            double opacity = 1.0; // overall overlay opacity, 0.2..1.0
+            std::string output;   // Wayland output name (empty = compositor default)
             struct Island {
                 bool cover = true, progress = true; // the ring goes round the cover, so it needs it
             } island;
         } desktop_lyrics;
+        struct Local {
+            std::vector<std::string> folders; // local music library folders to scan
+        } local;
     };
 
     // Parses TOML; the error string includes the line and column.
@@ -80,6 +87,9 @@ namespace lyren {
     std::string_view default_config_text();
     // A parse error as a message for the user.
     std::string describe_config_error(const std::string &err);
+
+    // Formats a basic TOML string literal ("..."), escaping backslashes, quotes, and control characters.
+    std::string toml_quote(std::string_view value);
 
     // Sets key in [section] to value (TOML syntax), keeping the rest of the text and its comments. A missing key goes
     // after the section's last setting, a missing section at the end. An empty value removes the key.

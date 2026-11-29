@@ -82,6 +82,22 @@ namespace lyren {
             int64_t pinned_at = 0;
         };
 
+        struct LocalPlaylist {
+            std::string id;
+            std::string name;
+            std::string cover;
+            int track_count = 0;
+            int64_t created_at = 0;
+            int64_t updated_at = 0;
+        };
+
+        struct LocalTrackCache {
+            std::string path;
+            int64_t mtime = 0;
+            int64_t size = 0;
+            Track track;
+        };
+
         // Pass ":memory:" for an ephemeral in-memory database (unit and view tests).
         explicit Store(std::filesystem::path path);
         ~Store();
@@ -99,6 +115,9 @@ namespace lyren {
         }
         uint64_t pins_serial() const {
             return pins_serial_;
+        }
+        uint64_t playlists_serial() const {
+            return playlists_serial_;
         }
 
         // Incremental key-value store.
@@ -126,6 +145,20 @@ namespace lyren {
         std::vector<std::string> pinned_cache_hashes() const;
         std::optional<std::string> pinned_cache_hash(const Track &track) const;
 
+        // Cross-platform local mixed playlists.
+        std::string create_local_playlist(std::string_view name, std::span<const Track> initial = {}, int64_t now = 0);
+        bool rename_local_playlist(std::string_view id, std::string_view name, int64_t now = 0);
+        bool delete_local_playlist(std::string_view id);
+        std::vector<LocalPlaylist> local_playlists() const;
+        std::vector<Track> local_playlist_tracks(std::string_view id) const;
+        int add_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
+        int remove_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
+        bool replace_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
+
+        // Incremental metadata cache for local audio files.
+        std::vector<LocalTrackCache> local_tracks() const;
+        void sync_local_tracks(std::span<const LocalTrackCache> entries);
+
     private:
         void migrate();
         bool exec(const char *sql) const;
@@ -135,6 +168,8 @@ namespace lyren {
         uint64_t stats_serial_ = 1;
         uint64_t search_serial_ = 1;
         uint64_t pins_serial_ = 1;
+        uint64_t playlists_serial_ = 1;
+        uint64_t next_playlist_seq_ = 1;
     };
 
 } // namespace lyren

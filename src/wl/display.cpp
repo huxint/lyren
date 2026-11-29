@@ -16,6 +16,56 @@ namespace lyren::wl {
         out = static_cast<T *>(wl_registry_bind(reg, name, iface, std::min(have, want)));
     }
 
+    static const wl_output_listener output_listener{
+        .geometry =
+            [](void *data, wl_output *out, int32_t, int32_t, int32_t, int32_t, int32_t, const char *make, const char *model, int32_t) {
+                auto *d = static_cast<Display *>(data);
+                for (auto &info : const_cast<std::vector<OutputInfo> &>(d->outputs())) {
+                    if (info.output == out && info.description.empty()) {
+                        if (make && *make) {
+                            info.description = make;
+                        }
+                        if (model && *model) {
+                            if (!info.description.empty()) {
+                                info.description += ' ';
+                            }
+                            info.description += model;
+                        }
+                        if (info.name.empty() && !info.description.empty()) {
+                            info.name = info.description;
+                        }
+                        break;
+                    }
+                }
+            },
+        .mode = [](void *, wl_output *, uint32_t, int32_t, int32_t, int32_t) {},
+        .done =
+            [](void *data, wl_output *out) {
+                static_cast<Display *>(data)->output_done(out);
+            },
+        .scale = [](void *, wl_output *, int32_t) {},
+        .name =
+            [](void *data, wl_output *out, const char *name) {
+                auto *d = static_cast<Display *>(data);
+                for (auto &info : const_cast<std::vector<OutputInfo> &>(d->outputs())) {
+                    if (info.output == out && name && *name) {
+                        info.name = name;
+                        break;
+                    }
+                }
+            },
+        .description =
+            [](void *data, wl_output *out, const char *desc) {
+                auto *d = static_cast<Display *>(data);
+                for (auto &info : const_cast<std::vector<OutputInfo> &>(d->outputs())) {
+                    if (info.output == out && desc && *desc) {
+                        info.description = desc;
+                        break;
+                    }
+                }
+            },
+    };
+
     static void on_global(void *data, wl_registry *reg, uint32_t name, const char *iface, uint32_t ver) {
         auto *d = static_cast<Display *>(data);
         auto is = [&](const wl_interface &i) {
@@ -43,9 +93,13 @@ namespace lyren::wl {
             bind(reg, name, &zwlr_layer_shell_v1_interface, ver, 4, d->layer_shell);
         } else if (is(wl_data_device_manager_interface) && !d->data_device_manager) {
             bind(reg, name, &wl_data_device_manager_interface, ver, 3, d->data_device_manager);
+        } else if (is(wl_output_interface)) {
+            d->add_output(name, ver);
         }
     }
-    static void on_global_remove(void *, wl_registry *, uint32_t) {}
+    static void on_global_remove(void *data, wl_registry *, uint32_t name) {
+        static_cast<Display *>(data)->remove_output(name);
+    }
     static const wl_registry_listener registry_listener{on_global, on_global_remove};
 
     static void on_ping(void *, xdg_wm_base *wm, uint32_t serial) {
@@ -96,11 +150,67 @@ namespace lyren::wl {
         });
     }
 
+    void Display::add_output(uint32_t global_name, uint32_t ver) {
+        const uint32_t bound_ver = std::min(ver, 4u);
+        auto *out = static_cast<wl_output *>(wl_registry_bind(registry, global_name, &wl_output_interface, bound_ver));
+        if (!out) {
+            return;
+        }
+        wl_output_add_listener(out, &output_listener, this);
+        outputs_.push_back({.global_name = global_name, .version = bound_ver, .output = out});
+    }
+
+    void Display::remove_output(uint32_t global_name) {
+        auto it = std::ranges::find(outputs_, global_name, &OutputInfo::global_name);
+        if (it == outputs_.end()) {
+            return;
+        }
+        if (it->output) {
+            if (it->version >= 3) {
+                wl_output_release(it->output);
+            } else {
+                wl_output_destroy(it->output);
+            }
+        }
+        outputs_.erase(it);
+        if (on_outputs_changed) {
+            on_outputs_changed();
+        }
+    }
+
+    void Display::output_done(wl_output *) {
+        if (on_outputs_changed) {
+            on_outputs_changed();
+        }
+    }
+
+    wl_output *Display::find_output(std::string_view name) const {
+        if (name.empty()) {
+            return nullptr;
+        }
+        for (const auto &info : outputs_) {
+            if (info.name == name) {
+                return info.output;
+            }
+        }
+        return nullptr;
+    }
+
     Display::~Display() {
         loop.set_poll_hook({});
         clipboard.reset();
         input.reset();
         // Disconnect releases the server objects. Drop the client-side global proxies first.
+        for (auto &info : outputs_) {
+            if (info.output) {
+                if (info.version >= 3) {
+                    wl_output_release(info.output);
+                } else {
+                    wl_output_destroy(info.output);
+                }
+            }
+        }
+        outputs_.clear();
         auto release = [](auto *proxy) {
             if (proxy) {
                 wl_proxy_destroy(reinterpret_cast<wl_proxy *>(proxy));

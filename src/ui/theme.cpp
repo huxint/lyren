@@ -196,6 +196,7 @@ namespace lyren::ui {
             th.lyric_sung = c;
         }
         th.lyric_size = static_cast<float>(std::clamp(d.font_size, 16.0, 72.0));
+        th.lyric_opacity = static_cast<float>(std::clamp(d.opacity, 0.2, 1.0));
         return th;
     }
 

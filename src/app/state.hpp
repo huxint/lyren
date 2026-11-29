@@ -6,6 +6,7 @@
 
 #include "app/desktop_snap.hpp"
 #include "core/result.hpp"
+#include "media/lyrics.hpp"
 #include "media/types.hpp"
 
 namespace lyren {
@@ -30,7 +31,8 @@ namespace lyren {
         float island_x = 0, island_y = 10;
         DesktopSnap lyrics_snap, island_snap;
         bool lyrics_locked = false;
-        bool lyrics_enabled = false, lyrics_island = false, lyrics_translation = true;
+        bool lyrics_enabled = false, lyrics_island = false;
+        LyricAux lyrics_aux = LyricAux::translation;
     };
 
     using SavedState = StateData<>;

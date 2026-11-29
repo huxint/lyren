@@ -333,38 +333,67 @@ namespace lyren {
             return lines.empty() ? parse_lrc(text) : std::move(lines);
         }
 
-        void add_translation(std::vector<LyricLine> &lines, std::vector<LyricLine> trans) {
+        std::vector<LyricLine> parse_secondary_lines(std::string_view text) {
+            auto lines = parse_yrc(text);
+            return lines.empty() ? parse_lrc(text) : std::move(lines);
+        }
+
+        void attach_secondary(std::vector<LyricLine> &lines, std::vector<LyricLine> extra, std::string LyricLine::*field) {
             // QQ Music marks the lines it leaves untranslated with "//".
-            std::erase_if(trans, [](const LyricLine &l) {
+            std::erase_if(extra, [](const LyricLine &l) {
                 return l.text == "//";
             });
             size_t next = 0;
             for (size_t i = 0; i < lines.size(); ++i) {
                 auto &line = lines[i];
                 double best = 0.05;
-                while (next < trans.size() && trans[next].time <= line.time + 0.05) {
-                    auto &candidate = trans[next];
+                while (next < extra.size() && extra[next].time <= line.time + 0.05) {
+                    auto &candidate = extra[next];
                     const double distance = std::abs(candidate.time - line.time);
                     if (i + 1 < lines.size() && std::abs(candidate.time - lines[i + 1].time) < distance) {
                         break;
                     }
                     if (distance <= best) {
                         best = distance;
-                        line.translation = candidate.text == line.text ? std::string{} : std::move(candidate.text);
+                        line.*field = candidate.text == line.text ? std::string{} : std::move(candidate.text);
                     }
                     ++next;
                 }
             }
         }
 
+        bool is_ascii_word(char ch) {
+            const auto c = static_cast<unsigned char>(ch);
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
+        }
+
+        std::string join_krc_words(std::span<const std::string> words, bool spaced) {
+            std::string joined;
+            for (const auto &word : words) {
+                if (word.empty()) {
+                    continue;
+                }
+                if (spaced && !joined.empty() && is_ascii_word(joined.back()) && is_ascii_word(word.front())) {
+                    joined += ' ';
+                }
+                joined += word;
+            }
+            return std::string(trim(joined));
+        }
+
     } // namespace
 
-    std::vector<LyricLine> parse_lyrics(std::string_view lrc, std::string_view translation, std::string_view yrc) {
+    std::vector<LyricLine> parse_lyrics(std::string_view lrc, std::string_view translation, std::string_view yrc, std::string_view romanization) {
         auto lines = parse_yrc(yrc);
         if (lines.empty()) {
             lines = parse_lrc(lrc);
         }
-        add_translation(lines, parse_lrc(translation));
+        if (!translation.empty()) {
+            attach_secondary(lines, parse_secondary_lines(translation), &LyricLine::translation);
+        }
+        if (!romanization.empty()) {
+            attach_secondary(lines, parse_secondary_lines(romanization), &LyricLine::romanization);
+        }
         return lines;
     }
 
@@ -395,25 +424,26 @@ namespace lyren {
         }
         std::ranges::stable_sort(lines, {}, &LyricLine::time);
         std::vector<LyricLine> trans;
+        std::vector<LyricLine> roma;
         for (const auto &entry : language.content) {
-            if (entry.type != 1) {
+            if (entry.type != 0 && entry.type != 1) {
                 continue;
             }
+            auto &dst = entry.type == 1 ? trans : roma;
+            const bool spaced = entry.type == 0;
             const size_t n = std::min(starts.size(), entry.lyricContent.size());
-            trans.reserve(trans.size() + n);
+            dst.reserve(dst.size() + n);
             for (size_t i = 0; i < n; ++i) {
-                std::string joined;
-                for (const auto &word : entry.lyricContent[i]) {
-                    joined += word;
-                }
-                const auto cleaned = trim(joined);
+                std::string cleaned = join_krc_words(entry.lyricContent[i], spaced);
                 if (!cleaned.empty()) {
-                    trans.push_back({starts[i] / 1000.0, std::string(cleaned), {}});
+                    dst.push_back({starts[i] / 1000.0, std::move(cleaned), {}, {}});
                 }
             }
         }
         std::ranges::stable_sort(trans, {}, &LyricLine::time);
-        add_translation(lines, std::move(trans));
+        attach_secondary(lines, std::move(trans), &LyricLine::translation);
+        std::ranges::stable_sort(roma, {}, &LyricLine::time);
+        attach_secondary(lines, std::move(roma), &LyricLine::romanization);
         apply_offset(lines, offset);
         return lines;
     }
@@ -511,9 +541,14 @@ namespace lyren {
         return out;
     }
 
-    std::vector<LyricLine> parse_qrc(std::string_view qrc, std::string_view translation) {
+    std::vector<LyricLine> parse_qrc(std::string_view qrc, std::string_view translation, std::string_view romanization) {
         auto lines = parse_qq_text(qrc);
-        add_translation(lines, parse_qq_text(translation));
+        if (!translation.empty()) {
+            attach_secondary(lines, parse_qq_text(translation), &LyricLine::translation);
+        }
+        if (!romanization.empty()) {
+            attach_secondary(lines, parse_qq_text(romanization), &LyricLine::romanization);
+        }
         return lines;
     }
 
@@ -525,14 +560,46 @@ namespace lyren {
         return static_cast<int>(std::ranges::upper_bound(line.words, t, {}, &LyricWord::time) - line.words.begin()) - 1;
     }
 
-    std::string format_lyrics_text(std::span<const LyricLine> lines, bool include_translation) {
+    void merge_lyric_aux(std::vector<LyricLine> &target, std::span<const LyricLine> source) {
+        if (target.empty() || source.empty()) {
+            return;
+        }
+        if (!has_translation(target) && has_translation(source)) {
+            std::vector<LyricLine> trans;
+            trans.reserve(source.size());
+            for (const auto &line : source) {
+                if (!line.translation.empty()) {
+                    trans.push_back({line.time, line.translation, {}, {}});
+                }
+            }
+            attach_secondary(target, std::move(trans), &LyricLine::translation);
+        }
+        if (!has_romanization(target) && has_romanization(source)) {
+            std::vector<LyricLine> roma;
+            roma.reserve(source.size());
+            for (const auto &line : source) {
+                if (!line.romanization.empty()) {
+                    roma.push_back({line.time, line.romanization, {}, {}});
+                }
+            }
+            attach_secondary(target, std::move(roma), &LyricLine::romanization);
+        }
+    }
+
+    std::string format_lyrics_text(std::span<const LyricLine> lines, LyricAux aux) {
+        const bool show_trans = wants_translation(aux);
+        const bool show_roma = wants_romanization(aux);
         std::string out;
         for (const auto &line : lines) {
             if (!out.empty()) {
                 out += '\n';
             }
             out += line.text;
-            if (include_translation && !line.translation.empty()) {
+            if (show_roma && !line.romanization.empty()) {
+                out += '\n';
+                out += line.romanization;
+            }
+            if (show_trans && !line.translation.empty()) {
                 out += '\n';
                 out += line.translation;
             }
@@ -540,7 +607,9 @@ namespace lyren {
         return out;
     }
 
-    std::string format_lrc(std::span<const LyricLine> lines, bool include_translation) {
+    std::string format_lrc(std::span<const LyricLine> lines, LyricAux aux) {
+        const bool show_trans = wants_translation(aux);
+        const bool show_roma = wants_romanization(aux);
         std::string out;
         auto append_line = [&](double time, std::string_view text) {
             if (!out.empty()) {
@@ -551,7 +620,10 @@ namespace lyren {
         };
         for (const auto &line : lines) {
             append_line(line.time, line.text);
-            if (include_translation && !line.translation.empty()) {
+            if (show_roma && !line.romanization.empty()) {
+                append_line(line.time, line.romanization);
+            }
+            if (show_trans && !line.translation.empty()) {
                 append_line(line.time, line.translation);
             }
         }

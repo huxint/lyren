@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <span>
 
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
@@ -13,6 +14,25 @@ namespace lyren {
     using ui::Rect;
     namespace type = ui::type;
     namespace pace = ui::pace;
+
+    namespace {
+        uint64_t queue_signature(std::span<const Track> songs) {
+            uint64_t h = 0xcbf29ce484222325ull ^ songs.size();
+            auto mix = [&](const Track &track) {
+                h = (h ^ static_cast<uint64_t>(track.source)) * 0x100000001b3ull;
+                for (unsigned char c : track.id) {
+                    h = (h ^ c) * 0x100000001b3ull;
+                }
+                h = (h ^ 0xffu) * 0x100000001b3ull;
+            };
+            if (!songs.empty()) {
+                mix(songs.front());
+                mix(songs[songs.size() / 2]);
+                mix(songs.back());
+            }
+            return h;
+        }
+    } // namespace
 
     float SidePanel::width(Kind kind) {
         return kind == Kind::queue ? 336 : kind == Kind::comments ? 408 : 0;
@@ -90,38 +110,7 @@ namespace lyren {
                                     if (queued.empty()) {
                                         return;
                                     }
-                                    std::optional<Source> target;
-                                    auto has_source = [&](Source s) {
-                                        return provider(s).capabilities.playlist_edit && std::ranges::any_of(queued, [&](const Track &tr) {
-                                                   return tr.source == s;
-                                               });
-                                    };
-                                    if (has_source(browser_.active())) {
-                                        target = browser_.active();
-                                    } else if (const Track *cur = playback_.current(); cur && has_source(cur->source)) {
-                                        target = cur->source;
-                                    } else {
-                                        for (const auto &tr : queued) {
-                                            if (provider(tr).capabilities.playlist_edit) {
-                                                target = tr.source;
-                                                break;
-                                            }
-                                        }
-                                    }
-                                    if (!target) {
-                                        ui.toast(std::string(lyren::tr("This feature is not available on this platform")), "folder-plus");
-                                    } else if (!env_.signed_in(*target)) {
-                                        ui.toast(lyren::trf("Sign in to {} to edit playlists", lyren::tr(platform(*target).name)), "user");
-                                    } else {
-                                        std::vector<Track> matching;
-                                        matching.reserve(queued.size());
-                                        for (const auto &tr : queued) {
-                                            if (tr.source == *target) {
-                                                matching.push_back(tr);
-                                            }
-                                        }
-                                        shell_.dialogs.edit_playlist(ui, {}, std::move(matching));
-                                    }
+                                    shell_.dialogs.pick_playlist(ui, queued);
                                 }});
                 if (current >= 0 && songs.size() > 1) {
                     menu.push_back({"list-minus", std::string(lyren::tr("Keep only current")), [this, &ui] {
@@ -161,32 +150,288 @@ namespace lyren {
         }
         p.rect({r.x + 20, r.y + 52, r.w - 40, 1}, t.line());
         if (songs.empty()) {
+            drag_from_ = drag_slot_ = settle_idx_ = -1;
+            dragging_ = false;
+            drag_lift_ = {};
+            drag_vel_ = 0;
+            row_motion_.clear();
+            queue_sig_ = 0;
+            last_current_ = -1;
+            current_gliding_ = false;
             return empty(ui, view, "list-music", lyren::tr("Nothing queued"), lyren::tr("Songs you play line up here"));
         }
-        const float off = ui.begin_scroll(scroll, view, static_cast<float>(songs.size()) * row_h);
-        int remove = -1, jump = -1;
-        // One highlight glides to the playing row.
-        const float lit = ui.anim(ui.id("queue-lit"), current >= 0 ? 1 : 0, pace::steady);
-        if (lit > 0) {
-            const float y = ui.spring(ui.id("queue-current"), static_cast<float>(std::max(current, 0)) * row_h, 260);
-            p.rect({view.x + 2, view.y + y - off + 2, view.w - 4, row_h - 4}, t.accent.with_alpha(0.12f * lit), t.radius_s());
+        const int count = static_cast<int>(songs.size());
+        const double prev_frame = std::exchange(queue_last_frame_, ui.now);
+        const bool first_frame = prev_frame <= 0;
+        const float dt = first_frame ? 0.f : std::clamp(static_cast<float>(ui.now - prev_frame), 0.f, 0.05f);
+        const uint64_t sig = queue_signature(songs);
+        const bool reset_motion = row_motion_.size() != songs.size() || queue_sig_ != sig;
+        if (reset_motion) {
+            drag_from_ = drag_slot_ = settle_idx_ = -1;
+            dragging_ = false;
+            drag_lift_ = {};
+            drag_vel_ = 0;
+            row_motion_.resize(songs.size());
+            for (int i = 0; i < count; ++i) {
+                const float y = static_cast<float>(i) * row_h;
+                row_motion_[static_cast<size_t>(i)] = {.y = {y, 0}, .x = {0, 0}, .held_y = y, .delay_until = 0};
+            }
+            queue_sig_ = sig;
         }
-        ui.push_id(ui.id("queue-rows"));
-        const int first = static_cast<int>(off / row_h), last = static_cast<int>((off + view.h) / row_h) + 1;
-        for (int i = first; i <= last && i < static_cast<int>(songs.size()); ++i) {
-            const Track &track = songs[static_cast<size_t>(i)];
-            const Rect row{view.x, view.y + static_cast<float>(i) * row_h - off, view.w, row_h};
+        if (drag_from_ >= count) {
+            drag_from_ = drag_slot_ = -1;
+            dragging_ = false;
+        }
+
+        float off = ui.begin_scroll(scroll, view, static_cast<float>(songs.size()) * row_h);
+        int remove = -1, jump = -1;
+        bool just_moved = false;
+
+        auto visual_slot = [&](int i) {
+            if (!dragging_ || drag_from_ < 0 || drag_slot_ < 0) {
+                return i;
+            }
+            if (i == drag_from_) {
+                return drag_slot_;
+            }
+            if (drag_from_ < drag_slot_ && i > drag_from_ && i <= drag_slot_) {
+                return i - 1;
+            }
+            if (drag_slot_ < drag_from_ && i >= drag_slot_ && i < drag_from_) {
+                return i + 1;
+            }
+            return i;
+        };
+
+        if (drag_from_ >= 0) {
+            if (ui.input().left_down) {
+                if (!dragging_ && std::abs(ui.input().y - drag_press_y_) > 5.f) {
+                    dragging_ = true;
+                    settle_idx_ = -1;
+                    drag_slot_ = drag_from_;
+                    drag_y_ = row_motion_[static_cast<size_t>(drag_from_)].y.value;
+                    drag_last_y_ = drag_y_;
+                    drag_vel_ = 0;
+                }
+                if (dragging_) {
+                    ui.cursor = wl::Cursor::grabbing;
+                    const float max_off = std::max(0.f, static_cast<float>(count) * row_h - view.h);
+                    constexpr float edge = 44.f;
+                    float scroll_delta = 0;
+                    if (ui.input().y < view.y + edge && off > 0.f) {
+                        const float k = std::clamp((view.y + edge - ui.input().y) / edge, 0.f, 1.f);
+                        scroll_delta = -(160.f + 560.f * k * k) * dt;
+                    } else if (ui.input().y > view.bottom() - edge && off < max_off) {
+                        const float k = std::clamp((ui.input().y - (view.bottom() - edge)) / edge, 0.f, 1.f);
+                        scroll_delta = (160.f + 560.f * k * k) * dt;
+                    }
+                    if (scroll_delta != 0) {
+                        const float next_off = std::clamp(off + scroll_delta, 0.f, max_off);
+                        if (std::abs(next_off - off) > 0.01f) {
+                            ui.scroll_to(scroll, next_off, false);
+                            off = next_off;
+                            ui.keep_animating();
+                        }
+                    }
+                    const float min_y = std::max(0.f, off);
+                    const float max_y = std::max(min_y, std::min(off + view.h - row_h, static_cast<float>(count - 1) * row_h));
+                    const float raw_y = ui.input().y - view.y + off - drag_grab_y_;
+                    drag_y_ = std::clamp(raw_y, min_y, max_y);
+                    if (dt > 1e-4f) {
+                        const float inst_vel = std::clamp((drag_y_ - drag_last_y_) / dt, -1800.f, 1800.f);
+                        drag_vel_ = std::lerp(drag_vel_, inst_vel, 1.f - std::exp(-14.f * dt));
+                    }
+                    drag_last_y_ = drag_y_;
+
+                    const int prev_slot = drag_slot_;
+                    drag_slot_ = std::clamp(static_cast<int>(std::floor((drag_y_ + row_h * 0.5f) / row_h)), 0, count - 1);
+                    if (drag_slot_ != prev_slot && t.motion > 0) {
+                        const int lo = std::min(prev_slot, drag_slot_);
+                        const int hi = std::max(prev_slot, drag_slot_);
+                        for (int k = 0; k < count; ++k) {
+                            if (k == drag_from_) {
+                                continue;
+                            }
+                            const int s = visual_slot(k);
+                            if (s >= lo && s <= hi) {
+                                const int dist = std::abs(s - drag_slot_);
+                                row_motion_[static_cast<size_t>(k)].delay_until = ui.now + 0.016 * std::min(dist, 4) * t.motion;
+                            }
+                        }
+                    }
+                }
+            } else {
+                if (dragging_ && drag_slot_ >= 0 && drag_slot_ < count) {
+                    const int from = drag_from_, to = drag_slot_;
+                    row_motion_[static_cast<size_t>(from)].y = {drag_y_, std::clamp(drag_vel_ * 0.2f, -360.f, 360.f)};
+                    row_motion_[static_cast<size_t>(from)].x = {0, 0};
+                    row_motion_[static_cast<size_t>(from)].held_y = drag_y_;
+                    row_motion_[static_cast<size_t>(from)].delay_until = 0;
+                    if (from != to) {
+                        if (from < to) {
+                            std::rotate(row_motion_.begin() + from, row_motion_.begin() + from + 1, row_motion_.begin() + to + 1);
+                        } else {
+                            std::rotate(row_motion_.begin() + to, row_motion_.begin() + from, row_motion_.begin() + from + 1);
+                        }
+                        playback_.move(from, to);
+                        queue_sig_ = queue_signature(playback_.queue());
+                        just_moved = true;
+                    }
+                    settle_idx_ = to;
+                }
+                drag_from_ = drag_slot_ = -1;
+                dragging_ = false;
+                drag_vel_ = 0;
+            }
+        }
+
+        const auto &live_songs = playback_.queue();
+        const int live_current = playback_.index();
+        const int live_count = static_cast<int>(live_songs.size());
+        const int first = std::max(0, static_cast<int>(off / row_h) - 1);
+        const int last = std::min(live_count - 1, static_cast<int>((off + view.h) / row_h) + 1);
+
+        bool animating = false;
+        const float lift_target = dragging_ ? 1.f : 0.f;
+        if (t.motion == 0 || first_frame) {
+            drag_lift_ = {lift_target, 0};
+        } else {
+            if (dt > 0) {
+                drag_lift_.advance(lift_target, dt, (dragging_ ? 0.16f : 0.22f) * t.motion);
+            }
+            if (std::abs(drag_lift_.value - lift_target) < 0.005f && std::abs(drag_lift_.velocity) < 0.05f) {
+                drag_lift_ = {lift_target, 0};
+            } else {
+                animating = true;
+            }
+        }
+        const float lift = std::clamp(drag_lift_.value, 0.f, 1.f);
+        const float speed_k = dragging_ ? std::clamp(std::abs(drag_vel_) / 900.f, 0.f, 1.f) : 0.f;
+
+        const int sim_first = std::max(0, first - 6);
+        const int sim_last = std::min(live_count - 1, last + 6);
+        for (int i = 0; i < live_count; ++i) {
+            RowMotion &rm = row_motion_[static_cast<size_t>(i)];
+            const float ty = static_cast<float>(visual_slot(i)) * row_h;
+            if (dragging_ && i == drag_from_) {
+                rm.y = {drag_y_, 0};
+                rm.x = {0, 0};
+                rm.held_y = drag_y_;
+                rm.delay_until = 0;
+                continue;
+            }
+            const bool near_view = (i >= sim_first && i <= sim_last) || i == settle_idx_ || i == live_current;
+            if (t.motion == 0 || first_frame || !near_view) {
+                rm.y = {ty, 0};
+                rm.x = {0, 0};
+                rm.held_y = ty;
+                rm.delay_until = 0;
+                continue;
+            }
+            const float dist = dragging_ ? (rm.y.value - drag_y_) / row_h : 0.f;
+            const float abs_d = std::abs(dist);
+            const float y_resp = (dragging_ ? std::clamp(0.17f + 0.022f * abs_d, 0.17f, 0.28f) : 0.22f) * t.motion;
+            if (dt > 0) {
+                if (ui.now < rm.delay_until) {
+                    rm.y.advance(rm.held_y, dt, y_resp);
+                    animating = true;
+                } else {
+                    rm.y.advance(ty, dt, y_resp);
+                    rm.held_y = ty;
+                }
+            }
+            if (ui.now >= rm.delay_until) {
+                if (std::abs(rm.y.value - ty) < 0.25f && std::abs(rm.y.velocity) < 4.f) {
+                    rm.y = {ty, 0};
+                } else {
+                    animating = true;
+                }
+            }
+            // Subtle Gaussian wave sweeps alongside the dragged row as it moves up and down the queue.
+            const float bell = dragging_ ? std::exp(-0.22f * dist * dist) : 0.f;
+            const float tx = dragging_ ? (4.f + 4.5f * speed_k) * bell * lift : 0.f;
+            const float x_resp = (dragging_ ? 0.16f : 0.22f) * t.motion;
+            if (dt > 0) {
+                rm.x.advance(tx, dt, x_resp);
+            }
+            if (std::abs(rm.x.value - tx) < 0.05f && std::abs(rm.x.velocity) < 1.f) {
+                rm.x = {tx, 0};
+            } else {
+                animating = true;
+            }
+        }
+        if (settle_idx_ >= live_count || (!dragging_ && lift <= 0.001f && settle_idx_ >= 0 &&
+                                          std::abs(row_motion_[static_cast<size_t>(settle_idx_)].y.value - static_cast<float>(settle_idx_) * row_h) < 0.5f)) {
+            settle_idx_ = -1;
+        }
+        if (dragging_) {
+            if (std::abs(drag_vel_) > 8.f) {
+                animating = true;
+            } else {
+                drag_vel_ = 0;
+            }
+        }
+
+        // One highlight glides on song changes and rides directly with its row while reordering.
+        const float lit = ui.anim(ui.id("queue-lit"), live_current >= 0 ? 1 : 0, pace::steady);
+        if (live_current >= 0 && live_current < live_count) {
+            const float cur_ty = row_motion_[static_cast<size_t>(live_current)].y.value;
+            if (last_current_ < 0 || last_current_ >= live_count || t.motion == 0 || first_frame || reset_motion) {
+                current_y_ = {cur_ty, 0};
+                current_gliding_ = false;
+            } else if (live_current != last_current_ && !just_moved) {
+                current_gliding_ = true;
+            }
+            if (current_gliding_) {
+                if (dt > 0) {
+                    current_y_.advance(cur_ty, dt, 0.26f * t.motion);
+                }
+                if (std::abs(current_y_.value - cur_ty) < 0.25f && std::abs(current_y_.velocity) < 4.f) {
+                    current_y_ = {cur_ty, 0};
+                    current_gliding_ = false;
+                } else {
+                    animating = true;
+                }
+            } else {
+                current_y_ = {cur_ty, 0};
+            }
+        } else {
+            current_gliding_ = false;
+        }
+        last_current_ = live_current;
+
+        const int elevated = dragging_ ? drag_from_ : (settle_idx_ >= 0 && lift > 0.001f ? settle_idx_ : -1);
+        if (lit > 0 && live_current >= 0 && live_current < live_count && live_current != elevated) {
+            const float cur_x = row_motion_[static_cast<size_t>(live_current)].x.value;
+            p.rect({view.x + cur_x + 2, view.y + current_y_.value - off + 2, view.w - cur_x - 4, row_h - 4}, t.accent.with_alpha(0.12f * lit), t.radius_s());
+        }
+
+        auto draw_row = [&](int i, float row_lift, bool interactive) {
+            const Track &track = live_songs[static_cast<size_t>(i)];
+            const RowMotion &rm = row_motion_[static_cast<size_t>(i)];
+            const float x_off = row_lift > 0.001f ? 0.f : rm.x.value;
+            const Rect row{view.x + x_off, view.y + rm.y.value - off, view.w - x_off, row_h};
+            if (row.bottom() < view.y - row_h || row.y > view.bottom() + row_h) {
+                return;
+            }
             ui.push_id(ui.id(static_cast<uint64_t>(i)));
             const ui::Id row_id = ui.id("row"), remove_id = ui.id("remove");
+            const bool on = i == live_current;
             // Held, the row stops counting as hovered, so the button has to keep itself alive until its release lands.
-            const bool pointed = ui.hovering(row) || ui.is_active(row_id) || ui.is_active(remove_id), on = i == current;
+            const bool pointed = interactive && !dragging_ && (ui.hovering(row) || ui.is_active(row_id) || ui.is_active(remove_id));
             const float hot = ui.anim(row_id, pointed ? 1 : 0, pace::quick);
-            if (!on && hot > 0) {
+            if (row_lift > 0.001f) {
+                p.shadow({row.x + 2, row.y + 2 + 4 * row_lift, row.w - 4, row.h - 4}, t.radius_s(), 14 * row_lift, t.shadow.with_alpha(0.32f * row_lift));
+                p.rect(row.inset(2), t.elevated.with_alpha(0.96f * row_lift), t.radius_s(), t.line(0.6f * row_lift), 1);
+                if (on && lit > 0) {
+                    p.rect(row.inset(2), t.accent.with_alpha(0.11f * lit), t.radius_s());
+                }
+            } else if (!on && hot > 0) {
                 p.rect(row.inset(2), t.fill(hot), t.radius_s());
             }
             const Rect thumb{row.x + 10, row.y + 9, 36, 36};
             cover(ui, thumb, track.cover, t.radius_s());
-            const float text_w = row.w - 58 - (pointed || on ? 44 : 12);
+            const float text_w = std::max(0.f, row.w - 58 - (pointed || on ? 44 : 12));
             p.text(row.x + 58, row.y + 23, track.title, t.style(type::label, on ? t.accent : t.text, on ? text::medium : 0), text_w);
             p.text(row.x + 58, row.y + 41, track.artist, t.style(type::caption, t.text_dim), text_w);
             if (pointed) {
@@ -196,24 +441,53 @@ namespace lyren {
             } else if (on) {
                 ui.equalizer(ui.id("playing"), {row.right() - 31, row.y + 20, 14, 14}, t.accent, playback_.playing());
             }
-            const auto row_it = ui.interact(row_id, row);
-            if (row_it.hovered) {
-                ui.cursor = wl::Cursor::pointer;
-            }
-            if (row_it.double_clicked) {
-                jump = i;
-            } else if (row_it.right_clicked) {
-                shell_.tracks.menu(ui, row_it.px, row_it.py, songs, i, true);
+            if (interactive) {
+                const auto row_it = ui.interact(row_id, row);
+                if (row_it.hovered && !dragging_) {
+                    ui.cursor = wl::Cursor::pointer;
+                }
+                if (row_it.pressed && !row_it.double_clicked && live_count > 1) {
+                    drag_from_ = i;
+                    drag_press_y_ = ui.input().y;
+                    drag_grab_y_ = std::clamp(ui.input().y - row.y, 0.f, row_h);
+                    dragging_ = false;
+                }
+                if (row_it.double_clicked) {
+                    drag_from_ = drag_slot_ = -1;
+                    dragging_ = false;
+                    jump = i;
+                } else if (row_it.right_clicked) {
+                    drag_from_ = drag_slot_ = -1;
+                    dragging_ = false;
+                    shell_.tracks.menu(ui, row_it.px, row_it.py, live_songs, i, true);
+                }
             }
             ui.pop_id();
+        };
+
+        ui.push_id(ui.id("queue-rows"));
+        for (int i = sim_first; i <= sim_last; ++i) {
+            if (i == elevated) {
+                continue;
+            }
+            draw_row(i, 0.f, true);
+        }
+        if (elevated >= 0 && elevated < live_count) {
+            draw_row(elevated, lift, !dragging_);
         }
         ui.pop_id();
+
+        if (animating) {
+            ui.keep_animating();
+        }
         if (off > 0.5f && t.surface.a > 0.9f) {
             p.gradient({view.x, view.y, view.w, 12}, t.surface.with_alpha(0.9f), t.surface.with_alpha(0));
         }
         ui.end_scroll();
         if (remove >= 0) {
+            row_motion_.erase(row_motion_.begin() + remove);
             playback_.remove(remove);
+            queue_sig_ = queue_signature(playback_.queue());
         } else if (jump >= 0) {
             playback_.jump(jump);
         }

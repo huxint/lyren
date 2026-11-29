@@ -1,5 +1,10 @@
 #pragma once
+#include <cstdint>
+#include <functional>
 #include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
 
 #include "wl/protocols.hpp"
 
@@ -12,6 +17,14 @@ namespace lyren::wl {
     class Input;
     class Clipboard;
 
+    struct OutputInfo {
+        uint32_t global_name = 0;
+        uint32_t version = 1;
+        wl_output *output = nullptr;
+        std::string name;
+        std::string description;
+    };
+
     // Connection, globals and the seat. Integrates the display fd into the loop.
     class Display {
     public:
@@ -19,6 +32,13 @@ namespace lyren::wl {
         ~Display();
         Display(const Display &) = delete;
         Display &operator=(const Display &) = delete;
+
+        const std::vector<OutputInfo> &outputs() const {
+            return outputs_;
+        }
+        wl_output *find_output(std::string_view name) const;
+
+        std::move_only_function<void()> on_outputs_changed;
 
         Loop &loop;
         wl_display *display = nullptr;
@@ -37,6 +57,14 @@ namespace lyren::wl {
 
         std::unique_ptr<Input> input;
         std::unique_ptr<Clipboard> clipboard;
+
+        // Registry plumbing.
+        void add_output(uint32_t global_name, uint32_t ver);
+        void remove_output(uint32_t global_name);
+        void output_done(wl_output *out);
+
+    private:
+        std::vector<OutputInfo> outputs_;
     };
 
 } // namespace lyren::wl

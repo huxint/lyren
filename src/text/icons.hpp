@@ -18,4 +18,10 @@ namespace lyren::text {
     // dedicated filled variant when present, or fills the base outline.
     bool rasterize_icon(std::string_view name, int size, std::vector<uint8_t> &coverage);
 
+    // Rasterizes a full-color SVG into big-endian ARGB32 (StatusNotifierItem IconPixmap format).
+    bool rasterize_svg_argb(std::string_view svg, int size, std::vector<uint8_t> &argb);
+
+    // Embedded Lyren application icon SVG (assets/lyren.svg).
+    std::string_view app_icon_svg();
+
 } // namespace lyren::text

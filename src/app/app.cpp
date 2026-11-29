@@ -14,6 +14,7 @@
 #include "core/i18n.hpp"
 #include "core/log.hpp"
 #include "sys/paths.hpp"
+#include "text/icons.hpp"
 #include "wl/clipboard.hpp"
 #include "wl/input.hpp"
 
@@ -63,7 +64,13 @@ namespace lyren {
         return std::hash<std::string_view>{}({reinterpret_cast<const char *>(prims.data()), prims.size_bytes()}) ^ (static_cast<uint64_t>(w) << 32 | h) ^ textures;
     }
 
-    App::App(Loop &loop, Bus &bus, ConfigFile config, std::vector<std::string> script, std::string initial_uri)
+    static Providers make_providers(ncm::Netease &ncm, qq::Qq &qq, qishui::Qishui &qishui, kugou::Kugou &kugou, bodian::Bodian &bodian, local::LocalProvider &local) {
+        Providers p{ncm, qq, qishui, kugou, bodian};
+        p.add({.source = Source::local, .provider = &local});
+        return p;
+    }
+
+    App::App(Loop &loop, Bus &bus, ConfigFile config, std::vector<std::string> script, std::vector<std::string> initial_uris)
     : loop_(loop),
       config_(std::move(config)),
       display_(loop),
@@ -80,6 +87,7 @@ namespace lyren {
       qishui_(loop, http_),
       kugou_(loop, http_),
       bodian_(loop, http_),
+      local_(loop, &store_),
       images_(
           loop, http_, renderer_,
           [this] {
@@ -91,7 +99,7 @@ namespace lyren {
       shell_(ShellDeps{.loop = loop,
                        .http = http_,
                        .player = player_,
-                       .providers = {ncm_, qq_, qishui_, kugou_, bodian_},
+                       .providers = make_providers(ncm_, qq_, qishui_, kugou_, bodian_, local_),
                        .images = images_,
                        .store = &store_,
                        .config = config_.config,
@@ -139,6 +147,17 @@ namespace lyren {
                        .raise =
                            [this](std::string_view token) {
                                show_window(token);
+                           },
+                       .local = &local_,
+                       .list_outputs =
+                           [this] {
+                               std::vector<std::pair<std::string, std::string>> out;
+                               for (const auto &o : display_.outputs()) {
+                                   if (!o.name.empty()) {
+                                       out.emplace_back(o.name, o.description);
+                                   }
+                               }
+                               return out;
                            }},
              std::move(saved_)),
       script_(std::move(script)),
@@ -158,6 +177,52 @@ namespace lyren {
           [this] {
               render_lyrics();
           }) {
+        local_.on_change = [this] {
+            request_redraw();
+        };
+        local_.set_folders(config_.config.local.folders);
+        display_.on_outputs_changed = [this] {
+            loop_.defer([this] {
+                sync_desktop_lyrics();
+                request_redraw();
+            });
+        };
+        if (display_.clipboard) {
+            display_.clipboard->on_drop = [this](std::vector<std::string> uris) {
+                shell_.open_uris(uris);
+                request_redraw();
+            };
+        }
+        if (bus.get() && script_.empty()) {
+            Tray::Pixmap icon;
+            constexpr int icon_sz = 32;
+            if (text::rasterize_svg_argb(text::app_icon_svg(), icon_sz, icon.argb)) {
+                icon.width = icon_sz;
+                icon.height = icon_sz;
+            }
+            tray_ = Tray::create(bus,
+                                 {
+                                     .activate =
+                                         [this] {
+                                             toggle_window();
+                                         },
+                                     .toggle =
+                                         [this] {
+                                             shell_.playback.toggle();
+                                         },
+                                     .scroll =
+                                         [this](int delta, bool) {
+                                             if (delta != 0) {
+                                                 shell_.playback.set_volume(shell_.playback.volume() + (delta > 0 ? 0.05f : -0.05f));
+                                             }
+                                         },
+                                 },
+                                 std::move(icon));
+            shell_.playback.on_publish = [this] {
+                update_tray();
+            };
+            update_tray();
+        }
         std::string errors;
         theme_ = ui::Theme::from(config_.config, errors);
         load_text(config_.config.theme.font);
@@ -170,9 +235,9 @@ namespace lyren {
         }
         note_input();
         request_redraw();
-        if (!initial_uri.empty()) {
-            loop_.defer([this, uri = std::move(initial_uri)] {
-                shell_.open_uri(uri);
+        if (!initial_uris.empty()) {
+            loop_.defer([this, uris = std::move(initial_uris)] {
+                shell_.open_uris(uris);
             });
         }
         if (!script_.empty()) {
@@ -271,6 +336,25 @@ namespace lyren {
         window_->activate(std::string(token));
     }
 
+    void App::toggle_window() {
+        if (window_) {
+            hide_window();
+        } else {
+            show_window("");
+        }
+    }
+
+    void App::update_tray() {
+        if (!tray_) {
+            return;
+        }
+        if (const Track *t = shell_.playback.current()) {
+            tray_->update_tooltip(t->title, t->artist);
+        } else {
+            tray_->update_tooltip("Lyren", "");
+        }
+    }
+
     App::~App() {
         if (window_) {
             shell_.save(window_->maximized() ? std::nullopt : std::optional{std::pair{window_->width(), window_->height()}}, true);
@@ -325,6 +409,9 @@ namespace lyren {
 
     void App::config_updated(const Config &previous) {
         shell_.config_changed();
+        if (previous.local.folders != config_.config.local.folders) {
+            local_.set_folders(config_.config.local.folders);
+        }
         if (previous.theme.font != config_.config.theme.font) {
             load_text(config_.config.theme.font);
         }
@@ -556,6 +643,11 @@ namespace lyren {
             shell_.desktop.set_enabled(false);
             return toast(std::string(tr("Desktop lyrics require a compositor with layer-shell support")));
         }
+        const std::string &wanted_name = config_.config.desktop_lyrics.output;
+        wl_output *wanted_output = display_.find_output(wanted_name);
+        if (want && lyrics_ && (wanted_output != lyrics_output_ || wanted_name != lyrics_output_name_)) {
+            close_desktop_lyrics();
+        }
         if (want && !lyrics_) {
             wl::LayerSurface::Callbacks cb{
                 .configure =
@@ -579,7 +671,9 @@ namespace lyren {
                     },
             };
             // A scripted run keeps them under the windows, out of the way of whoever uses the desktop.
-            lyrics_ = std::make_unique<wl::LayerSurface>(display_, std::move(cb), script_.empty());
+            lyrics_ = std::make_unique<wl::LayerSurface>(display_, std::move(cb), script_.empty(), wanted_output);
+            lyrics_output_ = wanted_output;
+            lyrics_output_name_ = wanted_name;
             overlay_.target = renderer_.create_target(display_.display, lyrics_->surface());
             overlay_.hash = 0;
         } else if (!want && lyrics_) {
@@ -595,6 +689,8 @@ namespace lyren {
         renderer_.destroy_target(overlay_.target);
         overlay_.target = nullptr;
         lyrics_.reset();
+        lyrics_output_ = nullptr;
+        lyrics_output_name_.clear();
         text_->shaper.release_surface(text::Shaper::Surface::overlay);
         overlay_.input = {};
     }
@@ -664,7 +760,9 @@ namespace lyren {
                 in.actions.push_back({.x = e.x, .y = e.y, .button = e.button, .press = false, .mods = display_.input->mods()});
                 break;
             case wl::PointerEvent::scroll:
-                return;
+                in.scroll_x += e.dx, in.scroll_y += e.dy;
+                in.wheel |= e.wheel, in.scroll_stop |= e.stop;
+                break;
         }
         overlay_.frames.request();
     }

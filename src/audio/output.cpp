@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 
 #include "core/log.hpp"
 
@@ -61,6 +62,46 @@ namespace lyren::audio {
             }
         }
 
+        struct DeactivateMsg {
+            uint64_t stream_id = 0;
+        };
+        struct TransitionMsg {
+            uint64_t stream_id = 0;
+            uint64_t generation = 0;
+        };
+
+        static int deactivate_stream(spa_loop *, bool, uint32_t, const void *data, size_t size, void *ud) {
+            auto *o = self(ud);
+            if (size != sizeof(DeactivateMsg)) {
+                return 0;
+            }
+            DeactivateMsg msg{};
+            std::memcpy(&msg, data, sizeof msg);
+            if (o->stream_ && msg.stream_id == o->stream_id_ && !o->active_.load(std::memory_order_acquire) && o->pause_ramp_.load(std::memory_order_acquire)) {
+                o->pause_ramp_.store(false, std::memory_order_release);
+                o->stream_active_.store(false, std::memory_order_release);
+                pw_stream_set_active(o->stream_, false);
+            }
+            return 0;
+        }
+
+        static int notify_transition(spa_loop *, bool, uint32_t, const void *data, size_t size, void *ud) {
+            auto *o = self(ud);
+            if (size != sizeof(TransitionMsg)) {
+                return 0;
+            }
+            TransitionMsg msg{};
+            std::memcpy(&msg, data, sizeof msg);
+            if (!o->stream_ || msg.stream_id != o->stream_id_) {
+                return 0;
+            }
+            o->generation_ = msg.generation;
+            if (o->ev_.transitioned) {
+                o->ev_.transitioned(msg.generation);
+            }
+            return 0;
+        }
+
         static constexpr pw_stream_events events = {
             .version = PW_VERSION_STREAM_EVENTS,
             .state_changed = state_changed,
@@ -80,14 +121,20 @@ namespace lyren::audio {
 
     Output::~Output() {
         pw_thread_loop_lock(loop_);
+        ++stream_id_;
+        active_stream_id_.store(stream_id_, std::memory_order_release);
         if (stream_) {
+            spa_hook_remove(&listener_);
             pw_stream_destroy(stream_);
+            stream_ = nullptr;
         }
         if (core_) {
             pw_core_disconnect(core_);
+            core_ = nullptr;
         }
         if (context_) {
             pw_context_destroy(context_);
+            context_ = nullptr;
         }
         pw_thread_loop_unlock(loop_);
         pw_thread_loop_stop(loop_);
@@ -102,10 +149,14 @@ namespace lyren::audio {
         pw_thread_loop_lock(loop_);
         if (stream_ && !stream_error_.load(std::memory_order_acquire) && f == fmt_) {
             generation_ = generation;
+            ++stream_id_;
+            active_stream_id_.store(stream_id_, std::memory_order_release);
             pw_thread_loop_unlock(loop_);
             flush(0);
             return {};
         }
+        ++stream_id_;
+        active_stream_id_.store(stream_id_, std::memory_order_release);
         if (stream_) {
             // No process callback runs after this returns, so the ring can be rebuilt directly.
             spa_hook_remove(&listener_);
@@ -142,9 +193,17 @@ namespace lyren::audio {
         volume_ready_ = false;
         cap_ = f.rate;
         ring_.assign(cap_ * f.channels, 0.f);
+        last_frame_.assign(f.channels, 0.f);
         w_ = 0, r_ = 0, drop_to_ = 0, base_ = 0, played_ = 0, eos_ = UINT64_MAX;
+        boundary_write_ = 0, boundary_read_ = 0;
+        cancel_boundary_gen_ = 0, cancel_boundary_seq_ = 0;
         flush_seen_ = flush_seq_.load(), flush_applied_ = flush_seen_;
         draining_ = false;
+        drained_state_ = false;
+        flush_fading_ = false;
+        pause_ramp_ = false;
+        ramp_.configure(f.rate, 10);
+        ramp_.value = 0.f;
         meter_.reset(f.rate);
         publish({});
 
@@ -170,13 +229,16 @@ namespace lyren::audio {
         }
         std::array<const spa_pod *, 1> params = {spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &info)};
         auto flags = PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS;
-        if (!active_) {
+        const bool want_active = active_.load(std::memory_order_acquire);
+        stream_active_.store(want_active, std::memory_order_release);
+        if (!want_active) {
             flags = flags | PW_STREAM_FLAG_INACTIVE;
         }
         if (pw_stream_connect(stream_, PW_DIRECTION_OUTPUT, PW_ID_ANY, pw_stream_flags(flags), params.data(), static_cast<uint32_t>(params.size())) < 0) {
             spa_hook_remove(&listener_);
             pw_stream_destroy(stream_);
             stream_ = nullptr;
+            stream_active_.store(false, std::memory_order_release);
             pw_thread_loop_unlock(loop_);
             return std::unexpected("Could not connect PipeWire audio stream");
         }
@@ -187,18 +249,32 @@ namespace lyren::audio {
 
     void Output::flush(uint64_t first_frame) {
         eos_.store(UINT64_MAX, std::memory_order_relaxed);
+        cancel_boundary_gen_.store(0, std::memory_order_relaxed);
         drop_to_.store(w_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         base_.store(first_frame, std::memory_order_relaxed);
         flush_seq_.fetch_add(1, std::memory_order_release);
         pw_thread_loop_lock(loop_);
-        // Drops what PipeWire already queued; also ends a drain, after which the stream has to be reactivated.
-        pw_stream_flush(stream_, false);
-        pw_stream_set_active(stream_, active_);
+        if (stream_) {
+            // While actively streaming, let process() run a short fade-out -> jump -> fade-in to avoid clicks.
+            // When inactive or drained, flush PipeWire directly so playback can resume cleanly.
+            if (!stream_active_.load(std::memory_order_acquire) || drained_state_.load(std::memory_order_acquire)) {
+                pw_stream_flush(stream_, false);
+                const bool want = active_.load(std::memory_order_acquire);
+                pause_ramp_.store(false, std::memory_order_release);
+                stream_active_.store(want, std::memory_order_release);
+                pw_stream_set_active(stream_, want);
+            }
+        }
         pw_thread_loop_unlock(loop_);
     }
 
     size_t Output::space() const {
-        return cap_ - static_cast<size_t>(w_.load(std::memory_order_relaxed) - r_.load(std::memory_order_acquire));
+        // While an active stream is fading out before applying a flush, pause producer writes so ring slots being faded cannot be overwritten.
+        if (stream_active_.load(std::memory_order_acquire) && flush_applied_.load(std::memory_order_acquire) != flush_seq_.load(std::memory_order_acquire)) {
+            return 0;
+        }
+        const uint64_t used = w_.load(std::memory_order_relaxed) - r_.load(std::memory_order_acquire);
+        return used >= cap_ ? 0 : cap_ - static_cast<size_t>(used);
     }
 
     size_t Output::queued() const {
@@ -221,51 +297,227 @@ namespace lyren::audio {
         eos_.store(w_.load(std::memory_order_relaxed), std::memory_order_release);
     }
 
+    bool Output::can_mark_boundary() const {
+        if (flush_applied_.load(std::memory_order_acquire) != flush_seq_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        return boundary_write_.load(std::memory_order_relaxed) - boundary_read_.load(std::memory_order_acquire) < boundary_slots;
+    }
+
+    bool Output::mark_boundary(uint64_t generation, float next_gain) {
+        const uint32_t bw = boundary_write_.load(std::memory_order_relaxed);
+        if (bw - boundary_read_.load(std::memory_order_acquire) >= boundary_slots) {
+            return false;
+        }
+        boundaries_[bw % boundary_slots] = {.pos = w_.load(std::memory_order_relaxed), .generation = generation, .gain = next_gain};
+        boundary_write_.store(bw + 1, std::memory_order_release);
+        return true;
+    }
+
+    void Output::cancel_boundary(uint64_t generation, uint64_t drain_sequence) {
+        cancel_boundary_seq_.store(drain_sequence, std::memory_order_relaxed);
+        cancel_boundary_gen_.store(generation, std::memory_order_release);
+    }
+
     void Output::process() {
         pw_buffer *b = pw_stream_dequeue_buffer(stream_);
         if (!b) {
             return;
         }
         spa_data &d = b->buffer->datas[0];
-        size_t ch = fmt_.channels, stride = ch * sizeof(float);
+        const size_t ch = fmt_.channels, stride = ch * sizeof(float);
         uint64_t n = d.maxsize / stride;
         if (b->requested) {
             n = std::min<uint64_t>(n, b->requested);
         }
+        auto *dst = static_cast<float *>(d.data);
 
         if (!volume_ready_.load(std::memory_order_acquire)) {
             // Nothing is audible before our volume is in place.
-            std::fill_n(static_cast<float *>(d.data), static_cast<size_t>(n) * ch, 0.f);
+            std::fill_n(dst, static_cast<size_t>(n) * ch, 0.f);
             d.chunk->offset = 0, d.chunk->stride = static_cast<int32_t>(stride), d.chunk->size = static_cast<uint32_t>(n * stride);
             b->size = n;
             pw_stream_queue_buffer(stream_, b);
             return;
         }
-        if (uint32_t s = flush_seq_.load(std::memory_order_acquire); s != flush_seen_) {
+
+        auto apply_flush = [&](uint32_t s) {
             flush_seen_ = s;
             r_.store(drop_to_.load(std::memory_order_relaxed), std::memory_order_release);
             played_.store(base_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+            boundary_read_.store(boundary_write_.load(std::memory_order_acquire), std::memory_order_release);
             draining_ = false;
+            drained_state_.store(false, std::memory_order_release);
+            flush_fading_ = false;
+            ramp_.value = 0.f;
+            std::ranges::fill(last_frame_, 0.f);
             meter_.reset(fmt_.rate);
             flush_applied_.store(s, std::memory_order_release);
-        }
-        uint64_t r = r_.load(std::memory_order_relaxed), k = std::min(n, w_.load(std::memory_order_acquire) - r);
-        auto *dst = static_cast<float *>(d.data);
-        for (uint64_t done = 0; done < k;) {
-            size_t at = static_cast<size_t>((r + done) % cap_), run = std::min<size_t>(static_cast<size_t>(k - done), cap_ - at);
-            std::copy_n(ring_.data() + at * ch, run * ch, dst + done * ch);
-            done += run;
-        }
-        if (float g = gain_.load(std::memory_order_relaxed); g != 1) {
-            for (size_t i = 0; i < static_cast<size_t>(k) * ch; ++i) {
-                dst[i] *= g;
+        };
+
+        auto copy_ring = [&](uint64_t r, uint64_t count, float *out, float g) {
+            for (uint64_t done = 0; done < count;) {
+                const size_t at = static_cast<size_t>((r + done) % cap_);
+                const size_t run = std::min<size_t>(static_cast<size_t>(count - done), cap_ - at);
+                std::copy_n(ring_.data() + at * ch, run * ch, out + done * ch);
+                done += run;
+            }
+            if (g != 1.f) {
+                for (size_t i = 0; i < static_cast<size_t>(count) * ch; ++i) {
+                    out[i] *= g;
+                }
+            }
+            if (count > 0) {
+                std::copy_n(out + (count - 1) * ch, ch, last_frame_.data());
+            }
+        };
+
+        if (const uint32_t s = flush_seq_.load(std::memory_order_acquire); s != flush_seen_) {
+            if (ramp_.value <= 0.f || draining_ || !active_.load(std::memory_order_acquire)) {
+                apply_flush(s);
+            } else {
+                flush_fading_ = true;
             }
         }
-        std::fill_n(dst + k * ch, static_cast<size_t>(n - k) * ch, 0.f);
-        publish(meter_.measure(dst, static_cast<size_t>(k), ch));
-        r_.store(r + k, std::memory_order_release);
-        played_.store(played_.load(std::memory_order_relaxed) + k, std::memory_order_release);
-        played_ns_.fetch_add(k * 1000000000 / fmt_.rate, std::memory_order_relaxed);
+
+        uint64_t offset = 0;
+        uint64_t audible_frames = 0;
+        bool boundary_drain = false;
+        uint64_t boundary_drain_seq = 0;
+
+        // Smooth fade-out before applying a seek/flush so waveforms never snap across a jump.
+        if (flush_fading_ && offset < n) {
+            const uint64_t rem = n - offset;
+            const uint64_t r = r_.load(std::memory_order_relaxed);
+            const uint64_t drop_to = drop_to_.load(std::memory_order_relaxed);
+            const uint64_t avail = drop_to > r ? drop_to - r : 0;
+            const uint64_t need_fade = static_cast<uint64_t>(std::ceil(ramp_.value / std::max(ramp_.step, 1e-6f)));
+            const uint64_t fade_cap = std::min(rem, std::max<uint64_t>(1, need_fade));
+            const uint64_t from_ring = std::min(fade_cap, avail);
+            float *out = dst + offset * ch;
+            copy_ring(r, from_ring, out, gain_.load(std::memory_order_relaxed));
+            for (uint64_t i = from_ring; i < fade_cap; ++i) {
+                std::copy_n(last_frame_.data(), ch, out + i * ch);
+            }
+            const size_t faded = ramp_.fade_out(out, static_cast<size_t>(fade_cap), ch);
+            const uint64_t consumed = std::min<uint64_t>(faded, from_ring);
+            r_.store(r + consumed, std::memory_order_release);
+            offset += faded;
+            if (ramp_.value <= 0.f) {
+                apply_flush(flush_seq_.load(std::memory_order_acquire));
+            }
+        }
+
+        // Smooth fade-out when pausing; once silent, request stream deactivation on PipeWire's main loop.
+        if (pause_ramp_.load(std::memory_order_acquire) && !active_.load(std::memory_order_acquire)) {
+            if (ramp_.value > 0.f && offset < n) {
+                const uint64_t rem = n - offset;
+                const uint64_t r = r_.load(std::memory_order_relaxed);
+                const uint64_t w = w_.load(std::memory_order_acquire);
+                const uint64_t avail = w > r ? w - r : 0;
+                const uint64_t need_fade = static_cast<uint64_t>(std::ceil(ramp_.value / std::max(ramp_.step, 1e-6f)));
+                const uint64_t fade_cap = std::min(rem, std::max<uint64_t>(1, need_fade));
+                const uint64_t from_ring = std::min(fade_cap, avail);
+                float *out = dst + offset * ch;
+                copy_ring(r, from_ring, out, gain_.load(std::memory_order_relaxed));
+                for (uint64_t i = from_ring; i < fade_cap; ++i) {
+                    std::copy_n(last_frame_.data(), ch, out + i * ch);
+                }
+                const size_t faded = ramp_.fade_out(out, static_cast<size_t>(fade_cap), ch);
+                const uint64_t consumed = std::min<uint64_t>(faded, from_ring);
+                r_.store(r + consumed, std::memory_order_release);
+                played_.store(played_.load(std::memory_order_relaxed) + consumed, std::memory_order_release);
+                played_ns_.fetch_add(consumed * 1000000000 / fmt_.rate, std::memory_order_relaxed);
+                offset += faded;
+            }
+            if (offset < n) {
+                std::fill_n(dst + offset * ch, static_cast<size_t>(n - offset) * ch, 0.f);
+            }
+            publish({});
+            d.chunk->offset = 0;
+            d.chunk->stride = static_cast<int32_t>(stride);
+            d.chunk->size = static_cast<uint32_t>(n * stride);
+            b->size = n;
+            pw_stream_queue_buffer(stream_, b);
+            if (ramp_.value <= 0.f) {
+                const StreamEvents::DeactivateMsg msg{.stream_id = active_stream_id_.load(std::memory_order_acquire)};
+                pw_loop_invoke(pw_thread_loop_get_loop(loop_), StreamEvents::deactivate_stream, 0, &msg, sizeof msg, false, this);
+            }
+            if (waiting_.load(std::memory_order_relaxed) && space() >= cap_ / 4) {
+                wake_.fetch_add(1, std::memory_order_release);
+                wake_.notify_one();
+            }
+            return;
+        }
+
+        // Normal streaming with gapless boundary crossing and fade-in from 0 after start/resume/seek.
+        while (offset < n && !flush_fading_) {
+            const uint64_t r = r_.load(std::memory_order_relaxed);
+            const uint64_t w = w_.load(std::memory_order_acquire);
+            uint64_t want = std::min<uint64_t>(n - offset, w - r);
+            const uint32_t br = boundary_read_.load(std::memory_order_relaxed);
+            const uint32_t bw = boundary_write_.load(std::memory_order_acquire);
+            if (br != bw) {
+                const Boundary &bnd = boundaries_[br % boundary_slots];
+                if (cancel_boundary_gen_.load(std::memory_order_acquire) == bnd.generation) {
+                    if (r >= bnd.pos) {
+                        boundary_read_.store(br + 1, std::memory_order_release);
+                        boundary_drain = true;
+                        boundary_drain_seq = cancel_boundary_seq_.load(std::memory_order_relaxed);
+                        break;
+                    }
+                    want = std::min<uint64_t>(want, bnd.pos - r);
+                    if (want > 0) {
+                        float *out = dst + offset * ch;
+                        copy_ring(r, want, out, gain_.load(std::memory_order_relaxed));
+                        ramp_.apply(out, static_cast<size_t>(want), ch, 1.f);
+                        r_.store(r + want, std::memory_order_release);
+                        played_.store(played_.load(std::memory_order_relaxed) + want, std::memory_order_release);
+                        played_ns_.fetch_add(want * 1000000000 / fmt_.rate, std::memory_order_relaxed);
+                        offset += want;
+                        audible_frames += want;
+                    }
+                    if (r + want >= bnd.pos) {
+                        boundary_read_.store(br + 1, std::memory_order_release);
+                        boundary_drain = true;
+                        boundary_drain_seq = cancel_boundary_seq_.load(std::memory_order_relaxed);
+                        break;
+                    }
+                    if (want == 0) {
+                        break;
+                    }
+                    continue;
+                }
+                if (bnd.pos <= r) {
+                    boundary_read_.store(br + 1, std::memory_order_release);
+                    gain_.store(bnd.gain, std::memory_order_relaxed);
+                    base_.store(0, std::memory_order_relaxed);
+                    played_.store(0, std::memory_order_release);
+                    const StreamEvents::TransitionMsg msg{.stream_id = active_stream_id_.load(std::memory_order_acquire), .generation = bnd.generation};
+                    pw_loop_invoke(pw_thread_loop_get_loop(loop_), StreamEvents::notify_transition, 0, &msg, sizeof msg, false, this);
+                    continue;
+                }
+                if (bnd.pos < r + want) {
+                    want = bnd.pos - r;
+                }
+            }
+            if (want == 0) {
+                break;
+            }
+            float *out = dst + offset * ch;
+            copy_ring(r, want, out, gain_.load(std::memory_order_relaxed));
+            ramp_.apply(out, static_cast<size_t>(want), ch, 1.f);
+            r_.store(r + want, std::memory_order_release);
+            played_.store(played_.load(std::memory_order_relaxed) + want, std::memory_order_release);
+            played_ns_.fetch_add(want * 1000000000 / fmt_.rate, std::memory_order_relaxed);
+            offset += want;
+            audible_frames += want;
+        }
+
+        if (offset < n) {
+            std::fill_n(dst + offset * ch, static_cast<size_t>(n - offset) * ch, 0.f);
+        }
+        publish(meter_.measure(dst, static_cast<size_t>(audible_frames), ch));
 
         d.chunk->offset = 0;
         d.chunk->stride = static_cast<int32_t>(stride);
@@ -273,9 +525,11 @@ namespace lyren::audio {
         b->size = n;
         pw_stream_queue_buffer(stream_, b);
 
-        if (k < n && r + k == eos_.load(std::memory_order_acquire) && !draining_) {
+        const uint64_t cur_r = r_.load(std::memory_order_relaxed);
+        if (!draining_ && (boundary_drain || (offset < n && cur_r == eos_.load(std::memory_order_acquire)))) {
             draining_ = true;
-            drain_sequence_.store(eos_sequence_.load(std::memory_order_relaxed), std::memory_order_release);
+            drained_state_.store(true, std::memory_order_release);
+            drain_sequence_.store(boundary_drain ? boundary_drain_seq : eos_sequence_.load(std::memory_order_relaxed), std::memory_order_release);
             pw_stream_flush(stream_, true);
         }
         if (waiting_.load(std::memory_order_relaxed) && space() >= cap_ / 4) {
@@ -289,14 +543,29 @@ namespace lyren::audio {
         level_[2].store(l.mid, std::memory_order_relaxed), level_[3].store(l.high, std::memory_order_relaxed);
     }
 
-    void Output::set_active(bool on) {
-        active_ = on;
+    void Output::set_active(bool on, bool immediate) {
+        active_.store(on, std::memory_order_release);
         pw_thread_loop_lock(loop_);
-        if (stream_) {
-            pw_stream_set_active(stream_, on);
+        if (on) {
+            pause_ramp_.store(false, std::memory_order_release);
+            if (stream_ && !stream_active_.load(std::memory_order_acquire)) {
+                stream_active_.store(true, std::memory_order_release);
+                pw_stream_set_active(stream_, true);
+            }
+        } else {
+            if (!stream_ || immediate || !stream_active_.load(std::memory_order_acquire) || !volume_ready_.load(std::memory_order_acquire) ||
+                drained_state_.load(std::memory_order_acquire)) {
+                pause_ramp_.store(false, std::memory_order_release);
+                stream_active_.store(false, std::memory_order_release);
+                if (stream_) {
+                    pw_stream_set_active(stream_, false);
+                }
+            } else {
+                // Keep the stream running for ~10 ms while process() fades the audio down to silence.
+                pause_ramp_.store(true, std::memory_order_release);
+            }
         }
         pw_thread_loop_unlock(loop_);
-        // A paused stream is not processed, so nothing else would clear the meter.
         if (!on) {
             publish({});
         }

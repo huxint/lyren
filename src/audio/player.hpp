@@ -35,8 +35,15 @@ namespace lyren::audio {
         Player(const Player &) = delete;
         Player &operator=(const Player &) = delete;
 
-        std::move_only_function<void()> on_change;       // state, duration, volume or error changed
-        std::move_only_function<void(double)> on_seeked; // confirmed file position, in seconds
+        std::move_only_function<void()> on_change;          // state, duration, volume or error changed
+        std::move_only_function<void(double)> on_seeked;    // confirmed file position, in seconds
+        std::move_only_function<void()> on_gapless_advance; // seamless transition into queued next track occurred
+
+        struct NextTrack {
+            std::shared_ptr<Spool> spool;
+            std::optional<crypto::Aes128Key> key;
+            float gain = 1.f;
+        };
 
         void open(std::shared_ptr<Spool> spool, bool play = true, std::optional<crypto::Aes128Key> key = {});
         void open_url(std::string url, bool play = true, std::optional<crypto::Aes128Key> key = {}) {
@@ -45,6 +52,9 @@ namespace lyren::audio {
         void open_file(const std::string &path, bool play = true) {
             open(Spool::file(path), play);
         }
+        // Queues the upcoming track for zero-gap splicing when its decoded format matches the current track.
+        void queue_next(NextTrack next);
+        void clear_next();
         void play();
         void pause();
         void toggle() {
@@ -107,12 +117,23 @@ namespace lyren::audio {
                 open,
                 seek,
                 stop,
+                queue_next,
+                clear_next,
                 quit
             } kind;
             uint64_t gen = 0;
             std::shared_ptr<Spool> spool;
             double seconds = 0;
             uint64_t seq = 0;
+            std::optional<crypto::Aes128Key> key;
+            float gain = 1.f;
+        };
+        struct GaplessInfo {
+            uint64_t gen = 0;
+            Format format;
+            uint64_t length = 0;
+            std::string_view codec;
+            std::shared_ptr<Spool> spool;
             std::optional<crypto::Aes128Key> key;
         };
         void push(Cmd c);
@@ -125,7 +146,8 @@ namespace lyren::audio {
         Output out_;
 
         // Loop thread.
-        uint64_t gen_ = 0, seek_seq_ = 0;
+        uint64_t next_gen_id_ = 0;
+        uint64_t gen_ = 0, next_gen_ = 0, cancelled_next_gen_ = 0, seek_seq_ = 0;
         State state_ = State::idle;
         bool want_play_ = false;
         double duration_ = 0, last_pos_ = 0;
@@ -134,9 +156,11 @@ namespace lyren::audio {
         std::string_view codec_;
         std::string error_;
         std::shared_ptr<Spool> spool_;
+        std::optional<crypto::Aes128Key> key_;
 
         std::mutex m_;
         std::vector<Cmd> cmds_;
+        std::optional<GaplessInfo> gapless_ready_;
         std::thread thread_;
     };
 

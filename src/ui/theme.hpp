@@ -83,6 +83,7 @@ namespace lyren::ui {
         std::optional<Color> lyric_sung;
         Color lyric_text, lyric_outline;
         float lyric_size = 30;
+        float lyric_opacity = 1;
 
         float fs(float base14) const {
             return base14 * font_size / 14;

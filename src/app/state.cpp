@@ -38,6 +38,9 @@ namespace lyren {
                 return std::unexpected("Unknown desktop lyrics anchor in saved state");
             }
         }
+        if (std::to_underlying(s.lyrics_aux) > std::to_underlying(LyricAux::both)) {
+            return std::unexpected("Unknown lyrics display mode in saved state");
+        }
         if (s.current < -1 || s.current >= static_cast<int>(s.queue.size())) {
             s.current = -1;
         }

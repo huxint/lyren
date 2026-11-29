@@ -9,9 +9,11 @@
 #include "app/model/browser.hpp"
 #include "app/model/comments.hpp"
 #include "app/model/library.hpp"
+#include "app/model/local_playlists.hpp"
 #include "app/model/pins.hpp"
 #include "app/model/playback.hpp"
 #include "app/model/social.hpp"
+#include "local/local.hpp"
 #include "ui/ui.hpp"
 
 namespace lyren {
@@ -81,6 +83,8 @@ namespace lyren {
         Comments &comments_;
         Browser &browser_;
         Accounts &accounts_;
+        LocalPlaylists &local_playlists_;
+        local::LocalProvider *local_ = nullptr;
     };
 
 } // namespace lyren

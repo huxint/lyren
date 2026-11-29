@@ -316,7 +316,8 @@ namespace lyren {
         };
         // Keep "My music" focused on playable collections so user playlists stay above the fold; profile lives on the
         // top-bar avatar, stats lives alongside Recently played, and recommendation exclusions live in Playback settings.
-        const auto entries = std::to_array<Nav>({{Page::recommend, "compass", lyren::tr("For you")},
+        const auto entries = std::to_array<Nav>({{Page::local, "folder", lyren::tr("Local library")},
+                                                 {Page::recommend, "compass", lyren::tr("For you")},
                                                  {Page::toplist, "list-ordered", lyren::tr("Charts")},
                                                  {Page::square, "layout-grid", lyren::tr("Browse")},
                                                  {Page::fm, "radio", lyren::tr(provider().radio_title)},
@@ -325,7 +326,7 @@ namespace lyren {
                                                  {Page::collection, "star", lyren::tr("My collection")},
                                                  {Page::pinned, "pin", lyren::tr("Pinned offline")},
                                                  {Page::cloud, "cloud", lyren::tr("My cloud")}});
-        constexpr size_t discover = 4; // the entries before "My music"
+        constexpr size_t discover = 5; // the entries before "My music"
         std::inplace_vector<Nav, entries.size()> nav;
         size_t mine = 0;
         for (size_t k = 0; k < entries.size(); ++k) {
@@ -335,13 +336,30 @@ namespace lyren {
             }
         }
         const size_t lists = nav.size();
+        const auto &local_lists = local_playlists_.cards();
+        const bool show_online_lists = browser_.active() != Source::local;
         const auto &playlists = shelf().playlists;
+        const size_t online_start = lists + local_lists.size();
         const auto &route = browser_.route();
         constexpr float item_h = 35, step = 37, head_h = 36, rail = 64;
         // Labels fade as the sidebar folds into the rail.
         const float labels = std::clamp((r.w - rail) / 156, 0.f, 1.f);
+        const float y_discover = 4.f + head_h;
+        const float y_mine = y_discover + step * static_cast<float>(mine) + head_h;
+        const float y_local = y_mine + step * static_cast<float>(lists - mine) + head_h;
+        const float local_block = local_lists.empty() ? (labels > 0.01f ? 26.f : 0.f) : step * static_cast<float>(local_lists.size());
+        const float y_online = y_local + local_block + head_h;
         auto item_y = [&](size_t k) {
-            return 4 + head_h * static_cast<float>(1 + (k >= mine) + (k >= lists)) + step * static_cast<float>(k);
+            if (k < mine) {
+                return y_discover + step * static_cast<float>(k);
+            }
+            if (k < lists) {
+                return y_mine + step * static_cast<float>(k - mine);
+            }
+            if (k < online_start) {
+                return y_local + step * static_cast<float>(k - lists);
+            }
+            return y_online + step * static_cast<float>(k - online_start);
         };
 
         int selected = -1;
@@ -354,15 +372,23 @@ namespace lyren {
                 selected = static_cast<int>(k);
             }
         }
-        if (route.page == Page::playlist) {
-            for (size_t i = 0; i < playlists.size(); ++i) {
-                if (same(playlists[i], route.card)) {
+        if (route.page == Page::local_playlist) {
+            for (size_t i = 0; i < local_lists.size(); ++i) {
+                if (same(local_lists[i], route.card)) {
                     selected = static_cast<int>(lists + i);
                 }
             }
         }
+        if (show_online_lists && route.page == Page::playlist) {
+            for (size_t i = 0; i < playlists.size(); ++i) {
+                if (same(playlists[i], route.card)) {
+                    selected = static_cast<int>(online_start + i);
+                }
+            }
+        }
 
-        const float content = item_y(lists + playlists.size()) + 8 + (playlists.empty() ? 36 : 0);
+        const float online_block = show_online_lists ? (head_h + (playlists.empty() ? 36.f : step * static_cast<float>(playlists.size()))) : 0.f;
+        const float content = y_local + local_block + online_block + 8.f;
         const float off = ui.begin_scroll(ui::sub_id(ui.id("sidebar"), std::hash<std::string_view>{}(browser_.active_id())), r, content);
         const Rect row0{r.x + 8, 0, r.w - 16, item_h};
 
@@ -374,16 +400,16 @@ namespace lyren {
             p.rect({row0.x, r.y + y - off, row0.w, item_h}, t.fill(1.45f * lit), t.radius_s());
         }
 
-        auto heading = [&](size_t before, std::string_view text) {
-            const float y = r.y + item_y(before) - head_h - off;
+        auto heading_at = [&](float section_y, bool divider, std::string_view text) {
+            const float y = r.y + section_y - head_h - off;
             if (labels > 0.01f) {
-                ui.label({r.x + 18, y + 13, r.w - 64, 20}, text, t.style(type::micro, t.faint().with_alpha(labels), text::semibold));
+                ui.label({r.x + 18, y + 13, r.w - 84, 20}, text, t.style(type::micro, t.faint().with_alpha(labels), text::semibold));
             }
-            if (labels < 0.99f && before > 0) {
+            if (labels < 0.99f && divider) {
                 p.rect({r.x + 20, y + head_h / 2, r.w - 40, 1}, t.line(1 - labels));
             }
         };
-        auto item = [&](ui::Id id, size_t k, std::string_view label, std::string_view icon, const Card *playlist) {
+        auto item = [&](ui::Id id, size_t k, std::string_view label, std::string_view icon, const Card *playlist, bool is_local) {
             Rect row = row0;
             row.y = r.y + item_y(k) - off;
             const Rect clip = ui.clip();
@@ -416,27 +442,47 @@ namespace lyren {
             if (playlist && it.right_clicked) {
                 std::vector<ui::MenuItem> menu;
                 const Card c = *playlist;
-                if (auto link = share_url(c); !link.empty()) {
-                    menu.push_back({"copy", std::string(lyren::tr("Copy link")), [&ui, link = std::move(link)] {
-                                        ui.copy = link;
-                                        ui.toast(std::string(lyren::tr("Link copied")), "copy");
+                if (is_local) {
+                    menu.push_back({"download", std::string(lyren::tr("Export")),
+                                    [this, &ui, x = it.px, y = it.py, c] {
+                                        shell_.dialogs.export_playlist_menu(ui, x, y, c.title, local_playlists_.tracks(c.id));
+                                    },
+                                    false, true});
+                    menu.push_back({"arrow-left-right", std::string(lyren::tr("Migrate to platform")), [this, &ui, c] {
+                                        shell_.dialogs.migrate_playlist(ui, c.title, local_playlists_.tracks(c.id));
                                     }});
-                }
-                if (c.owned && provider(c).capabilities.playlist_edit) {
+                    menu.push_back({});
                     menu.push_back({"pencil", std::string(lyren::tr("Rename")), [this, &ui, c] {
-                                        shell_.dialogs.edit_playlist(ui, c);
+                                        shell_.dialogs.edit_local_playlist(ui, c);
                                     }});
                     menu.push_back({"trash", std::string(lyren::tr("Delete playlist")),
                                     [this, &ui, c] {
                                         shell_.dialogs.confirm_delete(ui, c);
                                     },
                                     true});
-                } else if (!c.owned && provider(c).capabilities.collect_playlists) {
-                    menu.push_back({"trash", std::string(lyren::tr("Remove")),
-                                    [this, c] {
-                                        library_.toggle_collect_playlist(c);
-                                    },
-                                    true});
+                } else {
+                    if (auto link = share_url(c); !link.empty()) {
+                        menu.push_back({"copy", std::string(lyren::tr("Copy link")), [&ui, link = std::move(link)] {
+                                            ui.copy = link;
+                                            ui.toast(std::string(lyren::tr("Link copied")), "copy");
+                                        }});
+                    }
+                    if (c.owned && provider(c).capabilities.playlist_edit) {
+                        menu.push_back({"pencil", std::string(lyren::tr("Rename")), [this, &ui, c] {
+                                            shell_.dialogs.edit_playlist(ui, c);
+                                        }});
+                        menu.push_back({"trash", std::string(lyren::tr("Delete playlist")),
+                                        [this, &ui, c] {
+                                            shell_.dialogs.confirm_delete(ui, c);
+                                        },
+                                        true});
+                    } else if (!c.owned && provider(c).capabilities.collect_playlists) {
+                        menu.push_back({"trash", std::string(lyren::tr("Remove")),
+                                        [this, c] {
+                                            library_.toggle_collect_playlist(c);
+                                        },
+                                        true});
+                    }
                 }
                 if (!menu.empty()) {
                     ui.open_menu(it.px, it.py, std::move(menu));
@@ -445,32 +491,57 @@ namespace lyren {
             return it.clicked;
         };
 
-        heading(0, lyren::tr("Discover"));
-        heading(mine, lyren::tr("My music"));
-        heading(lists, lyren::tr("Playlists"));
-        if (signed_in() && labels > 0.5f && provider().capabilities.playlist_edit) {
+        heading_at(y_discover, false, lyren::tr("Discover"));
+        heading_at(y_mine, true, lyren::tr("My music"));
+        heading_at(y_local, true, lyren::tr("Local playlists"));
+        if (labels > 0.5f) {
             Fade fade(p, labels);
-            const float y = r.y + item_y(lists) - head_h - off;
-            ui::Enabled idle(ui, !library_.writing(browser_.active(), "") && shelf().account.has_value());
-            if (ui.icon_button(ui.id("new-playlist"), {r.right() - 38, y + 8, 26, 26}, "plus", 15, false, lyren::tr("New playlist"))) {
-                shell_.dialogs.edit_playlist(ui);
+            const float y = r.y + y_local - head_h - off;
+            if (ui.icon_button(ui.id("import-playlist"), {r.right() - 66, y + 8, 26, 26}, "upload", 15, false, lyren::tr("Import playlist"))) {
+                shell_.dialogs.import_playlist(ui);
+            }
+            if (ui.icon_button(ui.id("new-local-playlist"), {r.right() - 38, y + 8, 26, 26}, "plus", 15, false, lyren::tr("New local playlist"))) {
+                shell_.dialogs.edit_local_playlist(ui);
+            }
+        }
+        if (show_online_lists) {
+            heading_at(y_online, true, lyren::tr("Playlists"));
+            if (signed_in() && labels > 0.5f && provider().capabilities.playlist_edit) {
+                Fade fade(p, labels);
+                const float y = r.y + y_online - head_h - off;
+                ui::Enabled idle(ui, !library_.writing(browser_.active(), "") && shelf().account.has_value());
+                if (ui.icon_button(ui.id("new-playlist"), {r.right() - 38, y + 8, 26, 26}, "plus", 15, false, lyren::tr("New playlist"))) {
+                    shell_.dialogs.edit_playlist(ui);
+                }
             }
         }
         for (size_t k = 0; k < nav.size(); ++k) {
-            if (item(ui.id(nav[k].icon), k, nav[k].label, nav[k].icon, nullptr)) {
+            if (item(ui.id(nav[k].icon), k, nav[k].label, nav[k].icon, nullptr, false)) {
                 browser_.open(nav[k].page);
             }
         }
-        ui.push_id(ui.id("playlists"));
-        for (size_t i = 0; i < playlists.size(); ++i) {
-            if (item(item_id(ui, playlists[i]), lists + i, playlists[i].title, {}, &playlists[i])) {
-                browser_.open(playlists[i]);
+        ui.push_id(ui.id("local-playlists"));
+        for (size_t i = 0; i < local_lists.size(); ++i) {
+            if (item(item_id(ui, local_lists[i]), lists + i, local_lists[i].title, {}, &local_lists[i], true)) {
+                browser_.open(local_lists[i]);
             }
         }
         ui.pop_id();
-        if (playlists.empty() && labels > 0.01f) {
-            ui.label({r.x + 18, r.y + item_y(lists) - off, r.w - 36, 20}, signed_in() ? lyren::tr("No playlists yet") : lyren::tr("Sign in to see your playlists"),
-                     t.style(type::caption, t.faint().with_alpha(labels)));
+        if (local_lists.empty() && labels > 0.01f) {
+            ui.label({r.x + 18, r.y + y_local - off, r.w - 36, 20}, lyren::tr("No local playlists"), t.style(type::caption, t.faint().with_alpha(labels)));
+        }
+        if (show_online_lists) {
+            ui.push_id(ui.id("playlists"));
+            for (size_t i = 0; i < playlists.size(); ++i) {
+                if (item(item_id(ui, playlists[i]), online_start + i, playlists[i].title, {}, &playlists[i], false)) {
+                    browser_.open(playlists[i]);
+                }
+            }
+            ui.pop_id();
+            if (playlists.empty() && labels > 0.01f) {
+                ui.label({r.x + 18, r.y + y_online - off, r.w - 36, 20}, signed_in() ? lyren::tr("No playlists yet") : lyren::tr("Sign in to see your playlists"),
+                         t.style(type::caption, t.faint().with_alpha(labels)));
+            }
         }
         ui.end_scroll();
     }

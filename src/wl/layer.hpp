@@ -19,7 +19,8 @@ namespace lyren::wl {
         };
 
         // above_windows: the top layer; otherwise the bottom one, under normal windows.
-        LayerSurface(Display &display, Callbacks cb, bool above_windows);
+        // output: optional wl_output to pin the overlay to; nullptr lets the compositor pick.
+        LayerSurface(Display &display, Callbacks cb, bool above_windows, wl_output *output = nullptr);
         ~LayerSurface() override;
 
         int width() const {

@@ -4,14 +4,60 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
 
 #include "app/view/draw.hpp"
+#include "core/encoding.hpp"
 #include "core/i18n.hpp"
 
 namespace lyren {
 
     using ui::Rect;
     namespace ease = ui::ease;
+
+    namespace {
+        std::optional<std::filesystem::path> resolve_local_uri(std::string_view input) {
+            std::string_view sv = trim(input);
+            if (sv.empty()) {
+                return std::nullopt;
+            }
+            std::filesystem::path p;
+            if (sv.starts_with("file://")) {
+                sv.remove_prefix(7);
+                if (sv.starts_with("localhost/")) {
+                    sv.remove_prefix(9);
+                }
+                p = std::filesystem::path(encoding::url_decode(sv));
+            } else if (sv.starts_with("~/")) {
+                const char *home = std::getenv("HOME");
+                if (!home || !home[0]) {
+                    return std::nullopt;
+                }
+                p = std::filesystem::path(home) / std::string(sv.substr(2));
+            } else if (sv.starts_with('/')) {
+                p = std::filesystem::path(sv);
+            } else {
+                return std::nullopt;
+            }
+            std::error_code ec;
+            if (std::filesystem::exists(p, ec)) {
+                return p;
+            }
+            return std::nullopt;
+        }
+
+        bool is_playlist_file(const std::filesystem::path &p) {
+            std::string ext = p.extension().string();
+            for (char &c : ext) {
+                if (c >= 'A' && c <= 'Z') {
+                    c = static_cast<char>(c - 'A' + 'a');
+                }
+            }
+            return ext == ".m3u8" || ext == ".m3u" || ext == ".json";
+        }
+    } // namespace
 
     Shell::Shell(ShellDeps d, SavedState saved)
     : env{.loop = d.loop,
@@ -33,6 +79,8 @@ namespace lyren {
       comments(env, library),
       browser(env, library, social, saved.source, std::move(saved.source_instance)),
       accounts(env, library, browser),
+      local_playlists(env),
+      local(d.local),
       chrome(*this),
       pages(*this),
       tracks(*this),
@@ -48,7 +96,8 @@ namespace lyren {
       desktop(*this, saved),
       set_settings_(std::move(d.set_settings)),
       open_config_(std::move(d.open_config)),
-      desktop_changed_(std::move(d.desktop_changed)) {
+      desktop_changed_(std::move(d.desktop_changed)),
+      list_outputs_(std::move(d.list_outputs)) {
         set_language(env.config.interface.language);
         if (saved.width > 0) {
             window_ = std::pair{saved.width, saved.height};
@@ -61,9 +110,23 @@ namespace lyren {
         browser.on_change = [this] {
             changed();
         };
-        playback.connect(d.bus, std::move(d.raise), [this](std::string_view uri) {
-            open_uri(uri);
-        });
+        local_playlists.on_change = [this] {
+            auto &route = browser.route();
+            if (route.page == Page::local_playlist) {
+                if (auto updated = local_playlists.card(route.card.id)) {
+                    route.card = std::move(*updated);
+                }
+            }
+            env.redraw();
+        };
+        playback.connect(
+            d.bus, std::move(d.raise),
+            [this](std::span<const std::string> uris) {
+                open_uris(uris);
+            },
+            [this] {
+                desktop.set_enabled(!desktop.enabled());
+            });
     }
 
     void Shell::changed() {
@@ -148,6 +211,10 @@ namespace lyren {
     bool Shell::open_uri(std::string_view input) {
         auto link = parse_share_url(input);
         if (!link) {
+            if (resolve_local_uri(input)) {
+                const std::string one(trim(input));
+                return open_uris({&one, 1});
+            }
             return false;
         }
         if (!env.providers.contains(link->source)) {
@@ -174,6 +241,63 @@ namespace lyren {
             case ShareLink::Kind::song:
                 spawn(open_song_link(++uri_gen_, link->source, std::move(link->id)));
                 return true;
+        }
+        return false;
+    }
+
+    bool Shell::open_uris(std::span<const std::string> uris) {
+        if (uris.empty()) {
+            return false;
+        }
+        std::vector<std::string> local_paths;
+        std::optional<std::filesystem::path> playlist_file;
+        std::vector<std::string_view> share_urls;
+        for (const auto &raw : uris) {
+            const std::string_view sv = trim(raw);
+            if (sv.empty()) {
+                continue;
+            }
+            if (auto path = resolve_local_uri(sv)) {
+                std::error_code ec;
+                if (!std::filesystem::is_directory(*path, ec) && is_playlist_file(*path)) {
+                    playlist_file = std::move(*path);
+                } else {
+                    local_paths.push_back(path->string());
+                }
+            } else {
+                share_urls.push_back(sv);
+            }
+        }
+        if (!local_paths.empty() && local) {
+            auto tracks = local->resolve_paths(local_paths);
+            if (!tracks.empty()) {
+                const size_t n = tracks.size();
+                playback.play(std::move(tracks), 0);
+                if (n > 1) {
+                    env.notify(lyren::trf("Playing {} local songs", n), "folder");
+                }
+                env.redraw();
+                return true;
+            }
+        }
+        if (playlist_file) {
+            std::ifstream in(*playlist_file, std::ios::binary);
+            if (in) {
+                std::ostringstream ss;
+                ss << in.rdbuf();
+                pending_import_ = PendingImport{
+                    .content = ss.str(),
+                    .name = playlist_file->stem().string(),
+                    .base_dir = playlist_file->parent_path(),
+                };
+                env.redraw();
+                return true;
+            }
+        }
+        for (const std::string_view url : share_urls) {
+            if (parse_share_url(url) && open_uri(url)) {
+                return true;
+            }
         }
         return false;
     }
@@ -230,6 +354,11 @@ namespace lyren {
         if (pending_copy_data) {
             ui.copy_data = std::move(pending_copy_data);
             pending_copy_data.reset();
+        }
+        if (pending_import_ && !ui.modal_open()) {
+            auto req = std::move(*pending_import_);
+            pending_import_.reset();
+            dialogs.import_playlist(ui, std::move(req.content), std::move(req.name), std::move(req.base_dir));
         }
         // A closed account dialog cannot install a late sign-in.
         if (accounts.sign_in().source && !ui.modal_open()) {

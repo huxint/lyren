@@ -62,7 +62,9 @@ namespace lyren {
       social_(shell.social),
       comments_(shell.comments),
       browser_(shell.browser),
-      accounts_(shell.accounts) {}
+      accounts_(shell.accounts),
+      local_playlists_(shell.local_playlists),
+      local_(shell.local) {}
 
     void Part::cover(ui::Ui &ui, Rect r, std::string_view url, float radius, std::string_view placeholder) {
         auto &p = ui.painter();

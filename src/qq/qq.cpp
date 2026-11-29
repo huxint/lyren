@@ -129,7 +129,7 @@ namespace lyren::qq {
         };
 
         struct QLyric {
-            Str lyric, trans;
+            Str lyric, trans, roma;
         };
 
         struct QDiss {
@@ -1248,7 +1248,7 @@ namespace lyren::qq {
     }
 
     Task<Result<std::vector<LyricLine>>> Qq::lyrics(Track t) {
-        std::string param = std::format(R"({{"songId":{},"type":{},"crypt":1,"qrc":1,"trans":1,"roma":0,"lrc_t":0,"qrc_t":0,"trans_t":0,"roma_t":0}})", t.id, t.type);
+        std::string param = std::format(R"({{"songId":{},"type":{},"crypt":1,"qrc":1,"trans":1,"roma":1,"lrc_t":0,"qrc_t":0,"trans_t":0,"roma_t":0}})", t.id, t.type);
         co_return parse<One<QLyric>>(co_await client.call({{"music.musichallSong.PlayLyricInfo", "GetPlayLyricInfo", param}}))
             .and_then([&](auto r) -> Result<std::vector<LyricLine>> {
                 // The service reports songs without a lyric resource as 24001.
@@ -1256,8 +1256,8 @@ namespace lyren::qq {
                     return std::vector<LyricLine>{};
                 }
                 return take_data(r.req_0).and_then([&](auto d) -> Result<std::vector<LyricLine>> {
-                    std::string text = qrc_decode(d.lyric.value_or("")), trans = qrc_decode(d.trans.value_or(""));
-                    return parse_qrc(text, trans);
+                    std::string text = qrc_decode(d.lyric.value_or("")), trans = qrc_decode(d.trans.value_or("")), roma = qrc_decode(d.roma.value_or(""));
+                    return parse_qrc(text, trans, roma);
                 });
             });
     }

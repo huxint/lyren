@@ -23,10 +23,10 @@ namespace lyren::wl {
             },
     };
 
-    LayerSurface::LayerSurface(Display &display, Callbacks cb, bool above_windows)
+    LayerSurface::LayerSurface(Display &display, Callbacks cb, bool above_windows, wl_output *output)
     : Surface(display),
       cb_(std::move(cb)) {
-        layer_ = zwlr_layer_shell_v1_get_layer_surface(display_.layer_shell, surface_, nullptr, above_windows ? ZWLR_LAYER_SHELL_V1_LAYER_TOP : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM,
+        layer_ = zwlr_layer_shell_v1_get_layer_surface(display_.layer_shell, surface_, output, above_windows ? ZWLR_LAYER_SHELL_V1_LAYER_TOP : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM,
                                                        "lyren-lyrics");
         zwlr_layer_surface_v1_add_listener(layer_, &layer_listener, this);
         zwlr_layer_surface_v1_set_anchor(layer_, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |

@@ -10,6 +10,9 @@ namespace lyren {
 
     namespace {
         std::string image_url(std::string_view url, int px) {
+            if (url.starts_with("file://") || url.starts_with('/')) {
+                return std::string(url);
+            }
             std::string result(url);
             if (result.starts_with("http://")) {
                 result.insert(4, "s");

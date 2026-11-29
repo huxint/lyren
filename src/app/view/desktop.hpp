@@ -35,7 +35,7 @@ namespace lyren {
     private:
         // The line on show and the one it replaced, for the change between them.
         struct ShownLine {
-            std::string text, sub;
+            std::string text, roma, trans;
             bool timed = false;
         };
         struct LineChange {
@@ -76,7 +76,10 @@ namespace lyren {
         };
 
         // Notes the line on show; returns how far the change to it has gone, 0..1.
-        float show_line(ui::Ui &ui, LineChange &change, std::string_view text, std::string_view sub, bool timed);
+        float show_line(ui::Ui &ui, LineChange &change, std::string_view text, bool timed);
+        // Handles scroll-wheel volume adjustment on the overlay and draws a transient volume pill.
+        void handle_scroll_volume(ui::Ui &ui, ui::Rect panel, bool enabled);
+        void draw_volume_pill(ui::Ui &ui, float center, float y);
         // Frames for desktop lyrics: continuous while a word-timed line is sung, otherwise one when the next line starts.
         void lyric_frames(ui::Ui &ui, int line, bool timed);
         // A line of floating lyrics, outlined; a word-timed live line lights up from color to rest as it is sung.
@@ -86,6 +89,7 @@ namespace lyren {
         bool enabled_ = false, is_island_ = false;
         FloatingState floating_;
         IslandState island_;
+        double volume_shown_at_ = -10;
         std::vector<ui::Painter::Lift> lyric_lifts_; // the wave under a word-timed line
     };
 

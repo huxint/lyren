@@ -20,11 +20,12 @@ namespace lyren {
         void show(bool open);
         // How far the stage is up, 0..1.
         float raised(ui::Ui &ui);
-        // The lyrics show their translation where they have one.
-        bool translation() const {
-            return translation_;
+        // Secondary lyric tracks (none / translation / romanization / both).
+        LyricAux aux() const {
+            return aux_;
         }
-        void toggle_translation();
+        void set_aux(LyricAux aux);
+        void cycle_aux();
         void save(SavedStateView &to) const;
 
         // page: the space the stage has for its cover and lyrics. Returns how far its wide layout is in, 0..1: a large
@@ -42,7 +43,7 @@ namespace lyren {
 
     private:
         struct Block {
-            std::vector<std::string_view> lines, translation; // wrapped, pointing into the lyrics
+            std::vector<std::string_view> lines, romanization, translation; // wrapped, pointing into the lyrics
             float y = 0, h = 0;
         };
 
@@ -50,13 +51,14 @@ namespace lyren {
         void lyrics(ui::Ui &ui, ui::Rect r, float centered);
         void show_audio_info(ui::Ui &ui);
 
-        bool open_ = false, wide_ = true, translation_ = true;
+        bool open_ = false, wide_ = true;
+        LyricAux aux_ = LyricAux::translation;
         float cover_px_ = 64;
         std::vector<Block> layout_;
         float layout_w_ = 0, layout_size_ = 0;
         std::string layout_font_;
         uint64_t layout_serial_ = 0; // the lyrics the layout was made from
-        bool layout_translated_ = true;
+        LyricAux layout_aux_ = LyricAux::translation;
         // Each line scrolls on its own spring towards the offset it aims at. When the next line comes up, the lines below
         // it set off a little later than the ones above, so the change ripples down; jumps and the wheel move them as one.
         std::vector<ui::Spring> line_y_;

@@ -59,10 +59,10 @@ namespace lyren {
 
     Stage::Stage(Shell &shell, const SavedState &saved)
     : Part(shell),
-      translation_(saved.lyrics_translation) {}
+      aux_(saved.lyrics_aux) {}
 
     void Stage::save(SavedStateView &to) const {
-        to.lyrics_translation = translation_;
+        to.lyrics_aux = aux_;
     }
 
     float Stage::raised(ui::Ui &ui) {
@@ -79,10 +79,40 @@ namespace lyren {
         }
     }
 
-    void Stage::toggle_translation() {
-        translation_ = !translation_;
+    void Stage::set_aux(LyricAux aux) {
+        if (aux_ == aux) {
+            return;
+        }
+        aux_ = aux;
         shell_.changed();
         env_.redraw();
+    }
+
+    void Stage::cycle_aux() {
+        const bool has_t = has_translation(playback_.lyrics());
+        const bool has_r = has_romanization(playback_.lyrics());
+        LyricAux next = LyricAux::none;
+        if (has_t && has_r) {
+            switch (aux_) {
+                case LyricAux::none:
+                    next = LyricAux::translation;
+                    break;
+                case LyricAux::translation:
+                    next = LyricAux::romanization;
+                    break;
+                case LyricAux::romanization:
+                    next = LyricAux::both;
+                    break;
+                case LyricAux::both:
+                    next = LyricAux::none;
+                    break;
+            }
+        } else if (has_t) {
+            next = wants_translation(aux_) ? LyricAux::none : LyricAux::translation;
+        } else if (has_r) {
+            next = wants_romanization(aux_) ? LyricAux::none : LyricAux::romanization;
+        }
+        set_aux(next);
     }
 
     float Stage::fit(ui::Ui &ui, Rect page) {
@@ -452,8 +482,8 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &lines = playback_.lyrics();
-        const TextStyle main{.size = t.fs(lyric_size), .features = text::semibold}, sub{.size = t.fs(type::lead)};
-        const float main_lh = std::round(main.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = 20, soft = main.size * 0.8f;
+        const TextStyle main{.size = t.fs(lyric_size), .features = text::semibold}, roma{.size = t.fs(type::label)}, sub{.size = t.fs(type::lead)};
+        const float main_lh = std::round(main.size * 1.45f), roma_lh = std::round(roma.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = 20, soft = main.size * 0.8f;
         if (playback_.lyrics_loading()) {
             return ui.spinner(ui::center(r, 22, 22), t.text_dim, 2);
         }
@@ -463,22 +493,27 @@ namespace lyren {
             return ui.label({r.x + (r.w - w) / 2 * centered, r.y, w + 1, r.h}, lyren::tr("No lyrics available"), style);
         }
         if (const uint64_t serial = playback_.lyrics_serial(); layout_serial_ != serial || layout_.size() != lines.size() || layout_w_ != r.w || layout_size_ != main.size ||
-                                                               layout_font_ != env_.config.theme.font || layout_translated_ != translation_) {
+                                                               layout_font_ != env_.config.theme.font || layout_aux_ != aux_) {
             if (layout_serial_ != serial) {
                 line_y_.clear(); // another song's lines start where they belong
             }
             layout_.clear();
             float y = 0;
+            const bool show_roma = wants_romanization(aux_), show_trans = wants_translation(aux_);
             for (const auto &l : lines) {
                 Block block{.lines = p.wrap(l.text, main.size, r.w, main.features), .y = y};
-                if (translation_ && !l.translation.empty()) {
+                if (show_roma && !l.romanization.empty()) {
+                    block.romanization = p.wrap(l.romanization, roma.size, r.w);
+                }
+                if (show_trans && !l.translation.empty()) {
                     block.translation = p.wrap(l.translation, sub.size, r.w);
                 }
-                block.h = static_cast<float>(block.lines.size()) * main_lh + static_cast<float>(block.translation.size()) * sub_lh;
+                block.h = static_cast<float>(block.lines.size()) * main_lh + static_cast<float>(block.romanization.size()) * roma_lh +
+                          static_cast<float>(block.translation.size()) * sub_lh;
                 y += block.h + gap;
                 layout_.push_back(std::move(block));
             }
-            layout_serial_ = serial, layout_w_ = r.w, layout_size_ = main.size, layout_font_ = env_.config.theme.font, layout_translated_ = translation_;
+            layout_serial_ = serial, layout_w_ = r.w, layout_size_ = main.size, layout_font_ = env_.config.theme.font, layout_aux_ = aux_;
         }
         const auto &blocks = layout_;
         const float total = blocks.back().y + blocks.back().h;
@@ -521,11 +556,13 @@ namespace lyren {
         }
 
         // The wheel browses freely for a few seconds, then the view glides back to the current line.
+        const bool has_dots = focus_ % 2 != 0;
+        const int dots_idx = (focus_ + 1) / 2;
         if (ui.hovering(r) && ui.input().scroll_y != 0) {
             if (ui.now >= manual_until_) {
-                manual_ = line_y_[static_cast<size_t>((focus + 1) / 2)].value;
+                manual_ = line_y_[static_cast<size_t>(dots_idx)].value + (has_dots ? room : 0.f);
             }
-            manual_ = std::clamp(manual_ + ui.input().scroll_y, -anchor, total - anchor);
+            manual_ = std::clamp(manual_ + ui.input().scroll_y, -anchor, total + (has_dots ? room : 0.f) - anchor);
             ui.input().scroll_y = 0;
             manual_until_ = ui.now + 3;
             ripple_ = false;
@@ -543,7 +580,7 @@ namespace lyren {
         for (size_t i = 0; i < blocks.size(); ++i) {
             ui::Spring &spring = line_y_[i];
             float &held = line_aim_[i];
-            const float target = manual ? manual_ : aim(focus_, i);
+            const float target = manual ? manual_ - (has_dots && static_cast<int>(i) >= dots_idx ? room : 0.f) : aim(focus_, i);
             if (t.motion == 0) {
                 spring = {target}, held = target;
                 continue;
@@ -552,7 +589,7 @@ namespace lyren {
                 spring.advance(target, static_cast<float>(ui.now - last), 0.18f * t.motion);
                 held = target;
             } else {
-                const double at = switched_ + (ripple_ ? 0.028 * std::clamp(static_cast<int>(i) - (focus_ + 1) / 2, 0, 5) * t.motion : 0);
+                const double at = switched_ + (ripple_ ? 0.028 * std::clamp(static_cast<int>(i) - dots_idx, 0, 5) * t.motion : 0);
                 if (at > last) {
                     spring.advance(held, static_cast<float>(std::min(ui.now, at) - last), response);
                 }
@@ -585,16 +622,21 @@ namespace lyren {
             float top = r.y + block.y - line_y_[i].value;
             if (static_cast<int>(i) == pause) {
                 // The dots grow in, breathe, light up one by one over the pause and shrink away just before the line.
+                // Anchor them to the actual opening between the preceding and upcoming lines so they never collide with text.
+                const float prev_bottom = i > 0 ? r.y + blocks[i - 1].y + blocks[i - 1].h - line_y_[i - 1].value : top - gap - dots_h;
+                const float open = i > 0 ? smooth01((top - prev_bottom - gap) / dots_h) : 1.f;
                 const auto dt = static_cast<float>(now - pause_from), done = static_cast<float>((now - pause_from) / (pause_to - pause_from));
-                const float show = std::min(smooth01(dt / 0.4f), smooth01(static_cast<float>(pause_to - now) / 0.45f));
-                const float d = std::round(main.size * 0.5f), step = d * 1.75f, w = d + 2 * step;
-                const float cy = top - gap - dots_h / 2;
-                const float s = (0.6f + 0.4f * show) * (1 + (t.motion > 0 ? 0.06f : 0) * std::sin(dt * std::numbers::pi_v<float> * 1.25f));
-                const float x0 = r.x + (r.w - w) / 2 * centered + d / 2;
-                for (int dot = 0; dot < 3; ++dot) {
-                    const float fill = smooth01(done * 3 - static_cast<float>(dot)), size = d * s;
-                    const float cx = x0 + (static_cast<float>(dot) * step) * s + (1 - s) * (w / 2 - d / 2) * centered;
-                    p.rect({cx - size / 2, cy - size / 2, size, size}, t.text.with_alpha((0.3f + 0.65f * fill) * show * edge(cy - dots_h / 2, dots_h)), size / 2);
+                const float show = std::min(smooth01(dt / 0.4f), smooth01(static_cast<float>(pause_to - now) / 0.45f)) * open;
+                if (show > 0.001f) {
+                    const float d = std::round(main.size * 0.5f), step = d * 1.75f, w = d + 2 * step;
+                    const float cy = i > 0 ? (prev_bottom + top) * 0.5f : top - gap - dots_h / 2;
+                    const float s = (0.6f + 0.4f * show) * (1 + (t.motion > 0 ? 0.06f : 0) * std::sin(dt * std::numbers::pi_v<float> * 1.25f));
+                    const float x0 = r.x + (r.w - w) / 2 * centered + d / 2;
+                    for (int dot = 0; dot < 3; ++dot) {
+                        const float fill = smooth01(done * 3 - static_cast<float>(dot)), size = d * s;
+                        const float cx = x0 + (static_cast<float>(dot) * step) * s + (1 - s) * (w / 2 - d / 2) * centered;
+                        p.rect({cx - size / 2, cy - size / 2, size, size}, t.text.with_alpha((0.3f + 0.65f * fill) * show * edge(cy - dots_h / 2, dots_h)), size / 2);
+                    }
                 }
             }
             if (top + block.h < r.y || top > r.bottom()) {
@@ -649,8 +691,11 @@ namespace lyren {
             for (auto s : block.lines) {
                 row(s, main, main_lh, t.text.with_alpha(alpha), wipe);
             }
+            for (auto s : block.romanization) {
+                row(s, roma, roma_lh, t.text.with_alpha(alpha * 0.62f), false);
+            }
             for (auto s : block.translation) {
-                row(s, sub, sub_lh, t.text.with_alpha(alpha * 0.75f), false);
+                row(s, sub, sub_lh, t.text.with_alpha(alpha * 0.78f), false);
             }
             p.set_zoom(1);
             if (it.clicked) {
@@ -679,11 +724,11 @@ namespace lyren {
                 }
                 items.push_back({});
                 add("file-text", "Copy all lyrics", [this, &ui] {
-                    ui.copy = format_lyrics_text(playback_.lyrics(), translation_);
+                    ui.copy = format_lyrics_text(playback_.lyrics(), aux_);
                     ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
                 });
                 add("captions", "Copy LRC", [this, &ui] {
-                    ui.copy = format_lrc(playback_.lyrics(), translation_);
+                    ui.copy = format_lrc(playback_.lyrics(), aux_);
                     ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
                 });
                 const Track *track = playback_.current();

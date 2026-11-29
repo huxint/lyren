@@ -98,10 +98,20 @@ namespace lyren::test {
             return draw(w, h);
         }
         // Half a click at (x, y): the button goes down, or comes up, and a frame is drawn.
-        std::span<const ui::Painter::Run> button(float x, float y, bool press, float w = 1180, float h = 760) {
+        std::span<const ui::Painter::Run> button(float x, float y, bool press, float w = 1180, float h = 760, double dt = 1.0) {
             pointer_ = {.x = x, .y = y, .inside = true, .left_down = press};
             pointer_.actions = {{.x = x, .y = y, .button = BTN_LEFT, .press = press}};
-            return draw(w, h, pointer_);
+            return draw(w, h, pointer_, dt);
+        }
+        // Moves the pointer while keeping left_down state (for drag transitions).
+        std::span<const ui::Painter::Run> move(float x, float y, bool left_down, float w = 1180, float h = 760, double dt = 0.016) {
+            pointer_ = {.x = x, .y = y, .inside = true, .left_down = left_down};
+            return draw(w, h, pointer_, dt);
+        }
+        // Delivers a vertical scroll wheel event at (x, y).
+        std::span<const ui::Painter::Run> wheel(float x, float y, float dy, float w = 1180, float h = 760, double dt = 0.016) {
+            pointer_ = {.x = x, .y = y, .inside = true, .scroll_y = dy, .wheel = true};
+            return draw(w, h, pointer_, dt);
         }
         // Several clicks batched into a single frame, then a frame for what they set off to show.
         std::span<const ui::Painter::Run> clicks(std::initializer_list<std::pair<float, float>> points, float w = 1180, float h = 760) {
