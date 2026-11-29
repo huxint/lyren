@@ -62,9 +62,22 @@ namespace lyren::audio {
             }
         }
 
-        static int deactivate_stream(spa_loop *, bool, uint32_t, const void *, size_t, void *ud) {
+        struct DeactivateMsg {
+            uint64_t stream_id = 0;
+        };
+        struct TransitionMsg {
+            uint64_t stream_id = 0;
+            uint64_t generation = 0;
+        };
+
+        static int deactivate_stream(spa_loop *, bool, uint32_t, const void *data, size_t size, void *ud) {
             auto *o = self(ud);
-            if (o->stream_ && !o->active_.load(std::memory_order_acquire) && o->pause_ramp_.load(std::memory_order_acquire)) {
+            if (size != sizeof(DeactivateMsg)) {
+                return 0;
+            }
+            DeactivateMsg msg{};
+            std::memcpy(&msg, data, sizeof msg);
+            if (o->stream_ && msg.stream_id == o->stream_id_ && !o->active_.load(std::memory_order_acquire) && o->pause_ramp_.load(std::memory_order_acquire)) {
                 o->pause_ramp_.store(false, std::memory_order_release);
                 o->stream_active_.store(false, std::memory_order_release);
                 pw_stream_set_active(o->stream_, false);
@@ -74,13 +87,17 @@ namespace lyren::audio {
 
         static int notify_transition(spa_loop *, bool, uint32_t, const void *data, size_t size, void *ud) {
             auto *o = self(ud);
-            if (size == sizeof(uint64_t)) {
-                uint64_t gen = 0;
-                std::memcpy(&gen, data, sizeof gen);
-                o->generation_ = gen;
-                if (o->ev_.transitioned) {
-                    o->ev_.transitioned(gen);
-                }
+            if (size != sizeof(TransitionMsg)) {
+                return 0;
+            }
+            TransitionMsg msg{};
+            std::memcpy(&msg, data, sizeof msg);
+            if (!o->stream_ || msg.stream_id != o->stream_id_) {
+                return 0;
+            }
+            o->generation_ = msg.generation;
+            if (o->ev_.transitioned) {
+                o->ev_.transitioned(msg.generation);
             }
             return 0;
         }
@@ -104,14 +121,20 @@ namespace lyren::audio {
 
     Output::~Output() {
         pw_thread_loop_lock(loop_);
+        ++stream_id_;
+        active_stream_id_.store(stream_id_, std::memory_order_release);
         if (stream_) {
+            spa_hook_remove(&listener_);
             pw_stream_destroy(stream_);
+            stream_ = nullptr;
         }
         if (core_) {
             pw_core_disconnect(core_);
+            core_ = nullptr;
         }
         if (context_) {
             pw_context_destroy(context_);
+            context_ = nullptr;
         }
         pw_thread_loop_unlock(loop_);
         pw_thread_loop_stop(loop_);
@@ -126,10 +149,14 @@ namespace lyren::audio {
         pw_thread_loop_lock(loop_);
         if (stream_ && !stream_error_.load(std::memory_order_acquire) && f == fmt_) {
             generation_ = generation;
+            ++stream_id_;
+            active_stream_id_.store(stream_id_, std::memory_order_release);
             pw_thread_loop_unlock(loop_);
             flush(0);
             return {};
         }
+        ++stream_id_;
+        active_stream_id_.store(stream_id_, std::memory_order_release);
         if (stream_) {
             // No process callback runs after this returns, so the ring can be rebuilt directly.
             spa_hook_remove(&listener_);
@@ -242,7 +269,12 @@ namespace lyren::audio {
     }
 
     size_t Output::space() const {
-        return cap_ - static_cast<size_t>(w_.load(std::memory_order_relaxed) - r_.load(std::memory_order_acquire));
+        // While an active stream is fading out before applying a flush, pause producer writes so ring slots being faded cannot be overwritten.
+        if (stream_active_.load(std::memory_order_acquire) && flush_applied_.load(std::memory_order_acquire) != flush_seq_.load(std::memory_order_acquire)) {
+            return 0;
+        }
+        const uint64_t used = w_.load(std::memory_order_relaxed) - r_.load(std::memory_order_acquire);
+        return used >= cap_ ? 0 : cap_ - static_cast<size_t>(used);
     }
 
     size_t Output::queued() const {
@@ -408,7 +440,8 @@ namespace lyren::audio {
             b->size = n;
             pw_stream_queue_buffer(stream_, b);
             if (ramp_.value <= 0.f) {
-                pw_loop_invoke(pw_thread_loop_get_loop(loop_), StreamEvents::deactivate_stream, 0, nullptr, 0, false, this);
+                const StreamEvents::DeactivateMsg msg{.stream_id = active_stream_id_.load(std::memory_order_acquire)};
+                pw_loop_invoke(pw_thread_loop_get_loop(loop_), StreamEvents::deactivate_stream, 0, &msg, sizeof msg, false, this);
             }
             if (waiting_.load(std::memory_order_relaxed) && space() >= cap_ / 4) {
                 wake_.fetch_add(1, std::memory_order_release);
@@ -460,8 +493,8 @@ namespace lyren::audio {
                     gain_.store(bnd.gain, std::memory_order_relaxed);
                     base_.store(0, std::memory_order_relaxed);
                     played_.store(0, std::memory_order_release);
-                    uint64_t next_gen = bnd.generation;
-                    pw_loop_invoke(pw_thread_loop_get_loop(loop_), StreamEvents::notify_transition, 0, &next_gen, sizeof next_gen, false, this);
+                    const StreamEvents::TransitionMsg msg{.stream_id = active_stream_id_.load(std::memory_order_acquire), .generation = bnd.generation};
+                    pw_loop_invoke(pw_thread_loop_get_loop(loop_), StreamEvents::notify_transition, 0, &msg, sizeof msg, false, this);
                     continue;
                 }
                 if (bnd.pos < r + want) {

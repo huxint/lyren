@@ -1,7 +1,6 @@
 #include "app/view/dialogs.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
@@ -109,14 +108,7 @@ namespace lyren {
                 if (i > 0) {
                     out += ", ";
                 }
-                out.push_back('"');
-                for (char ch : values[i]) {
-                    if (ch == '\\' || ch == '"') {
-                        out.push_back('\\');
-                    }
-                    out.push_back(ch);
-                }
-                out.push_back('"');
+                out += toml_quote(values[i]);
             }
             out.push_back(']');
             return out;
@@ -431,17 +423,14 @@ namespace lyren {
         std::string source_input;
         std::string initial_content;
         std::filesystem::path base_dir;
+        std::optional<ParsedImport> initial_parsed;
         int target_idx = 0; // 0 = Auto, 1..N = online platforms
         std::vector<std::pair<SourceKey, std::string>> targets;
         MigrationProgress progress;
         std::string error;
         bool focus_name = true;
         bool done_close = false;
-        std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
-
-        ~ImportJob() {
-            cancel->store(true, std::memory_order_relaxed);
-        }
+        bool cancelled = false;
     };
 
     void Dialogs::import_playlist(ui::Ui &ui, std::string initial_content, std::string initial_name, std::filesystem::path base_dir) {
@@ -449,6 +438,9 @@ namespace lyren {
         job->name = std::move(initial_name);
         job->initial_content = std::move(initial_content);
         job->base_dir = std::move(base_dir);
+        if (!job->initial_content.empty()) {
+            job->initial_parsed = parse_playlist_import(job->initial_content, PlaylistFormat::auto_detect, job->base_dir);
+        }
         for (const auto &entry : env_.providers.entries()) {
             if (entry.source != Source::local && entry.provider->capabilities.supports_search(SearchKind::tracks)) {
                 job->targets.push_back({{entry.source, entry.instance}, std::string(lyren::tr(entry.short_name))});
@@ -478,11 +470,10 @@ namespace lyren {
             }
             ui.text_box(name_id, {r.x, y, r.w, 38}, job->name, lyren::tr("Playlist name"));
             y += 48;
-            if (!job->initial_content.empty()) {
-                const auto parsed_preview = parse_playlist_import(job->initial_content, PlaylistFormat::auto_detect, job->base_dir);
+            if (job->initial_parsed) {
                 const Rect info{r.x, y, r.w, 38};
                 p.rect(info, t.fill(0.9f), t.radius_s(), t.surface_edge(), 1);
-                ui.label(info.inset(12, 0), lyren::trf("Loaded file · {} entries", parsed_preview.entries.size()), t.style(type::label, t.text));
+                ui.label(info.inset(12, 0), lyren::trf("Loaded file · {} entries", job->initial_parsed->entries.size()), t.style(type::label, t.text));
                 y += 48;
             } else {
                 ui.text_box(ui.id("import-source"), {r.x, y, r.w, 38}, job->source_input, lyren::tr("File path (.m3u8 / .json / .txt) or Artist - Title"));
@@ -539,16 +530,19 @@ namespace lyren {
             const auto cancel_lbl = lyren::tr("Cancel");
             const float cw = ui.button_width(cancel_lbl);
             if (ui.button(ui.id("import-cancel"), {r.right() - cw, r.bottom() - ui::control::large, cw, ui::control::large}, cancel_lbl, ui::ButtonKind::secondary)) {
-                job->cancel->store(true, std::memory_order_relaxed);
+                job->cancelled = true;
                 ui.close_modal();
             }
             return;
         }
         if (dialog_actions(ui, r, lyren::tr("Import"), has_input)) {
-            std::string content = job->initial_content;
-            std::filesystem::path base = job->base_dir;
             std::string auto_name = std::string(trim(job->name));
-            if (content.empty()) {
+            ParsedImport parsed;
+            if (job->initial_parsed) {
+                parsed = *job->initial_parsed;
+            } else {
+                std::string content;
+                std::filesystem::path base = job->base_dir;
                 const std::string_view raw = trim(job->source_input);
                 if (raw.find('\n') == std::string_view::npos) {
                     const auto path = expand_user_path(raw);
@@ -569,8 +563,8 @@ namespace lyren {
                 if (content.empty()) {
                     content = std::string(raw);
                 }
+                parsed = parse_playlist_import(content, PlaylistFormat::auto_detect, base);
             }
-            auto parsed = parse_playlist_import(content, PlaylistFormat::auto_detect, base);
             if (parsed.entries.empty()) {
                 job->error = "No songs found in input";
                 return;
@@ -579,6 +573,7 @@ namespace lyren {
                 auto_name = parsed.name.empty() ? std::string(lyren::tr("Imported playlist")) : parsed.name;
             }
             job->error.clear();
+            job->cancelled = false;
             job->progress = {.done = 0, .total = parsed.entries.size(), .matched = 0, .skipped = 0, .running = true};
             std::optional<SourceKey> target;
             if (job->target_idx > 0 && static_cast<size_t>(job->target_idx - 1) < job->targets.size()) {
@@ -590,11 +585,13 @@ namespace lyren {
 
     Task<void> Dialogs::run_import(std::weak_ptr<ImportJob> weak, std::string name, std::vector<ImportEntry> entries, std::optional<SourceKey> target) {
         const std::weak_ptr<int> alive = life_;
-        auto job = weak.lock();
-        if (!job) {
+        if (weak.expired()) {
             co_return;
         }
-        auto cancel = job->cancel;
+        auto is_cancelled = [alive, weak] {
+            auto st = weak.lock();
+            return alive.expired() || !st || st->cancelled;
+        };
         auto resolved = co_await resolve_import_entries(
             env_, std::move(entries), std::move(target),
             [this, alive, weak](const MigrationProgress &pr) {
@@ -606,8 +603,8 @@ namespace lyren {
                     env_.redraw();
                 }
             },
-            cancel);
-        if (alive.expired() || cancel->load(std::memory_order_relaxed)) {
+            is_cancelled);
+        if (is_cancelled()) {
             co_return;
         }
         if (auto st = weak.lock()) {
@@ -638,11 +635,7 @@ namespace lyren {
         MigrationProgress progress;
         std::string error;
         bool done_close = false;
-        std::shared_ptr<std::atomic<bool>> cancel = std::make_shared<std::atomic<bool>>(false);
-
-        ~MigrateJob() {
-            cancel->store(true, std::memory_order_relaxed);
-        }
+        bool cancelled = false;
     };
 
     void Dialogs::migrate_playlist(ui::Ui &ui, std::string name, std::vector<Track> tracks) {
@@ -735,7 +728,7 @@ namespace lyren {
             const auto cancel_lbl = lyren::tr("Cancel");
             const float cw = ui.button_width(cancel_lbl);
             if (ui.button(ui.id("migrate-cancel"), {r.right() - cw, r.bottom() - ui::control::large, cw, ui::control::large}, cancel_lbl, ui::ButtonKind::secondary)) {
-                job->cancel->store(true, std::memory_order_relaxed);
+                job->cancelled = true;
                 ui.close_modal();
             }
             return;
@@ -747,6 +740,7 @@ namespace lyren {
                 entries.push_back({.title = tr.title, .artist = tr.artist, .duration = static_cast<int>(tr.duration)});
             }
             job->error.clear();
+            job->cancelled = false;
             job->progress = {.done = 0, .total = entries.size(), .matched = 0, .skipped = 0, .running = true};
             const std::string target_name = std::format("{} ({})", job->name, chosen.second);
             spawn(run_migrate(job, target_name, std::move(entries), chosen.first, job->create_online && can_online));
@@ -755,11 +749,13 @@ namespace lyren {
 
     Task<void> Dialogs::run_migrate(std::weak_ptr<MigrateJob> weak, std::string name, std::vector<ImportEntry> entries, SourceKey target, bool create_online) {
         const std::weak_ptr<int> alive = life_;
-        auto job = weak.lock();
-        if (!job) {
+        if (weak.expired()) {
             co_return;
         }
-        auto cancel = job->cancel;
+        auto is_cancelled = [alive, weak] {
+            auto st = weak.lock();
+            return alive.expired() || !st || st->cancelled;
+        };
         auto resolved = co_await resolve_import_entries(
             env_, std::move(entries), target,
             [this, alive, weak](const MigrationProgress &pr) {
@@ -771,8 +767,8 @@ namespace lyren {
                     env_.redraw();
                 }
             },
-            cancel);
-        if (alive.expired() || cancel->load(std::memory_order_relaxed)) {
+            is_cancelled);
+        if (is_cancelled()) {
             co_return;
         }
         if (auto st = weak.lock()) {
@@ -828,7 +824,12 @@ namespace lyren {
                 if (!std::filesystem::is_directory(expanded, ec)) {
                     ui.toast(std::string(lyren::tr("Folder does not exist")), "triangle-alert", true);
                 } else {
-                    const std::string canonical = std::filesystem::weakly_canonical(expanded, ec).string();
+                    std::error_code canon_ec;
+                    std::filesystem::path resolved_path = std::filesystem::weakly_canonical(expanded, canon_ec);
+                    if (canon_ec || resolved_path.empty()) {
+                        resolved_path = expanded.lexically_normal();
+                    }
+                    const std::string canonical = resolved_path.string();
                     auto folders = env_.config.local.folders;
                     if (std::ranges::find(folders, canonical) == folders.end()) {
                         folders.push_back(canonical);

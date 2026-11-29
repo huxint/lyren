@@ -320,7 +320,7 @@ namespace lyren {
     }
 
     Task<std::vector<Track>> resolve_import_entries(Env &env, std::vector<ImportEntry> entries, std::optional<SourceKey> preferred_target,
-                                                    std::move_only_function<void(const MigrationProgress &)> on_progress, std::shared_ptr<std::atomic<bool>> cancel) {
+                                                    std::move_only_function<void(const MigrationProgress &)> on_progress, std::move_only_function<bool()> cancelled) {
         std::vector<Track> out;
         std::unordered_set<std::string> seen;
         MigrationProgress prog{.total = entries.size(), .running = true};
@@ -361,7 +361,7 @@ namespace lyren {
         };
 
         for (const auto &entry : entries) {
-            if (cancel && cancel->load(std::memory_order_relaxed)) {
+            if (cancelled && cancelled()) {
                 break;
             }
             prog.current = entry.track ? entry.track->title : !entry.title.empty() ? entry.title : entry.local_path;

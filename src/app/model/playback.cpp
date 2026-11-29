@@ -696,6 +696,7 @@ namespace lyren {
     }
 
     void Playback::seek_file(double at) {
+        invalidate_gapless();
         const auto state = player_.state();
         if (state == State::idle || state == State::failed) {
             resume_at_ = last_pos_ = at;
@@ -915,7 +916,10 @@ namespace lyren {
         pending_song_seek_.reset();
         resume_at_ = 0;
         if (prefetch_.key != key(*current())) {
+            invalidate_gapless();
             prefetch_ = {};
+        } else if (prefetch_.gapless_queued) {
+            invalidate_gapless();
         }
         stop_player();
         if (lyrics_id_ != key(*current())) {
@@ -932,8 +936,17 @@ namespace lyren {
         const std::string sid = source_id(t.source, t.instance);
         if (prefetch_.spool && prefetch_.key == key(t) && prefetch_.source == t.source && prefetch_.source_gen == source_gen_[sid] &&
             prefetch_.signed_in == env_.signed_in(t.source, t.instance) && prefetch_.quality == quality && !(prefetch_.stream.trial && skip_trials())) {
-            spool = std::move(prefetch_.spool);
             s = std::move(prefetch_.stream);
+            if (!prefetch_.spool->closed()) {
+                spool = std::move(prefetch_.spool);
+            } else {
+                const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
+                std::move_only_function<void(bool)> on_cached;
+                if (pins_ && !cache_key.empty() && !s.trial && !s.decrypt_key && !s.url.starts_with("file://")) {
+                    on_cached = pins_->on_stream_download(t, cache_key);
+                }
+                spool = make_spool(t, s, std::move(on_cached));
+            }
             prefetch_ = {};
         } else {
             prefetch_ = {};
@@ -1022,6 +1035,11 @@ namespace lyren {
     void Playback::on_gapless_advance() {
         const int next_i = next_index();
         if (next_i < 0 || next_i == current_ || key(queue_[static_cast<size_t>(next_i)]) != prefetch_.key) {
+            prefetch_ = {};
+            stop_player();
+            if (current()) {
+                step(1, true);
+            }
             return;
         }
         report_listen(true);
@@ -1164,8 +1182,14 @@ namespace lyren {
                 co_return;
             }
             if (fb && !fb->lines.empty() && (lyrics_.empty() || has_word_timing(fb->lines))) {
+                const bool was_empty = lyrics_.empty();
+                if (!was_empty) {
+                    merge_lyric_aux(fb->lines, lyrics_);
+                }
                 lyrics_ = std::move(fb->lines);
-                lyrics_since_ = env_.now();
+                if (was_empty) {
+                    lyrics_since_ = env_.now();
+                }
                 ++lyrics_serial_;
             }
         }

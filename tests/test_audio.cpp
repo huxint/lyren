@@ -653,3 +653,135 @@ TEST_CASE("MicroRamp applies smooth anti-pop fade-in, fade-out, and reversal wit
     CHECK(out[(used - 1) * 2] == 0.f);
     CHECK(out[(used - 1) * 2 + 1] == 0.f);
 }
+
+TEST_CASE("Player gapless splicing transitions cleanly, cancels on clear_next, and recovers on seek") {
+    lyren::Loop loop;
+    lyren::net::Http http;
+    Player player(loop, http);
+    player.set_volume(0.f);
+
+    auto run_until = [&](auto pred, std::chrono::milliseconds limit = std::chrono::milliseconds(4000)) {
+        if (pred()) {
+            return true;
+        }
+        bool timed_out = false;
+        const auto guard = loop.after(limit, [&] {
+            timed_out = true;
+            loop.quit();
+        });
+        const auto poll = loop.after(std::chrono::milliseconds(15), [&] {
+            if (pred()) {
+                loop.quit();
+            }
+        });
+        auto prev_change = std::move(player.on_change);
+        player.on_change = [&] {
+            if (prev_change) {
+                prev_change();
+            }
+            if (pred()) {
+                loop.quit();
+            }
+        };
+        while (!pred() && !timed_out) {
+            const auto tick = loop.after(std::chrono::milliseconds(20), [&] {
+                loop.quit();
+            });
+            loop.run();
+            loop.cancel(tick);
+        }
+        player.on_change = std::move(prev_change);
+        loop.cancel(poll);
+        loop.cancel(guard);
+        return pred();
+    };
+
+    SUBCASE("same-format queued track splices seamlessly and invokes on_gapless_advance") {
+        int advances = 0;
+        player.on_gapless_advance = [&] {
+            ++advances;
+            loop.quit();
+        };
+        player.open_file(LYREN_TEST_DATA "/tone.flac", true);
+        REQUIRE(run_until([&] {
+            return player.state() == Player::State::playing || player.state() == Player::State::failed;
+        }));
+        if (player.state() == Player::State::failed && player.error() == "PipeWire is not running") {
+            return;
+        }
+        REQUIRE(player.state() == Player::State::playing);
+        player.queue_next({.spool = Spool::file(LYREN_TEST_DATA "/tone.flac"), .gain = 0.8f});
+        REQUIRE(run_until([&] {
+            return advances > 0 || player.state() == Player::State::ended || player.state() == Player::State::failed;
+        }));
+        CHECK(advances == 1);
+        CHECK(player.state() == Player::State::playing);
+        player.stop();
+    }
+
+    SUBCASE("clear_next cancels an already-queued or spliced boundary so track A ends cleanly") {
+        int advances = 0;
+        player.on_gapless_advance = [&] {
+            ++advances;
+        };
+        player.open_file(LYREN_TEST_DATA "/tone.flac", true);
+        REQUIRE(run_until([&] {
+            return player.state() == Player::State::playing || player.state() == Player::State::failed;
+        }));
+        if (player.state() == Player::State::failed && player.error() == "PipeWire is not running") {
+            return;
+        }
+        REQUIRE(player.state() == Player::State::playing);
+        player.queue_next({.spool = Spool::file(LYREN_TEST_DATA "/tone.flac"), .gain = 1.f});
+        // Give the decoder thread a moment to read through the 1 s file and splice the next track into the ring.
+        const auto wait_splice = loop.after(std::chrono::milliseconds(150), [&] {
+            loop.quit();
+        });
+        loop.run();
+        loop.cancel(wait_splice);
+        player.clear_next();
+        REQUIRE(run_until([&] {
+            return player.state() == Player::State::ended || player.state() == Player::State::failed;
+        }));
+        CHECK(player.state() == Player::State::ended);
+        CHECK(advances == 0);
+        player.stop();
+    }
+
+    SUBCASE("seek after splicing reopens the audible track, cancels the boundary, and plays to end") {
+        int advances = 0;
+        bool seeked = false;
+        player.on_gapless_advance = [&] {
+            ++advances;
+        };
+        player.on_seeked = [&](double) {
+            seeked = true;
+            loop.quit();
+        };
+        player.open_file(LYREN_TEST_DATA "/tone.flac", true);
+        REQUIRE(run_until([&] {
+            return player.state() == Player::State::playing || player.state() == Player::State::failed;
+        }));
+        if (player.state() == Player::State::failed && player.error() == "PipeWire is not running") {
+            return;
+        }
+        REQUIRE(player.state() == Player::State::playing);
+        player.queue_next({.spool = Spool::file(LYREN_TEST_DATA "/tone.flac"), .gain = 1.f});
+        const auto wait_splice = loop.after(std::chrono::milliseconds(150), [&] {
+            loop.quit();
+        });
+        loop.run();
+        loop.cancel(wait_splice);
+        player.seek(0.2);
+        REQUIRE(run_until([&] {
+            return seeked || player.state() == Player::State::failed;
+        }));
+        CHECK(seeked);
+        REQUIRE(run_until([&] {
+            return player.state() == Player::State::ended || player.state() == Player::State::failed;
+        }));
+        CHECK(player.state() == Player::State::ended);
+        CHECK(advances == 0);
+        player.stop();
+    }
+}

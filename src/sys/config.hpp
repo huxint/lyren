@@ -88,6 +88,9 @@ namespace lyren {
     // A parse error as a message for the user.
     std::string describe_config_error(const std::string &err);
 
+    // Formats a basic TOML string literal ("..."), escaping backslashes, quotes, and control characters.
+    std::string toml_quote(std::string_view value);
+
     // Sets key in [section] to value (TOML syntax), keeping the rest of the text and its comments. A missing key goes
     // after the section's last setting, a missing section at the end. An empty value removes the key.
     std::string set_config_value(std::string_view toml, std::string_view section, std::string_view key, std::string_view value);

@@ -148,6 +148,8 @@ namespace lyren::audio {
         std::atomic<uint32_t> &wake_;
         Events ev_;
         uint64_t generation_ = 0; // protected by the PipeWire loop lock
+        uint64_t stream_id_ = 0;  // incremented on stream create/reuse/destroy under the PipeWire loop lock
+        std::atomic<uint64_t> active_stream_id_{0};
         pw_thread_loop *loop_ = nullptr;
         pw_context *context_ = nullptr;
         pw_core *core_ = nullptr;

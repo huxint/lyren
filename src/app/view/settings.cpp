@@ -717,15 +717,7 @@ namespace lyren {
                 for (const auto &[name, desc] : outputs) {
                     const std::string label = desc.empty() ? name : name + " · " + desc;
                     menu.push_back({current_out == name ? "check" : "", label, [this, name] {
-                                        std::string escaped = "\"";
-                                        for (char ch : name) {
-                                            if (ch == '"' || ch == '\\') {
-                                                escaped.push_back('\\');
-                                            }
-                                            escaped.push_back(ch);
-                                        }
-                                        escaped.push_back('"');
-                                        shell_.set_setting("desktop_lyrics", "output", escaped);
+                                        shell_.set_setting("desktop_lyrics", "output", toml_quote(name));
                                     }});
                 }
                 ui.open_menu(pill.x, pill.bottom() + 6, std::move(menu));

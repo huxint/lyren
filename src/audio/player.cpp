@@ -26,7 +26,20 @@ namespace lyren::audio {
                    .transitioned =
                        [this](uint64_t gen) {
                            loop_.post([this, gen] {
-                               if (gen != next_gen_ || state_ != State::playing) {
+                               if (state_ != State::playing) {
+                                   return;
+                               }
+                               if (gen == cancelled_next_gen_ && gen != 0) {
+                                   // The realtime thread crossed the boundary right before clear_next reached the decoder.
+                                   // Stop immediately and end the finished track so Playback advances using the updated queue/timer state.
+                                   cancelled_next_gen_ = 0;
+                                   state_ = State::ended;
+                                   out_.set_active(false, true);
+                                   push({.kind = Cmd::stop, .gen = gen_});
+                                   changed();
+                                   return;
+                               }
+                               if (gen != next_gen_) {
                                    return;
                                }
                                std::optional<GaplessInfo> info;
@@ -42,6 +55,7 @@ namespace lyren::audio {
                                }
                                gen_ = gen;
                                next_gen_ = 0;
+                               cancelled_next_gen_ = 0;
                                format_ = info->format;
                                codec_ = info->codec;
                                duration_ = static_cast<double>(info->length) / info->format.rate;
@@ -116,6 +130,7 @@ namespace lyren::audio {
         key_ = key;
         gen_ = ++next_gen_id_;
         next_gen_ = 0;
+        cancelled_next_gen_ = 0;
         ++seek_seq_;
         {
             std::lock_guard lk(m_);
@@ -145,6 +160,7 @@ namespace lyren::audio {
             return;
         }
         const uint64_t g = std::exchange(next_gen_, 0);
+        cancelled_next_gen_ = g;
         {
             std::lock_guard lk(m_);
             if (gapless_ready_ && gapless_ready_->gen == g) {
@@ -181,7 +197,7 @@ namespace lyren::audio {
         }
         seconds = std::max(0.0, duration_ > 0 ? std::min(seconds, duration_) : seconds);
         if (next_gen_ != 0) {
-            next_gen_ = 0;
+            cancelled_next_gen_ = std::exchange(next_gen_, 0);
             std::lock_guard lk(m_);
             gapless_ready_.reset();
         }
@@ -200,6 +216,7 @@ namespace lyren::audio {
         key_.reset();
         gen_ = ++next_gen_id_;
         next_gen_ = 0;
+        cancelled_next_gen_ = 0;
         {
             std::lock_guard lk(m_);
             gapless_ready_.reset();
@@ -349,6 +366,17 @@ namespace lyren::audio {
                             spool = std::move(c.spool);
                             gen = c.gen;
                             prev_gen = 0;
+                        } else {
+                            // Cancel the spliced boundary so output does not silently advance into the discarded next track.
+                            out_.cancel_boundary(gen, prev_seq);
+                            dec.reset();
+                            spool.reset();
+                            gen = prev_gen;
+                            sequence = prev_seq;
+                            prev_gen = 0;
+                            done = true;
+                            fail(gen, error.empty() ? "Could not resume audio after seeking" : std::move(error));
+                            continue;
                         }
                     }
                     if (!dec || c.gen != gen) {

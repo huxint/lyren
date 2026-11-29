@@ -210,4 +210,16 @@ TEST_CASE("romanization tracks parse across NetEase LRC/YRC, QQ QRC, and Kugou K
         CHECK(lines[0].romanization == "yo ru ni");
         CHECK(has_romanization(lines));
     }
+
+    SUBCASE("merge_lyric_aux preserves primary translation and romanization when upgrading to word-timed fallback") {
+        auto primary = parse_lyrics("[00:10.00]夜行\n", "[00:10.00]夜晚的列车\n", "", "[00:10.00]ya kou\n");
+        auto fallback_word = parse_lyrics("", "", "[10000,2000](10000,1000,0)夜(11000,1000,0)行\n");
+        REQUIRE(has_word_timing(fallback_word));
+        REQUIRE_FALSE(has_translation(fallback_word));
+        REQUIRE_FALSE(has_romanization(fallback_word));
+        merge_lyric_aux(fallback_word, primary);
+        CHECK(has_word_timing(fallback_word));
+        CHECK(fallback_word[0].translation == "夜晚的列车");
+        CHECK(fallback_word[0].romanization == "ya kou");
+    }
 }

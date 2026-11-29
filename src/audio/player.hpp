@@ -147,7 +147,7 @@ namespace lyren::audio {
 
         // Loop thread.
         uint64_t next_gen_id_ = 0;
-        uint64_t gen_ = 0, next_gen_ = 0, seek_seq_ = 0;
+        uint64_t gen_ = 0, next_gen_ = 0, cancelled_next_gen_ = 0, seek_seq_ = 0;
         State state_ = State::idle;
         bool want_play_ = false;
         double duration_ = 0, last_pos_ = 0;

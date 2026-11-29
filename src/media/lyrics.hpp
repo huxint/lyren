@@ -76,6 +76,8 @@ namespace lyren {
     inline bool wants_romanization(LyricAux aux) {
         return aux == LyricAux::romanization || aux == LyricAux::both;
     }
+    // Copies translation / romanization from source into target lines by timestamp when target lacks those tracks.
+    void merge_lyric_aux(std::vector<LyricLine> &target, std::span<const LyricLine> source);
     // Plain text or LRC export of parsed lyrics.
     std::string format_lyrics_text(std::span<const LyricLine> lines, LyricAux aux = LyricAux::none);
     std::string format_lrc(std::span<const LyricLine> lines, LyricAux aux = LyricAux::none);

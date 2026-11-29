@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "app/view/draw.hpp"
+#include "core/encoding.hpp"
 #include "core/i18n.hpp"
 
 namespace lyren {
@@ -17,35 +18,6 @@ namespace lyren {
     namespace ease = ui::ease;
 
     namespace {
-        std::string percent_decode_path(std::string_view sv) {
-            std::string out;
-            out.reserve(sv.size());
-            auto hex = [](char c) -> int {
-                if (c >= '0' && c <= '9') {
-                    return c - '0';
-                }
-                if (c >= 'a' && c <= 'f') {
-                    return c - 'a' + 10;
-                }
-                if (c >= 'A' && c <= 'F') {
-                    return c - 'A' + 10;
-                }
-                return -1;
-            };
-            for (size_t i = 0; i < sv.size(); ++i) {
-                if (sv[i] == '%' && i + 2 < sv.size()) {
-                    const int hi = hex(sv[i + 1]), lo = hex(sv[i + 2]);
-                    if (hi >= 0 && lo >= 0) {
-                        out.push_back(static_cast<char>((hi << 4) | lo));
-                        i += 2;
-                        continue;
-                    }
-                }
-                out.push_back(sv[i]);
-            }
-            return out;
-        }
-
         std::optional<std::filesystem::path> resolve_local_uri(std::string_view input) {
             std::string_view sv = trim(input);
             if (sv.empty()) {
@@ -57,7 +29,7 @@ namespace lyren {
                 if (sv.starts_with("localhost/")) {
                     sv.remove_prefix(9);
                 }
-                p = std::filesystem::path(percent_decode_path(sv));
+                p = std::filesystem::path(encoding::url_decode(sv));
             } else if (sv.starts_with("~/")) {
                 const char *home = std::getenv("HOME");
                 if (!home || !home[0]) {

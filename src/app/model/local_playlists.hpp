@@ -1,9 +1,7 @@
 #pragma once
-#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -50,7 +48,7 @@ namespace lyren {
 
     // Resolves parsed import entries or migrates existing tracks onto a target platform using matcher.
     Task<std::vector<Track>> resolve_import_entries(Env &env, std::vector<ImportEntry> entries, std::optional<SourceKey> preferred_target,
-                                                    std::move_only_function<void(const MigrationProgress &)> on_progress = {}, std::shared_ptr<std::atomic<bool>> cancel = {});
+                                                    std::move_only_function<void(const MigrationProgress &)> on_progress = {}, std::move_only_function<bool()> cancelled = {});
 
     // Cross-platform local mixed playlists persisted in SQLite Store.
     class LocalPlaylists {

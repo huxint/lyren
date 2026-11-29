@@ -560,6 +560,32 @@ namespace lyren {
         return static_cast<int>(std::ranges::upper_bound(line.words, t, {}, &LyricWord::time) - line.words.begin()) - 1;
     }
 
+    void merge_lyric_aux(std::vector<LyricLine> &target, std::span<const LyricLine> source) {
+        if (target.empty() || source.empty()) {
+            return;
+        }
+        if (!has_translation(target) && has_translation(source)) {
+            std::vector<LyricLine> trans;
+            trans.reserve(source.size());
+            for (const auto &line : source) {
+                if (!line.translation.empty()) {
+                    trans.push_back({line.time, line.translation, {}, {}});
+                }
+            }
+            attach_secondary(target, std::move(trans), &LyricLine::translation);
+        }
+        if (!has_romanization(target) && has_romanization(source)) {
+            std::vector<LyricLine> roma;
+            roma.reserve(source.size());
+            for (const auto &line : source) {
+                if (!line.romanization.empty()) {
+                    roma.push_back({line.time, line.romanization, {}, {}});
+                }
+            }
+            attach_secondary(target, std::move(roma), &LyricLine::romanization);
+        }
+    }
+
     std::string format_lyrics_text(std::span<const LyricLine> lines, LyricAux aux) {
         const bool show_trans = wants_translation(aux);
         const bool show_roma = wants_romanization(aux);

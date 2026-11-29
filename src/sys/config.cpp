@@ -143,6 +143,40 @@ namespace lyren {
         return out;
     }
 
+    std::string toml_quote(std::string_view value) {
+        std::string out;
+        out.reserve(value.size() + 2);
+        out.push_back('"');
+        for (unsigned char ch : value) {
+            switch (ch) {
+                case '\\':
+                    out += "\\\\";
+                    break;
+                case '"':
+                    out += "\\\"";
+                    break;
+                case '\n':
+                    out += "\\n";
+                    break;
+                case '\r':
+                    out += "\\r";
+                    break;
+                case '\t':
+                    out += "\\t";
+                    break;
+                default:
+                    if (ch < 0x20 || ch == 0x7f) {
+                        std::format_to(std::back_inserter(out), "\\u{:04x}", ch);
+                    } else {
+                        out.push_back(static_cast<char>(ch));
+                    }
+                    break;
+            }
+        }
+        out.push_back('"');
+        return out;
+    }
+
     ConfigFile load_config() {
         ConfigFile f{.path = paths::config_dir() / "config.toml"};
         if (!std::filesystem::exists(f.path)) {

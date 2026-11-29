@@ -117,9 +117,12 @@ namespace lyren::wl {
             close(fd);
         }
         sending_.clear();
-        for (auto &[fd, _] : reading_) {
+        for (auto &[fd, in] : reading_) {
             display_.loop.unwatch(fd);
             close(fd);
+            if (in.dnd_offer) {
+                wl_data_offer_destroy(in.dnd_offer);
+            }
         }
         reading_.clear();
         if (source_) {
@@ -194,19 +197,17 @@ namespace lyren::wl {
             wl_data_offer_destroy(offer);
             return;
         }
-        read_offer(offer, "text/uri-list", [this, offer](std::string payload) {
-            if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>(offer)) >= 3) {
-                wl_data_offer_finish(offer);
-            }
-            wl_data_offer_destroy(offer);
-            wl_display_flush(display_.display);
-            if (on_drop) {
-                auto uris = parse_uri_list(payload);
-                if (!uris.empty()) {
-                    on_drop(std::move(uris));
+        read_offer(
+            offer, "text/uri-list",
+            [this](std::string payload) {
+                if (on_drop) {
+                    auto uris = parse_uri_list(payload);
+                    if (!uris.empty()) {
+                        on_drop(std::move(uris));
+                    }
                 }
-            }
-        });
+            },
+            offer);
     }
 
     void Clipboard::drag_leave() {
@@ -315,18 +316,24 @@ namespace lyren::wl {
         read_offer(selection_, mime->second.c_str(), std::move(fn));
     }
 
-    void Clipboard::read_offer(wl_data_offer *offer, const char *mime, std::move_only_function<void(std::string)> fn) {
+    bool Clipboard::read_offer(wl_data_offer *offer, const char *mime, std::move_only_function<void(std::string)> fn, wl_data_offer *owned_dnd_offer) {
         std::array<int, 2> fds;
         if (pipe2(fds.data(), O_CLOEXEC | O_NONBLOCK) < 0) {
-            fn({});
-            return;
+            if (owned_dnd_offer) {
+                wl_data_offer_destroy(owned_dnd_offer);
+                wl_display_flush(display_.display);
+            }
+            if (fn) {
+                fn({});
+            }
+            return false;
         }
         wl_data_offer_receive(offer, mime, fds[1]);
         close(fds[1]);
         wl_display_flush(display_.display);
         // The owner may be this very process, so read from the loop instead of blocking.
         int rfd = fds[0];
-        reading_[rfd] = {{}, std::move(fn)};
+        reading_[rfd] = {{}, std::move(fn), owned_dnd_offer};
         display_.loop.watch(rfd, EPOLLIN, [this, rfd](uint32_t) {
             static constexpr size_t max_paste_bytes = 4u << 20;
             auto it = reading_.find(rfd);
@@ -359,8 +366,18 @@ namespace lyren::wl {
             reading_.erase(it);
             display_.loop.unwatch(rfd);
             close(rfd);
-            incoming.done(std::move(incoming.text));
+            if (incoming.dnd_offer) {
+                if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>(incoming.dnd_offer)) >= 3) {
+                    wl_data_offer_finish(incoming.dnd_offer);
+                }
+                wl_data_offer_destroy(incoming.dnd_offer);
+                wl_display_flush(display_.display);
+            }
+            if (incoming.done) {
+                incoming.done(std::move(incoming.text));
+            }
         });
+        return true;
     }
 
 } // namespace lyren::wl

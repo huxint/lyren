@@ -40,7 +40,7 @@ namespace lyren::wl {
         void cancelled();
 
     private:
-        void read_offer(wl_data_offer *offer, const char *mime, std::move_only_function<void(std::string)> fn);
+        bool read_offer(wl_data_offer *offer, const char *mime, std::move_only_function<void(std::string)> fn, wl_data_offer *owned_dnd_offer = nullptr);
 
         Display &display_;
         wl_data_device *device_ = nullptr;
@@ -58,6 +58,7 @@ namespace lyren::wl {
         struct Incoming {
             std::string text;
             std::move_only_function<void(std::string)> done;
+            wl_data_offer *dnd_offer = nullptr; // finished and destroyed when this DnD read completes or Clipboard destructs
         };
         std::unordered_map<int, Outgoing> sending_;
         std::unordered_map<int, Incoming> reading_;
