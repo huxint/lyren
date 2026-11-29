@@ -137,6 +137,20 @@ namespace lyren::test {
             draw(w, h, input);
             return draw(w, h);
         }
+        // Renders one frame of the desktop lyrics overlay and returns its input rect.
+        ui::Rect draw_desktop(float w = 1280, float h = 720, ui::FrameInput input = {}, double dt = 1.0) {
+            now += dt;
+            painter.begin(1, 0, 0);
+            desktop_ui.begin(painter, stage_, w, h, now, input);
+            const ui::Rect hit = shell.desktop.draw(desktop_ui, w, h);
+            desktop_ui.end();
+            input.consumed();
+            return hit;
+        }
+        Config &config() {
+            return config_;
+        }
+
         // The first thing drawn last frame with this text, or this icon's name.
         const ui::Painter::Run *find(std::string_view text, bool icon = false) const {
             const auto runs = painter.runs();
@@ -257,6 +271,7 @@ namespace lyren::test {
     public:
         Shell shell;
         ui::Ui ui;
+        ui::Ui desktop_ui;
     };
 
 } // namespace lyren::test

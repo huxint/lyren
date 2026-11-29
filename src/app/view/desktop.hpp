@@ -61,7 +61,7 @@ namespace lyren {
         struct FloatingState {
             float x = 0, bottom = 48; // offset from centre, height above bottom
             DesktopSnap snap;
-            bool locked = false, dragging = false;
+            bool locked = false, dragging = false, visible = false;
             float grab_x = 0, grab_y = 0;
             FloatingLines lines;
         };
@@ -77,15 +77,15 @@ namespace lyren {
         };
 
         // Notes the line on show; returns how far the change to it has gone, 0..1.
-        float show_line(ui::Ui &ui, LineChange &change, std::string_view text, bool timed);
+        float show_line(ui::Ui &ui, LineChange &change, std::string_view text, bool timed, std::string_view trans = {});
         // Handles scroll-wheel volume adjustment on the overlay and draws a transient volume pill.
         void handle_scroll_volume(ui::Ui &ui, ui::Rect panel, bool enabled);
         void draw_volume_pill(ui::Ui &ui, float center, float y);
         // Frames for desktop lyrics: continuous while a word-timed line is sung, otherwise one when the next line starts.
         void lyric_frames(ui::Ui &ui, int line, bool timed);
         // A line of floating lyrics, outlined; a word-timed live line lights up from color to rest as it is sung.
-        void floating_text(ui::Ui &ui, float center, float baseline, std::string_view text, const LyricLine *live, float size, float max_width, ui::Color color, ui::Color rest,
-                           float focus, uint8_t features = 0, float outline_scale = 1.f);
+        void floating_text(ui::Ui &ui, float anchor, float baseline, std::string_view text, const LyricLine *live, float size, float max_width, ui::Color color, ui::Color rest,
+                           float focus, LyricAlign align = LyricAlign::center, uint8_t features = 0, float outline_scale = 1.f);
 
         bool enabled_ = false, is_island_ = false;
         FloatingState floating_;

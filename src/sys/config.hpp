@@ -34,6 +34,11 @@ namespace lyren {
         line
     };
 
+    enum class LyricAlign : uint8_t {
+        center,
+        left
+    };
+
     struct Config {
         struct Interface {
             Language language = Language::zh;
@@ -72,9 +77,13 @@ namespace lyren {
             std::string color = "#ffffff";
             std::string outline = "#000000a0";
             double opacity = 1.0; // overall overlay opacity, 0.2..1.0
-            std::string output;   // Wayland output name (empty = compositor default)
+            int lines = 2;        // 1 or 2 lines in floating mode
+            LyricAlign align = LyricAlign::center;
+            bool auto_hide = false; // fade out floating lyrics when paused or without lyrics
+            std::string output;     // Wayland output name (empty = compositor default)
             struct Island {
                 bool cover = true, progress = true; // the ring goes round the cover, so it needs it
+                bool translation = false;           // show lyric translation when expanded
             } island;
         } desktop_lyrics;
         struct Local {

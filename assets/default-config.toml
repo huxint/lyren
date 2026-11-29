@@ -57,7 +57,7 @@ motion = 1.0
 # text_dim = "#9a9aa5"
 # danger = "#e5484d"
 
-# Appearance only. Visibility, placement, locking and translation are player controls.
+# Layout and appearance. Show/hide, placement and locking are player controls.
 [desktop_lyrics]
 font_size = 30
 # "accent" follows the accent color, or use a custom color.
@@ -66,6 +66,12 @@ color = "#ffffff"
 outline = "#000000a0"
 # Overall desktop lyrics opacity (0.2 to 1.0).
 opacity = 1.0
+# 1 or 2 lines shown in floating mode.
+lines = 2
+# center | left: horizontal alignment of floating lyrics.
+align = "center"
+# Fade out floating lyrics when paused or when a song has no lyrics.
+auto_hide = false
 # Preferred display output name (e.g. "DP-1", "eDP-1"); empty follows the compositor default.
 output = ""
 
@@ -73,6 +79,8 @@ output = ""
 cover = true
 # The progress ring goes around the cover and is hidden without it.
 progress = true
+# Show lyric translation in the expanded island card.
+translation = false
 
 [local]
 # Folders scanned for the local music library.

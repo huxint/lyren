@@ -63,12 +63,20 @@ TEST_CASE("settings are written into the config text in place") {
     d = set_config_value(d, "playback", "quality", "\"exhigh\"");
     d = set_config_value(d, "playback", "normalize", "true");
     d = set_config_value(d, "desktop_lyrics", "font_size", "36");
+    d = set_config_value(d, "desktop_lyrics", "lines", "1");
+    d = set_config_value(d, "desktop_lyrics", "align", "\"left\"");
+    d = set_config_value(d, "desktop_lyrics", "auto_hide", "true");
+    d = set_config_value(d, "desktop_lyrics.island", "translation", "true");
     d = set_config_value(d, "local", "folders", "[\"/music/a\", \"/music/b\"]");
     auto c = parse_config(d);
     REQUIRE(c.has_value());
     CHECK(c->playback.quality == Quality::exhigh);
     CHECK(c->playback.normalize);
     CHECK(c->desktop_lyrics.font_size == 36);
+    CHECK(c->desktop_lyrics.lines == 1);
+    CHECK(c->desktop_lyrics.align == LyricAlign::left);
+    CHECK(c->desktop_lyrics.auto_hide);
+    CHECK(c->desktop_lyrics.island.translation);
     CHECK(c->local.folders == std::vector<std::string>{"/music/a", "/music/b"});
     CHECK(d.find("# Match track loudness") != std::string::npos);
 

@@ -62,7 +62,9 @@ namespace lyren::wl {
 
     void Surface::set_input_region(int x, int y, int w, int h) {
         wl_region *input = wl_compositor_create_region(display_.compositor);
-        wl_region_add(input, x, y, w, h);
+        if (w > 0 && h > 0) {
+            wl_region_add(input, x, y, w, h);
+        }
         wl_surface_set_input_region(surface_, input);
         wl_region_destroy(input);
     }

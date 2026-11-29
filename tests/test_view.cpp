@@ -1720,3 +1720,120 @@ TEST_CASE("queue drag reordering and stage lyric layout transitions") {
         CHECK(std::abs(a0_back->box.y - fresh_y) < 10.f);
     }
 }
+
+TEST_CASE("desktop lyrics style switching, floating options, and island controls") {
+    gfx::select_driver(GpuChoice::integrated);
+
+    SUBCASE("picking a style in settings switches mode without enabling the desktop overlay") {
+        Scene scene({.queue = {test::Service::song(0)}, .current = 0});
+        REQUIRE_FALSE(scene.shell.desktop.enabled());
+        REQUIRE_FALSE(scene.shell.desktop.is_island());
+
+        scene.shell.browser.open(Page::settings);
+        scene.draw(1180, 760);
+        const auto *lyrics_tab = scene.find("Lyrics");
+        REQUIRE(lyrics_tab != nullptr);
+        scene.click(*lyrics_tab, 1180, 760);
+
+        const auto *island_label = scene.find("Dynamic Island");
+        REQUIRE(island_label != nullptr);
+        // Click the style tile just above its caption.
+        scene.click(island_label->box.x + island_label->box.w / 2, island_label->box.y - 36.f, 1180, 760);
+        CHECK(scene.shell.desktop.is_island());
+        CHECK_FALSE(scene.shell.desktop.enabled());
+
+        const auto *floating_label = scene.find("Floating lyrics");
+        REQUIRE(floating_label != nullptr);
+        scene.click(floating_label->box.x + floating_label->box.w / 2, floating_label->box.y - 36.f, 1180, 760);
+        CHECK_FALSE(scene.shell.desktop.is_island());
+        CHECK_FALSE(scene.shell.desktop.enabled());
+    }
+
+    SUBCASE("floating mode honors single-line, left alignment, and auto-hide click-through") {
+        Scene scene;
+        scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+            co_return Stream{.url = "", .level = "lossless"};
+        };
+        scene.service.on_lyrics = [](Track track) -> Task<Result<std::vector<LyricLine>>> {
+            if (track.id == "song-1") {
+                co_return std::vector<LyricLine>{};
+            }
+            co_return std::vector<LyricLine>{
+                {.time = 0.0, .text = "First floating line", .translation = "第一行翻译"},
+                {.time = 10.0, .text = "Second floating line"},
+            };
+        };
+
+        // Paused with auto-hide enabled: hidden with an empty input region for click-through.
+        scene.config().desktop_lyrics.auto_hide = true;
+        const ui::Rect hidden_hit = scene.draw_desktop(1280, 720);
+        CHECK(hidden_hit.w == 0.f);
+        CHECK(hidden_hit.h == 0.f);
+        CHECK(scene.painter.runs().empty());
+
+        // Playing a track with lyrics reveals both lines by default.
+        scene.shell.playback.play({test::Service::song(0), test::Service::song(1)}, 0);
+        const ui::Rect shown_hit = scene.draw_desktop(1280, 720);
+        CHECK(shown_hit.w > 0.f);
+        CHECK(shown_hit.h > 0.f);
+        CHECK(scene.find("First floating line") != nullptr);
+        CHECK(scene.find("Second floating line") != nullptr);
+        const float centered_x = scene.find("First floating line")->box.x;
+
+        // Switching to left alignment shifts text toward the panel's left margin; single-line hides the queued line.
+        scene.config().desktop_lyrics.align = LyricAlign::left;
+        scene.config().desktop_lyrics.lines = 1;
+        scene.draw_desktop(1280, 720);
+        const auto *left_line = scene.find("First floating line");
+        REQUIRE(left_line != nullptr);
+        CHECK(left_line->box.x < centered_x);
+        CHECK(scene.find("Second floating line") == nullptr);
+
+        // Skipping to a lyric-less track with auto-hide enabled fades back out and drops input.
+        scene.shell.playback.skip(1);
+        const ui::Rect no_lyrics_hit = scene.draw_desktop(1280, 720);
+        CHECK(no_lyrics_hit.w == 0.f);
+        CHECK(no_lyrics_hit.h == 0.f);
+    }
+
+    SUBCASE("expanded dynamic island shows optional translation and toggles song like") {
+        Scene scene;
+        scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+            co_return Stream{.url = "", .level = "lossless"};
+        };
+        scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+            co_return std::vector<LyricLine>{
+                {.time = 0.0, .text = "Island lyric line", .translation = "灵动岛翻译行"},
+            };
+        };
+        const Track song = test::Service::song(0);
+        scene.shell.desktop.set_island(true);
+        scene.config().desktop_lyrics.island.translation = true;
+        scene.shell.playback.play({song}, 0);
+        REQUIRE_FALSE(scene.shell.library.liked(song));
+
+        // Hover the collapsed pill long enough to expand it into the full card.
+        const ui::Rect pill = scene.draw_desktop(1280, 720);
+        ui::FrameInput hover{.x = pill.x + pill.w / 2, .y = pill.y + pill.h / 2, .inside = true};
+        scene.draw_desktop(1280, 720, hover, 0.5);
+        scene.draw_desktop(1280, 720, hover, 1.0);
+        CHECK(scene.find("灵动岛翻译行") != nullptr);
+
+        // Click the heart icon inside the expanded island to like the track.
+        const auto *heart_icon = scene.find("heart", true);
+        REQUIRE(heart_icon != nullptr);
+        const float hx = heart_icon->box.x + heart_icon->box.w / 2;
+        const float hy = heart_icon->box.y + heart_icon->box.h / 2;
+        ui::FrameInput click_like{.x = hx, .y = hy, .inside = true};
+        click_like.actions = {{.x = hx, .y = hy, .button = BTN_LEFT, .press = true}, {.x = hx, .y = hy, .button = BTN_LEFT, .press = false}};
+        scene.draw_desktop(1280, 720, click_like, 0.05);
+        scene.draw_desktop(1280, 720, {.x = hx, .y = hy, .inside = true}, 0.05);
+        CHECK(scene.shell.library.liked(song));
+        CHECK(scene.find("heart-fill", true) != nullptr);
+
+        // Disabling island translation hides the secondary translation line.
+        scene.config().desktop_lyrics.island.translation = false;
+        scene.draw_desktop(1280, 720, {.x = hx, .y = hy, .inside = true}, 0.5);
+        CHECK(scene.find("灵动岛翻译行") == nullptr);
+    }
+}

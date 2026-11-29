@@ -45,6 +45,11 @@ struct glz::meta<lyren::ProgressStyle> {
     static constexpr auto value = enumerate(wave, line);
 };
 template <>
+struct glz::meta<lyren::LyricAlign> {
+    using enum lyren::LyricAlign;
+    static constexpr auto value = enumerate(center, left);
+};
+template <>
 struct glz::meta<lyren::Language> {
     using enum lyren::Language;
     static constexpr auto value = enumerate(en, zh);

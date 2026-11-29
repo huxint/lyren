@@ -314,7 +314,6 @@
   "Pass over songs that only play a short clip": "跳过试听片段",
   "Playback progress around the cover": "封面外圈进度环",
   "Relaxed": "舒缓",
-  "Show the line being sung over your desktop": "桌面悬浮显示歌词",
   "Small": "小",
   "Takes effect after a restart": "重启后生效",
   "The album cover at the start of the island": "显示专辑封面",
@@ -707,5 +706,16 @@
   "Playing {} local songs": "正在播放 {} 首本地歌曲",
   "Local audio file not found": "本地音频文件不存在",
   "Album not found": "未找到专辑",
-  "{} ({} songs)": "{} ({} 首)"
+  "{} ({} songs)": "{} ({} 首)",
+  "Display style": "显示样式",
+  "Toggle in player bar or with D": "在播放栏或按 D 开关",
+  "Lines": "行数",
+  "One line": "单行",
+  "Two lines": "双行",
+  "Alignment": "对齐方式",
+  "Center": "居中",
+  "Left": "左对齐",
+  "Auto-hide": "自动隐藏",
+  "Fade out when paused or without lyrics": "暂停或无歌词时隐藏",
+  "Show translation when expanded": "展开时显示翻译"
 }

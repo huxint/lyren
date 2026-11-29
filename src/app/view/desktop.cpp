@@ -92,6 +92,11 @@ namespace lyren {
 
     void DesktopLyrics::set_enabled(bool enabled) {
         enabled_ = enabled;
+        if (!enabled_) {
+            floating_.visible = false;
+            floating_.dragging = false;
+            island_.moving = false;
+        }
         shell_.changed();
         shell_.desktop_changed();
     }
@@ -105,9 +110,9 @@ namespace lyren {
         }
     }
 
-    float DesktopLyrics::show_line(ui::Ui &ui, LineChange &c, std::string_view text, bool timed) {
-        if (text != c.shown.text || timed != c.shown.timed) {
-            c.prev = std::exchange(c.shown, {std::string(text), {}, {}, timed});
+    float DesktopLyrics::show_line(ui::Ui &ui, LineChange &c, std::string_view text, bool timed, std::string_view trans) {
+        if (text != c.shown.text || timed != c.shown.timed || trans != c.shown.trans) {
+            c.prev = std::exchange(c.shown, {std::string(text), {}, std::string(trans), timed});
             c.prev_since = c.since, c.since = ui.now;
         }
         return ui.progress(c.since, 360, ease::standard);
@@ -194,8 +199,9 @@ namespace lyren {
         const int at = lyric_at(playback_.lyrics(), now + lyric_lead);
         const LyricLine *line = at >= 0 ? &playback_.lyrics()[static_cast<size_t>(at)] : nullptr;
         const std::string_view text = line ? std::string_view(line->text) : track ? std::string_view(track->title) : lyren::tr("Nothing playing");
+        const std::string_view trans = options.translation && line ? std::string_view(line->translation) : std::string_view{};
         const bool timed = line && !line->words.empty();
-        const float change = show_line(ui, island_.line, text, timed);
+        const float change = show_line(ui, island_.line, text, timed, trans);
         const double duration = clock.duration();
         const float done = clock.progress(elapsed);
 
@@ -208,9 +214,12 @@ namespace lyren {
         const auto lines = p.wrap(text, 16, open_w - 2 * pad);
         const bool lyric_text = line || !track;
         const size_t shown_lines = lyric_text ? std::min(lines.size(), size_t{2}) : 0;
-        const float head_h = art ? 52.f : 40.f, lines_h = static_cast<float>(shown_lines) * 23;
-        const float open_h = pad + head_h + 14 + lines_h + 16 + 14 + 12 + 40 + 16;
+        const bool has_trans = lyric_text && !trans.empty();
         const float was = std::clamp(ui.spring_value(ui.id("island-open"), 0), 0.f, 1.f);
+        const float head_h = art ? 52.f : 40.f;
+        const float raw_lines_h = static_cast<float>(shown_lines) * 23 + (has_trans ? 22.f : 0.f);
+        const float lines_h = ui.spring(ui.id("island-lines-h"), raw_lines_h, was > 0.01f ? 240.f : 0.f);
+        const float open_h = pad + head_h + 14 + lines_h + 16 + 14 + 12 + 40 + 16;
         auto place = [&](float open, bool dragging) {
             if (movable) {
                 const float w = std::lerp(pill_w, open_w, open), h = std::lerp(pill_h, open_h, open);
@@ -408,6 +417,18 @@ namespace lyren {
                 detail({head_x, head_y + 15, head_w, 0}, track ? std::string_view(track->title) : std::string_view("Lyren"), {.size = 15, .color = white.with_alpha(0.95f)});
             }
             detail({head_x, head_y + 35, head_w, 0}, track ? std::string_view(track->artist) : lyren::tr("Nothing playing"), {.size = 12.5f, .color = white.with_alpha(0.55f)});
+            if (lyric_text && options.translation) {
+                const float trans_y = card.y + pad + head_h + 14 + static_cast<float>(shown_lines) * 23 + 15;
+                const ui::TextStyle trans_style{.size = 13, .color = white.with_alpha(0.62f)};
+                if (change < 1 && !island_.line.prev.trans.empty()) {
+                    Fade old(p, 1 - change);
+                    detail({card.x + pad, trans_y - 5 * change, card.w - 2 * pad, 0}, island_.line.prev.trans, trans_style);
+                }
+                if (!trans.empty()) {
+                    Fade incoming(p, change);
+                    detail({card.x + pad, trans_y + 5 * (1 - change), card.w - 2 * pad, 0}, trans, trans_style);
+                }
+            }
 
             // Progress: drag to preview, release to seek.
             const float py = card.y + pad + head_h + 14 + lines_h + 16;
@@ -431,7 +452,7 @@ namespace lyren {
                 const auto total = mmss(duration);
                 detail({card.right() - pad - p.measure(total, times), py + 11, 38, 0}, total, times);
 
-                // Controls: the floating mode and hiding on the sides, the transport in the middle.
+                // Controls: floating switch and optional like on the left, transport in the middle, hide on the right.
                 if (button("island-previous", {center - 64, cy - 16, 32, 32}, "skip-back")) {
                     playback_.skip(-1);
                 }
@@ -440,6 +461,27 @@ namespace lyren {
                 }
                 if (button("island-next", {center + 32, cy - 16, 32, 32}, "skip-forward")) {
                     playback_.skip(1);
+                }
+                if (track && provider(*track).capabilities.likes) {
+                    const bool liked = library_.liked(*track);
+                    const Rect hr = unfold({card.x + pad + 34, cy - 16, 32, 32});
+                    const auto id = ui.id("island-like");
+                    const auto it = ui.interact(id, hr);
+                    if (it.hovered) {
+                        ui.cursor = wl::Cursor::pointer;
+                    }
+                    const auto [hot, down] = ui.feel(id, it);
+                    const Rect face = hr.inset(down * 1.5f * open);
+                    if (hot > 0.005f) {
+                        p.rect(face, white.with_alpha((open < 1.f ? 0.10f : 0.12f) * hot), face.h / 2);
+                    }
+                    const float icon_sz = heart_size(ui, *track, 17.f);
+                    p.set_zoom(open * icon_sz / 17.f, face.x + face.w / 2, face.y + face.h / 2);
+                    p.icon(liked ? "heart-fill" : "heart", ui::center(face, 17.f, 17.f), liked ? t.accent : white.with_alpha(0.72f + 0.28f * hot));
+                    p.set_zoom(1);
+                    if (it.clicked) {
+                        library_.toggle_like(*track);
+                    }
                 }
             }
             if (button("island-floating", {card.x + pad - 6, cy - 16, 32, 32}, "panel-bottom")) {
@@ -459,13 +501,14 @@ namespace lyren {
         return panel;
     }
 
-    void DesktopLyrics::floating_text(ui::Ui &ui, float center, float baseline, std::string_view text, const LyricLine *live, float size, float max_width, ui::Color color,
-                                      ui::Color rest, float focus, uint8_t features, float outline_scale) {
+    void DesktopLyrics::floating_text(ui::Ui &ui, float anchor, float baseline, std::string_view text, const LyricLine *live, float size, float max_width, ui::Color color,
+                                      ui::Color rest, float focus, LyricAlign align, uint8_t features, float outline_scale) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         // Long lines shrink to fit, down to 70%, before they are cut short.
         const float font = std::max(size * 0.7f, std::min(size, size * max_width / std::max(p.measure(text, {.size = size, .features = features}), 1.f)));
-        const float x = center - std::min(p.measure(text, {.size = font, .features = features}), max_width) / 2;
+        const float text_w = std::min(p.measure(text, {.size = font, .features = features}), max_width);
+        const float x = align == LyricAlign::left ? anchor : anchor - text_w / 2;
         // Soft 4-direction halo keeps words readable over bright wallpapers without thick cartoon strokes.
         const float outline = std::max(1.f, font / 24), soft = font * 0.7f;
         const bool sung = live && !live->words.empty();
@@ -496,6 +539,19 @@ namespace lyren {
     Rect DesktopLyrics::floating(ui::Ui &ui, Rect area, bool movable) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
+        const auto &opts = env_.config.desktop_lyrics;
+        const bool auto_hide = movable && opts.auto_hide;
+        const bool has_lyrics = !playback_.lyrics().empty();
+        const bool active_lyrics = playback_.playing() && (has_lyrics || (playback_.lyrics_loading() && floating_.visible));
+        // Skip shaping, layout and animations entirely while already auto-hidden with nothing to show.
+        if (auto_hide && !floating_.visible && !active_lyrics) {
+            if (const float vis = ui.anim(ui.id("floating-vis"), 0.f, 320); vis <= 0.01f) {
+                floating_.dragging = false;
+                return {};
+            }
+            floating_.visible = true;
+        }
+
         Fade opacity_fade(p, t.lyric_opacity);
         const Track *track = playback_.current();
         const double now = playback_.song_time();
@@ -533,22 +589,39 @@ namespace lyren {
         const bool has_roma = has_romanization(playback_.lyrics());
         const bool has_aux = has_trans || has_roma;
 
+        const bool two_lines = opts.lines != 1;
+        const LyricAlign align = opts.align;
+
         const float size = t.lyric_size, roma_sz = std::round(size * 0.50f), sub = std::round(size * 0.58f);
         const float line_height = std::round(size * 1.35f), pad = std::round(size * 0.24f);
         const float extra_h = (show_roma && has_roma ? std::round(roma_sz * 1.3f) : 0) + (show_trans && has_trans ? std::round(sub * 1.35f) : 0);
-        const float row_height = ui.spring(ui.id("floating-row-height"), line_height + extra_h + 10, 320);
-        const float max_width = area.w - (movable ? 64 + 2 * desktop_edge : 32);
-        float text_width = 0;
-        for (size_t i = 0; i < texts.size(); ++i) {
-            text_width = std::max({text_width, p.measure(texts[i], {.size = size}), p.measure(romas[i], {.size = roma_sz}), p.measure(trans[i], {.size = sub})});
-            if (change < 1) {
-                text_width =
-                    std::max({text_width, p.measure(c.prev[i].text, {.size = size}), p.measure(c.prev[i].roma, {.size = roma_sz}), p.measure(c.prev[i].trans, {.size = sub})});
+        const float target_row_h = line_height + extra_h + 10;
+        const float target_rows = two_lines ? 2.f : 1.f;
+        const float row_height = movable ? ui.spring(ui.id("floating-row-height"), target_row_h, 320) : target_row_h;
+        const float visible_rows = movable ? ui.spring(ui.id("floating-rows"), target_rows, 280) : target_rows;
+        const float max_width = area.w - (movable ? 64 + 2 * desktop_edge : align == LyricAlign::left ? 48 : 32);
+        float panel_width = area.w;
+        if (movable) {
+            float desktop_w = 0;
+            if (align == LyricAlign::left) {
+                // Left-aligned desktop lyrics keep a steady panel width so their left margin never shifts between lines.
+                desktop_w = std::min(std::max(560.f, max_width * 0.65f), area.w - 2 * desktop_edge);
+            } else {
+                const size_t active_rows = two_lines ? 2 : 1;
+                float text_width = 0;
+                for (size_t i = 0; i < active_rows; ++i) {
+                    text_width = std::max({text_width, p.measure(texts[i], {.size = size}), p.measure(romas[i], {.size = roma_sz}), p.measure(trans[i], {.size = sub})});
+                    if (change < 1) {
+                        text_width = std::max(
+                            {text_width, p.measure(c.prev[i].text, {.size = size}), p.measure(c.prev[i].roma, {.size = roma_sz}), p.measure(c.prev[i].trans, {.size = sub})});
+                    }
+                }
+                desktop_w = std::clamp(text_width + 64, 360.f, area.w - 2 * desktop_edge);
             }
+            panel_width = ui.spring(ui.id("floating-width"), desktop_w, 320);
         }
-        const float panel_width = movable ? ui.spring(ui.id("floating-width"), std::clamp(text_width + 64, 360.f, area.w - 2 * desktop_edge), 320) : area.w;
         const float tools_height = movable ? toolbar_height : 0;
-        const float panel_height = tools_height + 2 * row_height + 2 * pad;
+        const float panel_height = tools_height + visible_rows * row_height + 2 * pad;
         Rect panel{area.x, area.y + (area.h - panel_height) / 2, panel_width, panel_height};
         if (movable) {
             if (floating_.dragging) {
@@ -558,9 +631,25 @@ namespace lyren {
             panel = desktop_bounds({area.w / 2 + floating_.x - panel_width / 2, area.h - floating_.bottom - panel_height, panel_width, panel_height}, area.w, area.h,
                                    floating_.snap, floating_.dragging);
             floating_.x = panel.x + panel.w / 2 - area.w / 2, floating_.bottom = area.h - panel.bottom();
+        }
+        float vis = 1.f;
+        if (movable) {
+            const bool keep_for_pointer = floating_.visible && (floating_.dragging || (!floating_.locked && ui.pointing(panel)));
+            const bool want_visible = !auto_hide || active_lyrics || keep_for_pointer;
+            vis = ui.anim(ui.id("floating-vis"), want_visible ? 1.f : 0.f, 320);
+            floating_.visible = vis > 0.01f;
+            if (!floating_.visible) {
+                floating_.dragging = false;
+                return {};
+            }
+        }
+        Fade vis_fade(p, vis);
+        if (movable) {
             desktop_guides(ui, panel, floating_.snap, floating_.dragging);
         }
         const float center = panel.x + panel.w / 2;
+        const float anchor = align == LyricAlign::left ? panel.x + 24.f : center;
+        const float text_max_w = align == LyricAlign::left ? std::max(120.f, panel.w - 48.f) : max_width;
         const ui::Color sung = t.lyric_sung.value_or(t.accent);
         using Pose = FloatingLines::Pose;
         // Let the last syllable settle, then leave the next line waiting through an instrumental gap.
@@ -580,21 +669,21 @@ namespace lyren {
             Fade fade(p, pose.alpha);
             const float top = panel.y + tools_height + pad + row_height * pose.y;
             const float baseline = top + line_height * 0.76f;
-            p.set_zoom(pose.scale, center, baseline);
+            p.set_zoom(pose.scale, anchor, baseline);
             // Active line leads in semibold + highlight; waiting line stays regular, smaller and quieter.
             const uint8_t weight = active ? text::semibold : 0;
             const ui::Color lead_color = active ? (shown.timed || line ? sung : t.lyric_text) : t.lyric_text;
             const float halo = active ? 1.f : 0.45f;
-            floating_text(ui, center, baseline, live ? std::string_view(live->text) : std::string_view(shown.text), active ? live : nullptr, size, max_width, lead_color,
-                          t.lyric_text, pose.focus, weight, halo);
+            floating_text(ui, anchor, baseline, live ? std::string_view(live->text) : std::string_view(shown.text), active ? live : nullptr, size, text_max_w, lead_color,
+                          t.lyric_text, pose.focus, align, weight, halo);
             float sub_y = top + line_height;
             if (!shown.roma.empty()) {
-                floating_text(ui, center, sub_y + roma_sz * 1.05f, shown.roma, nullptr, roma_sz, max_width, t.lyric_text.with_alpha(active ? 0.72f : 0.56f), t.lyric_text, 0, 0,
-                              halo * 0.6f);
+                floating_text(ui, anchor, sub_y + roma_sz * 1.05f, shown.roma, nullptr, roma_sz, text_max_w, t.lyric_text.with_alpha(active ? 0.72f : 0.56f), t.lyric_text, 0,
+                              align, 0, halo * 0.6f);
                 sub_y += std::round(roma_sz * 1.3f);
             }
             if (!shown.trans.empty()) {
-                floating_text(ui, center, sub_y + sub * 1.05f, shown.trans, nullptr, sub, max_width, t.lyric_text.with_alpha(active ? 0.82f : 0.65f), t.lyric_text, 0, 0,
+                floating_text(ui, anchor, sub_y + sub * 1.05f, shown.trans, nullptr, sub, text_max_w, t.lyric_text.with_alpha(active ? 0.82f : 0.65f), t.lyric_text, 0, align, 0,
                               halo * 0.7f);
             }
             p.set_zoom(1);
@@ -608,7 +697,13 @@ namespace lyren {
         };
         // Keep glyph sizing independent of the panel's width animation, especially for long lines.
         ui.push_clip({area.x, panel.y + tools_height, area.w, panel.h - tools_height});
-        if (c.advance) {
+        if (!two_lines) {
+            if (change < 1) {
+                draw(c.prev[0], c.advance && at > 0 ? &playback_.lyrics()[static_cast<size_t>(at - 1)] : nullptr, depart(c.from[0]), true);
+            }
+            c.pose[0] = Pose{0.22f, 0, 0.96f, 0}.mix(singing, enter);
+            c.pose[1] = waiting;
+        } else if (c.advance) {
             if (change < 1) {
                 draw(c.prev[0], at > 0 ? &playback_.lyrics()[static_cast<size_t>(at - 1)] : nullptr, depart(c.from[0]), true);
             }
@@ -624,13 +719,15 @@ namespace lyren {
             }
         }
         draw(c.shown[0], line, c.pose[0], true);
-        draw(c.shown[1], following, c.pose[1], false);
+        if (two_lines) {
+            draw(c.shown[1], following, c.pose[1], false);
+        }
         ui.pop_clip();
         if (playback_.playing()) {
-            if ((timed && finished < 1) || (following && now >= following->time - prepare)) {
+            if ((timed && finished < 1) || (two_lines && following && now >= following->time - prepare)) {
                 ui.keep_animating();
             } else if (following) {
-                ui.wake(ui.now + following->time - prepare - now);
+                ui.wake(ui.now + following->time - (two_lines ? prepare : 0.0) - now);
             }
         }
 
@@ -640,7 +737,7 @@ namespace lyren {
         };
 
         Rect input = panel;
-        const Rect lock{center - 16, panel.y + 2, 32, 32};
+        const Rect lock{align == LyricAlign::left ? panel.x + 24.f : center - 16.f, panel.y + 2, 32, 32};
         if (movable && floating_.locked) {
             // Locked, clicks fall through everywhere but the unlock button, which shows when pointed at.
             input = lock;
@@ -653,11 +750,12 @@ namespace lyren {
         } else if (movable) {
             handle_scroll_volume(ui, panel, true);
             const float visible = ui.anim(ui.id("floating-tools"), ui.pointing(panel) || floating_.dragging ? 1 : 0, 180);
+            const float n = has_aux ? 7 : 6, bar_w = n * 34 + 26;
+            const float bar_x = align == LyricAlign::left ? std::min(panel.x + 24.f, panel.right() - bar_w) : center - bar_w / 2;
             if (visible > 0) {
                 // The toolbar: the transport, then secondary lyric track, the island, locking and hiding.
                 Fade tools(p, visible);
-                const float n = has_aux ? 7 : 6, bar_w = n * 34 + 26;
-                const Rect bar{center - bar_w / 2, panel.y, bar_w, 36};
+                const Rect bar{bar_x, panel.y, bar_w, 36};
                 p.rect(bar, ink.with_alpha(0.82f), 18);
                 float x = bar.x + 8;
                 auto next_slot = [&](float gap = 0) {
@@ -694,7 +792,7 @@ namespace lyren {
                     set_enabled(false);
                 }
             }
-            draw_volume_pill(ui, center, panel.y - 32);
+            draw_volume_pill(ui, bar_x + bar_w / 2, panel.y - 32);
             const auto drag = ui.interact(ui.id("floating-drag"), panel);
             const float x = ui.input().x, y = ui.input().y;
             if (drag.pressed) {
