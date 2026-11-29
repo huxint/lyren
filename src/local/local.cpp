@@ -299,7 +299,6 @@ namespace lyren::local {
       store_(store),
       cover_dir_(cover_dir.empty() ? (paths::cache_dir() / "local-covers") : std::move(cover_dir)) {
         capabilities.accounts = false;
-        capabilities.library = true;
         capabilities.search = {true, true, true, false, false};
         if (store_) {
             std::vector<Track> cached;

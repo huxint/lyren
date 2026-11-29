@@ -1461,6 +1461,7 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     Loop loop;
     Store store(":memory:");
     local::LocalProvider provider(loop, &store, dir.path / "covers");
+    CHECK_FALSE(provider.capabilities.library);
     bool done = false;
     provider.on_change = [&] {
         done = true;
