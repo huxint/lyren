@@ -12,7 +12,6 @@
 #include "core/i18n.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
-#include "sys/paths.hpp"
 
 namespace lyren {
 
@@ -1188,7 +1187,7 @@ namespace lyren {
             ++lyrics_serial_;
             env_.redraw();
         };
-        auto r = co_await env_.provider(t).playback_lyrics(t, paths::config_dir() / "lyrics");
+        auto r = co_await env_.provider(t).lyrics(t);
         if (request != lyrics_serial_) {
             co_return;
         }

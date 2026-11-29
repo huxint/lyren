@@ -203,35 +203,6 @@ TEST_CASE("Library optimistic likes roll back on failure and reconcile with serv
     CHECK_FALSE(lib.liked(t));
 }
 
-TEST_CASE("a local timed lyric is available offline only for its own platform and track") {
-    struct Service : test::Service {
-        int requests = 0;
-        Task<Result<std::vector<LyricLine>>> lyrics(Track) override {
-            ++requests;
-            co_return std::unexpected("Offline");
-        }
-    } service;
-    Loop loop;
-    test::TempDir dir;
-    std::filesystem::create_directory(dir.path / "netease");
-    const auto path = dir.path / "netease" / "42.lrc";
-    std::ofstream(path) << "\xEF\xBB\xBF[00:01.00]first\n[01:05.22]next";
-    Track track{.id = "42"};
-    const auto lines = test::run(loop, service.playback_lyrics(track, dir.path));
-    REQUIRE(lines);
-    REQUIRE(lines->size() == 2);
-    CHECK(lyric_at(*lines, 59.04) == 0);
-    CHECK(lyric_at(*lines, 65.22) == 1);
-    CHECK(service.requests == 0);
-
-    track.source = Source::qq;
-    CHECK_FALSE(test::run(loop, service.playback_lyrics(track, dir.path)));
-    std::ofstream(path) << "[ar:Singer]\nno time cues";
-    track.source = Source::netease;
-    CHECK_FALSE(test::run(loop, service.playback_lyrics(track, dir.path)));
-    CHECK(service.requests == 2);
-}
-
 TEST_CASE("Playback queue edits and skip-all-failed stop cleanly") {
     ModelRig rig;
     audio::Player player(rig.loop, rig.http);

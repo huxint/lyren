@@ -1,9 +1,7 @@
 #include "media/provider.hpp"
 
 #include <algorithm>
-#include <glaze/file/file_ops.hpp>
 #include <stdexcept>
-#include "core/encoding.hpp"
 
 namespace lyren {
 
@@ -19,20 +17,6 @@ namespace lyren {
     }
     bool Provider::logged_in() const {
         return !capabilities.accounts;
-    }
-
-    Task<Result<std::vector<LyricLine>>> Provider::playback_lyrics(Track track, std::filesystem::path lyric_dir) {
-        {
-            const auto path = lyric_dir / source_id(track.source, track.instance) / (encoding::url_encode(track.id) + ".lrc");
-            std::string text;
-            if (glz::file_to_buffer(text, path.native()) == glz::error_code::none) {
-                auto lines = parse_timed_lrc(text);
-                if (!lines.empty()) {
-                    co_return lines;
-                }
-            }
-        }
-        co_return co_await lyrics(std::move(track));
     }
 
     template <class T>
