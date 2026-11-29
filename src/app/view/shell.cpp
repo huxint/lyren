@@ -459,7 +459,7 @@ namespace lyren {
                 Entry{"L", "Now playing"}, Entry{"Q", "Queue"}, Entry{"C", "Comments"}, Entry{"D", "Desktop lyrics"}, Entry{"Esc", "Close / Cancel"},
             };
             static constexpr std::array nav_keys{
-                Entry{"/ · Ctrl+F", "Search music"}, Entry{"Alt+← / →", "Back / Forward"}, Entry{"Enter", "Play selected song"},
+                Entry{"/, Ctrl+F", "Search music"},  Entry{"Alt+← / →", "Back / Forward"}, Entry{"Enter", "Play selected song"},
                 Entry{"Ctrl+A", "Select all songs"}, Entry{"?", "Keyboard shortcuts"},     Entry{"Ctrl+Q", "Quit"},
             };
             static constexpr std::array<Group, 3> groups{{
@@ -484,22 +484,22 @@ namespace lyren {
             const auto key_st = t.style(ui::type::micro, t.text.with_alpha(0.86f), text::medium);
             const auto sep_st = t.style(ui::type::micro, t.faint());
             const float cap_r = std::min(5.f, t.radius_s());
-            constexpr std::string_view sep_slash = " / ", sep_dot = " · ";
+            constexpr std::string_view sep_slash = " / ", sep_comma = ", ";
             auto for_each_token = [&](std::string_view spec, auto &&fn) {
                 size_t pos = 0;
                 while (pos < spec.size()) {
                     if (spec.substr(pos).starts_with(sep_slash)) {
                         fn(std::string_view{"/"}, true);
                         pos += sep_slash.size();
-                    } else if (spec.substr(pos).starts_with(sep_dot)) {
-                        fn(std::string_view{"·"}, true);
-                        pos += sep_dot.size();
+                    } else if (spec.substr(pos).starts_with(sep_comma)) {
+                        fn(std::string_view{","}, true);
+                        pos += sep_comma.size();
                     } else if (spec[pos] == '+') {
                         fn(std::string_view{"+"}, true);
                         ++pos;
                     } else {
                         size_t end = pos;
-                        while (end < spec.size() && spec[end] != '+' && !spec.substr(end).starts_with(sep_slash) && !spec.substr(end).starts_with(sep_dot)) {
+                        while (end < spec.size() && spec[end] != '+' && !spec.substr(end).starts_with(sep_slash) && !spec.substr(end).starts_with(sep_comma)) {
                             ++end;
                         }
                         fn(spec.substr(pos, end - pos), false);

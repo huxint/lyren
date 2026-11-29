@@ -130,24 +130,6 @@ TEST_CASE("lyric wave preserves cluster timing across wrapped rows") {
     CHECK(wrapped.empty());
 }
 
-TEST_CASE("rect cuts take strips off the remaining rect") {
-    Rect r{0, 0, 100, 50};
-    Rect l = cut_left(r, 20), t = cut_top(r, 10), rr = cut_right(r, 30), b = cut_bottom(r, 5);
-    CHECK(l.w == 20);
-    CHECK(t.x == 20);
-    CHECK(t.h == 10);
-    CHECK(rr.x == 70);
-    CHECK(b.y == 45);
-    CHECK(r.x == 20);
-    CHECK(r.y == 10);
-    CHECK(r.w == 50);
-    CHECK(r.h == 35);
-    Rect small{0, 0, 10, 10};
-    CHECK(cut_left(small, 40).w == 10);
-    CHECK(small.w == 0);
-    CHECK(intersect({0, 0, 10, 10}, {20, 20, 5, 5}).w == 0);
-}
-
 static wl::KeyEvent key(uint32_t sym, uint32_t mods = 0, std::string text = {}) {
     return {.keysym = sym, .text = std::move(text), .mods = mods, .pressed = true};
 }

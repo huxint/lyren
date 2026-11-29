@@ -47,8 +47,8 @@ namespace lyren {
             {"Standard", "128 kbps", "Compact stream for everyday listening"},
             {"High", "192 kbps", "Balanced clarity with modest bandwidth"},
             {"Very high", "320 kbps", "Crisp high-bitrate stereo detail"},
-            {"Lossless", "FLAC · 16-bit", "CD-quality lossless audio when available"},
-            {"Hi-Res", "FLAC · 24-bit", "Studio master depth and extended harmonics"},
+            {"Lossless", "FLAC 16-bit", "CD-quality lossless audio when available"},
+            {"Hi-Res", "FLAC 24-bit", "Studio master depth and extended harmonics"},
         }};
 
         bool same_color(std::string_view a, std::string_view b) {
@@ -691,10 +691,13 @@ namespace lyren {
             rows.caption(rr, lyren::tr("Display"), lyren::tr("Monitor where desktop lyrics appear"), cw);
             const auto outputs = shell_.list_outputs();
             const std::string &current_out = env_.config.desktop_lyrics.output;
+            auto output_label = [](const std::string &name, const std::string &desc) {
+                return desc.empty() ? name : std::format("{} ({})", name, desc);
+            };
             std::string display_label = current_out.empty() ? std::string(lyren::tr("Auto")) : current_out;
             for (const auto &[name, desc] : outputs) {
-                if (name == current_out && !desc.empty()) {
-                    display_label = name + " · " + desc;
+                if (name == current_out) {
+                    display_label = output_label(name, desc);
                     break;
                 }
             }
@@ -715,8 +718,7 @@ namespace lyren {
                                     shell_.set_setting("desktop_lyrics", "output", "\"\"");
                                 }});
                 for (const auto &[name, desc] : outputs) {
-                    const std::string label = desc.empty() ? name : name + " · " + desc;
-                    menu.push_back({current_out == name ? "check" : "", label, [this, name] {
+                    menu.push_back({current_out == name ? "check" : "", output_label(name, desc), [this, name] {
                                         shell_.set_setting("desktop_lyrics", "output", toml_quote(name));
                                     }});
                 }
@@ -856,15 +858,15 @@ namespace lyren {
                 } else if (local_->folders().empty()) {
                     local_status = std::string(lyren::tr("No folders added"));
                 } else {
-                    local_status = lyren::trf("{} songs · {} folders", local_->all_tracks().size(), local_->folders().size());
+                    local_status = lyren::trf("{} songs, {} folders", local_->all_tracks().size(), local_->folders().size());
                 }
             }
             const std::string_view status = is_local && local_    ? std::string_view(local_status)
-                                            : !has_acct           ? lyren::tr("Ready · No sign-in required")
+                                            : !has_acct           ? lyren::tr("No sign-in required")
                                             : account             ? std::string_view(account->name)
                                             : in                  ? lyren::tr("Loading account")
-                                            : signer_only         ? lyren::tr("Signing service connected · Not signed in")
-                                            : caps.session_import ? lyren::tr("Not signed in · Anonymous playback ready")
+                                            : signer_only         ? lyren::tr("Signing service connected, not signed in")
+                                            : caps.session_import ? lyren::tr("Not signed in, anonymous playback ready")
                                                                   : lyren::tr("Not signed in");
             ui.label({tx, rr.y + 37, text_w, 18}, status, t.style(type::caption, (!has_acct || account || signer_only) ? t.text_dim : t.faint()));
 
@@ -942,10 +944,10 @@ namespace lyren {
             pinned_cache_bytes_ = audio::Spool::pinned_cache_usage();
             cache_checked_ = ui.now;
         }
-        const std::string cache_hint =
-            pinned_cache_bytes_ > 0 ? lyren::trf("Audio {} (Pinned {}) · Images {}", std::string_view(format_bytes(audio_cache_bytes_)),
-                                                 std::string_view(format_bytes(pinned_cache_bytes_)), std::string_view(format_bytes(images_.bytes())))
-                                    : lyren::trf("Audio {} · Images {}", std::string_view(format_bytes(audio_cache_bytes_)), std::string_view(format_bytes(images_.bytes())));
+        const std::string cache_hint = pinned_cache_bytes_ > 0
+                                           ? lyren::trf("Audio {} (Pinned {}), Images {}", std::string_view(format_bytes(audio_cache_bytes_)),
+                                                        std::string_view(format_bytes(pinned_cache_bytes_)), std::string_view(format_bytes(images_.bytes())))
+                                           : lyren::trf("Audio {}, Images {}", std::string_view(format_bytes(audio_cache_bytes_)), std::string_view(format_bytes(images_.bytes())));
         if (rows.button("clear-cache", lyren::tr("Cache"), cache_hint, lyren::tr("Clear"), "trash", true, false)) {
             const uint64_t kept = audio::Spool::pinned_cache_usage();
             audio::Spool::clear_cache(false);
@@ -1009,7 +1011,7 @@ namespace lyren {
                 const std::string_view tier_sv = quality_name(playback_.level());
                 SmallText<32> tech;
                 if (!player.codec().empty() && player.format().rate > 0) {
-                    tech = small_format<32>("{} · {:.1f} kHz", player.codec(), player.format().rate / 1000.0);
+                    tech = small_format<32>("{} {:.1f} kHz", player.codec(), player.format().rate / 1000.0);
                     for (char &ch : std::span(tech.buf).first(std::min(tech.len, player.codec().size()))) {
                         if (ch >= 'a' && ch <= 'z') {
                             ch = static_cast<char>(ch - 'a' + 'A');

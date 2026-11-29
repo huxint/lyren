@@ -272,24 +272,24 @@ namespace lyren {
                 }
                 if (!player.codec().empty()) {
                     if (!format.empty()) {
-                        format += " · ";
+                        format += ", ";
                     }
                     const std::string codec = upper_codec(player.codec());
                     if (player.format().rate > 0) {
-                        format += std::format("{} · {:.1f} kHz", codec, player.format().rate / 1000.0);
+                        format += std::format("{} {:.1f} kHz", codec, player.format().rate / 1000.0);
                     } else {
                         format += codec;
                     }
                 }
                 if (playback_.trial()) {
                     if (!format.empty()) {
-                        format += " · ";
+                        format += ", ";
                     }
                     format += lyren::tr("Preview");
                 }
                 if (const auto &fb = playback_.fallback_source()) {
                     if (!format.empty()) {
-                        format += " · ";
+                        format += ", ";
                     }
                     const auto *entry = env_.providers.entry(fb->source, fb->instance);
                     const std::string_view fb_name = entry ? lyren::tr(entry->short_name) : lyren::tr(platform(fb->source).short_name);
@@ -484,6 +484,16 @@ namespace lyren {
         const auto &lines = playback_.lyrics();
         const TextStyle main{.size = t.fs(lyric_size), .features = text::semibold}, roma{.size = t.fs(type::label)}, sub{.size = t.fs(type::lead)};
         const float main_lh = std::round(main.size * 1.45f), roma_lh = std::round(roma.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = 20, soft = main.size * 0.8f;
+        const uint64_t serial = playback_.lyrics_serial();
+        if (layout_serial_ != serial) {
+            layout_.clear();
+            line_y_.clear();
+            line_aim_.clear();
+            manual_until_ = 0;
+            ripple_ = false;
+            switched_ = -10;
+            layout_serial_ = serial;
+        }
         if (playback_.lyrics_loading()) {
             return ui.spinner(ui::center(r, 22, 22), t.text_dim, 2);
         }
@@ -492,11 +502,7 @@ namespace lyren {
             const float w = p.measure(lyren::tr("No lyrics available"), style);
             return ui.label({r.x + (r.w - w) / 2 * centered, r.y, w + 1, r.h}, lyren::tr("No lyrics available"), style);
         }
-        if (const uint64_t serial = playback_.lyrics_serial(); layout_serial_ != serial || layout_.size() != lines.size() || layout_w_ != r.w || layout_size_ != main.size ||
-                                                               layout_font_ != env_.config.theme.font || layout_aux_ != aux_) {
-            if (layout_serial_ != serial) {
-                line_y_.clear(); // another song's lines start where they belong
-            }
+        if (layout_.size() != lines.size() || layout_w_ != r.w || layout_size_ != main.size || layout_font_ != env_.config.theme.font || layout_aux_ != aux_) {
             layout_.clear();
             float y = 0;
             const bool show_roma = wants_romanization(aux_), show_trans = wants_translation(aux_);
@@ -611,7 +617,7 @@ namespace lyren {
 
         const float time_gutter = centered < 0.5f ? 52.f : 0.f;
         ui.push_clip({r.x - 12, r.y, r.w + 24 + time_gutter, r.h});
-        ui.push_id(ui.id("lyrics"));
+        ui.push_id(ui::sub_id(ui.id("lyrics"), layout_serial_));
         int shown = 0;
         // Lines fade out gently towards the top and the bottom of the view.
         auto edge = [&](float top, float h) {
@@ -785,8 +791,7 @@ namespace lyren {
             const auto fmt = player.format();
             std::string quality = playback_.level().empty() ? "—" : std::string(quality_name(playback_.level()));
             if (playback_.trial()) {
-                quality += " · ";
-                quality += lyren::tr("Preview");
+                quality += std::format(" ({})", lyren::tr("Preview"));
             }
             std::string codec = player.codec().empty() ? "—" : std::string(player.codec());
             for (char &ch : codec) {
@@ -796,17 +801,17 @@ namespace lyren {
             }
             const int kbps = player.bitrate_kbps();
             const std::string bitrate = kbps > 0 ? std::format("{} kbps", kbps) : "—";
-            const std::string sample_rate = fmt.rate > 0 ? std::format("{:.1f} kHz · {} ch", fmt.rate / 1000.0, fmt.channels) : "—";
+            const std::string sample_rate = fmt.rate > 0 ? std::format("{:.1f} kHz, {} ch", fmt.rate / 1000.0, fmt.channels) : "—";
             const double lat = playback_.latency_ms();
             const std::string latency = lat >= 0 ? std::format("{:.1f} ms", lat) : "—";
             std::string loudness = "—";
             if (playback_.track_gain() != 0 || playback_.track_peak() > 0) {
                 loudness = std::format("{:+.2f} dB", playback_.track_gain());
                 if (playback_.track_peak() > 0) {
-                    loudness += std::format(" · peak {:.3f}", playback_.track_peak());
+                    loudness += std::format(", peak {:.3f}", playback_.track_peak());
                 }
                 if (!env_.config.playback.normalize) {
-                    loudness += " · ";
+                    loudness += ", ";
                     loudness += lyren::tr("Off");
                 } else if (std::abs(playback_.applied_gain() - playback_.track_gain()) > 0.05f) {
                     loudness += std::format(" ({:+.2f} dB)", playback_.applied_gain());
@@ -828,9 +833,9 @@ namespace lyren {
                     cache = std::string(lyren::tr("Streaming"));
                 }
                 if (total > 0) {
-                    cache += std::format(" · {}", std::string_view(format_bytes(total)));
+                    cache += std::format(" ({})", std::string_view(format_bytes(total)));
                 } else if (done > 0) {
-                    cache += std::format(" · {}", std::string_view(format_bytes(done)));
+                    cache += std::format(" ({})", std::string_view(format_bytes(done)));
                 }
             }
 

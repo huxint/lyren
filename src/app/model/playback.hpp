@@ -307,6 +307,7 @@ namespace lyren {
         bool lyrics_loading_ = false;
         double lyrics_since_ = -10;
         uint64_t lyrics_serial_ = 0;
+        Loop::TimerId lyrics_reveal_timer_ = 0;
 
         std::vector<Track> recent_; // newest first, at most 200 across all platforms
         StringMap<std::vector<Track>> history_;

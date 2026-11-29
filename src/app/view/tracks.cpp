@@ -662,8 +662,7 @@ namespace lyren {
         const float tx = art.right() + 14, tw = std::max(0.f, c.title.right() - tx - 8);
         const auto title = t.style(type::body, on ? t.accent : t.text, on ? text::medium : 0);
         const auto alias_style = t.style(type::body, t.faint());
-        const bool zh = language() == Language::zh;
-        const std::string_view open_p = zh ? "（" : " (", close_p = zh ? "）" : ")";
+        constexpr std::string_view open_p = " (", close_p = ")";
         const float mid_y = r.y + 25 - p.ascent(title.size) * 0.5f;
 
         const auto vip_style = t.style(type::micro, t.text_dim, text::semibold);
@@ -674,11 +673,11 @@ namespace lyren {
         const float w = p.text(tx, r.y + 25, track.title, title, lim);
         float after_x = tx + w;
         if (!track.alias.empty() && after_x + 24 < tx + lim) {
-            const float rem = tx + lim - after_x - (zh ? 2.f : 0.f);
+            const float rem = tx + lim - after_x;
             const float open_w = p.measure(open_p, alias_style);
             const float alias_w = p.measure(track.alias, alias_style);
             const float close_w = p.measure(close_p, alias_style);
-            float ax = after_x + (zh ? 2.f : 0.f);
+            float ax = after_x;
             ax += p.text(ax, r.y + 25, open_p, alias_style, rem);
             if (open_w + alias_w + close_w <= rem) {
                 ax += p.text(ax, r.y + 25, track.alias, alias_style);

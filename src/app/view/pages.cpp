@@ -481,7 +481,7 @@ namespace lyren {
             p.gradient({clip.x, clip.y, clip.w, 240}, t.accent.with_alpha((t.dark ? 0.10f : 0.055f) * wash_a), t.accent.with_alpha(0), corner);
         }
         const auto &profile = lib.account;
-        const std::string subtitle = std::format("{} · {}", date, profile ? lyren::trf("Picked for you, {}", profile->name) : lyren::tr("Picked for you"));
+        const std::string subtitle = std::format("{}, {}", date, profile ? lyren::trf("Picked for you, {}", profile->name) : lyren::tr("Picked for you"));
 
         // Compute the compact docked pill targets once on the stack so single-row hero cards morph smoothly into the
         // sticky bar, and multi-row layouts share the exact same docked proportions when pinned.
@@ -760,7 +760,7 @@ namespace lyren {
         }
         if (has_next) {
             const Track &upcoming = lib.radio[static_cast<size_t>(lib.radio_pos + 1)];
-            ui.label({tx, play_r.bottom() + 20, text_w, 18}, std::format("{} · {} — {}", lyren::tr("Up next"), upcoming.title, upcoming.artist), t.style(type::caption, t.faint()),
+            ui.label({tx, play_r.bottom() + 20, text_w, 18}, std::format("{}: {} - {}", lyren::tr("Up next"), upcoming.title, upcoming.artist), t.style(type::caption, t.faint()),
                      Align::center);
         }
         if (play_clicked || art_it.clicked) {
@@ -1101,7 +1101,7 @@ namespace lyren {
             const float dock_avail = std::max(0.f, recent_r.x - body.x - 16.f);
             ui.label({body.x, r.y, std::min(dtw, dock_avail), dock_h}, dock_title, dock_st);
             if (stats.total_plays > 0 && dock_avail > dtw + 90.f) {
-                const auto sum = small_format<64>("{} · {}", std::string_view(format_listen_time(stats.total_seconds)), lyren::trf("{} plays", stats.total_plays));
+                const auto sum = small_format<64>("{}, {}", std::string_view(format_listen_time(stats.total_seconds)), lyren::trf("{} plays", stats.total_plays));
                 ui.label({body.x + dtw + 12.f, r.y, dock_avail - dtw - 12.f, dock_h}, sum, t.style(type::caption, t.text_dim, text::tabular_nums));
             }
         }
@@ -1317,7 +1317,7 @@ namespace lyren {
                         const auto pi = static_cast<size_t>(stats_inspect_idx_);
                         const int pct = static_cast<int>(std::lround(static_cast<double>(period_sec[pi]) * 100.0 / static_cast<double>(total_sec)));
                         draw_ctr(insp_a, dy, lyren::tr(period_keys[pi]), t.accent, text::semibold | text::tabular_nums, format_listen_time(period_sec[pi]),
-                                 small_format<48>("{}% · {}", pct, lyren::trf("{} plays", period_plays[pi])), t.text_dim, text::tabular_nums);
+                                 small_format<48>("{}% ({})", pct, lyren::trf("{} plays", period_plays[pi])), t.text_dim, text::tabular_nums);
                     }
                 }
 
@@ -1336,11 +1336,11 @@ namespace lyren {
                     ui.label({sx, top_y, iw * 0.58f, 26.f}, lyren::tr(habit_key), t.style(type::title, t.text, text::semibold));
                     if (peak_sec > 0) {
                         const int peak_pct = static_cast<int>(std::lround(static_cast<double>(peak_sec) * 100.0 / static_cast<double>(total_sec)));
-                        ui.label({sx + iw * 0.42f, top_y + 4.f, iw * 0.58f, 20.f}, small_format<32>("{:02}:00 – {:02}:00 · {}%", peak_hour, (peak_hour + 1) % 24, peak_pct),
+                        ui.label({sx + iw * 0.42f, top_y + 4.f, iw * 0.58f, 20.f}, small_format<32>("{:02}:00-{:02}:00 ({}%)", peak_hour, (peak_hour + 1) % 24, peak_pct),
                                  t.style(type::caption, t.accent, text::medium | text::tabular_nums), Align::right);
                     }
                     if (stats.active_days > 0) {
-                        const auto pace = small_format<64>("{} · {}", lyren::trf("Active {}d", stats.active_days),
+                        const auto pace = small_format<64>("{}, {}", lyren::trf("Active {}d", stats.active_days),
                                                            lyren::trf("Avg {}/d", std::string_view(format_listen_time(stats.total_seconds / stats.active_days))));
                         ui.label({sx, top_y + 29.f, iw, 18.f}, pace, t.style(type::caption, t.text_dim, text::tabular_nums));
                     }
@@ -1538,7 +1538,7 @@ namespace lyren {
                     const float dur_right = row.right() - 10.f, nx = row.x + 80.f;
                     p.text(dur_right - std::min(durs[i].second, dur_col_w), row.y + 25.f, durs[i].first, dur_st, dur_col_w);
                     p.text(nx, row.y + 25.f, art.name, t.style(type::body, t.text, text::medium), std::max(0.f, dur_right - dur_col_w - nx - 10.f));
-                    const auto sub = art.tracks > 1 ? small_format<64>("{} · {}", lyren::trf("{} plays", art.plays), lyren::trf("{} songs", art.tracks))
+                    const auto sub = art.tracks > 1 ? small_format<64>("{}, {}", lyren::trf("{} plays", art.plays), lyren::trf("{} songs", art.tracks))
                                                     : small_format<64>("{}", lyren::trf("{} plays", art.plays));
                     const float sub_w = p.text(nx, row.y + 43.f, sub, sub_st, std::max(0.f, dur_right - nx));
 
@@ -1599,7 +1599,7 @@ namespace lyren {
         ui.label({tx, head.y + 20, tw, compact ? 30.f : 38.f}, a.info ? a.info->name : c.title, t.style(compact ? type::title : type::display, t.text, text::semibold));
         std::string about(lyren::tr(a.error));
         if (a.info) {
-            about = lyren::trf("{} songs · {} albums", a.info->songs, a.info->albums);
+            about = lyren::trf("{} songs, {} albums", a.info->songs, a.info->albums);
             if (!a.info->alias.empty()) {
                 about = a.info->alias + " · " + about;
             }
@@ -1833,7 +1833,7 @@ namespace lyren {
         } else if (folders.empty() && tracks.empty()) {
             sub = std::string(lyren::tr("Audio files on this device"));
         } else {
-            sub = lyren::trf("{} songs · {} albums · {} artists", tracks.size(), albums.size(), artists.size());
+            sub = lyren::trf("{} songs, {} albums, {} artists", tracks.size(), albums.size(), artists.size());
         }
         page_title(ui, body, r.y + 28, lyren::tr("Local library"), sub);
 
@@ -2006,7 +2006,7 @@ namespace lyren {
             std::string rest;
             for (const std::string *part : {&album->date, &album->company}) {
                 if (!part->empty()) {
-                    rest += " · " + *part;
+                    rest += ", " + *part;
                 }
             }
             ui.label({tx + aw, sub_y, std::max(0.f, tw - aw), 20}, rest, sub);
@@ -2031,10 +2031,10 @@ namespace lyren {
         } else {
             std::string subtitle;
             if (page == Page::daily) {
-                subtitle = lyren::trf("{} · Made for your taste", date_label());
+                subtitle = lyren::trf("{}, made for your taste", date_label());
             } else if (page == Page::recent) {
-                subtitle = shelf().recent_tab == 0 || !signed_in() ? lyren::trf("{} songs · On this device", tracks.size())
-                                                                   : lyren::trf("{} songs · From all your devices", tracks.size());
+                subtitle =
+                    shelf().recent_tab == 0 || !signed_in() ? lyren::trf("{} songs, on this device", tracks.size()) : lyren::trf("{} songs, from all your devices", tracks.size());
             } else if (page == Page::liked && browser_.route().list) {
                 subtitle = lyren::trf("{} songs", tracks.size());
             } else if (page == Page::pinned) {
@@ -2045,15 +2045,15 @@ namespace lyren {
                     pinned_cache_count_ = tracks.size();
                     pinned_was_caching_ = caching;
                 }
-                subtitle = lyren::trf("{} songs · {}", tracks.size(), std::string_view(format_bytes(pinned_cache_bytes_)));
+                subtitle = lyren::trf("{} songs, {}", tracks.size(), std::string_view(format_bytes(pinned_cache_bytes_)));
                 if (caching) {
-                    subtitle += " · ";
+                    subtitle += ", ";
                     subtitle += lyren::tr("Caching...");
                 }
             } else if (page == Page::cloud && browser_.route().list) {
-                subtitle = lyren::trf("Cloud uploads · {} songs", tracks.size());
+                subtitle = lyren::trf("Cloud uploads ({} songs)", tracks.size());
             } else if (page == Page::local_playlist) {
-                subtitle = lyren::trf("{} songs · Drag to reorder", tracks.size());
+                subtitle = lyren::trf("{} songs, drag to reorder", tracks.size());
             } else if (built_in) {
                 subtitle = std::string(lyren::tr(c.subtitle));
             } else {

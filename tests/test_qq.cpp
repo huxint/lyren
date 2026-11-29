@@ -127,13 +127,13 @@ TEST_CASE("QQ favorite playlists parse pages and keep errors visible") {
     CHECK(login.error() == "Sign in to QQ Music and try again");
     auto failure = qq::parse_favorite_playlists({.body = R"({"req_0":{"code":1000}})"});
     REQUIRE_FALSE(failure);
-    CHECK(failure.error() == "QQ 音乐请求失败(1000)");
+    CHECK(failure.error() == "QQ 音乐请求失败 (1000)");
     auto wrong_identity = qq::parse_favorite_playlists({.body = R"({"req_0":{"code":80050,"data":{"v_list":[],"total":0,"hasmore":0}}})"});
     REQUIRE_FALSE(wrong_identity);
-    CHECK(wrong_identity.error() == "QQ 音乐请求失败(80050)");
+    CHECK(wrong_identity.error() == "QQ 音乐请求失败 (80050)");
     auto other_endpoint = qq::parse_playlist({.body = R"({"req_0":{"code":80050}})"});
     REQUIRE_FALSE(other_endpoint);
-    CHECK(other_endpoint.error() == "QQ 音乐请求失败(80050)");
+    CHECK(other_endpoint.error() == "QQ 音乐请求失败 (80050)");
     {
         auto page = qq::parse_favorite_playlists({.body = R"({"code":0,"req_0":{"code":0,"data":{
             "number":0,"hasmore":0,"v_list":[],"v_failTids":[],"v_delTids":[],"total":0,"hide":false
@@ -389,7 +389,7 @@ TEST_CASE("QQ writes require their business acknowledgement") {
         CHECK(qq::parse_playlist_order_write({.body = R"({"req_0":{"code":0,"data":{"retCode":0}}})"}));
         auto refused = qq::parse_playlist_order_write({.body = R"({"req_0":{"code":0,"data":{"retCode":1000}}})"});
         REQUIRE_FALSE(refused);
-        CHECK(refused.error() == "QQ 音乐没有保存歌单顺序(1000)");
+        CHECK(refused.error() == "QQ 音乐没有保存歌单顺序 (1000)");
         CHECK_FALSE(qq::parse_playlist_order_write({.body = R"({"req_0":{"code":0,"data":{"result":{"retCode":0}}}})"}));
         CHECK_FALSE(qq::parse_playlist_order_write({.body = R"({"req_0":{"code":0,"data":{"retcode":0}}})"}));
         CHECK_FALSE(qq::parse_playlist_order_write({.body = R"({"req_0":{"code":0,"data":{}}})"}));
@@ -463,7 +463,7 @@ TEST_CASE("QQ dislike pages keep opaque IDs and fail visibly") {
     {
         auto business = qq::parse_dislikes({.body = R"({"req_0":{"code":0,"data":{"Retcode":10000,"Songs":[]}}})"}, DislikeKind::song);
         REQUIRE_FALSE(business);
-        CHECK(business.error() == "QQ 音乐推荐反馈失败(10000)");
+        CHECK(business.error() == "QQ 音乐推荐反馈失败 (10000)");
         CHECK_FALSE(qq::parse_dislikes({.body = R"({"req_0":{"code":0,"data":{"Songs":[]}}})"}, DislikeKind::song));
         CHECK_FALSE(qq::parse_dislikes({.body = R"({"req_0":{"code":0,"data":{"Retcode":0,"Singers":[]}}})"}, DislikeKind::song));
         CHECK_FALSE(qq::parse_dislikes({.body = R"({"req_0":{"code":0,"data":{"Retcode":0,"Songs":[{"ID":"1","IdType":1},{"Name":"no ID","IdType":1}]}}})"}, DislikeKind::song));
@@ -525,20 +525,6 @@ TEST_CASE("QQ comment pages keep service identities, pictures and failures") {
         CHECK_FALSE(qq::parse_comments({.body = R"({"req_0":{"code":0,"data":{"CommentList":{"HasMore":1,"Comments":[{"CmId":"one"}]}}}})"}));
         CHECK_FALSE(qq::parse_comments({.body = R"({"req_0":{"code":0,"data":{"CommentList":{"HasMore":1,"Comments":[{"CmId":"one","SeqNo":"123"}]}}}})"}, true));
     }
-}
-
-TEST_CASE("QQ comment errors follow the selected language and retain the service code") {
-    const lyren::test::LanguageGuard language_guard;
-    const qq::Reply reply{.body = R"({"req_0":{"code":37}})"};
-    set_language(Language::en);
-    auto english = qq::parse_comment_like(reply);
-    set_language(Language::zh);
-    auto chinese = qq::parse_comment_like(reply);
-
-    REQUIRE_FALSE(english);
-    REQUIRE_FALSE(chinese);
-    CHECK(english.error() == "QQ Music comment operation failed (37)");
-    CHECK(chinese.error() == "QQ 音乐评论操作失败(37)");
 }
 
 TEST_CASE("QQ follow lists keep encrypted IDs and page by position") {

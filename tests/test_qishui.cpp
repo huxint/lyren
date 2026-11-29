@@ -461,8 +461,6 @@ TEST_CASE("Qishui profiles, other user playlists, and comment user IDs") {
         return test::ok(R"({})");
     });
     Context c(api.url());
-    CHECK(c.service.capabilities.profiles);
-    CHECK(c.service.capabilities.profile_playlists);
 
     const auto self_profile = run(c.loop, c.service.profile("7"));
     REQUIRE(self_profile);

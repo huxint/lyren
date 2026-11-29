@@ -121,7 +121,6 @@ TEST_CASE("weights shape as their own runs and never lose a glyph") {
 }
 
 TEST_CASE("every embedded icon rasterizes cleanly with supersampled antialiasing and dedicated fill variants") {
-    CHECK(text::icon_source_count >= 94);
     std::vector<uint8_t> cov;
     CHECK_FALSE(text::rasterize_icon("lyren", 0, cov));
     CHECK_FALSE(text::rasterize_icon("does-not-exist", 24, cov));

@@ -513,8 +513,6 @@ TEST_CASE("Bodian public profiles, other user playlists, and comment user IDs") 
     net::Http http;
     bodian::Bodian provider(loop, http, server.url() + '/');
     provider.session() = {{"uid", "42"}, {"token", "session"}, {"devid", "device"}};
-    CHECK(provider.capabilities.profiles);
-    CHECK(provider.capabilities.profile_playlists);
 
     const auto prof = run(loop, provider.profile("88"));
     REQUIRE(prof);

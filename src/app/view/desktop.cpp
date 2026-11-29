@@ -514,18 +514,19 @@ namespace lyren {
         const std::array<std::string_view, 2> romas{roma0, following && show_roma ? std::string_view(following->romanization) : std::string_view{}};
         const std::array<std::string_view, 2> trans{trans0, following && show_trans ? std::string_view(following->translation) : std::string_view{}};
         const bool timed = line && !line->words.empty();
+        const uint64_t serial = playback_.lyrics_serial();
         auto &c = floating_.lines;
-        if (at != c.line || texts[0] != c.shown[0].text || texts[1] != c.shown[1].text || romas[0] != c.shown[0].roma || romas[1] != c.shown[1].roma ||
+        if (serial != c.serial || at != c.line || texts[0] != c.shown[0].text || texts[1] != c.shown[1].text || romas[0] != c.shown[0].roma || romas[1] != c.shown[1].roma ||
             trans[0] != c.shown[0].trans || trans[1] != c.shown[1].trans || timed != c.shown[0].timed) {
             // Sequential lines carry the preview into the current row; jumps and replacements cross-fade.
-            c.advance = at >= 0 && at == c.line + 1 && c.shown[1].text == text;
+            c.advance = serial == c.serial && at >= 0 && at == c.line + 1 && c.shown[1].text == text;
             c.from = c.pose;
             c.prev = std::move(c.shown);
             c.shown = {ShownLine{std::string(texts[0]), std::string(romas[0]), std::string(trans[0]), timed},
                        ShownLine{std::string(texts[1]), std::string(romas[1]), std::string(trans[1])}};
-            c.line = at, c.since = ui.now;
+            c.line = at, c.serial = serial, c.since = ui.now;
             // A fast passage settles before the following cue, including with slower motion enabled.
-            c.duration = following && t.motion > 0 ? std::min(620.f, static_cast<float>((following->time - now) * 800 / t.motion)) : 620;
+            c.duration = following && t.motion > 0 ? std::clamp(static_cast<float>((following->time - now) * 800 / t.motion), 120.f, 620.f) : 620.f;
         }
         const float change = ui.progress(c.since, c.duration, ease::linear);
         const bool has_trans = has_translation(playback_.lyrics());

@@ -503,7 +503,7 @@ namespace lyren {
             if (job->initial_parsed) {
                 const Rect info{r.x, y, r.w, 38};
                 p.rect(info, t.fill(0.9f), t.radius_s(), t.surface_edge(), 1);
-                ui.label(info.inset(12, 0), lyren::trf("Loaded file · {} entries", job->initial_parsed->entries.size()), t.style(type::label, t.text));
+                ui.label(info.inset(12, 0), lyren::trf("Loaded {} entries", job->initial_parsed->entries.size()), t.style(type::label, t.text));
                 y += 48;
             } else {
                 ui.text_box(ui.id("import-source"), {r.x, y, r.w, 38}, job->source_input, lyren::tr("File path (.m3u8 / .json / .txt) or Artist - Title"));
@@ -542,7 +542,7 @@ namespace lyren {
             if (ratio > 0) {
                 p.rect({track_r.x, track_r.y, track_r.w * std::clamp(ratio, 0.f, 1.f), 4}, t.accent, 2);
             }
-            ui.label({r.x, y + 16, r.w, 18}, lyren::trf("Matching {}/{} · {} matched", job->progress.done, job->progress.total, job->progress.matched),
+            ui.label({r.x, y + 16, r.w, 18}, lyren::trf("Matching {}/{} ({} matched)", job->progress.done, job->progress.total, job->progress.matched),
                      t.style(type::caption, t.text_dim, text::tabular_nums));
             if (!job->progress.current.empty()) {
                 ui.label({r.x, y + 36, r.w, 18}, job->progress.current, t.style(type::caption, t.faint()));
@@ -697,7 +697,7 @@ namespace lyren {
         }
         auto &p = ui.painter();
         const auto &t = ui.theme();
-        dialog_title(ui, r, lyren::tr("Migrate to platform"), lyren::trf("{} · {} songs", job->name, job->tracks.size()));
+        dialog_title(ui, r, lyren::tr("Migrate to platform"), lyren::trf("{} ({} songs)", job->name, job->tracks.size()));
 
         float y = r.y + 66;
         const bool busy = job->progress.running;
@@ -741,7 +741,7 @@ namespace lyren {
             if (ratio > 0) {
                 p.rect({track_r.x, track_r.y, track_r.w * std::clamp(ratio, 0.f, 1.f), 4}, t.accent, 2);
             }
-            ui.label({r.x, y + 14, r.w, 18}, lyren::trf("Matching {}/{} · {} matched", job->progress.done, job->progress.total, job->progress.matched),
+            ui.label({r.x, y + 14, r.w, 18}, lyren::trf("Matching {}/{} ({} matched)", job->progress.done, job->progress.total, job->progress.matched),
                      t.style(type::caption, t.text_dim, text::tabular_nums));
             if (!job->progress.current.empty()) {
                 ui.label({r.x, y + 34, r.w, 18}, job->progress.current, t.style(type::caption, t.faint()));
@@ -1232,26 +1232,22 @@ namespace lyren {
             }
             const float nw = p.text(tx, rr.y + 27, row.name, name_st, tw);
             if (!tag.empty() && nw + 16 < tw) {
-                const float bx = tx + nw;
-                const auto sep_st = t.style(type::caption, t.faint());
                 const auto tag_st = t.style(type::caption, high_quality ? t.accent : row.stream && !row.stream->trial ? t.text_dim : t.faint(), high_quality ? text::medium : 0);
-                const float sw = p.text(bx, rr.y + 27, " · ", sep_st, tw - nw);
-                p.text(bx + sw, rr.y + 27, tag, tag_st, std::max(0.f, tw - nw - sw));
+                p.text(tx + nw + 10, rr.y + 27, tag, tag_st, std::max(0.f, tw - nw - 10));
             }
 
             std::string detail;
             if (row.searching) {
                 detail = std::string(lyren::tr("Searching..."));
             } else if (row.probing && row.match) {
-                detail = std::format("{} · {}", row.match->title, lyren::tr("Checking playback..."));
+                detail = std::format("{} ({})", row.match->title, lyren::tr("Checking playback..."));
             } else if (row.match) {
                 detail = row.match->title;
                 if (!row.match->artist.empty()) {
                     detail += " · " + row.match->artist;
                 }
                 if (row.match->duration > 0) {
-                    detail += " · ";
-                    detail += std::string_view(mmss(row.match->duration));
+                    detail += std::format(" ({})", std::string_view(mmss(row.match->duration)));
                 }
             } else {
                 detail = std::string(lyren::tr(row.error.empty() ? "No matching song found" : row.error));

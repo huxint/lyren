@@ -1490,7 +1490,7 @@ namespace lyren::qq {
                         }
                         std::string value = trimmed(cdata(items, "value", i));
                         if (block == "basic") {
-                            std::format_to(std::back_inserter(facts), "{}{}：{}", facts.empty() ? "" : "\n", key, value);
+                            std::format_to(std::back_inserter(facts), "{}{}: {}", facts.empty() ? "" : "\n", key, value);
                         } else if (!value.empty()) {
                             out.emplace_back(std::move(key), std::move(value));
                         }

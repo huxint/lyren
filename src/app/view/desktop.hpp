@@ -52,6 +52,7 @@ namespace lyren {
             std::array<ShownLine, 2> shown, prev;
             std::array<Pose, 2> pose, from; // row-relative positions survive promotion and interrupted transitions
             int line = -2;
+            uint64_t serial = 0;
             bool advance = false;
             double since = -10;
             float duration = 620;

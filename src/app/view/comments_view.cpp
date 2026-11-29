@@ -148,7 +148,7 @@ namespace lyren {
             std::string sub(lyren::tr(platform(thread().source).name));
             const Feed &shown = thread().feeds[thread().tab]->page ? *thread().feeds[thread().tab] : *thread().feeds[1 - thread().tab];
             if (shown.page || shown.total > 0) {
-                sub += " · " + lyren::trf("{} comments", std::string_view(grouped(shown.total)));
+                sub += ", " + lyren::trf("{} comments", std::string_view(grouped(shown.total)));
             }
             ui.label({tx, ty + title_h + 1, tw, sub_h}, sub, t.style(type::caption, t.text_dim, text::tabular_nums));
         }
@@ -639,7 +639,7 @@ namespace lyren {
             replied.reserve(c.reply_user.size() + c.reply.size() + 4);
             replied.push_back('@');
             replied.append(c.reply_user);
-            replied.append("：");
+            replied.append(": ");
             replied.append(c.reply);
         }
         const auto lines = tw > 0 && !c.text.empty() ? p.wrap_lines(c.text, body.size, tw) : std::vector<std::string_view>{};

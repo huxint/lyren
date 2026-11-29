@@ -478,14 +478,23 @@ namespace lyren {
         renderer_.resize(*main_.target, bw, bh);
         main_.input.mods = display_.input->mods();
         text_->shaper.begin_frame(text::Shaper::Surface::window);
-        // A full atlas is cleared mid-frame; the second pass redraws with the events already handled.
-        for (int pass = 0; pass < 2; ++pass) {
+        // A full atlas is cleared mid-frame, or transport input switches tracks after the stage already drew;
+        // redraw once with the events already handled so no torn frame is presented.
+        bool track_switched = false;
+        for (int pass = 0; pass < 3; ++pass) {
+            const uint64_t lyric_before = shell_.playback.lyrics_serial();
+            const double track_before = shell_.playback.changed_at();
             text_->atlas.begin_frame();
             build(t);
             main_.input.consumed();
-            if (!text_->atlas.reset()) {
+            const bool switched = shell_.playback.lyrics_serial() != lyric_before || shell_.playback.changed_at() != track_before;
+            track_switched |= switched;
+            if (!text_->atlas.reset() && !switched) {
                 break;
             }
+        }
+        if (track_switched) {
+            overlay_.frames.request();
         }
         present(main_, bw, bh, window_->configure_pending(), [this] {
             window_->prepare_present();
@@ -707,7 +716,10 @@ namespace lyren {
         overlay_.input.mods = display_.input->mods();
         text_->shaper.begin_frame(text::Shaper::Surface::overlay);
         ui::Rect input;
-        for (int pass = 0; pass < 2; ++pass) {
+        bool track_switched = false;
+        for (int pass = 0; pass < 3; ++pass) {
+            const uint64_t lyric_before = shell_.playback.lyrics_serial();
+            const double track_before = shell_.playback.changed_at();
             text_->atlas.begin_frame();
             text_->painter.begin(static_cast<float>(lyrics_->scale()), 0, 0);
             // Desktop lyrics sit over any wallpaper: light on dark, like the stage.
@@ -720,9 +732,14 @@ namespace lyren {
             input = shell_.desktop.draw(overlay_.ui, w, h);
             overlay_.ui.end();
             overlay_.input.consumed();
-            if (!text_->atlas.reset()) {
+            const bool switched = shell_.playback.lyrics_serial() != lyric_before || shell_.playback.changed_at() != track_before;
+            track_switched |= switched;
+            if (!text_->atlas.reset() && !switched) {
                 break;
             }
+        }
+        if (track_switched) {
+            main_.frames.request();
         }
         lyrics_->set_input(static_cast<int>(std::floor(input.x)), static_cast<int>(std::floor(input.y)), static_cast<int>(std::ceil(input.w)),
                            static_cast<int>(std::ceil(input.h)));

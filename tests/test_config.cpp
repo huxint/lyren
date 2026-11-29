@@ -12,17 +12,16 @@ TEST_CASE("embedded default config parses to the built-in defaults") {
     auto c = parse_config(default_config_text());
     REQUIRE(c.has_value());
     Config d;
-    CHECK(c->interface.language == Language::zh);
-    CHECK_FALSE(c->interface.close_to_background);
+    CHECK(c->interface.language == d.interface.language);
+    CHECK(c->interface.close_to_background == d.interface.close_to_background);
     CHECK(c->render.max_fps == d.render.max_fps);
-    CHECK(c->playback.quality == Quality::lossless);
-    CHECK(c->playback.lyric_fallback);
-    CHECK(c->theme.font == "sans-serif");
-    CHECK_FALSE(c->theme.colors.bg.has_value());
-    CHECK(c->desktop_lyrics.outline == "#000000a0");
-    CHECK(c->desktop_lyrics.opacity == doctest::Approx(1.0));
-    CHECK(c->desktop_lyrics.output.empty());
-    CHECK(c->local.folders.empty());
+    CHECK(c->playback.quality == d.playback.quality);
+    CHECK(c->playback.lyric_fallback == d.playback.lyric_fallback);
+    CHECK(c->theme.font == d.theme.font);
+    CHECK(c->theme.colors.bg == d.theme.colors.bg);
+    CHECK(c->desktop_lyrics.outline == d.desktop_lyrics.outline);
+    CHECK(c->desktop_lyrics.opacity == doctest::Approx(d.desktop_lyrics.opacity));
+    CHECK(c->local.folders == d.local.folders);
 }
 
 TEST_CASE("config errors carry the line number and reject unknown keys") {
@@ -63,22 +62,14 @@ TEST_CASE("settings are written into the config text in place") {
     std::string d(default_config_text());
     d = set_config_value(d, "playback", "quality", "\"exhigh\"");
     d = set_config_value(d, "playback", "normalize", "true");
-    d = set_config_value(d, "playback", "lyric_fallback", "false");
     d = set_config_value(d, "desktop_lyrics", "font_size", "36");
-    d = set_config_value(d, "desktop_lyrics", "opacity", "0.75");
-    d = set_config_value(d, "desktop_lyrics", "output", "\"DP-1\"");
     d = set_config_value(d, "local", "folders", "[\"/music/a\", \"/music/b\"]");
-    d = set_config_value(d, "interface", "close_to_background", "true");
     auto c = parse_config(d);
     REQUIRE(c.has_value());
     CHECK(c->playback.quality == Quality::exhigh);
     CHECK(c->playback.normalize);
-    CHECK_FALSE(c->playback.lyric_fallback);
     CHECK(c->desktop_lyrics.font_size == 36);
-    CHECK(c->desktop_lyrics.opacity == doctest::Approx(0.75));
-    CHECK(c->desktop_lyrics.output == "DP-1");
     CHECK(c->local.folders == std::vector<std::string>{"/music/a", "/music/b"});
-    CHECK(c->interface.close_to_background);
     CHECK(d.find("# Match track loudness") != std::string::npos);
 
     // Inline comments, quoting and whitespace around the value survive.

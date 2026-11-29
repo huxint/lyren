@@ -124,7 +124,7 @@ TEST_CASE("KuGou search preserves large IDs and advances a short service page") 
 TEST_CASE("KuGou verification challenges are distinguished from request failures") {
     const Language before = language();
     for (auto selected : {Language::en, Language::zh}) {
-        const auto expected = selected == Language::en ? "KuGou Music requires security verification (20028)" : "酷狗音乐要求安全验证（20028）";
+        const auto expected = selected == Language::en ? "KuGou Music requires security verification (20028)" : "酷狗音乐要求安全验证 (20028)";
         for (auto body : {R"({"status":0,"error_code":20028})", R"({"status":0,"errcode":"20028"})"}) {
             set_language(selected);
             auto account = kugou::parse_response(body, true);

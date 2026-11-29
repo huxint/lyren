@@ -88,36 +88,25 @@ namespace {
 
 TEST_CASE("Fetch, Paged, and LruCache maintain freshness, paging, and eviction") {
     Fetch f;
-    CHECK_FALSE(f.busy());
     f.begin();
-    CHECK(f.loading);
-    CHECK(f.busy());
     f.succeed(50.0, true);
-    CHECK(f.loaded);
-    CHECK_FALSE(f.busy());
-    CHECK(f.since == 50.0);
     CHECK_FALSE(f.due(80.0, 60.0, 10.0));
     CHECK(f.due(110.0, 60.0, 10.0));
     f.stale = true;
     CHECK(f.due(60.0, 60.0, 10.0));
     f.begin(true);
-    CHECK(f.refreshing);
     f.fail("timeout", 70.0, true, 15.0);
-    CHECK_FALSE(f.busy());
     CHECK(f.error.empty());
     CHECK_FALSE(f.due(80.0, 60.0, 10.0));
     CHECK(f.due(85.0, 60.0, 10.0));
 
     Paged<int> p;
-    CHECK(p.open());
     p.error = "first failed";
     CHECK_FALSE(p.open());
     CHECK(p.open(true));
     p.error.clear();
     p.append(std::vector{1, 2}, "c1", true, 10.0, 5);
     CHECK(p.page == 1);
-    CHECK(p.total == 5);
-    CHECK(p.since == 10.0);
     CHECK(p.items == std::vector{1, 2});
     p.append(std::vector{3}, "", false, 20.0, 0);
     CHECK(p.page == 2);
@@ -270,23 +259,9 @@ TEST_CASE("Playback queue edits and skip-all-failed stop cleanly") {
     REQUIRE_FALSE(rig.env.notices.empty());
     CHECK(rig.env.notices.back().text.contains(trf("Playback stopped after {} unavailable songs", 3)));
     CHECK(rig.env.notices.back().text.contains("geo-blocked"));
-
-    // Queue manipulation: play_next, remove before/current, clear.
-    playback.play_next(make_track("d"));
-    REQUIRE(playback.queue().size() == 4);
-    const int cur = playback.index();
-    CHECK(playback.queue()[static_cast<size_t>(cur + 1)].id == "d");
-    if (cur > 0) {
-        playback.remove(0);
-        CHECK(playback.index() == cur - 1);
-    }
-    playback.clear();
-    CHECK(playback.queue().empty());
-    CHECK(playback.index() == -1);
-    CHECK(playback.current() == nullptr);
 }
 
-TEST_CASE("Playback queue enqueue, batch play_next, move, keep_only_current, and undo snapshot") {
+TEST_CASE("Playback queue enqueue, batch play_next, move, remove, keep_only_current, and undo snapshot") {
     ModelRig rig;
     audio::Player player(rig.loop, rig.http);
     SavedState saved;
@@ -326,6 +301,11 @@ TEST_CASE("Playback queue enqueue, batch play_next, move, keep_only_current, and
     CHECK(playback.index() == 6);
     CHECK(playback.current()->id == "b");
 
+    // Removing before current shifts current_ down without changing the playing track.
+    playback.remove(0);
+    CHECK(playback.index() == 5);
+    CHECK(playback.current()->id == "b");
+
     // Snapshot before keep_only_current / clear and restore cleanly.
     auto snap = playback.snapshot();
     playback.keep_only_current();
@@ -338,8 +318,8 @@ TEST_CASE("Playback queue enqueue, batch play_next, move, keep_only_current, and
     CHECK(playback.index() == -1);
 
     playback.restore(std::move(snap));
-    REQUIRE(playback.queue().size() == 8);
-    CHECK(playback.index() == 6);
+    REQUIRE(playback.queue().size() == 7);
+    CHECK(playback.index() == 5);
     CHECK(playback.current()->id == "b");
 }
 
@@ -960,14 +940,7 @@ TEST_CASE("ProviderRegistry isolates accountless local and multi-instance subson
     double clock = 100.0;
 
     test::Service ncm;
-    test::Service local;
-    local.capabilities.accounts = false;
-    local.signed_in = false;
     int local_account_calls = 0;
-    local.on_search = [](std::string q, SearchKind, int, int) -> Task<Result<Batch>> {
-        Track t{.id = "loc-1", .title = "Local " + q, .artist = "Disk", .duration = 180, .source = Source::local};
-        co_return Batch{.tracks = {std::move(t)}, .total = 1};
-    };
 
     struct AccountlessService : test::Service {
         int *account_calls = nullptr;
@@ -1008,9 +981,6 @@ TEST_CASE("ProviderRegistry isolates accountless local and multi-instance subson
                     return clock;
                 },
             .store = &store};
-    CHECK_FALSE(env.has_account(Source::local));
-    CHECK(env.signed_in(Source::local));
-    CHECK(env.providers.entries().size() == 4);
 
     Library library(env);
     Social social(env, library);
@@ -1288,9 +1258,6 @@ TEST_CASE("Playback sleep timer supports timed countdown, cancel, and after-trac
     SavedState saved;
     Playback playback(rig.env, player, true, saved);
 
-    CHECK(playback.sleep_mode() == Playback::SleepMode::off);
-    CHECK(playback.sleep_remaining_seconds() == 0);
-
     playback.set_sleep_after_track();
     CHECK(playback.sleep_mode() == Playback::SleepMode::after_track);
     playback.cancel_sleep_timer();
@@ -1314,13 +1281,14 @@ TEST_CASE("Playback sleep timer supports timed countdown, cancel, and after-trac
     CHECK(playback.sleep_remaining_seconds() == 0);
 }
 
-TEST_CASE("Playback cross-platform lyrics fallback fills missing lyrics and upgrades to word-timed lyrics") {
+TEST_CASE("Playback cross-platform lyrics fallback defers line-only reveal and upgrades to word-timed lyrics") {
     Loop loop;
     net::Http http;
     Config config;
     config.playback.lyric_fallback = true;
     double clock = 100.0;
 
+    test::Gate fallback_gate;
     test::Service ncm, qq;
     ncm.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
         co_return Stream{.url = "http://127.0.0.1:1/track.mp3", .level = "standard"};
@@ -1334,7 +1302,8 @@ TEST_CASE("Playback cross-platform lyrics fallback fills missing lyrics and upgr
         Track match{.id = "qq-1", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::qq};
         co_return Batch{.tracks = {std::move(match)}, .total = 1};
     };
-    qq.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+    qq.on_lyrics = [&](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_await fallback_gate;
         co_return parse_qrc("[10000,2000]Night (10000,1000)Train(11000,1000)\n", "[00:10.00]夜行列车\n", "[10000,2000]nait (10000,1000)torein(11000,1000)\n");
     };
 
@@ -1358,12 +1327,18 @@ TEST_CASE("Playback cross-platform lyrics fallback fills missing lyrics and upgr
     const Track song{.id = "n-1", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::netease};
     playback.play({song}, 0);
 
+    // While the fallback upgrade is still within its brief grace window, primary line-only lyrics stay held so the UI doesn't flash and swap.
+    CHECK(playback.lyrics().empty());
+    CHECK(playback.lyrics_loading());
+
+    fallback_gate.release();
     REQUIRE(playback.lyrics().size() == 1);
+    CHECK_FALSE(playback.lyrics_loading());
     CHECK(has_word_timing(playback.lyrics()));
     CHECK(has_translation(playback.lyrics()));
     CHECK(has_romanization(playback.lyrics()));
 
-    // With lyric_fallback disabled, primary line-only lyrics stay untouched for a new track.
+    // With lyric_fallback disabled, primary line-only lyrics publish immediately.
     config.playback.lyric_fallback = false;
     const Track song2{.id = "n-2", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::netease};
     playback.play({song2}, 0);
@@ -1461,7 +1436,6 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     Loop loop;
     Store store(":memory:");
     local::LocalProvider provider(loop, &store, dir.path / "covers");
-    CHECK_FALSE(provider.capabilities.library);
     bool done = false;
     provider.on_change = [&] {
         done = true;

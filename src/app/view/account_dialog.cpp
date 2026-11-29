@@ -120,8 +120,8 @@ namespace lyren {
             ui.label({face.right() + 14, row.y + 12, text_w, 22}, lyren::tr(entry.name), t.style(type::lead, t.text, text::medium));
             const std::string_view status = account               ? std::string_view(account->name)
                                             : in                  ? lyren::tr("Loading account")
-                                            : signer_only         ? lyren::tr("Signing service connected · Not signed in")
-                                            : caps.session_import ? lyren::tr("Not signed in · Anonymous playback ready")
+                                            : signer_only         ? lyren::tr("Signing service connected, not signed in")
+                                            : caps.session_import ? lyren::tr("Not signed in, anonymous playback ready")
                                                                   : lyren::tr("Not signed in");
             ui.label({face.right() + 14, row.y + 34, text_w, 18}, status, t.style(type::caption, account || signer_only ? t.accent : t.text_dim));
         }

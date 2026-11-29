@@ -384,7 +384,7 @@ namespace lyren {
             constexpr float inset = 16;
             const auto body = t.style(type::body, t.text.mix(t.text_dim, 0.25f));
             const float lh = std::round(body.size * 1.55f), inner = w - inset * 2;
-            const std::string name = "@" + quoted.author.name, text = name + (quoted.text.empty() ? "" : "：" + quoted.text);
+            const std::string name = "@" + quoted.author.name, text = name + (quoted.text.empty() ? "" : ": " + quoted.text);
             const auto lines = p.wrap_lines(text, body.size, inner);
             ui.push_id(ui.id("forwarded"));
             const float carried = attachments(ui, source, quoted, x + inset, 0, inner, false);

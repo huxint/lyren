@@ -467,7 +467,7 @@ namespace lyren {
         const double at = snap_chorus ? chorus_from : std::clamp(pointer, 0.f, 1.f) * duration;
         const bool in_chorus = has_chorus && (snap_chorus || (at >= chorus_from - 0.5 && at <= chorus_to));
         const auto raw_time = mmss(at);
-        const std::string chorus_time = in_chorus ? lyren::trf("Chorus · {}", std::string_view(raw_time)) : std::string{};
+        const std::string chorus_time = in_chorus ? lyren::trf("Chorus {}", std::string_view(raw_time)) : std::string{};
         const std::string_view time_label = in_chorus ? std::string_view(chorus_time) : std::string_view(raw_time);
         const LyricLine *line = playback_.line_at(*playback_.current(), at);
         const std::string_view words = line ? std::string_view(line->text) : std::string_view{};
