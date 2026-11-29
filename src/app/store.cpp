@@ -177,103 +177,97 @@ namespace lyren {
         if (Stmt st(db_, "PRAGMA user_version;"); st && st.step_row()) {
             version = st.i32(0);
         }
-        if (version >= 2) {
+        if (version >= 1) {
             return;
         }
         exec("BEGIN IMMEDIATE;");
-        bool ok = true;
-        if (version < 1) {
-            ok = exec(R"SQL(
-                CREATE TABLE IF NOT EXISTS kv (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS search_history (
-                    query TEXT PRIMARY KEY,
-                    count INTEGER NOT NULL DEFAULT 1,
-                    last_used INTEGER NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_search_history_recent ON search_history(last_used DESC);
+        const bool ok = exec(R"SQL(
+            CREATE TABLE IF NOT EXISTS kv (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS search_history (
+                query TEXT PRIMARY KEY,
+                count INTEGER NOT NULL DEFAULT 1,
+                last_used INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_search_history_recent ON search_history(last_used DESC);
 
-                CREATE TABLE IF NOT EXISTS listen_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    source_id TEXT NOT NULL,
-                    track_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    artist TEXT NOT NULL,
-                    album TEXT NOT NULL,
-                    artist_id TEXT NOT NULL,
-                    album_id TEXT NOT NULL,
-                    cover TEXT NOT NULL,
-                    duration INTEGER NOT NULL,
-                    seconds INTEGER NOT NULL,
-                    ended INTEGER NOT NULL,
-                    played_at INTEGER NOT NULL,
-                    track_json TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS idx_listen_events_time ON listen_events(played_at DESC);
-                CREATE INDEX IF NOT EXISTS idx_listen_events_track ON listen_events(source_id, track_id);
+            CREATE TABLE IF NOT EXISTS listen_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                album TEXT NOT NULL,
+                artist_id TEXT NOT NULL,
+                album_id TEXT NOT NULL,
+                cover TEXT NOT NULL,
+                duration INTEGER NOT NULL,
+                seconds INTEGER NOT NULL,
+                ended INTEGER NOT NULL,
+                played_at INTEGER NOT NULL,
+                track_json TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_listen_events_time ON listen_events(played_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_listen_events_track ON listen_events(source_id, track_id);
 
-                CREATE TABLE IF NOT EXISTS pinned_tracks (
-                    source_id TEXT NOT NULL,
-                    track_id TEXT NOT NULL,
-                    cache_key TEXT NOT NULL DEFAULT '',
-                    cache_hash TEXT NOT NULL DEFAULT '',
-                    manual INTEGER NOT NULL DEFAULT 0,
-                    pinned_at INTEGER NOT NULL,
-                    track_json TEXT NOT NULL,
-                    PRIMARY KEY (source_id, track_id)
-                );
-                CREATE TABLE IF NOT EXISTS pinned_lists (
-                    source_id TEXT NOT NULL,
-                    kind INTEGER NOT NULL,
-                    list_id TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    pinned_at INTEGER NOT NULL,
-                    PRIMARY KEY (source_id, kind, list_id)
-                );
-                CREATE TABLE IF NOT EXISTS pinned_list_tracks (
-                    list_source_id TEXT NOT NULL,
-                    list_kind INTEGER NOT NULL,
-                    list_id TEXT NOT NULL,
-                    track_source_id TEXT NOT NULL,
-                    track_id TEXT NOT NULL,
-                    PRIMARY KEY (list_source_id, list_kind, list_id, track_source_id, track_id),
-                    FOREIGN KEY (list_source_id, list_kind, list_id)
-                        REFERENCES pinned_lists(source_id, kind, list_id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS idx_pinned_list_tracks_track ON pinned_list_tracks(track_source_id, track_id);
-            )SQL");
-        }
-        if (ok && version < 2) {
-            ok = exec(R"SQL(
-                CREATE TABLE IF NOT EXISTS local_playlists (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    cover TEXT NOT NULL DEFAULT '',
-                    created_at INTEGER NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS local_playlist_tracks (
-                    playlist_id TEXT NOT NULL,
-                    position INTEGER NOT NULL,
-                    source_id TEXT NOT NULL,
-                    track_id TEXT NOT NULL,
-                    track_json TEXT NOT NULL,
-                    PRIMARY KEY (playlist_id, position),
-                    FOREIGN KEY (playlist_id) REFERENCES local_playlists(id) ON DELETE CASCADE
-                );
-                CREATE INDEX IF NOT EXISTS idx_local_playlist_tracks_pl ON local_playlist_tracks(playlist_id, position);
-                CREATE TABLE IF NOT EXISTS local_tracks (
-                    path TEXT PRIMARY KEY,
-                    mtime INTEGER NOT NULL,
-                    size INTEGER NOT NULL,
-                    track_json TEXT NOT NULL
-                );
-                PRAGMA user_version = 2;
-            )SQL");
-        }
+            CREATE TABLE IF NOT EXISTS pinned_tracks (
+                source_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                cache_key TEXT NOT NULL DEFAULT '',
+                cache_hash TEXT NOT NULL DEFAULT '',
+                manual INTEGER NOT NULL DEFAULT 0,
+                pinned_at INTEGER NOT NULL,
+                track_json TEXT NOT NULL,
+                PRIMARY KEY (source_id, track_id)
+            );
+            CREATE TABLE IF NOT EXISTS pinned_lists (
+                source_id TEXT NOT NULL,
+                kind INTEGER NOT NULL,
+                list_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                pinned_at INTEGER NOT NULL,
+                PRIMARY KEY (source_id, kind, list_id)
+            );
+            CREATE TABLE IF NOT EXISTS pinned_list_tracks (
+                list_source_id TEXT NOT NULL,
+                list_kind INTEGER NOT NULL,
+                list_id TEXT NOT NULL,
+                track_source_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                PRIMARY KEY (list_source_id, list_kind, list_id, track_source_id, track_id),
+                FOREIGN KEY (list_source_id, list_kind, list_id)
+                    REFERENCES pinned_lists(source_id, kind, list_id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_pinned_list_tracks_track ON pinned_list_tracks(track_source_id, track_id);
+
+            CREATE TABLE IF NOT EXISTS local_playlists (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                cover TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS local_playlist_tracks (
+                playlist_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                source_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                track_json TEXT NOT NULL,
+                PRIMARY KEY (playlist_id, position),
+                FOREIGN KEY (playlist_id) REFERENCES local_playlists(id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS idx_local_playlist_tracks_pl ON local_playlist_tracks(playlist_id, position);
+            CREATE TABLE IF NOT EXISTS local_tracks (
+                path TEXT PRIMARY KEY,
+                mtime INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                track_json TEXT NOT NULL
+            );
+            PRAGMA user_version = 1;
+        )SQL");
         exec(ok ? "COMMIT;" : "ROLLBACK;");
     }
 
