@@ -79,6 +79,38 @@ namespace lyren::text {
             }
             FcPatternDestroy(pat);
         }
+        // A dedicated tabular/monospace face per weight for clocks, countdowns, and numeric readouts.
+        for (size_t w = 0; w < mono_.size(); ++w) {
+            FcPattern *pat = FcNameParse(reinterpret_cast<const FcChar8 *>("SF Mono,IBM Plex Mono,Roboto Mono,Noto Sans Mono,JetBrains Mono,Adwaita Mono,monospace:lang=en"));
+            if (w > 0) {
+                FcPatternDel(pat, FC_WEIGHT);
+                FcPatternAddInteger(pat, FC_WEIGHT, wanted[w]);
+            }
+            FcConfigSubstitute(cfg, pat, FcMatchPattern);
+            FcDefaultSubstitute(pat);
+            FcResult mres;
+            if (FcPattern *match = FcFontMatch(cfg, pat, &mres)) {
+                FcChar8 *file = nullptr;
+                FcBool color = FcFalse;
+                int index = 0;
+                FcCharSet *cs = nullptr;
+                FcPatternGetBool(match, FC_COLOR, 0, &color);
+                if (!color && FcPatternGetString(match, FC_FILE, 0, &file) == FcResultMatch && FcPatternGetCharSet(match, FC_CHARSET, 0, &cs) == FcResultMatch) {
+                    FcPatternGetInteger(match, FC_INDEX, 0, &index);
+                    const std::string path = reinterpret_cast<const char *>(file);
+                    auto known = std::ranges::find_if(faces_, [&](const Face &f) {
+                        return f.path == path && f.index == index;
+                    });
+                    const auto at = static_cast<int>(known - faces_.begin());
+                    if (known == faces_.end()) {
+                        faces_.push_back({.path = path, .index = index, .coverage = copy_coverage(cs)});
+                    }
+                    mono_[w] = at;
+                }
+                FcPatternDestroy(match);
+            }
+            FcPatternDestroy(pat);
+        }
         FcResult res;
         // Colour emoji sort far down the chain, so the best one is added at its end.
         FcPattern *emoji = FcNameParse(reinterpret_cast<const FcChar8 *>("emoji:color=true"));
@@ -109,6 +141,11 @@ namespace lyren::text {
         for (auto &chain : chains_) {
             if (chain.empty()) {
                 chain = chains_[0];
+            }
+        }
+        for (int &m : mono_) {
+            if (m < 0) {
+                m = mono_[0];
             }
         }
         open(faces_[0]);
@@ -189,9 +226,9 @@ namespace lyren::text {
         return faces_[i];
     }
 
-    uint16_t Fonts::face_for(char32_t cp, bool emoji, int weight) const {
+    uint16_t Fonts::face_for(char32_t cp, bool emoji, int weight, bool mono) const {
         const int w = std::clamp(weight, 0, weights - 1);
-        const uint32_t key = (static_cast<uint32_t>(cp) << 3) | (static_cast<uint32_t>(w) << 1) | (emoji ? 1u : 0u);
+        const uint32_t key = (static_cast<uint32_t>(cp) << 4) | (static_cast<uint32_t>(w) << 2) | (mono ? 2u : 0u) | (emoji ? 1u : 0u);
         const size_t slot = (key * 2654435761u) & (lookup_cache_.size() - 1);
         const uint64_t cached = lookup_cache_[slot];
         if ((cached >> 63) && static_cast<uint32_t>((cached >> 16) & 0x0fffffffu) == key) {
@@ -203,6 +240,12 @@ namespace lyren::text {
         };
         if (emoji && color_ >= 0 && faces_[static_cast<size_t>(color_)].coverage.has(cp)) {
             return store(static_cast<uint16_t>(color_));
+        }
+        if (mono && mono_[static_cast<size_t>(w)] >= 0) {
+            const auto idx = static_cast<uint16_t>(mono_[static_cast<size_t>(w)]);
+            if (faces_[idx].coverage.has(cp)) {
+                return store(idx);
+            }
         }
         const auto &chain = chains_[static_cast<size_t>(w)];
         for (uint16_t i : chain) {

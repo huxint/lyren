@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <vector>
 
 #include "app/view/part.hpp"
@@ -39,6 +40,29 @@ namespace lyren {
         void tools(ui::Ui &ui, ui::Rect r, float stage);
         void open_sleep_menu(ui::Ui &ui, ui::Rect anchor);
 
+        // Per-digit odometer state for the stage sleep countdown, indexed right-to-left so length shifts stay aligned.
+        struct SleepRoller {
+            static constexpr size_t max_slots = 12;
+            struct Slot {
+                char prev = '\0';
+                double since = -10.0;
+                float dir = -1.f;
+            };
+            std::array<char, max_slots> chars{};
+            size_t len = 0;
+            std::array<Slot, max_slots> slots{};
+            int last_sec = -1;
+            double last_seen = -10.0;
+
+            void reset() {
+                chars = {};
+                len = 0;
+                slots = {};
+                last_sec = -1;
+                last_seen = -10.0;
+            }
+        };
+
         bool dragging_ = false, dragged_ = false;
         float press_x_ = 0;
         float drag_v_ = 0; // normalized song position, [0, 1]
@@ -46,6 +70,7 @@ namespace lyren {
         std::vector<audio::Ranges::Span> buffered_;
         double meter_time_ = 0, pluck_time_ = -10;
         float pluck_at_ = 0;
+        SleepRoller sleep_roller_;
     };
 
 } // namespace lyren

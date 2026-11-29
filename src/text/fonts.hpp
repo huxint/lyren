@@ -45,8 +45,8 @@ namespace lyren::text {
         Fonts &operator=(const Fonts &) = delete;
 
         // First face in the weight's chain that covers cp (the family's own face when none does). emoji: cp is shown
-        // as an emoji, which the colour face takes when it covers it.
-        uint16_t face_for(char32_t cp, bool emoji = false, int weight = 0) const;
+        // as an emoji, which the colour face takes when it covers it. mono: prefer the dedicated tabular/monospace face.
+        uint16_t face_for(char32_t cp, bool emoji = false, int weight = 0, bool mono = false) const;
         // Opens the face on first use.
         Face &face(uint16_t i);
         // Drops the mapped font pages from this process's RSS; they stay in the page cache.
@@ -57,8 +57,9 @@ namespace lyren::text {
         FT_Library ft_ = nullptr;
         std::vector<Face> faces_;                           // every face once; the regular family's own comes first
         std::array<std::vector<uint16_t>, weights> chains_; // fallback order per weight
+        std::array<int, weights> mono_{-1, -1, -1};         // dedicated tabular/monospace face per weight
         int color_ = -1;                                    // the colour emoji face
-        mutable std::array<uint64_t, 1024> lookup_cache_{}; // direct-mapped (cp, weight, emoji) -> face index
+        mutable std::array<uint64_t, 1024> lookup_cache_{}; // direct-mapped (cp, weight, mono, emoji) -> face index
     };
 
 } // namespace lyren::text

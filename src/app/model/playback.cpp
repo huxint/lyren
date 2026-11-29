@@ -250,6 +250,17 @@ namespace lyren {
         return audio::Spool::url(env_.http, s.url, cache_key, std::move(on_cached));
     }
 
+    double Playback::sleep_remaining() const {
+        if (sleep_mode_ != SleepMode::timed) {
+            return 0.0;
+        }
+        const auto now = Clock::now();
+        if (sleep_until_ <= now) {
+            return 0.0;
+        }
+        return std::chrono::duration<double>(sleep_until_ - now).count();
+    }
+
     int Playback::sleep_remaining_seconds() const {
         if (sleep_mode_ != SleepMode::timed) {
             return 0;

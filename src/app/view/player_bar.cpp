@@ -135,31 +135,81 @@ namespace lyren {
         const bool sleep_active = smode != Playback::SleepMode::off;
         const float sleep_present = ui.spring(ui.id("stage-sleep-present"), sleep_active ? 1.f : 0.f, 240);
         if (sleep_present <= 0.01f) {
+            sleep_roller_.reset();
             return;
+        }
+        if (smode != Playback::SleepMode::timed) {
+            sleep_roller_.reset();
         }
         Fade appear(p, std::clamp(sleep_present, 0.f, 1.f));
         ui::Enabled there(ui, sleep_active && sleep_present >= 0.5f, 1);
 
-        std::string label;
+        const bool timed = smode == Playback::SleepMode::timed;
+        SmallText<16> clock_text;
+        std::string_view text_label;
         std::string tip;
-        if (smode == Playback::SleepMode::timed) {
-            const int rem = playback_.sleep_remaining_seconds();
-            const auto clock_text = mmss(rem);
-            label = std::string(clock_text);
-            tip = lyren::trf("Sleep timer: {}", std::string_view(clock_text));
-            ui.wake(ui.now + 1.0);
+        if (timed) {
+            const double rem_exact = playback_.sleep_remaining();
+            const int rem = rem_exact > 0.0 ? static_cast<int>(std::ceil(rem_exact)) : 0;
+            clock_text = mmss(rem);
+            text_label = clock_text;
+            tip = lyren::trf("Sleep timer: {}", text_label);
+            if (rem > 0) {
+                const double until_next = rem_exact - static_cast<double>(rem - 1);
+                ui.wake(ui.now + std::clamp(until_next, 0.02, 1.0) + 0.008);
+            }
+            const bool snap_now = sleep_roller_.last_sec < 0 || ui.now - sleep_roller_.last_seen > 2.5;
+            const size_t cur_n = std::min(text_label.size(), SleepRoller::max_slots);
+            if (snap_now) {
+                sleep_roller_.slots = {};
+                sleep_roller_.last_sec = rem;
+            } else if (rem != sleep_roller_.last_sec) {
+                const float dir = rem < sleep_roller_.last_sec ? -1.f : 1.f;
+                const std::string_view prev(sleep_roller_.chars.data(), sleep_roller_.len);
+                int changed_rank = 0;
+                for (size_t ri = 0; ri < cur_n; ++ri) {
+                    const char next_ch = text_label[cur_n - 1 - ri];
+                    const char prev_ch = ri < prev.size() ? prev[prev.size() - 1 - ri] : '\0';
+                    if (next_ch != prev_ch) {
+                        const double delay = 0.045 * t.motion * std::min(changed_rank, 3);
+                        sleep_roller_.slots[ri] = {prev_ch, ui.now + delay, dir};
+                        ++changed_rank;
+                    }
+                }
+                for (size_t ri = cur_n; ri < SleepRoller::max_slots; ++ri) {
+                    sleep_roller_.slots[ri] = {};
+                }
+                sleep_roller_.last_sec = rem;
+            }
+            std::ranges::copy_n(text_label.begin(), cur_n, sleep_roller_.chars.begin());
+            sleep_roller_.len = cur_n;
+            sleep_roller_.last_seen = ui.now;
         } else if (smode == Playback::SleepMode::after_track) {
-            label = std::string(lyren::tr("After current song"));
+            text_label = lyren::tr("After current song");
             tip = std::string(lyren::tr("Sleep timer: after current song"));
         } else {
             tip = std::string(lyren::tr("Sleep timer"));
         }
 
-        const auto lbl_style = t.style(type::caption, t.accent, text::medium | text::tabular_nums);
-        const float text_w = label.empty() ? 0.f : std::ceil(p.measure(label, lbl_style));
-        const float pill_w = text_w > 0 ? 10.f + 15.f + 6.f + text_w + 10.f : 32.f;
+        const auto num_style = t.style(type::label, t.accent, text::medium | text::tabular_nums | text::mono);
+        const auto txt_style = t.style(type::caption, t.accent, text::medium);
+        const float digit_w = timed ? p.measure("0", num_style) : 0.f;
+        const float raw_colon_w = timed ? p.measure(":", num_style) : 0.f;
+        const float colon_w = timed ? std::min(raw_colon_w, std::round(digit_w * 0.62f)) : 0.f;
+        float text_w = 0.f;
+        if (timed) {
+            for (char ch : text_label) {
+                text_w += ch == ':' ? colon_w : digit_w;
+            }
+            text_w = std::ceil(text_w);
+        } else if (!text_label.empty()) {
+            text_w = std::ceil(p.measure(text_label, txt_style));
+        }
+
+        constexpr float pad_x = 8.f, icon_sz = 15.f, icon_gap = 6.f;
+        const float target_w = text_w > 0 ? pad_x + icon_sz + icon_gap + text_w + pad_x : 32.f;
         const float avail = r.right() - x - 4.f;
-        const bool show_label = text_w > 0 && pill_w <= avail;
+        const bool show_label = text_w > 0 && target_w <= avail;
         if (!show_label) {
             const Rect at{x, cy - 16, 32, 32};
             if (ui.icon_button(ui.id("stage-sleep"), at, "clock", 17, true, tip)) {
@@ -167,22 +217,87 @@ namespace lyren {
             }
             return;
         }
-        const Rect pill{x, cy - 16, pill_w, 32};
         const ui::Id sid = ui.id("stage-sleep");
-        const auto it = ui.interact(sid, pill);
+        const float hit_w = timed ? ui.spring(ui::sub_id(sid, 0x51), target_w, 200) : target_w;
+        const Rect hit{x, cy - 16, hit_w, 32};
+        const auto it = ui.interact(sid, hit);
         if (it.hovered) {
             ui.cursor = wl::Cursor::pointer;
             if (!it.held) {
-                ui.tooltip(sid, pill, tip);
+                ui.tooltip(sid, hit, tip);
             }
         }
         const auto [hot, down] = ui.feel(sid, it);
-        const Rect box = pill.inset(down * 0.75f);
-        p.rect(box, t.fill(0.55f + 0.9f * hot), t.radius_s());
-        p.icon("clock", {box.x + 10, box.y + (box.h - 15) / 2, 15, 15}, t.accent);
-        ui.label({box.x + 31, box.y, text_w + 2, box.h}, label, lbl_style);
+        const Rect box = hit.inset(down * 1.0f);
+        // No resting background block: stay clean on the player bar and show only a soft hover fill like icon_button.
+        if (hot > 0.005f) {
+            p.rect(box, t.fill((1.25f + 0.65f * down) * hot), t.round(box.h));
+        }
+        const ui::Color fg = t.accent.mix(white, 0.14f * hot);
+        p.icon("clock", {box.x + pad_x, box.y + (box.h - icon_sz) / 2, icon_sz, icon_sz}, fg);
+        const float text_x = box.x + pad_x + icon_sz + icon_gap;
+        if (!timed) {
+            auto st = txt_style;
+            st.color = fg;
+            ui.label({text_x, box.y, text_w + 2, box.h}, text_label, st);
+        } else {
+            auto st = num_style;
+            st.color = fg;
+            const float a = p.ascent(st.size), d = p.descent(st.size);
+            const float base_y = box.y + (box.h - a - d) / 2 + a;
+            // Pitch exceeds cap height so outgoing and incoming digits glide as one connected reel strip without overlapping.
+            const float pitch = std::ceil(st.size * 1.38f);
+            const float clip_h = std::ceil(st.size * 1.62f);
+            const float digit_center = base_y - st.size * 0.36f;
+            static constexpr ui::Bezier roll_ease{0.42f, 0.f, 0.32f, 1.f};
+
+            p.push_clip({text_x - 2.f, digit_center - clip_h * 0.5f, text_w + 4.f, clip_h});
+            float gx = text_x;
+            for (size_t i = 0; i < text_label.size(); ++i) {
+                const char cur_ch = text_label[i];
+                const bool is_colon = cur_ch == ':';
+                const float cell_w = is_colon ? colon_w : digit_w;
+                const size_t ri = text_label.size() - 1 - i;
+
+                auto draw_glyph = [&](char ch, float dy, float alpha) {
+                    if (ch == '\0' || alpha <= 0.005f) {
+                        return;
+                    }
+                    const std::string_view sv(&ch, 1);
+                    auto glyph_style = st;
+                    glyph_style.color = (ch == ':' ? fg.with_alpha(0.72f) : fg).with_alpha(alpha);
+                    const float gw = ch == ':' ? raw_colon_w : p.measure(sv, glyph_style);
+                    // Use Painter::Lift for continuous sub-pixel vertical glide instead of baseline pixel snapping.
+                    if (dy != 0.f) {
+                        const ui::Painter::Lift lift{0, -dy};
+                        p.set_lifts(std::span(&lift, 1));
+                        p.text(gx + (cell_w - gw) * 0.5f, base_y, sv, glyph_style);
+                        p.set_lifts({});
+                    } else {
+                        p.text(gx + (cell_w - gw) * 0.5f, base_y, sv, glyph_style);
+                    }
+                };
+                auto drum_alpha = [&](float dy) {
+                    const float u = std::clamp(std::abs(dy) / pitch, 0.f, 1.f);
+                    return 1.f - smooth01((u - 0.14f) / 0.86f);
+                };
+
+                const SleepRoller::Slot slot = ri < SleepRoller::max_slots ? sleep_roller_.slots[ri] : SleepRoller::Slot{};
+                const float k = slot.since >= 0.0 ? ui.progress(slot.since, 480.f, roll_ease) : 1.f;
+                if (k >= 1.f || is_colon) {
+                    draw_glyph(cur_ch, 0.f, 1.f);
+                } else {
+                    const float out_dy = -slot.dir * pitch * k;
+                    const float in_dy = out_dy + slot.dir * pitch;
+                    draw_glyph(slot.prev, out_dy, drum_alpha(out_dy));
+                    draw_glyph(cur_ch, in_dy, drum_alpha(in_dy));
+                }
+                gx += cell_w;
+            }
+            p.pop_clip();
+        }
         if (it.clicked) {
-            open_sleep_menu(ui, pill);
+            open_sleep_menu(ui, hit);
         }
     }
 
@@ -475,10 +590,12 @@ namespace lyren {
                 if (smode == Playback::SleepMode::after_track) {
                     tip = std::string(lyren::tr("Sleep timer: after current song"));
                 } else if (smode == Playback::SleepMode::timed) {
-                    const int rem = playback_.sleep_remaining_seconds();
+                    const double rem_exact = playback_.sleep_remaining();
+                    const int rem = rem_exact > 0.0 ? static_cast<int>(std::ceil(rem_exact)) : 0;
                     tip = lyren::trf("Sleep timer: {}", std::string_view(mmss(rem)));
-                    if (ui.hovering(at)) {
-                        ui.wake(ui.now + 1.0);
+                    if (ui.hovering(at) && rem > 0) {
+                        const double until_next = rem_exact - static_cast<double>(rem - 1);
+                        ui.wake(ui.now + std::clamp(until_next, 0.02, 1.0) + 0.008);
                     }
                 } else {
                     tip = std::string(lyren::tr("Sleep timer"));
