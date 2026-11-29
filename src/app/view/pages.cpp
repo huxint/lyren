@@ -1446,7 +1446,7 @@ namespace lyren {
                     const Track &track = stats.top_tracks[i].track;
                     const auto &m = rows[i];
                     const ui::Id tid = ui.id(static_cast<uint64_t>(i));
-                    const bool on = playback_.is_current(track), pointed = ui.hovering(row);
+                    const bool on = playback_.is_active(track), pointed = ui.hovering(row);
                     const float hot = ui.anim(tid, pointed ? 1.f : 0.f, pace::quick);
                     if (hot > 0 || on) {
                         p.rect(row.inset(0, 2), on ? t.accent.with_alpha(0.065f + 0.045f * hot) : t.fill(hot), t.radius_s());
@@ -1454,7 +1454,7 @@ namespace lyren {
                     const Rect idx_r{row.x + 4, row.y, 32, row.h};
                     if (pointed) {
                         if (ui.icon_button(ui::sub_id(tid, 1), ui::center(idx_r, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
-                            on ? playback_.toggle() : playback_.play(stats_tracks_, static_cast<int>(i));
+                            playback_.is_current(track) ? playback_.toggle() : playback_.play(stats_tracks_, static_cast<int>(i));
                         }
                     } else if (on) {
                         ui.equalizer(ui::sub_id(tid, 2), ui::center(idx_r, 14, 14), t.accent, playback_.playing());

@@ -68,6 +68,7 @@ namespace lyren {
         size_t cached_count_ = 0;
         const Track *cached_data_ = nullptr;
 
+        int playing_selection_ = -1; // single-selected row that was active on the last frame
         const std::vector<Track> *active_tracks_ = nullptr;
         ui::Id active_scroll_id_ = 0;
         float active_view_h_ = 0;

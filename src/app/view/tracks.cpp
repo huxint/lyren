@@ -192,6 +192,7 @@ namespace lyren {
         if (view_id_ != id || view_source_ != &tracks || view_route_serial_ != route.serial || view_tab_since_ != browser_.tab_since) {
             view_id_ = id;
             view_source_ = &tracks;
+            playing_selection_ = -1;
             view_route_serial_ = route.serial;
             view_tab_since_ = browser_.tab_since;
             sort_key_ = SortKey::none;
@@ -218,6 +219,10 @@ namespace lyren {
         const std::vector<Track> &shown = displayed_tracks(tracks);
         if (picked.selected >= static_cast<int>(shown.size())) {
             picked.selected = shown.empty() ? -1 : static_cast<int>(shown.size()) - 1;
+        }
+        // Release the previous song's single selection when playback moves on. Other selections belong to the user.
+        if (playing_selection_ >= 0 && picked.selected == playing_selection_ && !picked.choosing && !playback_.is_active(shown[static_cast<size_t>(picked.selected)])) {
+            picked.selected = -1;
         }
         // Every track can be added to a local mixed playlist, even without platform playlist editing or sign-in.
         const bool can_add_playlist = !tracks.empty();
@@ -572,6 +577,8 @@ namespace lyren {
             row(ui, ghost_r, shown, drag_from_, toggled_like, draggable);
         }
         ui.pop_id();
+        playing_selection_ =
+            !picked.choosing && picked.selected >= 0 && picked.selected < count && playback_.is_active(shown[static_cast<size_t>(picked.selected)]) ? picked.selected : -1;
         if (move_track_op) {
             if (ordering) {
                 browser_.move_track(route.list, route.card, move_track_op->first, move_track_op->second);
@@ -598,7 +605,7 @@ namespace lyren {
 
         ui.push_id(item_id(ui, track));
         const ui::Id row_id = ui.id("row");
-        const bool pointed = ui.hovering(r) || ui.is_active(row_id), on = playback_.is_current(track);
+        const bool pointed = ui.hovering(r) || ui.is_active(row_id), on = playback_.is_active(track);
         const bool chosen = picked.chosen.contains(track.id), selected = picked.choosing ? chosen : picked.selected == i;
         const float hot = ui.anim(row_id, pointed ? 1 : 0, pace::quick), lit = ui.anim(ui::sub_id(row_id, 0x5e), selected ? 1 : 0, pace::steady);
         if (hot > 0 || lit > 0 || (on && !picked.choosing)) {
@@ -629,7 +636,7 @@ namespace lyren {
                 p.icon("grip-vertical", {r.x + 2, r.y + (r.h - 14) / 2, 12, 14}, t.faint());
             }
             if (ui.icon_button(ui.id("play"), ui::center(c.index, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
-                if (on) {
+                if (playback_.is_current(track)) {
                     playback_.toggle();
                 } else {
                     playback_.play(tracks, i);

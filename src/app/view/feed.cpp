@@ -257,7 +257,7 @@ namespace lyren {
                       : post.card->kind == CardKind::album ? "disc-album"
                                                            : "list-music");
                 const float tx = art.right() + 12, tw = c.right() - tx - 52;
-                const bool on = post.track && playback_.is_current(*post.track);
+                const bool on = post.track && playback_.is_active(*post.track);
                 p.text(tx, c.y + 28, post.track ? post.track->title : post.card->title, t.style(type::body, on ? t.accent : t.text, text::medium), tw);
                 std::string sub;
                 if (post.track) {
@@ -288,7 +288,7 @@ namespace lyren {
                 if (it.clicked) {
                     if (!post.track) {
                         browser_.open(*post.card);
-                    } else if (on) {
+                    } else if (playback_.is_current(*post.track)) {
                         playback_.toggle();
                     } else {
                         playback_.play_now(*post.track);

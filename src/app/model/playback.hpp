@@ -66,6 +66,14 @@ namespace lyren {
         bool is_current(const Track &t) const {
             return current() && same(*current(), t);
         }
+        // The queue cursor survives a stop or a finished track; only a pending or open stream is active.
+        int active_index() const {
+            const auto s = player_.state();
+            return fetching_ || s == State::loading || s == State::playing || s == State::paused ? current_ : -1;
+        }
+        bool is_active(const Track &t) const {
+            return active_index() >= 0 && is_current(t);
+        }
         // The song before the last change and when that was, for the cross-fade between them.
         const Track &previous() const {
             return previous_;

@@ -298,7 +298,7 @@ namespace lyren {
         }
 
         const auto &live_songs = playback_.queue();
-        const int live_current = playback_.index();
+        const int live_current = playback_.active_index();
         const int live_count = static_cast<int>(live_songs.size());
         const int first = std::max(0, static_cast<int>(off / row_h) - 1);
         const int last = std::min(live_count - 1, static_cast<int>((off + view.h) / row_h) + 1);

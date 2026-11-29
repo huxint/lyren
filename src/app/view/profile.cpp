@@ -1131,7 +1131,7 @@ namespace lyren {
                      t.style(type::caption, rank <= 3 ? t.accent.with_alpha(0.85f) : t.faint(), text::semibold | text::tabular_nums), Align::center);
         }
         const Rect art{row.x + (rank > 0 ? 26.f : 8.f), row.y + (row.h - 38) / 2, 38, 38};
-        const bool on = playback_.is_current(track);
+        const bool on = playback_.is_active(track);
         const float veil = std::max(hot, on ? 1.f : 0.f);
         cover(ui, art, track.cover, t.radius_s(), veil > 0.5f ? "" : "music");
         if (veil > 0) {
@@ -1155,7 +1155,7 @@ namespace lyren {
             ui.cursor = wl::Cursor::pointer;
         }
         if (it.clicked) {
-            if (on) {
+            if (playback_.is_current(track)) {
                 playback_.toggle();
             } else {
                 playback_.play(tracks, static_cast<int>(i));
@@ -1344,14 +1344,14 @@ namespace lyren {
             const Rect row{r.x, top + static_cast<float>(i) * row_h + (1 - in) * 10, r.w, row_h};
             ui.push_id(item_id(ui, track));
             const ui::Id row_id = ui.id("row");
-            const bool pointed = ui.hovering(row) || ui.is_active(row_id), on = playback_.is_current(track);
+            const bool pointed = ui.hovering(row) || ui.is_active(row_id), on = playback_.is_active(track);
             if (const float hot = ui.anim(row_id, pointed ? 1 : 0, pace::quick); hot > 0) {
                 p.rect(row.inset(0, 2), t.fill(hot), t.radius_s());
             }
             const Rect rank{row.x + 4, row.y, 40, row.h};
             if (pointed) {
                 if (ui.icon_button(ui.id("play"), ui::center(rank, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
-                    if (on) {
+                    if (playback_.is_current(track)) {
                         playback_.toggle();
                     } else {
                         playback_.play(tracks, i);
