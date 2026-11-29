@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <format>
+#include <ranges>
 #include <utility>
 
 namespace lyren {
@@ -191,25 +192,12 @@ namespace lyren {
         }
 
         std::string_view query_param(std::string_view query, std::string_view key) {
-            size_t pos = 0;
-            while (pos < query.size()) {
-                const size_t amp = query.find('&', pos);
-                const std::string_view pair = amp == query.npos ? query.substr(pos) : query.substr(pos, amp - pos);
-                if (const size_t eq = pair.find('='); eq != pair.npos) {
-                    const std::string_view k = pair.substr(0, eq);
-                    if (k.size() == key.size() && std::ranges::equal(k, key, [](char a, char b) {
-                            auto lo = [](char c) {
-                                return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-                            };
-                            return lo(a) == lo(b);
-                        })) {
-                        return pair.substr(eq + 1);
-                    }
+            for (const auto field : std::views::split(query, '&')) {
+                const std::string_view pair(field);
+                const auto eq = pair.find('=');
+                if (eq != pair.npos && std::ranges::equal(pair.substr(0, eq), key, {}, ascii_fold, ascii_fold)) {
+                    return pair.substr(eq + 1);
                 }
-                if (amp == query.npos) {
-                    break;
-                }
-                pos = amp + 1;
             }
             return {};
         }
@@ -255,26 +243,13 @@ namespace lyren {
         }
         std::string_view tail = path_pos == rest.npos ? std::string_view{} : rest.substr(path_pos);
 
-        // NetEase frequently puts the actual route inside a hash fragment: music.163.com/#/song?id=123
-        std::string_view path, query, fragment;
-        if (const size_t hash = tail.find('#'); hash != tail.npos) {
-            const std::string_view before_hash = tail.substr(0, hash);
-            const std::string_view frag = tail.substr(hash + 1);
-            fragment = frag;
-            if (frag.starts_with('/')) {
-                const size_t q = frag.find('?');
-                path = q == frag.npos ? frag : frag.substr(0, q);
-                query = q == frag.npos ? std::string_view{} : frag.substr(q + 1);
-            } else {
-                const size_t q = before_hash.find('?');
-                path = q == before_hash.npos ? before_hash : before_hash.substr(0, q);
-                query = q == before_hash.npos ? std::string_view{} : before_hash.substr(q + 1);
-            }
-        } else {
-            const size_t q = tail.find('?');
-            path = q == tail.npos ? tail : tail.substr(0, q);
-            query = q == tail.npos ? std::string_view{} : tail.substr(q + 1);
-        }
+        // NetEase also puts routes in fragments: music.163.com/#/song?id=123.
+        const auto hash = tail.find('#');
+        const std::string_view fragment = hash == tail.npos ? std::string_view{} : tail.substr(hash + 1);
+        const auto route = fragment.starts_with('/') ? fragment : tail.substr(0, hash);
+        const auto question = route.find('?');
+        const auto path = route.substr(0, question);
+        const auto query = question == route.npos ? std::string_view{} : route.substr(question + 1);
         const std::string lpath = ascii_lower_str(path);
 
         using Kind = ShareLink::Kind;

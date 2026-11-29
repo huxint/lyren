@@ -252,25 +252,32 @@ namespace lyren {
             return out;
         }
 
-        // The attribute's value with the five XML entities undone.
-        std::string xml_attribute(std::string_view xml, std::string_view name) {
-            std::string key = std::string(name) + "=\"";
-            auto at = xml.find(key);
+        // Borrow the attribute unless an XML entity needs decoding.
+        std::string_view qrc_content(std::string_view xml, std::string &decoded) {
+            constexpr std::string_view key = "LyricContent=\"";
+            const auto at = xml.find(key);
             if (at == xml.npos) {
                 return {};
             }
             std::string_view v = xml.substr(at + key.size());
             v = v.substr(0, v.find('"'));
+            auto amp = v.find('&');
+            if (amp == v.npos) {
+                return v;
+            }
             static constexpr auto entities = std::to_array<std::pair<std::string_view, char>>({{"&quot;", '"'}, {"&apos;", '\''}, {"&lt;", '<'}, {"&gt;", '>'}, {"&amp;", '&'}});
-            std::string out;
-            while (!v.empty()) {
-                auto e = std::ranges::find_if(entities, [&](const auto &x) {
+            decoded.reserve(v.size());
+            for (; amp != v.npos; amp = v.find('&')) {
+                decoded += v.substr(0, amp);
+                v.remove_prefix(amp);
+                const auto e = std::ranges::find_if(entities, [&](const auto &x) {
                     return v.starts_with(x.first);
                 });
-                out += e == entities.end() ? v.front() : e->second;
+                decoded += e == entities.end() ? '&' : e->second;
                 v.remove_prefix(e == entities.end() ? 1 : e->first.size());
             }
-            return out;
+            decoded += v;
+            return decoded;
         }
 
         std::vector<LyricLine> parse_qrc_lines(std::string_view text) {
@@ -324,10 +331,9 @@ namespace lyren {
         }
 
         std::vector<LyricLine> parse_qq_text(std::string_view text) {
-            std::string xml;
-            if (text.find("LyricContent=") != text.npos) {
-                xml = xml_attribute(text, "LyricContent");
-                text = xml;
+            std::string decoded;
+            if (const auto at = text.find("LyricContent="); at != text.npos) {
+                text = qrc_content(text.substr(at), decoded);
             }
             auto lines = parse_qrc_lines(text);
             return lines.empty() ? parse_lrc(text) : std::move(lines);

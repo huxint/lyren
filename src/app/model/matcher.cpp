@@ -1,13 +1,13 @@
 #include "app/model/matcher.hpp"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstdint>
 #include <string_view>
 #include <vector>
 
 #include "core/string_map.hpp"
+#include "core/utf8.hpp"
 
 namespace lyren {
 
@@ -114,35 +114,22 @@ namespace lyren {
 
         // Strips ASCII punctuation/whitespace and common CJK punctuation, lowercasing ASCII.
         std::string normalize_key(std::string_view input) {
-            static constexpr std::array<std::string_view, 17> cjk_punct{
-                "，", "。", "！", "？", "·", "’", "‘", "“", "”", "—", "～", "：", "；", "、", "　", "《", "》",
-            };
+            static constexpr std::u32string_view cjk_punct = U"，。！？·’‘“”—～：；、　《》";
             std::string out;
             out.reserve(input.size());
             for (size_t i = 0; i < input.size();) {
-                const unsigned char c = static_cast<unsigned char>(input[i]);
+                const auto c = static_cast<unsigned char>(input[i]);
                 if (c < 0x80) {
-                    if (c >= 'A' && c <= 'Z') {
-                        out.push_back(static_cast<char>(c - 'A' + 'a'));
-                    } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
-                        out.push_back(static_cast<char>(c));
+                    if (is_ascii_alnum(c)) {
+                        out.push_back(static_cast<char>(ascii_fold(c)));
                     }
                     ++i;
-                    continue;
-                }
-                const std::string_view tail = input.substr(i);
-                bool skipped = false;
-                for (std::string_view p : cjk_punct) {
-                    if (tail.starts_with(p)) {
-                        i += p.size();
-                        skipped = true;
-                        break;
+                } else {
+                    const size_t start = i;
+                    if (!cjk_punct.contains(utf8::decode(input, i))) {
+                        out.append(input.substr(start, i - start));
                     }
                 }
-                if (skipped) {
-                    continue;
-                }
-                out.push_back(input[i++]);
             }
             return out;
         }
