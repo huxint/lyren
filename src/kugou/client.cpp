@@ -12,6 +12,7 @@
 
 #include "core/crypto.hpp"
 #include "core/encoding.hpp"
+#include "core/time.hpp"
 #include "kugou/json.hpp"
 
 namespace lyren::kugou {
@@ -62,13 +63,8 @@ namespace lyren::kugou {
     }
 
     Params Client::common() const {
-        using namespace std::chrono;
-        return {{"dfid", get("dfid").empty() ? "-" : get("dfid")},
-                {"mid", get("mid")},
-                {"uuid", "-"},
-                {"appid", "1005"},
-                {"clientver", "20489"},
-                {"clienttime", std::to_string(duration_cast<seconds>(system_clock::now().time_since_epoch()).count())}};
+        return {{"dfid", get("dfid").empty() ? "-" : get("dfid")}, {"mid", get("mid")}, {"uuid", "-"}, {"appid", "1005"}, {"clientver", "20489"},
+                {"clienttime", std::to_string(unix_timestamp())}};
     }
 
     std::vector<std::string> Client::headers(const Params &query, std::string_view router) const {

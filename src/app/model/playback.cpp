@@ -5,13 +5,13 @@
 
 #include <algorithm>
 #include <cmath>
-#include <ctime>
 #include <format>
 
 #include "app/state.hpp"
 #include "core/encoding.hpp"
 #include "core/i18n.hpp"
 #include "core/log.hpp"
+#include "core/time.hpp"
 #include "sys/paths.hpp"
 
 namespace lyren {
@@ -34,7 +34,7 @@ namespace lyren {
       volume_(saved.volume),
       muted_(saved.muted),
       recent_(std::move(saved.recent)) {
-        rng_ ^= static_cast<uint64_t>(std::time(nullptr));
+        rng_ ^= static_cast<uint64_t>(unix_timestamp());
         if (!silent_) {
             audio::Spool::set_cache_limit(static_cast<uint64_t>(std::max(0, env_.config.playback.cache_size)) << 20);
         }

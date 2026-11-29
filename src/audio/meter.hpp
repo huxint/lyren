@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
 
 namespace lyren::audio {
 
@@ -26,34 +27,37 @@ namespace lyren::audio {
 
         // Interleaved frames; the front pair of channels is measured.
         Levels measure(const float *frames, size_t n, size_t channels) {
-            if (!n) {
+            if (!n || !channels) {
                 return {};
             }
-            std::array<float, 4> sum{};
-            const size_t front = std::min<size_t>(channels, 2);
-            for (size_t i = 0; i < n; ++i) {
-                for (size_t c = 0; c < front; ++c) {
-                    const float x = frames[i * channels + c];
-                    low_[c] += split_low_ * (x - low_[c]);
-                    high_[c] += split_high_ * (x - high_[c]);
-                    const float low = low_[c], mid = high_[c] - low_[c], high = x - high_[c];
-                    sum[0] += x * x, sum[1] += low * low, sum[2] += mid * mid, sum[3] += high * high;
-                }
-            }
-            // Digital silence would leave the filters decaying through denormals.
-            for (size_t c = 0; c < front; ++c) {
-                if (std::abs(low_[c]) < 1e-15f) {
-                    low_[c] = 0;
-                }
-                if (std::abs(high_[c]) < 1e-15f) {
-                    high_[c] = 0;
-                }
-            }
-            const auto count = static_cast<float>(n * front);
-            return {std::sqrt(sum[0] / count), std::sqrt(sum[1] / count), std::sqrt(sum[2] / count), std::sqrt(sum[3] / count)};
+            return channels == 1 ? measure_front<1>(frames, n, channels) : measure_front<2>(frames, n, channels);
         }
 
     private:
+        template <size_t Front>
+        Levels measure_front(const float *frames, size_t n, size_t channels) {
+            auto low = low_, high = high_;
+            std::array<std::array<float, Front>, 4> energy{};
+            for (size_t i = 0; i < n; ++i) {
+                for (size_t c = 0; c < Front; ++c) {
+                    const float x = frames[i * channels + c];
+                    low[c] += split_low_ * (x - low[c]);
+                    high[c] += split_high_ * (x - high[c]);
+                    const float mid = high[c] - low[c], treble = x - high[c];
+                    energy[0][c] += x * x, energy[1][c] += low[c] * low[c], energy[2][c] += mid * mid, energy[3][c] += treble * treble;
+                }
+            }
+            // Digital silence would leave the filters decaying through denormals.
+            for (size_t c = 0; c < Front; ++c) {
+                low_[c] = std::abs(low[c]) < 1e-15f ? 0.f : low[c];
+                high_[c] = std::abs(high[c]) < 1e-15f ? 0.f : high[c];
+            }
+            auto rms = [count = static_cast<float>(n * Front)](const auto &band) {
+                return std::sqrt(std::accumulate(band.begin(), band.end(), 0.f) / count);
+            };
+            return {rms(energy[0]), rms(energy[1]), rms(energy[2]), rms(energy[3])};
+        }
+
         float split_low_ = 0, split_high_ = 0;
         std::array<float, 2> low_{}, high_{};
     };

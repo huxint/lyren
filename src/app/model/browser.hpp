@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string>
@@ -44,11 +45,13 @@ namespace lyren {
     // show needs loaded: its songs, its artist, its listener.
     class Browser {
     public:
+        using DailySlot = std::chrono::local_time<std::chrono::hours>;
+
         // Songs behind a page, loaded when it is entered.
         struct TrackList : Fetch {
             std::vector<Track> tracks;
             AlbumInfo album;                             // album pages: the details; the tracks are above
-            int daily_slot = -1;                         // day-cycle stamp (00:00 / 06:00) for daily mix rollover
+            std::optional<DailySlot> daily_slot;         // day-cycle stamp (00:00 / 06:00) for daily mix rollover
             bool ordering = false, saving_order = false; // a playlist being put in order by hand
         };
         // An artist's page: the head, songs and albums a page at a time, the introduction (intro holds only its status).
@@ -127,9 +130,8 @@ namespace lyren {
         uint64_t navigations() const {
             return navigations_;
         }
-        // "05-17", for today's mix.
-        std::string_view today() const {
-            return today_;
+        std::chrono::year_month_day today() const {
+            return std::chrono::year_month_day{std::chrono::floor<std::chrono::days>(*daily_slot_)};
         }
 
         // How the page on show came in: when, and from which side (1 forward, -1 back); the same for its tabs.
@@ -285,8 +287,7 @@ namespace lyren {
         LruCache<CachedList, 16> list_cache_;
         LruCache<CachedArtist, 12> artist_cache_;
         uint64_t serial_ = 0, navigations_ = 0;
-        std::string today_;
-        int daily_slot_ = -1;
+        std::optional<DailySlot> daily_slot_;
         uint64_t search_gen_ = 0, mention_gen_ = 0;
         std::string suggest_input_;
         uint64_t suggest_gen_ = 0, suggest_history_serial_ = 0;

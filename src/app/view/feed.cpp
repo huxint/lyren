@@ -2,13 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
-#include <ctime>
 #include <format>
 #include <inplace_vector>
 
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
+#include "core/time.hpp"
 #include "core/utf8.hpp"
 
 namespace lyren {
@@ -29,31 +29,6 @@ namespace lyren {
             constexpr float chip = 64, actions = 32;
             constexpr float picture_w = 400, picture_h = 300, thumb = 148;
         } // namespace look
-
-        std::tm local_tm(int64_t ms) {
-            const auto at = static_cast<std::time_t>(ms / 1000);
-            std::tm out{};
-            localtime_r(&at, &out);
-            return out;
-        }
-
-        int post_year(int64_t ms) {
-            return ms > 0 ? local_tm(ms).tm_year + 1900 : 0;
-        }
-
-        SmallText<8> two_digits(int value) {
-            SmallText<8> out;
-            const auto res = std::format_to_n(out.buf.data(), out.buf.size(), "{:02}", value);
-            out.len = static_cast<size_t>(res.out - out.buf.data());
-            return out;
-        }
-
-        SmallText<8> hhmm(int hour, int minute) {
-            SmallText<8> out;
-            const auto res = std::format_to_n(out.buf.data(), out.buf.size(), "{:02}:{:02}", hour, minute);
-            out.len = static_cast<size_t>(res.out - out.buf.data());
-            return out;
-        }
 
         // What a post says, in a line or two: its words, or the song it shares.
         std::string_view gist(const Post &post) {
@@ -438,7 +413,8 @@ namespace lyren {
         index_.version = posts.version;
         while (index_.count < posts.items.size()) {
             const size_t i = index_.count++;
-            const int year = post_year(posts.items[i].time);
+            const auto ms = posts.items[i].time;
+            const int year = ms > 0 ? local_calendar(std::chrono::milliseconds(ms)).tm_year + 1900 : 0;
             // Undated posts following a dated chapter stay with it instead of splitting the year in two.
             if (!index_.groups.empty() && (index_.groups.back().year == year || (year == 0 && index_.groups.back().year > 0))) {
                 index_.groups.back().to = i + 1;
@@ -516,16 +492,16 @@ namespace lyren {
         } else if (post.time > 0 && timeline) {
             // On one listener's timeline the year lives in the sticky rail; each entry carries only day, month and time
             // locked to the same typographic baseline.
-            const std::tm when = local_tm(post.time);
+            const auto when = local_calendar(std::chrono::milliseconds(post.time));
             const float day_x = x + timeline->year_rail_w;
             const float base = head_y + timeline->baseline;
-            const SmallText<8> day = two_digits(when.tm_mday);
+            const SmallText<8> day = small_format<8>("{:02}", when.tm_mday);
             const float day_w = p.measure(day, timeline->day_style);
             p.text(day_x + (timeline->day_box_w - day_w) / 2, base, day, timeline->day_style);
             const std::string_view month = month_short(when.tm_mon);
             const float month_w = p.measure(month, timeline->month_style);
             p.text(day_x + (timeline->day_box_w - month_w) / 2, base + timeline->month_offset, month, timeline->month_style);
-            p.text(cx, base, hhmm(when.tm_hour, when.tm_min), quiet, std::max(0.f, inner - 40));
+            p.text(cx, base, small_format<8>("{:02}:{:02}", when.tm_hour, when.tm_min), quiet, std::max(0.f, inner - 40));
         }
         const auto marks = highlights(post.text);
         float line_y = text_y;

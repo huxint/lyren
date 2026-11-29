@@ -122,7 +122,7 @@ namespace lyren {
         if (e.failed && now_() >= e.ready_at) {
             e.failed = false;
         }
-        if (!e.ready && !e.failed && !e.request && e.queued < priority) {
+        if (!e.ready && !e.failed && !e.ticket && e.queued < priority) {
             if (e.queued == Priority::none) {
                 e.px = key.variant ? key.variant & ~whole : blur_px;
                 e.bytes = static_cast<size_t>(e.px) * e.px * 4;
@@ -401,6 +401,7 @@ namespace lyren {
         auto it = entries_.find(key);
         if (it != entries_.end() && it->second.ticket == ticket) {
             Cached &e = it->second;
+            e.ticket = 0;
             e.request = 0;
             bytes_ -= e.bytes;
             e.bytes = img.px.size();

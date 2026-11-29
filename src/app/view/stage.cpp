@@ -5,6 +5,7 @@
 #include <format>
 #include <inplace_vector>
 #include <numbers>
+#include <ranges>
 #include <utility>
 
 #include "app/state.hpp"
@@ -486,9 +487,9 @@ namespace lyren {
         const float main_lh = std::round(main.size * 1.45f), roma_lh = std::round(roma.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = 20, soft = main.size * 0.8f;
         const uint64_t serial = playback_.lyrics_serial();
         if (layout_serial_ != serial) {
-            layout_.clear();
-            line_y_.clear();
-            line_aim_.clear();
+            layout_ = std::vector<Block>{};
+            wrapped_ = std::vector<std::string_view>{};
+            settled_.reset();
             manual_until_ = 0;
             ripple_ = false;
             switched_ = -10;
@@ -502,22 +503,28 @@ namespace lyren {
             const float w = p.measure(lyren::tr("No lyrics available"), style);
             return ui.label({r.x + (r.w - w) / 2 * centered, r.y, w + 1, r.h}, lyren::tr("No lyrics available"), style);
         }
-        if (layout_.size() != lines.size() || layout_w_ != r.w || layout_size_ != main.size || layout_font_ != env_.config.theme.font || layout_aux_ != aux_) {
-            layout_.clear();
+        const bool new_lines = layout_.size() != lines.size();
+        if (new_lines || layout_w_ != r.w || layout_size_ != main.size || layout_font_ != env_.config.theme.font || layout_aux_ != aux_) {
+            layout_.resize(lines.size());
+            wrapped_.clear();
             float y = 0;
             const bool show_roma = wants_romanization(aux_), show_trans = wants_translation(aux_);
-            for (const auto &l : lines) {
-                Block block{.lines = p.wrap(l.text, main.size, r.w, main.features), .y = y};
+            for (auto &&[block, l] : std::views::zip(layout_, lines)) {
+                const size_t start = wrapped_.size();
+                p.wrap_into(wrapped_, l.text, main.size, r.w, main.features);
+                block.main_end = wrapped_.size();
                 if (show_roma && !l.romanization.empty()) {
-                    block.romanization = p.wrap(l.romanization, roma.size, r.w);
+                    p.wrap_into(wrapped_, l.romanization, roma.size, r.w);
                 }
+                block.roma_end = wrapped_.size();
                 if (show_trans && !l.translation.empty()) {
-                    block.translation = p.wrap(l.translation, sub.size, r.w);
+                    p.wrap_into(wrapped_, l.translation, sub.size, r.w);
                 }
-                block.h = static_cast<float>(block.lines.size()) * main_lh + static_cast<float>(block.romanization.size()) * roma_lh +
-                          static_cast<float>(block.translation.size()) * sub_lh;
+                block.end = wrapped_.size();
+                block.y = y;
+                block.h = static_cast<float>(block.main_end - start) * main_lh + static_cast<float>(block.roma_end - block.main_end) * roma_lh +
+                          static_cast<float>(block.end - block.roma_end) * sub_lh;
                 y += block.h + gap;
-                layout_.push_back(std::move(block));
             }
             layout_serial_ = serial, layout_w_ = r.w, layout_size_ = main.size, layout_font_ = env_.config.theme.font, layout_aux_ = aux_;
         }
@@ -541,32 +548,27 @@ namespace lyren {
         const float dots_h = main_lh, room = dots_h + gap;
         const int focus = pause >= 0 ? 2 * pause - 1 : 2 * std::max(current, 0);
         const float anchor = r.h * 0.4f;
-        auto aim = [&](int at, size_t i) {
-            const int n = (at + 1) / 2;
-            const Block &block = blocks[static_cast<size_t>(n)];
-            const float centre = (at % 2 ? block.y + dots_h / 2 : block.y + block.h / 2) - anchor;
-            return at % 2 && static_cast<int>(i) >= n ? centre - room : centre;
-        };
-        if (line_y_.size() != blocks.size()) {
-            line_y_.clear();
-            line_aim_.clear();
-            for (size_t i = 0; i < blocks.size(); ++i) {
-                line_y_.push_back({aim(focus, i)});
-                line_aim_.push_back(aim(focus, i));
+        const bool has_dots = focus % 2 != 0;
+        const int dots_idx = (focus + 1) / 2;
+        const Block &focused = blocks[static_cast<size_t>(dots_idx)];
+        ScrollTarget target{focused.y + (has_dots ? dots_h : focused.h) / 2 - anchor, has_dots ? room : 0.f, has_dots ? static_cast<size_t>(dots_idx) : 0};
+        if (new_lines) {
+            for (auto &&[i, block] : std::views::enumerate(layout_)) {
+                block.held = target.at(static_cast<size_t>(i));
+                block.scroll = {block.held};
             }
-            focus_ = focus;
+            settled_ = target;
         } else if (focus != focus_) {
             // Only the next line coming up ripples down the lyrics; a jump (a click, a seek, going back) moves them as one.
             ripple_ = focus > focus_ && focus - focus_ <= 2 && ui.now >= manual_until_;
-            focus_ = focus, switched_ = ui.now;
+            switched_ = ui.now;
         }
+        focus_ = focus;
 
         // The wheel browses freely for a few seconds, then the view glides back to the current line.
-        const bool has_dots = focus_ % 2 != 0;
-        const int dots_idx = (focus_ + 1) / 2;
         if (ui.hovering(r) && ui.input().scroll_y != 0) {
             if (ui.now >= manual_until_) {
-                manual_ = line_y_[static_cast<size_t>(dots_idx)].value + (has_dots ? room : 0.f);
+                manual_ = focused.scroll.value + target.gap;
             }
             manual_ = std::clamp(manual_ + ui.input().scroll_y, -anchor, total + (has_dots ? room : 0.f) - anchor);
             ui.input().scroll_y = 0;
@@ -576,43 +578,49 @@ namespace lyren {
         }
         const bool manual = ui.now < manual_until_;
         if (manual) {
+            target.offset = manual_;
             ui.wake(manual_until_);
         }
         // With a ripple each line below the current one sets off a little later, until then still heading where it
         // was; frames can be far apart, so the time before and after that moment is stepped separately.
         const double last = std::exchange(last_frame_, ui.now);
-        bool moving = false;
-        const float response = (ripple_ ? 0.5f : 0.6f) * t.motion;
-        for (size_t i = 0; i < blocks.size(); ++i) {
-            ui::Spring &spring = line_y_[i];
-            float &held = line_aim_[i];
-            const float target = manual ? manual_ - (has_dots && static_cast<int>(i) >= dots_idx ? room : 0.f) : aim(focus_, i);
-            if (t.motion == 0) {
-                spring = {target}, held = target;
-                continue;
+        if (settled_ != target) {
+            bool moving = false;
+            const float response = (ripple_ ? 0.5f : 0.6f) * t.motion;
+            for (auto &&[i, block] : std::views::enumerate(layout_)) {
+                ui::Spring &spring = block.scroll;
+                float &held = block.held;
+                const float offset = target.at(static_cast<size_t>(i));
+                if (t.motion == 0) {
+                    spring = {offset}, held = offset;
+                    continue;
+                }
+                if (manual) {
+                    spring.advance(offset, static_cast<float>(ui.now - last), 0.18f * t.motion);
+                    held = offset;
+                } else {
+                    const double at = switched_ + (ripple_ ? 0.028 * std::clamp(static_cast<int>(i) - dots_idx, 0, 5) * t.motion : 0);
+                    if (at > last) {
+                        spring.advance(held, static_cast<float>(std::min(ui.now, at) - last), response);
+                    }
+                    if (at < ui.now) {
+                        spring.advance(offset, static_cast<float>(ui.now - std::max(last, at)), response);
+                        held = offset;
+                    }
+                }
+                if (std::abs(spring.value - held) < 0.25f && std::abs(spring.velocity) < 4) {
+                    spring = {held};
+                }
+                if (spring.value != offset || spring.velocity != 0 || held != offset) {
+                    moving = true;
+                }
             }
-            if (manual) {
-                spring.advance(target, static_cast<float>(ui.now - last), 0.18f * t.motion);
-                held = target;
+            if (moving) {
+                settled_.reset();
+                ui.keep_animating();
             } else {
-                const double at = switched_ + (ripple_ ? 0.028 * std::clamp(static_cast<int>(i) - dots_idx, 0, 5) * t.motion : 0);
-                if (at > last) {
-                    spring.advance(held, static_cast<float>(std::min(ui.now, at) - last), response);
-                }
-                if (at < ui.now) {
-                    spring.advance(target, static_cast<float>(ui.now - std::max(last, at)), response);
-                    held = target;
-                }
+                settled_ = target;
             }
-            if (std::abs(spring.value - held) < 0.25f && std::abs(spring.velocity) < 4) {
-                spring = {held};
-            }
-            if (spring.value != target) {
-                moving = true;
-            }
-        }
-        if (moving) {
-            ui.keep_animating();
         }
 
         const float time_gutter = centered < 0.5f ? 52.f : 0.f;
@@ -623,13 +631,18 @@ namespace lyren {
         auto edge = [&](float top, float h) {
             return smooth01(std::min(top - r.y, r.bottom() - top - h) / 92);
         };
-        for (size_t i = 0; i < blocks.size(); ++i) {
+        // Settled rows stay in layout order. During a ripple their springs can move independently.
+        const auto above_view = [](const Block &b) {
+            return b.y + b.h < b.scroll.value;
+        };
+        const auto first = settled_ ? std::ranges::partition_point(blocks, above_view) : blocks.begin();
+        for (size_t i = static_cast<size_t>(first - blocks.begin()); i < blocks.size(); ++i) {
             const Block &block = blocks[i];
-            float top = r.y + block.y - line_y_[i].value;
+            float top = r.y + block.y - block.scroll.value;
             if (static_cast<int>(i) == pause) {
                 // The dots grow in, breathe, light up one by one over the pause and shrink away just before the line.
                 // Anchor them to the actual opening between the preceding and upcoming lines so they never collide with text.
-                const float prev_bottom = i > 0 ? r.y + blocks[i - 1].y + blocks[i - 1].h - line_y_[i - 1].value : top - gap - dots_h;
+                const float prev_bottom = i > 0 ? r.y + blocks[i - 1].y + blocks[i - 1].h - blocks[i - 1].scroll.value : top - gap - dots_h;
                 const float open = i > 0 ? smooth01((top - prev_bottom - gap) / dots_h) : 1.f;
                 const auto dt = static_cast<float>(now - pause_from), done = static_cast<float>((now - pause_from) / (pause_to - pause_from));
                 const float show = std::min(smooth01(dt / 0.4f), smooth01(static_cast<float>(pause_to - now) / 0.45f)) * open;
@@ -644,6 +657,9 @@ namespace lyren {
                         p.rect({cx - size / 2, cy - size / 2, size, size}, t.text.with_alpha((0.3f + 0.65f * fill) * show * edge(cy - dots_h / 2, dots_h)), size / 2);
                     }
                 }
+            }
+            if (settled_ && top > r.bottom()) {
+                break;
             }
             if (top + block.h < r.y || top > r.bottom()) {
                 continue;
@@ -694,14 +710,15 @@ namespace lyren {
                 p.clear_wipe();
                 y += lh;
             };
-            for (auto s : block.lines) {
-                row(s, main, main_lh, t.text.with_alpha(alpha), wipe);
+            size_t j = i ? blocks[i - 1].end : 0;
+            for (; j < block.main_end; ++j) {
+                row(wrapped_[j], main, main_lh, t.text.with_alpha(alpha), wipe);
             }
-            for (auto s : block.romanization) {
-                row(s, roma, roma_lh, t.text.with_alpha(alpha * 0.62f), false);
+            for (; j < block.roma_end; ++j) {
+                row(wrapped_[j], roma, roma_lh, t.text.with_alpha(alpha * 0.62f), false);
             }
-            for (auto s : block.translation) {
-                row(s, sub, sub_lh, t.text.with_alpha(alpha * 0.78f), false);
+            for (; j < block.end; ++j) {
+                row(wrapped_[j], sub, sub_lh, t.text.with_alpha(alpha * 0.78f), false);
             }
             p.set_zoom(1);
             if (it.clicked) {

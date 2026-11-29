@@ -4,7 +4,6 @@
 
 #include <array>
 #include <charconv>
-#include <ctime>
 #include <format>
 #include <iterator>
 #include <ranges>
@@ -15,6 +14,7 @@
 #include "core/encoding.hpp"
 #include "core/i18n.hpp"
 #include "core/log.hpp"
+#include "core/time.hpp"
 #include "net/fetch.hpp"
 #include "qq/crypto.hpp"
 #include "qq/auth.hpp"
@@ -628,10 +628,8 @@ namespace lyren::qq {
 
         // Comment times use the day and year relative to today.
         std::string when(int64_t seconds) {
-            std::time_t t = static_cast<std::time_t>(seconds), now = std::time(nullptr);
-            std::tm a, b;
-            localtime_r(&t, &a);
-            localtime_r(&now, &b);
+            const auto a = local_calendar(std::chrono::seconds(seconds));
+            const auto b = local_calendar(std::chrono::system_clock::now().time_since_epoch());
             if (a.tm_year == b.tm_year && a.tm_yday == b.tm_yday) {
                 return std::format("{:02}:{:02}", a.tm_hour, a.tm_min);
             }
@@ -656,10 +654,6 @@ namespace lyren::qq {
 
         // Toplists share no ids with playlists; they are told apart by this prefix.
         constexpr std::string_view top_prefix = "top:";
-
-        std::string millis() {
-            return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
-        }
 
         Result<uint64_t> directory_id(std::string_view id) {
             if (id.starts_with("dir:")) {
@@ -1986,7 +1980,7 @@ namespace lyren::qq {
                                                                                                                 {"s", "3"},
                                                                                                                 {"d", "72"},
                                                                                                                 {"v", "4"},
-                                                                                                                {"t", millis()},
+                                                                                                                {"t", std::to_string(unix_timestamp<std::chrono::milliseconds>())},
                                                                                                                 {"daid", "383"},
                                                                                                                 {"pt_3rd_aid", "100497308"},
                                                                                                                 {"u1", "https://graph.qq.com/oauth2.0/login_jump"}}),
@@ -2023,7 +2017,7 @@ namespace lyren::qq {
                                                                         {"g", "1"},
                                                                         {"from_ui", "1"},
                                                                         {"ptlang", "2052"},
-                                                                        {"action", "0-0-" + millis()},
+                                                                        {"action", "0-0-" + std::to_string(unix_timestamp<std::chrono::milliseconds>())},
                                                                         {"js_ver", js_version_},
                                                                         {"js_type", "1"},
                                                                         {"pt_uistyle", "40"},
@@ -2089,7 +2083,7 @@ namespace lyren::qq {
                                                                                {"update_auth", "1"},
                                                                                {"openapi", "1010"},
                                                                                {"g_tk", std::to_string(hash33(p_skey, 5381))},
-                                                                               {"auth_time", millis()},
+                                                                               {"auth_time", std::to_string(unix_timestamp<std::chrono::milliseconds>())},
                                                                                {"ui", crypto::random_hex(32)}}),
                                                .headers = {"Content-Type: application/x-www-form-urlencoded", "Referer: https://graph.qq.com/", "Origin: https://graph.qq.com"},
                                                .follow_redirects = false,

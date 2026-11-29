@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -43,8 +44,18 @@ namespace lyren {
 
     private:
         struct Block {
-            std::vector<std::string_view> lines, romanization, translation; // wrapped, pointing into the lyrics
+            size_t main_end, roma_end, end; // successive ends in wrapped_
             float y = 0, h = 0;
+            ui::Spring scroll;
+            float held = 0; // the scroll target before a ripple reaches this line
+        };
+        struct ScrollTarget {
+            float offset, gap;
+            size_t gap_at; // the pause dots open a gap just before this line
+            float at(size_t i) const {
+                return i < gap_at ? offset : offset - gap;
+            }
+            bool operator==(const ScrollTarget &) const = default;
         };
 
         // centered: 0 lines start at the left, 1 they are centred.
@@ -55,14 +66,12 @@ namespace lyren {
         LyricAux aux_ = LyricAux::translation;
         float cover_px_ = 64;
         std::vector<Block> layout_;
+        std::vector<std::string_view> wrapped_; // all display lines, borrowing from the current lyrics
         float layout_w_ = 0, layout_size_ = 0;
         std::string layout_font_;
         uint64_t layout_serial_ = 0; // the lyrics the layout was made from
         LyricAux layout_aux_ = LyricAux::translation;
-        // Each line scrolls on its own spring towards the offset it aims at. When the next line comes up, the lines below
-        // it set off a little later than the ones above, so the change ripples down; jumps and the wheel move them as one.
-        std::vector<ui::Spring> line_y_;
-        std::vector<float> line_aim_;
+        std::optional<ScrollTarget> settled_; // all springs rest at these offsets until the focus, layout or manual scroll changes
         std::vector<ui::Painter::Lift> lyric_lifts_;
         float manual_ = 0;
         int focus_ = 0; // what the view centres on: 2i is line i, 2i - 1 the pause before it

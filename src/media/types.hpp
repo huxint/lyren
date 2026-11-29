@@ -98,9 +98,9 @@ namespace lyren {
         uint32_t duration = 0;           // whole seconds; zero when the service supplies no duration
         int type = 0;                    // QQ Music's song type, also used when editing a playlist
         Source source = Source::netease;
-        std::string instance;           // non-empty for multi-instance sources (e.g. Subsonic servers)
         bool cloud = false;             // uploaded to the user's NetEase cloud drive
         bool paid = false;              // the listing says more than a preview takes a membership or a purchase
+        std::string instance;           // non-empty for multi-instance sources (e.g. Subsonic servers)
         std::vector<ArtistRef> artists; // full artist list when provided by the service
     };
 

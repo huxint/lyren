@@ -1,9 +1,49 @@
 #include <doctest/doctest.h>
 #include <png.h>
+#include <turbojpeg.h>
+
+#include <algorithm>
+#include <memory>
 
 #include "gfx/image.hpp"
 
 using namespace lyren::gfx;
+
+TEST_CASE("JPEG covers preserve the exact center of a subsampled picture at native DCT scales") {
+    for (const bool wide : {true, false}) {
+        const int w = wide ? 260 : 66, h = wide ? 66 : 260;
+        std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
+        for (size_t i = 0; i < rgb.size(); ++i) {
+            rgb[i] = static_cast<uint8_t>(i * 17 + i / 11);
+        }
+        std::unique_ptr<void, decltype(&tj3Destroy)> encoder(tj3Init(TJINIT_COMPRESS), tj3Destroy);
+        REQUIRE(encoder);
+        REQUIRE(tj3Set(encoder.get(), TJPARAM_SUBSAMP, TJSAMP_420) == 0);
+        REQUIRE(tj3Set(encoder.get(), TJPARAM_QUALITY, 85) == 0);
+        unsigned char *buf = nullptr;
+        size_t len = 0;
+        const int result = tj3Compress8(encoder.get(), rgb.data(), w, 0, h, TJPF_RGB, &buf, &len);
+        std::unique_ptr<unsigned char, decltype(&tj3Free)> owner(buf, tj3Free);
+        REQUIRE(result == 0);
+        const std::span<const uint8_t> data{buf, len};
+        for (const uint32_t divisor : {1u, 2u}) {
+            std::string error;
+            const uint32_t side = 66 / divisor;
+            const Image picture = decode_fit(data, 260 / divisor, error);
+            const Image cover = decode_square(data, side, error);
+            REQUIRE(error.empty());
+            REQUIRE(picture.w == static_cast<uint32_t>(w) / divisor);
+            REQUIRE(picture.h == static_cast<uint32_t>(h) / divisor);
+            REQUIRE(cover.w == side);
+            REQUIRE(cover.h == side);
+            const uint32_t x0 = (picture.w - side) / 2, y0 = (picture.h - side) / 2;
+            for (uint32_t y = 0; y < side; ++y) {
+                const auto row = std::span(cover.px).subspan(y * side * 4, side * 4);
+                CHECK(std::ranges::equal(row, std::span(picture.px).subspan(((y + y0) * picture.w + x0) * 4, row.size())));
+            }
+        }
+    }
+}
 
 TEST_CASE("WebP covers crop and downscale the first canvas with premultiplied alpha") {
     static constexpr uint8_t still[]{

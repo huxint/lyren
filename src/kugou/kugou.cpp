@@ -10,6 +10,7 @@
 
 #include "core/crypto.hpp"
 #include "core/encoding.hpp"
+#include "core/time.hpp"
 #include "kugou/json.hpp"
 
 namespace lyren::kugou {
@@ -24,10 +25,6 @@ namespace lyren::kugou {
 
         constexpr std::string_view square_url = "http://www2.kugou.kugou.com/yueku/v9/special/getSpecial";
         constexpr std::string_view comment_code = "fc4be23b4e972707f36b8a828a93ba8a";
-
-        int64_t milliseconds() {
-            return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-        }
 
         std::string hash_id(std::string value) {
             if (value.size() != 32 || !std::ranges::all_of(value, [](unsigned char c) {
@@ -547,7 +544,7 @@ namespace lyren::kugou {
                        {"clientver", 11451},
                        {"mid", client.get("mid")},
                        {"dfid", client.get("dfid").empty() ? "-" : client.get("dfid")},
-                       {"clienttime", milliseconds()},
+                       {"clienttime", unix_timestamp<std::chrono::milliseconds>()},
                        {"key", std::string(android_salt)},
                        {"fields", "album_info,author_name,audio_info,ori_audio_name,base,songname,classification"}};
             auto reply = co_await ok(co_await client.send(request("https://gateway.kugou.com/v3/album_audio/audio", {}, json::write(body), {},
@@ -997,7 +994,7 @@ namespace lyren::kugou {
         }
         Params query{{"dfid", "0"},
                      {"mid", client.get("mid")},
-                     {"clienttime", std::to_string(milliseconds())},
+                     {"clienttime", std::to_string(unix_timestamp<std::chrono::milliseconds>())},
                      {"uuid", "0"},
                      {"extdata", id},
                      {"appid", "1005"},

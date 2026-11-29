@@ -72,12 +72,6 @@ namespace lyren::local {
         Task<Result<Batch>> artist_albums(std::string id, int offset) override;
 
     private:
-        struct ScanResult {
-            uint64_t gen = 0;
-            std::vector<Track> tracks;
-            std::vector<Store::LocalTrackCache> cache;
-        };
-
         void rebuild_index(std::vector<Track> tracks);
         void cancel_scan();
 
@@ -92,7 +86,11 @@ namespace lyren::local {
         StringMap<std::vector<size_t>> album_tracks_;
         StringMap<std::vector<size_t>> artist_tracks_;
         StringMap<std::vector<size_t>> artist_albums_;
-        StringMap<size_t> track_by_id_;
+        struct IndexedFile {
+            Store::FileStamp stamp;
+            size_t index;
+        };
+        StringHashMap<IndexedFile> track_by_id_;
 
         uint64_t serial_ = 1;
         uint64_t scan_gen_ = 0;

@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cmath>
+#include <fstream>
 #include <mutex>
 #include <optional>
 
@@ -17,6 +18,7 @@
 #include "wl/display.hpp"
 #include "wl/window.hpp"
 #include "http_server.hpp"
+#include "temp_dir.hpp"
 
 using namespace lyren;
 
@@ -464,6 +466,40 @@ TEST_CASE("visible covers overtake preloads and promotion does not duplicate a d
     };
     CHECK(std::ranges::count_if(requests, visible) == 1);
     CHECK(std::ranges::any_of(std::span(requests).first(3), visible));
+}
+
+TEST_CASE("drawing a local cover during its preload keeps a single pixel reservation") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    net::Http http;
+    test::TempDir dir;
+    const std::string path = (dir.path / "cover.webp").string();
+    std::ofstream(path, std::ios::binary) << cover_body();
+    Images images(
+        g.loop, http, g.renderer,
+        [&] {
+            g.loop.quit();
+        },
+        [] {
+            return 1.;
+        });
+    images.prefetch(path, 512);
+    const size_t reserved = images.bytes();
+    // The pump has submitted the job, but the loop has yet to dispatch its completion.
+    g.loop.defer([&] {
+        images.get(path, 512);
+        CHECK(images.bytes() == reserved);
+    });
+    auto timeout = g.loop.after(3s, [&] {
+        g.loop.quit();
+    });
+    g.loop.run();
+    g.loop.cancel(timeout);
+    const auto &image = images.get(path, 512);
+    REQUIRE(image.ready);
+    CHECK(images.bytes() == image.bytes);
+    images.erase(path);
+    CHECK(images.bytes() == 0);
 }
 
 TEST_CASE("stationary cover preloads settle under cache pressure and visible requests still load") {

@@ -13,6 +13,7 @@
 #include "core/encoding.hpp"
 #include "core/log.hpp"
 #include "core/i18n.hpp"
+#include "core/time.hpp"
 #include "ncm/crypto.hpp"
 #include "net/fetch.hpp"
 
@@ -24,10 +25,6 @@ namespace lyren::ncm {
     static constexpr const char *ua_osx = "User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
     static constexpr const char *ua_xeapi = "User-Agent: NeteaseMusic/9.5.61.260802021928(9005061);Dalvik/2.1.0 (Linux; U; Android 12; HBN-AL00 Build/cd737a2.0)";
     static constexpr const char *form = "Content-Type: application/x-www-form-urlencoded";
-
-    static int64_t now_ms() {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-    }
 
     using Pairs = std::vector<std::pair<std::string, std::string>>;
 
@@ -58,14 +55,14 @@ namespace lyren::ncm {
             c["_ntes_nuid"] = random_hex(32);
         }
         if (!c.contains("_ntes_nnid")) {
-            c["_ntes_nnid"] = c["_ntes_nuid"] + ',' + std::to_string(now_ms());
+            c["_ntes_nnid"] = c["_ntes_nuid"] + ',' + std::to_string(unix_timestamp<std::chrono::milliseconds>());
         }
         if (!c.contains("WNMCID")) {
             std::string s;
             for (int i = 0; i < 6; ++i) {
                 s += static_cast<char>('a' + rng() % 26);
             }
-            c["WNMCID"] = s + '.' + std::to_string(now_ms()) + ".01.0";
+            c["WNMCID"] = s + '.' + std::to_string(unix_timestamp<std::chrono::milliseconds>()) + ".01.0";
         }
         c.try_emplace("WEVNSM", "1.0.0");
         if (!c.contains("deviceId")) {
@@ -134,11 +131,11 @@ namespace lyren::ncm {
                          {"appver", log ? "3.1.10.5100" : get("appver")},
                          {"versioncode", "140"},
                          {"mobilename", ""},
-                         {"buildver", std::to_string(now_ms() / 1000)},
+                         {"buildver", std::to_string(unix_timestamp())},
                          {"resolution", "1920x1080"},
                          {"__csrf", get("__csrf")},
                          {"channel", get("channel")},
-                         {"requestId", std::format("{}_{:04}", now_ms(), std::random_device{}() % 1000)}};
+                         {"requestId", std::format("{}_{:04}", unix_timestamp<std::chrono::milliseconds>(), std::random_device{}() % 1000)}};
             if (logged_in()) {
                 header.emplace_back("MUSIC_U", get("MUSIC_U"));
             } else if (!get("MUSIC_A").empty()) {
@@ -175,7 +172,7 @@ namespace lyren::ncm {
             for (char &digit : nonce) {
                 digit += static_cast<char>(random() % 10);
             }
-            const std::string timestamp = std::to_string(now_ms());
+            const std::string timestamp = std::to_string(unix_timestamp<std::chrono::milliseconds>());
             net::Request req{.url = endpoint("https://interface.music.163.com/api/bsr/sk/get"),
                              .body = form_body({{"appVersion", "9.5.61"},
                                                 {"currentKeyVersion", ""},
@@ -203,7 +200,7 @@ namespace lyren::ncm {
         if (!body) {
             co_return Reply{.error = std::move(body.error())};
         }
-        const std::string buildver = std::to_string(now_ms() / 1000);
+        const std::string buildver = std::to_string(unix_timestamp());
         Pairs wire(cookies.begin(), cookies.end());
         std::erase_if(wire, [](const auto &field) {
             return field.first == "os" || field.first == "osver" || field.first == "appver" || field.first == "buildver" || field.first == "sDeviceId";

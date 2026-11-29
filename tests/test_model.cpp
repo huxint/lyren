@@ -1,4 +1,6 @@
 #include <doctest/doctest.h>
+#include <taglib/fileref.h>
+#include <taglib/tag.h>
 
 #include <fstream>
 #include <memory>
@@ -1436,49 +1438,70 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     Loop loop;
     Store store(":memory:");
     local::LocalProvider provider(loop, &store, dir.path / "covers");
-    bool done = false;
+    auto wait_for_scan = [&] {
+        const auto guard = loop.after(5s, [&] {
+            loop.quit();
+        });
+        loop.run();
+        loop.cancel(guard);
+        REQUIRE_FALSE(provider.scanning());
+    };
     provider.on_change = [&] {
-        done = true;
         loop.quit();
     };
-    const auto guard = loop.after(std::chrono::seconds(5), [&] {
-        loop.quit();
-    });
+
+    const auto mp3 = dir.path / "Second.mp3";
+    const auto edit_title = [&](const char *title) {
+        TagLib::FileRef file(mp3.c_str());
+        REQUIRE(file.tag());
+        file.tag()->setTitle(title);
+        REQUIRE(file.save());
+    };
+    edit_title("Demo Take A");
+    const auto second = std::chrono::floor<std::chrono::seconds>(std::filesystem::last_write_time(mp3));
+    std::filesystem::last_write_time(mp3, second + 100ms);
     provider.set_folders({dir.path.string()});
-    if (!done) {
-        loop.run();
-    }
-    loop.cancel(guard);
+    wait_for_scan();
 
     REQUIRE(provider.all_tracks().size() == 2);
-    CHECK(store.local_tracks().size() == 2);
-
-    // Resolve paths (CLI/DnD) returns tracks directly.
     const std::string dir_str = dir.path.string();
-    const auto resolved = provider.resolve_paths({&dir_str, 1});
-    CHECK(resolved.size() == 2);
+    CHECK(provider.resolve_paths({&dir_str, 1}).size() == 2);
 
-    // LocalProvider search and stream work seamlessly.
-    std::optional<Batch> search_res;
-    auto run_search = [&]() -> Task<void> {
-        auto r = co_await provider.search("Demo", SearchKind::tracks, 0, 10);
-        if (r) {
-            search_res = std::move(*r);
-        }
-    };
-    spawn(run_search());
-    REQUIRE(search_res.has_value());
-    REQUIRE(search_res->tracks.size() == 1);
-    CHECK(search_res->tracks[0].title == "Demo Song");
+    const auto page = test::run(loop, provider.search(" dEmO ", SearchKind::tracks, 0, 1));
+    REQUIRE(page);
+    REQUIRE(page->tracks.size() == 1);
+    CHECK(page->tracks.front().title == "Demo Song");
+    CHECK(page->total == 2);
+    CHECK(page->next_offset == 1);
+    const auto stream = test::run(loop, provider.stream(page->tracks.front(), Quality::lossless));
+    REQUIRE(stream);
+    CHECK(stream->url == "file://" + single->id);
 
-    std::optional<Stream> stream_res;
-    auto run_stream = [&]() -> Task<void> {
-        auto r = co_await provider.stream(search_res->tracks[0], Quality::lossless);
-        if (r) {
-            stream_res = std::move(*r);
-        }
-    };
-    spawn(run_stream());
-    REQUIRE(stream_res.has_value());
-    CHECK(stream_res->url.starts_with("file://"));
+    // A tag edit can preserve both the file size and the whole-second timestamp.
+    const auto size = std::filesystem::file_size(mp3);
+    edit_title("Demo Take B");
+    REQUIRE(std::filesystem::file_size(mp3) == size);
+    std::filesystem::last_write_time(mp3, second + 200ms);
+    provider.rescan();
+    wait_for_scan();
+    const auto next = test::run(loop, provider.search("Demo", SearchKind::tracks, page->next_offset, 1));
+    REQUIRE(next);
+    REQUIRE(next->tracks.size() == 1);
+    CHECK(next->tracks.front().title == "Demo Take B");
+    CHECK(next->next_offset == -1);
+
+    std::ofstream(dir.path / "cover.jpg").put('x');
+    std::filesystem::remove(dir.path / "Demo Song.flac");
+    provider.rescan();
+    wait_for_scan();
+    REQUIRE(provider.all_tracks().size() == 1);
+    CHECK(provider.all_tracks().front().cover == "file://" + (dir.path / "cover.jpg").string());
+
+    std::filesystem::remove(dir.path / "cover.jpg");
+    provider.rescan();
+    wait_for_scan();
+    local::LocalProvider restored(loop, &store, dir.path / "covers");
+    REQUIRE(restored.all_tracks().size() == 1);
+    CHECK(restored.all_tracks().front().title == "Demo Take B");
+    CHECK(restored.all_tracks().front().cover.empty());
 }

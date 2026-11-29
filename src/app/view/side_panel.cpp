@@ -177,17 +177,13 @@ namespace lyren {
         const bool first_frame = prev_frame <= 0;
         const float dt = first_frame ? 0.f : std::clamp(static_cast<float>(ui.now - prev_frame), 0.f, 0.05f);
         const uint64_t sig = queue_signature(songs);
-        const bool reset_motion = row_motion_.size() != songs.size() || queue_sig_ != sig;
+        const bool reset_motion = queue_sig_ != sig;
         if (reset_motion) {
             drag_from_ = drag_slot_ = settle_idx_ = -1;
             dragging_ = false;
             drag_lift_ = {};
             drag_vel_ = 0;
-            row_motion_.resize(songs.size());
-            for (int i = 0; i < count; ++i) {
-                const float y = static_cast<float>(i) * row_h;
-                row_motion_[static_cast<size_t>(i)] = {.y = {y, 0}, .x = {0, 0}, .held_y = y, .delay_until = 0};
-            }
+            row_motion_.clear();
             queue_sig_ = sig;
         }
         if (drag_from_ >= count) {
@@ -214,6 +210,14 @@ namespace lyren {
             }
             return i;
         };
+        auto motion = [&](int i) -> RowMotion & {
+            auto pos = std::ranges::lower_bound(row_motion_, i, {}, &RowMotion::index);
+            if (pos == row_motion_.end() || pos->index != i) {
+                const float y = static_cast<float>(visual_slot(i)) * row_h;
+                pos = row_motion_.insert(pos, {.y = {y, 0}, .held_y = y, .index = i});
+            }
+            return *pos;
+        };
 
         if (drag_from_ >= 0) {
             if (ui.input().left_down) {
@@ -221,7 +225,7 @@ namespace lyren {
                     dragging_ = true;
                     settle_idx_ = -1;
                     drag_slot_ = drag_from_;
-                    drag_y_ = row_motion_[static_cast<size_t>(drag_from_)].y.value;
+                    drag_y_ = motion(drag_from_).y.value;
                     drag_last_y_ = drag_y_;
                     drag_vel_ = 0;
                 }
@@ -260,14 +264,14 @@ namespace lyren {
                     if (drag_slot_ != prev_slot && t.motion > 0) {
                         const int lo = std::min(prev_slot, drag_slot_);
                         const int hi = std::max(prev_slot, drag_slot_);
-                        for (int k = 0; k < count; ++k) {
-                            if (k == drag_from_) {
+                        for (auto &rm : row_motion_) {
+                            if (rm.index == drag_from_) {
                                 continue;
                             }
-                            const int s = visual_slot(k);
+                            const int s = visual_slot(rm.index);
                             if (s >= lo && s <= hi) {
                                 const int dist = std::abs(s - drag_slot_);
-                                row_motion_[static_cast<size_t>(k)].delay_until = ui.now + 0.016 * std::min(dist, 4) * t.motion;
+                                rm.delay_until = ui.now + 0.016 * std::min(dist, 4) * t.motion;
                             }
                         }
                     }
@@ -275,16 +279,12 @@ namespace lyren {
             } else {
                 if (dragging_ && drag_slot_ >= 0 && drag_slot_ < count) {
                     const int from = drag_from_, to = drag_slot_;
-                    row_motion_[static_cast<size_t>(from)].y = {drag_y_, std::clamp(drag_vel_ * 0.2f, -360.f, 360.f)};
-                    row_motion_[static_cast<size_t>(from)].x = {0, 0};
-                    row_motion_[static_cast<size_t>(from)].held_y = drag_y_;
-                    row_motion_[static_cast<size_t>(from)].delay_until = 0;
+                    motion(from) = {.y = {drag_y_, std::clamp(drag_vel_ * 0.2f, -360.f, 360.f)}, .held_y = drag_y_, .index = from};
                     if (from != to) {
-                        if (from < to) {
-                            std::rotate(row_motion_.begin() + from, row_motion_.begin() + from + 1, row_motion_.begin() + to + 1);
-                        } else {
-                            std::rotate(row_motion_.begin() + to, row_motion_.begin() + from, row_motion_.begin() + from + 1);
+                        for (auto &rm : row_motion_) {
+                            rm.index = visual_slot(rm.index);
                         }
+                        std::ranges::sort(row_motion_, {}, &RowMotion::index);
                         playback_.move(from, to);
                         queue_sig_ = queue_signature(playback_.queue());
                         just_moved = true;
@@ -322,8 +322,25 @@ namespace lyren {
 
         const int sim_first = std::max(0, first - 6);
         const int sim_last = std::min(live_count - 1, last + 6);
-        for (int i = 0; i < live_count; ++i) {
-            RowMotion &rm = row_motion_[static_cast<size_t>(i)];
+        auto sync_rows = [&] {
+            std::erase_if(row_motion_, [&](const RowMotion &rm) {
+                return (rm.index < sim_first || rm.index > sim_last) && rm.index != drag_from_ && rm.index != settle_idx_ && rm.index != live_current;
+            });
+            if (row_motion_.empty()) {
+                row_motion_.reserve(static_cast<size_t>(std::max(0, sim_last - sim_first + 1)));
+            }
+            for (int i = sim_first; i <= sim_last; ++i) {
+                motion(i);
+            }
+            if (live_current >= 0) {
+                motion(live_current);
+            }
+        };
+        if (!row_motion_.empty()) {
+            sync_rows();
+        }
+        for (auto &rm : row_motion_) {
+            const int i = rm.index;
             const float ty = static_cast<float>(visual_slot(i)) * row_h;
             if (dragging_ && i == drag_from_) {
                 rm.y = {drag_y_, 0};
@@ -332,8 +349,7 @@ namespace lyren {
                 rm.delay_until = 0;
                 continue;
             }
-            const bool near_view = (i >= sim_first && i <= sim_last) || i == settle_idx_ || i == live_current;
-            if (t.motion == 0 || first_frame || !near_view) {
+            if (t.motion == 0 || first_frame) {
                 rm.y = {ty, 0};
                 rm.x = {0, 0};
                 rm.held_y = ty;
@@ -372,9 +388,12 @@ namespace lyren {
                 animating = true;
             }
         }
-        if (settle_idx_ >= live_count || (!dragging_ && lift <= 0.001f && settle_idx_ >= 0 &&
-                                          std::abs(row_motion_[static_cast<size_t>(settle_idx_)].y.value - static_cast<float>(settle_idx_) * row_h) < 0.5f)) {
+        if (settle_idx_ >= live_count ||
+            (!dragging_ && lift <= 0.001f && settle_idx_ >= 0 && std::abs(motion(settle_idx_).y.value - static_cast<float>(settle_idx_) * row_h) < 0.5f)) {
             settle_idx_ = -1;
+        }
+        if (drag_from_ < 0 && settle_idx_ < 0 && !animating) {
+            row_motion_.clear();
         }
         if (dragging_) {
             if (std::abs(drag_vel_) > 8.f) {
@@ -384,10 +403,18 @@ namespace lyren {
             }
         }
 
+        // At rest the row index gives its exact position without keeping any per-song state.
+        auto position = [&](int i) {
+            if (row_motion_.empty()) {
+                return std::pair{0.f, static_cast<float>(i) * row_h};
+            }
+            const auto &rm = motion(i);
+            return std::pair{rm.x.value, rm.y.value};
+        };
         // One highlight glides on song changes and rides directly with its row while reordering.
         const float lit = ui.anim(ui.id("queue-lit"), live_current >= 0 ? 1 : 0, pace::steady);
         if (live_current >= 0 && live_current < live_count) {
-            const float cur_ty = row_motion_[static_cast<size_t>(live_current)].y.value;
+            const float cur_ty = position(live_current).second;
             if (last_current_ < 0 || last_current_ >= live_count || t.motion == 0 || first_frame || reset_motion) {
                 current_y_ = {cur_ty, 0};
                 current_gliding_ = false;
@@ -414,15 +441,15 @@ namespace lyren {
 
         const int elevated = dragging_ ? drag_from_ : (settle_idx_ >= 0 && lift > 0.001f ? settle_idx_ : -1);
         if (lit > 0 && live_current >= 0 && live_current < live_count && live_current != elevated) {
-            const float cur_x = row_motion_[static_cast<size_t>(live_current)].x.value;
+            const float cur_x = position(live_current).first;
             p.rect({view.x + cur_x + 2, view.y + current_y_.value - off + 2, view.w - cur_x - 4, row_h - 4}, t.accent.with_alpha(0.12f * lit), t.radius_s());
         }
 
         auto draw_row = [&](int i, float row_lift, bool interactive) {
             const Track &track = live_songs[static_cast<size_t>(i)];
-            const RowMotion &rm = row_motion_[static_cast<size_t>(i)];
-            const float x_off = row_lift > 0.001f ? 0.f : rm.x.value;
-            const Rect row{view.x + x_off, view.y + rm.y.value - off, view.w - x_off, row_h};
+            const auto [x, y] = position(i);
+            const float x_off = row_lift > 0.001f ? 0.f : x;
+            const Rect row{view.x + x_off, view.y + y - off, view.w - x_off, row_h};
             if (row.bottom() < view.y - row_h || row.y > view.bottom() + row_h) {
                 return;
             }
@@ -479,10 +506,9 @@ namespace lyren {
 
         ui.push_id(ui.id("queue-rows"));
         for (int i = sim_first; i <= sim_last; ++i) {
-            if (i == elevated) {
-                continue;
+            if (i != elevated) {
+                draw_row(i, 0.f, true);
             }
-            draw_row(i, 0.f, true);
         }
         if (elevated >= 0 && elevated < live_count) {
             draw_row(elevated, lift, !dragging_);
@@ -496,8 +522,23 @@ namespace lyren {
             p.gradient({view.x, view.y, view.w, 12}, t.surface.with_alpha(0.9f), t.surface.with_alpha(0));
         }
         ui.end_scroll();
+        if (row_motion_.empty() && (drag_from_ >= 0 || remove >= 0)) {
+            sync_rows();
+        }
         if (remove >= 0) {
-            row_motion_.erase(row_motion_.begin() + remove);
+            std::erase_if(row_motion_, [&](const RowMotion &rm) {
+                return rm.index == remove;
+            });
+            for (auto &rm : row_motion_) {
+                if (rm.index > remove) {
+                    --rm.index;
+                }
+            }
+            if (settle_idx_ == remove) {
+                settle_idx_ = -1;
+            } else if (settle_idx_ > remove) {
+                --settle_idx_;
+            }
             playback_.remove(remove);
             queue_sig_ = queue_signature(playback_.queue());
         } else if (jump >= 0) {

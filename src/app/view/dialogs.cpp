@@ -4,7 +4,6 @@
 #include <charconv>
 #include <chrono>
 #include <cstdlib>
-#include <ctime>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -17,6 +16,7 @@
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
+#include "core/time.hpp"
 #include "gfx/image.hpp"
 #include "sys/paths.hpp"
 
@@ -1035,9 +1035,7 @@ namespace lyren {
                 std::error_code ec;
                 std::filesystem::create_directories(dir, ec);
                 if (!ec) {
-                    const std::time_t now = std::time(nullptr);
-                    std::tm local{};
-                    localtime_r(&now, &local);
+                    const auto local = local_calendar(std::chrono::system_clock::now().time_since_epoch());
                     const std::string stem =
                         std::format("lyren-{:04}{:02}{:02}-{:02}{:02}{:02}", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec);
                     std::filesystem::path target = dir / std::format("{}.{}", stem, ext);

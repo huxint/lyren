@@ -7,6 +7,7 @@
 
 #include "core/crypto.hpp"
 #include "core/i18n.hpp"
+#include "core/time.hpp"
 
 namespace lyren::qishui {
 
@@ -102,7 +103,7 @@ namespace lyren::qishui {
         }
         if (get("search_cdid").empty()) {
             session["search_cdid"] = crypto::random_uuid();
-            session["search_first_use"] = std::to_string(std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+            session["search_first_use"] = std::to_string(unix_timestamp());
             changed = true;
         }
         if (get("signer_url").empty()) {
@@ -170,7 +171,7 @@ namespace lyren::qishui {
             headers["x-ss-stub"] = crypto::md5_hex(*body, true);
         }
         if (!get("signer_url").empty()) {
-            const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            const auto now = unix_timestamp<std::chrono::milliseconds>();
             Json sign_request{{"url", url}, {"method", body ? "POST" : "GET"}, {"body", body.value_or("")}, {"headers", headers}, {"ts_ms", now}};
             auto signed_request = co_await ok(co_await signer("/sign", glz::write_json(sign_request).value()));
             if (generation != gen) {
@@ -216,7 +217,7 @@ namespace lyren::qishui {
     }
 
     Task<Result<Json>> Client::android_search(std::string type, std::string query, std::string cursor, int count) {
-        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto now = unix_timestamp<std::chrono::milliseconds>();
         constexpr std::string_view head = "device_platform=android&os=android&ssmix=a&cdid=";
         constexpr std::string_view mid = "&channel=xiaomi_8478_64&aid=386088&app_name=luna&package=com.luna.music&version_code=100198030&version_name=19.8.0"
                                          "&manifest_version_code=100198030&update_version_code=100198030&hybrid_version_code=100198030&resolution=1080%2A1920&dpi=480"

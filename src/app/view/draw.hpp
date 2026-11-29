@@ -5,12 +5,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <ctime>
 #include <format>
 #include <string>
 #include <utility>
 
 #include "core/i18n.hpp"
+#include "core/time.hpp"
 #include "core/utf8.hpp"
 #include "media/lyrics.hpp"
 #include "media/types.hpp"
@@ -43,11 +43,9 @@ namespace lyren {
     }
 
     inline SmallText<16> mmss(double seconds) {
-        SmallText<16> out;
-        const auto whole = static_cast<uint32_t>(std::max(0.0, seconds));
-        const auto res = std::format_to_n(out.buf.data(), out.buf.size(), "{}:{:02}", whole / 60, whole % 60);
-        out.len = static_cast<size_t>(res.out - out.buf.data());
-        return out;
+        using namespace std::chrono;
+        const auto whole = duration_cast<std::chrono::seconds>(duration<double>(std::max(0.0, seconds)));
+        return small_format<16>("{}:{:02}", duration_cast<minutes>(whole).count(), (whole % minutes{1}).count());
     }
 
     inline SmallText<24> int_text(int64_t n) {
@@ -236,15 +234,14 @@ namespace lyren {
         if (ms <= 0) {
             return {};
         }
-        const std::time_t at = static_cast<std::time_t>(ms / 1000), now = std::time(nullptr);
-        static thread_local std::time_t cached_sec = -1;
+        const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+        static thread_local std::chrono::sys_seconds cached_sec = std::chrono::sys_seconds::min();
         static thread_local std::tm cached_now{};
         if (now != cached_sec) {
-            localtime_r(&now, &cached_now);
+            cached_now = local_calendar(now.time_since_epoch());
             cached_sec = now;
         }
-        std::tm a{};
-        localtime_r(&at, &a);
+        const auto a = local_calendar(std::chrono::milliseconds(ms));
         if (a.tm_year == cached_now.tm_year && a.tm_yday == cached_now.tm_yday) {
             return small_format<16>("{:02}:{:02}", a.tm_hour, a.tm_min);
         }

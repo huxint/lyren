@@ -86,22 +86,18 @@ namespace lyren {
             if (seconds <= 0) {
                 return small_format<24>("0m");
             }
-            if (seconds < 60) {
-                return small_format<24>("{}s", seconds);
+            const std::chrono::hh_mm_ss duration{std::chrono::seconds{seconds}};
+            const auto hours = duration.hours().count(), mins = duration.minutes().count();
+            if (hours > 0) {
+                return mins > 0 ? small_format<24>("{}h {:02}m", hours, mins) : small_format<24>("{}h", hours);
             }
-            const int64_t mins = seconds / 60;
-            if (mins < 60) {
-                return small_format<24>("{}m", mins);
-            }
-            const int64_t hours = mins / 60, rem = mins % 60;
-            return rem > 0 ? small_format<24>("{}h {:02}m", hours, rem) : small_format<24>("{}h", hours);
+            return mins > 0 ? small_format<24>("{}m", mins) : small_format<24>("{}s", seconds);
         }
     } // namespace
 
     std::string Pages::date_label() const {
-        const int month = (browser_.today()[0] - '0') * 10 + browser_.today()[1] - '0';
-        const int day = (browser_.today()[3] - '0') * 10 + browser_.today()[4] - '0';
-        return std::format("{}/{}", month, day);
+        const auto today = browser_.today();
+        return std::format("{}/{}", static_cast<unsigned>(today.month()), static_cast<unsigned>(today.day()));
     }
 
     float Pages::play_buttons(ui::Ui &ui, float x, float y, const std::vector<Track> &tracks, float height, bool compact) {
@@ -440,9 +436,9 @@ namespace lyren {
             std::string_view id, big, badge, title, subtitle, icon, action;
         };
         std::inplace_vector<Hero, 4> heroes;
-        const std::string_view day = browser_.today().substr(3);
-        const int month = (browser_.today()[0] - '0') * 10 + browser_.today()[1] - '0' - 1;
-        const std::string_view month_lbl = month_short(month);
+        const auto today = browser_.today();
+        const auto day = small_format<8>("{:02}", static_cast<unsigned>(today.day()));
+        const std::string_view month_lbl = month_short(static_cast<unsigned>(today.month()) - 1);
         const std::string date = date_label();
         if (features.daily.songs) {
             heroes.push_back({Page::daily, "hero-daily", day, month_lbl, "Daily mix", "Fresh picks, every day", {}, "play-fill"});
@@ -1950,7 +1946,8 @@ namespace lyren {
                 break;
             case Page::daily: {
                 built_in_art(p, t, cov, 0.98f, t.radius_l(), "");
-                ui.label(cov, std::string_view(browser_.today()).substr(3), t.style(compact ? 42.f : type::numeral + 8, white, text::semibold | text::tabular_nums), Align::center);
+                ui.label(cov, small_format<8>("{:02}", static_cast<unsigned>(browser_.today().day())),
+                         t.style(compact ? 42.f : type::numeral + 8, white, text::semibold | text::tabular_nums), Align::center);
                 break;
             }
             default:

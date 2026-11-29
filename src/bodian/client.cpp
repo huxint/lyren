@@ -9,6 +9,7 @@
 
 #include "core/crypto.hpp"
 #include "core/encoding.hpp"
+#include "core/time.hpp"
 
 namespace lyren::bodian {
 
@@ -114,7 +115,7 @@ namespace lyren::bodian {
 
     Task<Reply> Client::call(Call call) {
         ensure_device();
-        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto now = unix_timestamp<std::chrono::milliseconds>();
         const std::string token = get("token");
         auto req = request(std::move(call), now);
         const bool read = req.method == "GET" || (req.method.empty() && !req.body);

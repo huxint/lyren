@@ -79,7 +79,7 @@ namespace lyren::audio {
         }
 
         struct Encryption {
-            // Keep the compact on-wire table and one index per sample; no allocation per IV or subsample.
+            // Variable-length subsample records need an index; whole-sample IVs have a fixed stride.
             std::vector<uint8_t> entries;
             std::vector<uint32_t> offsets;
             uint32_t scheme = 0;
@@ -211,11 +211,11 @@ namespace lyren::audio {
             }
             enc.subsamples = flags & 2;
             const size_t begin = c.at;
-            enc.offsets.reserve(count);
-            for (uint32_t i = 0; i < count; ++i) {
-                enc.offsets.push_back(static_cast<uint32_t>(c.at - begin));
-                c.skip(enc.iv_size);
-                if (enc.subsamples) {
+            if (enc.subsamples) {
+                enc.offsets.reserve(count);
+                for (uint32_t i = 0; i < count && !c.bad; ++i) {
+                    enc.offsets.push_back(static_cast<uint32_t>(c.at - begin));
+                    c.skip(enc.iv_size);
                     uint32_t n = c.u16();
                     uint64_t bytes = 0;
                     for (uint32_t j = 0; j < n && !c.bad; ++j) {
@@ -226,11 +226,10 @@ namespace lyren::audio {
                         return false;
                     }
                 }
-                if (c.bad) {
-                    return false;
-                }
+            } else {
+                c.skip(static_cast<size_t>(count) * enc.iv_size);
             }
-            if (c.at != c.end) {
+            if (c.bad || c.at != c.end) {
                 return false;
             }
             enc.entries.assign(c.buf.begin() + static_cast<ptrdiff_t>(begin), c.buf.begin() + static_cast<ptrdiff_t>(c.end));
@@ -374,7 +373,8 @@ namespace lyren::audio {
                     return false;
                 }
                 format = {static_cast<uint32_t>(si->sampleRate), static_cast<uint32_t>(si->numChannels)};
-                fill(si);
+                frame_size_ = static_cast<size_t>(si->frameSize);
+                src_channels_ = format.channels;
                 length = t_.timescale ? t_.duration * format.rate / t_.timescale : 0;
                 codec = "aac";
                 return true;
@@ -383,7 +383,7 @@ namespace lyren::audio {
             size_t read(float *out, size_t frames) override {
                 size_t ch = format.channels, done = 0;
                 while (done < frames) {
-                    if (head_ == buf_.size()) {
+                    if (head_ == frame_size_) {
                         if (!decode_next()) {
                             break;
                         }
@@ -392,16 +392,31 @@ namespace lyren::audio {
                             bad_ = true;
                             break;
                         }
-                        fill(si);
+                        frame_size_ = static_cast<size_t>(si->frameSize);
+                        src_channels_ = static_cast<size_t>(si->numChannels);
+                        head_ = 0;
                     }
                     if (skip_) {
-                        size_t k = std::min(skip_, buf_.size() - head_);
+                        size_t k = std::min(skip_, frame_size_ - head_);
                         head_ += k, skip_ -= k;
                         continue;
                     }
-                    size_t k = std::min((frames - done) * ch, buf_.size() - head_);
-                    std::copy_n(buf_.data() + head_, k, out + done * ch);
-                    head_ += k, done += k / ch;
+                    const size_t n = std::min(frames - done, frame_size_ - head_);
+                    const INT_PCM *pcm = pcm_.data() + head_ * src_channels_;
+                    auto *dst = out + done * ch;
+                    auto sample = [](INT_PCM x) {
+                        return static_cast<float>(x) / 32768.f;
+                    };
+                    if (src_channels_ == ch) {
+                        std::transform(pcm, pcm + n * ch, dst, sample);
+                    } else {
+                        for (size_t i = 0; i < n; ++i) {
+                            for (size_t c = 0; c < ch; ++c) {
+                                dst[i * ch + c] = sample(pcm[i * src_channels_ + std::min(c, src_channels_ - 1)]);
+                            }
+                        }
+                    }
+                    head_ += n, done += n;
                 }
                 if (done == 0 && bad_) {
                     error = "corrupt or truncated mp4 stream";
@@ -417,8 +432,8 @@ namespace lyren::audio {
                 error.clear(), bad_ = false;
                 uint64_t k = frame / frame_size_, start = k ? k - 1 : 0;
                 next_ = std::min<uint64_t>(start, t_.sizes.size());
-                skip_ = static_cast<size_t>(frame - next_ * frame_size_) * format.channels;
-                buf_.clear(), head_ = 0;
+                skip_ = static_cast<size_t>(frame - next_ * frame_size_);
+                head_ = frame_size_;
                 return reset();
             }
 
@@ -472,7 +487,7 @@ namespace lyren::audio {
 
             bool decrypt(size_t sample) {
                 const auto &enc = *t_.encryption;
-                const auto *entry = enc.entries.data() + enc.offsets[sample];
+                const auto *entry = enc.entries.data() + (enc.subsamples ? enc.offsets[sample] : sample * enc.iv_size);
                 std::array<unsigned char, 16> iv{};
                 std::copy_n(entry, enc.iv_size, iv.data());
                 entry += enc.iv_size;
@@ -507,27 +522,14 @@ namespace lyren::audio {
                 return true;
             }
 
-            // Converts the decoded frame to float in the stream's channel layout.
-            void fill(const CStreamInfo *si) {
-                size_t ch = format.channels, n = static_cast<size_t>(si->frameSize), src = static_cast<size_t>(si->numChannels);
-                frame_size_ = n;
-                buf_.resize(n * ch), head_ = 0;
-                for (size_t i = 0; i < n; ++i) {
-                    for (size_t c = 0; c < ch; ++c) {
-                        buf_[i * ch + c] = static_cast<float>(pcm_[i * src + std::min(c, src - 1)]) / 32768.f;
-                    }
-                }
-            }
-
             Spool &s_;
             Track t_;
             HANDLE_AACDECODER h_ = nullptr;
             EVP_CIPHER_CTX *cipher_ = nullptr;
             std::vector<uint8_t> packet_;
-            std::vector<INT_PCM> pcm_ = std::vector<INT_PCM>(2048 * 8);
-            std::vector<float> buf_;
-            size_t head_ = 0, skip_ = 0;
-            uint64_t next_ = 0, frame_size_ = 1024;
+            std::array<INT_PCM, 2048 * 8> pcm_;
+            size_t frame_size_ = 0, src_channels_ = 0, head_ = 0, skip_ = 0;
+            uint64_t next_ = 0;
             bool bad_ = false;
         };
 

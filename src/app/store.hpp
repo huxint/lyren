@@ -2,12 +2,14 @@
 #include <array>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "core/string_map.hpp"
 #include "media/types.hpp"
 
 struct sqlite3;
@@ -91,11 +93,14 @@ namespace lyren {
             int64_t updated_at = 0;
         };
 
+        struct FileStamp {
+            int64_t mtime, size; // file-clock nanoseconds and bytes
+            bool operator==(const FileStamp &) const = default;
+        };
+
         struct LocalTrackCache {
-            std::string path;
-            int64_t mtime = 0;
-            int64_t size = 0;
             Track track;
+            FileStamp stamp;
         };
 
         // Pass ":memory:" for an ephemeral in-memory database (unit and view tests).
@@ -156,8 +161,10 @@ namespace lyren {
         bool replace_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
 
         // Incremental metadata cache for local audio files.
-        std::vector<LocalTrackCache> local_tracks() const;
-        void sync_local_tracks(std::span<const LocalTrackCache> entries);
+        void load_local_tracks(std::function_ref<void(Track, FileStamp)> add) const;
+        StringHashMap<FileStamp> local_file_stamps() const;
+        bool update_local_tracks(std::span<const LocalTrackCache> changed, std::span<const std::string> removed);
+        void clear_local_tracks();
 
     private:
         void migrate();

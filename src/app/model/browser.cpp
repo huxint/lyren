@@ -1,12 +1,12 @@
 #include "app/model/browser.hpp"
 
 #include <algorithm>
-#include <ctime>
 #include <format>
 #include <unordered_map>
 
 #include "app/model/local_playlists.hpp"
 #include "core/i18n.hpp"
+#include "core/time.hpp"
 
 namespace lyren {
 
@@ -50,13 +50,11 @@ namespace lyren {
     }
 
     void Browser::refresh_clock() {
-        const std::time_t now = std::time(nullptr);
-        std::tm local{};
-        localtime_r(&now, &local);
-        today_ = std::format("{:02}-{:02}", local.tm_mon + 1, local.tm_mday);
+        const auto local = local_calendar(std::chrono::system_clock::now().time_since_epoch());
+        const auto midnight = std::chrono::local_days(calendar_date(local));
         // Daily mixes roll over at 00:00 (QQ) and 06:00 (NetEase) local time.
-        const int slot = (local.tm_year * 1000 + local.tm_yday) * 2 + (local.tm_hour >= 6);
-        if (daily_slot_ >= 0 && slot != daily_slot_) {
+        const auto previous = std::exchange(daily_slot_, midnight + (local.tm_hour < 6 ? 0h : 6h));
+        if (previous && daily_slot_ != previous) {
             for (const auto &entry : env_.providers.entries()) {
                 if (!entry.provider) {
                     continue;
@@ -71,7 +69,6 @@ namespace lyren {
                 }
             }
         }
-        daily_slot_ = slot;
     }
 
     void Browser::trim_history(std::vector<Route> &stack) {
@@ -385,7 +382,7 @@ namespace lyren {
                 const bool swr_page = page == Page::liked || page == Page::cloud || page == Page::playlist;
                 const double now = env_.now();
                 const bool expired = swr_page && list->loaded && now - list->fetched_at >= 300.0;
-                const bool daily_rolled = page == Page::daily && list->loaded && list->daily_slot >= 0 && list->daily_slot != daily_slot_;
+                const bool daily_rolled = page == Page::daily && list->loaded && list->daily_slot && list->daily_slot != daily_slot_;
                 const bool busy_write = page == Page::playlist && (list->ordering || list->saving_order || library_.writing(route_.card.source, route_.card.id));
                 if (!list->loaded || empty_error) {
                     spawn(load_list(list, page, route_.card, false));

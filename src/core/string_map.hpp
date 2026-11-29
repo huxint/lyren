@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <concepts>
 #include <cstdint>
 #include <functional>
@@ -27,6 +28,14 @@ namespace lyren {
             return {};
         }
         return text.substr(first, text.find_last_not_of(blank) - first + 1);
+    }
+
+    constexpr unsigned char ascii_fold(unsigned char c) {
+        return c >= 'A' && c <= 'Z' ? static_cast<unsigned char>(c - 'A' + 'a') : c;
+    }
+
+    inline bool contains_ci(std::string_view text, std::string_view query) {
+        return std::ranges::contains_subrange(text, query, {}, ascii_fold, ascii_fold);
     }
 
     inline std::string trimmed(std::string_view text) {

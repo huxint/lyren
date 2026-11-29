@@ -192,7 +192,7 @@ namespace lyren::audio {
         fmt_ = f;
         volume_ready_ = false;
         cap_ = f.rate;
-        ring_.assign(cap_ * f.channels, 0.f);
+        ring_ = std::make_unique_for_overwrite<float[]>(cap_ * f.channels);
         last_frame_.assign(f.channels, 0.f);
         w_ = 0, r_ = 0, drop_to_ = 0, base_ = 0, played_ = 0, eos_ = UINT64_MAX;
         boundary_write_ = 0, boundary_read_ = 0;
@@ -281,15 +281,12 @@ namespace lyren::audio {
         return static_cast<size_t>(w_.load(std::memory_order_acquire) - r_.load(std::memory_order_acquire));
     }
 
-    void Output::write(const float *frames, size_t n) {
-        uint64_t w = w_.load(std::memory_order_relaxed);
-        size_t ch = fmt_.channels;
-        for (size_t done = 0; done < n;) {
-            size_t at = static_cast<size_t>((w + done) % cap_), run = std::min(n - done, cap_ - at);
-            std::copy_n(frames + done * ch, run * ch, ring_.data() + at * ch);
-            done += run;
-        }
+    size_t Output::decode(Decoder &decoder, size_t frames) {
+        const uint64_t w = w_.load(std::memory_order_relaxed);
+        const size_t at = static_cast<size_t>(w % cap_);
+        const size_t n = decoder.read(ring_.get() + at * fmt_.channels, std::min(frames, cap_ - at));
         w_.store(w + n, std::memory_order_release);
+        return n;
     }
 
     void Output::finish(uint64_t sequence) {
@@ -359,13 +356,16 @@ namespace lyren::audio {
             for (uint64_t done = 0; done < count;) {
                 const size_t at = static_cast<size_t>((r + done) % cap_);
                 const size_t run = std::min<size_t>(static_cast<size_t>(count - done), cap_ - at);
-                std::copy_n(ring_.data() + at * ch, run * ch, out + done * ch);
-                done += run;
-            }
-            if (g != 1.f) {
-                for (size_t i = 0; i < static_cast<size_t>(count) * ch; ++i) {
-                    out[i] *= g;
+                const float *src = ring_.get() + at * ch;
+                float *dst = out + done * ch;
+                if (g == 1.f) {
+                    std::copy_n(src, run * ch, dst);
+                } else {
+                    std::transform(src, src + run * ch, dst, [g](float sample) {
+                        return sample * g;
+                    });
                 }
+                done += run;
             }
             if (count > 0) {
                 std::copy_n(out + (count - 1) * ch, ch, last_frame_.data());
@@ -458,7 +458,7 @@ namespace lyren::audio {
             const uint32_t br = boundary_read_.load(std::memory_order_relaxed);
             const uint32_t bw = boundary_write_.load(std::memory_order_acquire);
             if (br != bw) {
-                const Boundary &bnd = boundaries_[br % boundary_slots];
+                const Boundary bnd = boundaries_[br % boundary_slots];
                 if (cancel_boundary_gen_.load(std::memory_order_acquire) == bnd.generation) {
                     if (r >= bnd.pos) {
                         boundary_read_.store(br + 1, std::memory_order_release);

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -100,8 +101,8 @@ namespace lyren::audio {
         size_t capacity() const {
             return cap_;
         }
-        void write(const float *frames, size_t n); // n <= space()
-        void finish(uint64_t sequence);            // end of stream after the last write
+        size_t decode(Decoder &decoder, size_t frames); // 0 < frames <= space()
+        void finish(uint64_t sequence);                 // end of stream after the last write
         bool can_mark_boundary() const;
         // Marks the current write position as a gapless track transition into generation with its loudness gain.
         bool mark_boundary(uint64_t generation, float next_gain);
@@ -162,7 +163,7 @@ namespace lyren::audio {
         std::string name_ = "Lyren";
         std::chrono::steady_clock::time_point volume_set_;
 
-        std::vector<float> ring_;
+        std::unique_ptr<float[]> ring_;
         size_t cap_ = 0; // frames; equals fmt_.rate once a stream exists
         // Monotonic frame counters: r_ <= w_ <= r_ + cap_. Separate producer and consumer cache lines.
         // Fixed across translation units and compiler tuning; the supported x86-64 targets use 64-byte lines.

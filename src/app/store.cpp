@@ -13,6 +13,7 @@
 
 #include "core/log.hpp"
 #include "core/string_map.hpp"
+#include "core/time.hpp"
 #include "core/utf8.hpp"
 
 namespace lyren {
@@ -59,10 +60,13 @@ namespace lyren {
                 sqlite3_reset(s);
                 sqlite3_clear_bindings(s);
             }
-            std::string text(int col) const {
+            std::string_view text_view(int col) const {
                 const auto *p = reinterpret_cast<const char *>(sqlite3_column_text(s, col));
                 const int n = sqlite3_column_bytes(s, col);
-                return p && n > 0 ? std::string(p, static_cast<size_t>(n)) : std::string{};
+                return p ? std::string_view(p, static_cast<size_t>(n)) : std::string_view{};
+            }
+            std::string text(int col) const {
+                return std::string(text_view(col));
             }
             int64_t i64(int col) const {
                 return sqlite3_column_int64(s, col);
@@ -73,7 +77,7 @@ namespace lyren {
         };
 
         int64_t unix_now(int64_t override_now) {
-            return override_now > 0 ? override_now : static_cast<int64_t>(std::time(nullptr));
+            return override_now > 0 ? override_now : unix_timestamp();
         }
 
         std::string escape_like(std::string_view s) {
@@ -291,7 +295,7 @@ namespace lyren {
         }
         st.bind(1, key);
         st.bind(2, value);
-        st.bind(3, unix_now(0));
+        st.bind(3, unix_timestamp());
         st.step_done();
     }
 
@@ -311,7 +315,7 @@ namespace lyren {
         }
         int64_t ts = now;
         if (ts <= 0) {
-            ts = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+            ts = unix_timestamp<std::chrono::milliseconds>();
             if (ts <= last_search_ts_) {
                 ts = last_search_ts_ + 1;
             }
@@ -416,7 +420,8 @@ namespace lyren {
             return out;
         }
         const int64_t ts = unix_now(now);
-        const int64_t since = range == StatsRange::week ? ts - 7 * 86400 : range == StatsRange::month ? ts - 30 * 86400 : 0;
+        const auto window = std::chrono::days(range == StatsRange::week ? 7 : 30);
+        const int64_t since = range == StatsRange::all ? 0 : ts - std::chrono::seconds(window).count();
 
         // 1. Totals & distinct tracks.
         {
@@ -462,7 +467,7 @@ namespace lyren {
             if (st) {
                 st.bind(1, since);
                 while (st.step_row()) {
-                    if (auto track = decode_track(st.text(0))) {
+                    if (auto track = decode_track(st.text_view(0))) {
                         out.top_tracks.push_back({std::move(*track), st.i32(1), st.i64(2)});
                     }
                 }
@@ -693,7 +698,7 @@ namespace lyren {
             return out;
         }
         while (st.step_row()) {
-            if (auto t = decode_track(st.text(0))) {
+            if (auto t = decode_track(st.text_view(0))) {
                 out.push_back({std::move(*t), st.text(1), st.text(2), st.i32(3) != 0, st.i64(4)});
             }
         }
@@ -743,7 +748,7 @@ namespace lyren {
             return {};
         }
         const int64_t ts = unix_now(now);
-        const int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const int64_t ms = unix_timestamp<std::chrono::milliseconds>();
         std::string id = std::format("pl_{}_{}", ms, next_playlist_seq_++);
         std::string cover;
         for (const auto &t : initial) {
@@ -855,7 +860,7 @@ namespace lyren {
         }
         st.bind(1, id);
         while (st.step_row()) {
-            if (auto t = decode_track(st.text(0))) {
+            if (auto t = decode_track(st.text_view(0))) {
                 out.push_back(std::move(*t));
             }
         }
@@ -955,39 +960,62 @@ namespace lyren {
         return ok;
     }
 
-    std::vector<Store::LocalTrackCache> Store::local_tracks() const {
-        std::vector<LocalTrackCache> out;
-        Stmt st(db_, "SELECT path, mtime, size, track_json FROM local_tracks;");
-        if (!st) {
-            return out;
-        }
-        while (st.step_row()) {
-            if (auto t = decode_track(st.text(3))) {
-                out.push_back({st.text(0), st.i64(1), st.i64(2), std::move(*t)});
+    void Store::load_local_tracks(std::function_ref<void(Track, FileStamp)> add) const {
+        Stmt st(db_, "SELECT track_json, mtime, size, path FROM local_tracks;");
+        while (st && st.step_row()) {
+            if (auto track = decode_track(st.text_view(0)); track && track->id == st.text_view(3) && track->source == Source::local) {
+                add(std::move(*track), {st.i64(1), st.i64(2)});
             }
         }
-        return out;
     }
 
-    void Store::sync_local_tracks(std::span<const LocalTrackCache> entries) {
-        if (!db_) {
-            return;
+    StringHashMap<Store::FileStamp> Store::local_file_stamps() const {
+        StringHashMap<FileStamp> stamps;
+        Stmt st(db_, "SELECT path, mtime, size FROM local_tracks;");
+        while (st && st.step_row()) {
+            stamps.emplace(st.text(0), FileStamp{st.i64(1), st.i64(2)});
         }
-        exec("BEGIN IMMEDIATE;");
-        exec("DELETE FROM local_tracks;");
-        Stmt ins(db_, "INSERT OR REPLACE INTO local_tracks(path, mtime, size, track_json) VALUES(?1, ?2, ?3, ?4);");
-        for (const auto &e : entries) {
-            if (!ins || e.path.empty()) {
-                continue;
+        return stamps;
+    }
+
+    bool Store::update_local_tracks(std::span<const LocalTrackCache> changed, std::span<const std::string> removed) {
+        if (changed.empty() && removed.empty()) {
+            return true;
+        }
+        if (!exec("BEGIN IMMEDIATE;")) {
+            return false;
+        }
+        Stmt del(db_, "DELETE FROM local_tracks WHERE path = ?1;");
+        Stmt up(db_, "INSERT OR REPLACE INTO local_tracks(path, mtime, size, track_json) VALUES(?1, ?2, ?3, ?4);");
+        bool ok = del && up;
+        for (const auto &path : removed) {
+            if (!ok) {
+                break;
             }
-            ins.reset();
-            ins.bind(1, e.path);
-            ins.bind(2, e.mtime);
-            ins.bind(3, e.size);
-            ins.bind(4, encode_track(e.track));
-            ins.step_done();
+            del.reset();
+            del.bind(1, path);
+            ok = del.step_done();
         }
-        exec("COMMIT;");
+        for (const auto &[track, stamp] : changed) {
+            if (!ok) {
+                break;
+            }
+            up.reset();
+            up.bind(1, track.id);
+            up.bind(2, stamp.mtime);
+            up.bind(3, stamp.size);
+            up.bind(4, encode_track(track));
+            ok = up.step_done();
+        }
+        if (ok && exec("COMMIT;")) {
+            return true;
+        }
+        exec("ROLLBACK;");
+        return false;
+    }
+
+    void Store::clear_local_tracks() {
+        exec("DELETE FROM local_tracks;");
     }
 
 } // namespace lyren

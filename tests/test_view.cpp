@@ -1576,15 +1576,27 @@ TEST_CASE("share URL redirect, search source switcher, alternatives modal, and m
 TEST_CASE("queue drag reordering and stage lyric layout transitions") {
     gfx::select_driver(GpuChoice::integrated);
 
-    SUBCASE("queue drag reorders on release and settles idle") {
-        Scene scene({.motion = 1.0, .queue = {test::Service::song(0), test::Service::song(1), test::Service::song(2), test::Service::song(3)}, .current = 1});
+    SUBCASE("locate scrolls to the current song and dragging its neighbour preserves playback") {
+        test::SceneOptions options{.motion = 1.0, .current = 61};
+        for (int i = 0; i < 64; ++i) {
+            Track song = test::Service::song(i);
+            song.title = song.id;
+            options.queue.push_back(std::move(song));
+        }
+        Scene scene(std::move(options));
         scene.shell.panel.show(SidePanel::Kind::queue);
         for (int i = 0; i < 40; ++i) {
             scene.draw_dt(1180, 760, 0.02);
         }
-        const auto *row0 = scene.find(test::Service::song(0).title);
-        const auto *row1 = scene.find(test::Service::song(1).title);
-        const auto *row2 = scene.find(test::Service::song(2).title);
+        const auto *locate = scene.find("locate", true);
+        REQUIRE(locate != nullptr);
+        scene.click(*locate);
+        for (int i = 0; i < 40; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+        }
+        const auto *row0 = scene.find("song-60");
+        const auto *row1 = scene.find("song-61");
+        const auto *row2 = scene.find("song-62");
         REQUIRE(row0 != nullptr);
         REQUIRE(row1 != nullptr);
         REQUIRE(row2 != nullptr);
@@ -1602,21 +1614,21 @@ TEST_CASE("queue drag reordering and stage lyric layout transitions") {
         for (int i = 0; i < 6; ++i) {
             scene.move(start_x, target_y, true, 1180, 760, 0.016);
         }
-        const auto *displaced1 = scene.find(test::Service::song(1).title);
+        const auto *displaced1 = scene.find("song-61");
         REQUIRE(displaced1 != nullptr);
         CHECK(displaced1->box.y < rest_y1 - 10.f);
 
         scene.button(start_x, target_y, false, 1180, 760, 0.016);
-        REQUIRE(scene.shell.playback.queue().size() == 4);
-        CHECK(scene.shell.playback.queue()[0].id == "song-1");
-        CHECK(scene.shell.playback.queue()[1].id == "song-2");
-        CHECK(scene.shell.playback.queue()[2].id == "song-0");
-        CHECK(scene.shell.playback.index() == 0);
+        REQUIRE(scene.shell.playback.queue().size() == 64);
+        CHECK(scene.shell.playback.queue()[60].id == "song-61");
+        CHECK(scene.shell.playback.queue()[61].id == "song-62");
+        CHECK(scene.shell.playback.queue()[62].id == "song-60");
+        CHECK(scene.shell.playback.index() == 60);
 
         for (int i = 0; i < 80; ++i) {
             scene.draw_dt(1180, 760, 0.02);
         }
-        const auto *settled1 = scene.find(test::Service::song(1).title);
+        const auto *settled1 = scene.find("song-61");
         REQUIRE(settled1 != nullptr);
         CHECK(std::abs(settled1->box.x - rest_x1) < 0.5f);
         CHECK_FALSE(scene.ui.animating());

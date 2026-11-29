@@ -14,6 +14,7 @@
 #include <tuple>
 
 #include "core/log.hpp"
+#include "core/time.hpp"
 
 namespace lyren::ncm {
 
@@ -444,17 +445,6 @@ namespace lyren::ncm {
             return c;
         }
 
-        std::tm local(int64_t ms) {
-            std::time_t t = static_cast<std::time_t>(ms / 1000);
-            std::tm tm;
-            localtime_r(&t, &tm);
-            return tm;
-        }
-
-        std::string year_of(int64_t ms) {
-            return ms > 0 ? std::to_string(local(ms).tm_year + 1900) : "";
-        }
-
         std::string names(const std::optional<std::vector<NArtist>> &artists) {
             std::string out;
             if (artists) {
@@ -467,7 +457,7 @@ namespace lyren::ncm {
 
         Card album_card(const NAlbumInfo &a) {
             std::string artist = a.artists ? names(a.artists) : a.artist ? a.artist->name.value_or("") : "";
-            std::string year = year_of(a.publishTime);
+            std::string year = a.publishTime > 0 ? std::to_string(local_calendar(std::chrono::milliseconds(a.publishTime)).tm_year + 1900) : "";
             return {.kind = CardKind::album,
                     .id = std::to_string(a.id),
                     .title = a.name.value_or(""),
@@ -1200,8 +1190,7 @@ namespace lyren::ncm {
                 out.artist_id = std::to_string(a->artists->front().id);
             }
             if (a->publishTime > 0) {
-                std::tm tm = local(a->publishTime);
-                out.date = std::format("{}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
+                out.date = std::format("{:%F}", calendar_date(local_calendar(std::chrono::milliseconds(a->publishTime))));
             }
             out.company = a->company.value_or("");
             out.about = trimmed(a->description);

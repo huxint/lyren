@@ -35,7 +35,6 @@ namespace lyren::audio {
                 size_t ch = format.channels, done = 0;
                 while (done < frames) {
                     if (head_ == buf_.size()) {
-                        buf_.clear(), head_ = 0;
                         if (FLAC__stream_decoder_get_state(d_) == FLAC__STREAM_DECODER_END_OF_STREAM || !FLAC__stream_decoder_process_single(d_)) {
                             break;
                         }
@@ -98,12 +97,19 @@ namespace lyren::audio {
                 }
                 d->end_sample_ = f->header.number.sample_number + n;
                 float scale = 1.f / static_cast<float>(1ull << (f->header.bits_per_sample - 1));
-                size_t base = d->buf_.size();
-                d->buf_.resize(base + static_cast<size_t>(n) * ch);
-                float *o = d->buf_.data() + base;
-                for (unsigned i = 0; i < n; ++i) {
-                    for (unsigned c = 0; c < ch; ++c) {
-                        *o++ = static_cast<float>(in[c][i]) * scale;
+                d->buf_.resize(static_cast<size_t>(n) * ch);
+                d->head_ = 0;
+                float *o = d->buf_.data();
+                if (ch == 2) {
+                    for (size_t i = 0; i < n; ++i) {
+                        o[2 * i] = static_cast<float>(in[0][i]) * scale;
+                        o[2 * i + 1] = static_cast<float>(in[1][i]) * scale;
+                    }
+                } else {
+                    for (unsigned i = 0; i < n; ++i) {
+                        for (unsigned c = 0; c < ch; ++c) {
+                            *o++ = static_cast<float>(in[c][i]) * scale;
+                        }
                     }
                 }
                 return FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE;

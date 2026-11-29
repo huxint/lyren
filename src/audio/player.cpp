@@ -270,7 +270,6 @@ namespace lyren::audio {
         };
         std::optional<Queued> queued;
         bool done = true;
-        std::vector<float> buf;
         auto fail = [this](uint64_t gen, std::string error) {
             loop_.post([this, gen, error = std::move(error)] {
                 if (gen != gen_) {
@@ -336,7 +335,6 @@ namespace lyren::audio {
                     }
                     sequence = c.seq;
                     done = false;
-                    buf.resize(chunk * dec->format.channels);
                     log::debug("open: {} {} Hz {} ch, {} frames", dec->codec, dec->format.rate, dec->format.channels, dec->length);
                     loop_.post([this, gen, f = dec->format, len = dec->length, codec = dec->codec] {
                         if (gen != gen_) {
@@ -429,17 +427,17 @@ namespace lyren::audio {
                 continue;
             }
             size_t space = out_.space();
-            if (space < out_.capacity() / 4) {
+            const size_t min_space = std::max<size_t>(1, out_.capacity() / 4);
+            if (space < min_space) {
                 // The realtime thread bumps wake_ once a quarter of the ring is free again.
                 out_.set_waiting(true);
-                if (out_.space() < out_.capacity() / 4) {
+                if (out_.space() < min_space) {
                     wake_.wait(seen, std::memory_order_acquire);
                 }
                 out_.set_waiting(false);
                 continue;
             }
-            size_t n = dec->read(buf.data(), std::min(space, chunk));
-            if (!n) {
+            if (out_.decode(*dec, std::min(space, chunk)) == 0) {
                 std::string e = spool->error();
                 if (e.empty() && !spool->closed()) {
                     e = std::move(dec->error);
@@ -487,7 +485,6 @@ namespace lyren::audio {
                 }
                 continue;
             }
-            out_.write(buf.data(), n);
         }
     }
 

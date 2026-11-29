@@ -24,33 +24,16 @@ namespace lyren {
     namespace {
         constexpr float track_row_h = 56;
 
-        unsigned char ascii_lower(unsigned char c) {
-            return c >= 'A' && c <= 'Z' ? static_cast<unsigned char>(c - 'A' + 'a') : c;
-        }
-
         int fold_compare(std::string_view a, std::string_view b) {
             const size_t n = std::min(a.size(), b.size());
             for (size_t i = 0; i < n; ++i) {
-                const unsigned char ca = ascii_lower(static_cast<unsigned char>(a[i]));
-                const unsigned char cb = ascii_lower(static_cast<unsigned char>(b[i]));
+                const unsigned char ca = ascii_fold(a[i]);
+                const unsigned char cb = ascii_fold(b[i]);
                 if (ca != cb) {
                     return ca < cb ? -1 : 1;
                 }
             }
             return a.size() < b.size() ? -1 : a.size() > b.size() ? 1 : 0;
-        }
-
-        bool contains_ci(std::string_view haystack, std::string_view needle) {
-            if (needle.empty()) {
-                return true;
-            }
-            if (needle.size() > haystack.size()) {
-                return false;
-            }
-            const auto it = std::ranges::search(haystack, needle, [](char a, char b) {
-                return ascii_lower(static_cast<unsigned char>(a)) == ascii_lower(static_cast<unsigned char>(b));
-            });
-            return !it.empty();
         }
 
         bool matches_filter(const Track &track, std::string_view query) {

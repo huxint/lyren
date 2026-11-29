@@ -35,6 +35,7 @@ namespace lyren {
             ui::Spring y;
             ui::Spring x;
             float held_y = 0;
+            int index;
             double delay_until = 0;
         };
 
@@ -52,7 +53,7 @@ namespace lyren {
         bool current_gliding_ = false;
         double queue_last_frame_ = 0;
         uint64_t queue_sig_ = 0;
-        std::vector<RowMotion> row_motion_;
+        std::vector<RowMotion> row_motion_; // visible rows and those involved in a drag or the current highlight, in index order
     };
 
 } // namespace lyren

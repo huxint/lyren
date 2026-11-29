@@ -51,14 +51,26 @@ namespace lyren::gfx {
             int n = 0, side = whole ? std::max(w, h) : std::min(w, h);
             tjscalingfactor *f = tj3GetScalingFactors(&n);
             tjscalingfactor best{1, 1};
-            for (int i = 0; i < n; ++i) {
+            const bool lossless = tj3Get(tj, TJPARAM_LOSSLESS);
+            for (int i = 0; !lossless && i < n; ++i) {
                 int sw = TJSCALED(side, f[i]);
                 if (sw >= static_cast<int>(size) && sw < TJSCALED(side, best)) {
                     best = f[i];
                 }
             }
             tj3SetScalingFactor(tj, best);
-            img.w = static_cast<uint32_t>(TJSCALED(w, best)), img.h = static_cast<uint32_t>(TJSCALED(h, best));
+            w = TJSCALED(w, best), h = TJSCALED(h, best);
+            const int subsamp = tj3Get(tj, TJPARAM_SUBSAMP);
+            if (!whole && !lossless && w != h && subsamp >= 0 && subsamp < TJ_NUMSAMP) {
+                // Keep an extra scaled MCU beside a horizontal crop for chroma upsampling at its edges.
+                const int mcu = TJSCALED(tjMCUWidth[subsamp], best);
+                const int x = std::max(0, (w - h) / (2 * mcu) - 1) * mcu;
+                const tjregion crop{x, std::max(0, (h - w) / 2), w - 2 * x, std::min(w, h)};
+                if ((crop.w < w || crop.h < h) && tj3SetCroppingRegion(tj, crop) == 0) {
+                    w = crop.w, h = crop.h;
+                }
+            }
+            img.w = static_cast<uint32_t>(w), img.h = static_cast<uint32_t>(h);
             img.px.resize(static_cast<size_t>(img.w) * img.h * 4);
             if (tj3Decompress8(tj, data.data(), data.size(), img.px.data(), 0, TJPF_RGBA) != 0 && tj3GetErrorCode(tj) == TJERR_FATAL) {
                 error = tj3GetErrorStr(tj);
@@ -137,22 +149,29 @@ namespace lyren::gfx {
 
         // Two-row rolling box accumulator for sequential scanline downscaling (keeps accumulator memory at O(out_w)).
         struct RollingBoxScaler {
-            uint32_t cw = 0, ch = 0, out_w = 0, out_h = 0, cur_j = 0;
-            double sx = 1.0, sy = 1.0;
-            float inv_area = 1.f;
-            std::vector<BoxSpan> xspans;
+            // A destination column covers two weighted edges and a run of whole source pixels.
+            struct Columns {
+                uint32_t first, last;
+                float left, right;
+            };
+            uint32_t out_w = 0, out_h = 0, cur_j = 0;
+            double sy = 1;
+            float inv_area = 1;
+            std::vector<Columns> columns;
             std::vector<float> row0, row1;
 
-            void reset(uint32_t cw_in, uint32_t ch_in, uint32_t ow, uint32_t oh) {
-                cw = cw_in;
-                ch = ch_in;
+            void reset(uint32_t cw, uint32_t ch, uint32_t ow, uint32_t oh) {
                 out_w = ow;
                 out_h = oh;
                 cur_j = 0;
-                sx = static_cast<double>(cw_in) / ow;
-                sy = static_cast<double>(ch_in) / oh;
-                inv_area = static_cast<float>(1.0 / (sx * sy));
-                xspans = build_box_spans(cw_in, ow);
+                sy = static_cast<double>(ch) / oh;
+                inv_area = static_cast<float>(static_cast<double>(ow) * oh / (static_cast<double>(cw) * ch));
+                columns.resize(ow);
+                for (uint32_t x = 0; x < ow; ++x) {
+                    const uint64_t left = static_cast<uint64_t>(x) * cw, right = left + cw - 1;
+                    const auto first = static_cast<uint32_t>(left / ow), last = static_cast<uint32_t>(right / ow);
+                    columns[x] = {first, last, static_cast<float>(ow - left % ow) / ow, first == last ? 0.f : static_cast<float>(1 + right % ow) / ow};
+                }
                 row0.assign(static_cast<size_t>(ow) * 4, 0.f);
                 row1.assign(static_cast<size_t>(ow) * 4, 0.f);
             }
@@ -165,7 +184,7 @@ namespace lyren::gfx {
             void flush_row(uint8_t *dst, uint32_t j) {
                 uint8_t *out = dst + static_cast<size_t>(j) * out_w * 4;
                 for (size_t i = 0; i < row0.size(); ++i) {
-                    out[i] = static_cast<uint8_t>(std::clamp(std::lround(row0[i] * inv_area), 0l, 255l));
+                    out[i] = static_cast<uint8_t>(std::clamp(row0[i] * inv_area, 0.f, 255.f) + 0.5f);
                 }
             }
 
@@ -187,12 +206,21 @@ namespace lyren::gfx {
                     wy0 = static_cast<float>(ysplit - cy);
                     wy1 = static_cast<float>(cy + 1.0 - ysplit);
                 }
-                for (uint32_t cx = 0; cx < cw; ++cx) {
-                    const uint8_t *p = src_rgba + static_cast<size_t>(cx) * 4;
-                    if ((p[0] | p[1] | p[2] | p[3]) == 0) {
-                        continue;
+                for (uint32_t x = 0; x < out_w; ++x) {
+                    const auto [first, last, left, right] = columns[x];
+                    std::array<uint32_t, 4> sum{};
+                    for (uint32_t sx = first + 1; sx < last; ++sx) {
+                        for (size_t c = 0; c < 4; ++c) {
+                            sum[c] += src_rgba[static_cast<size_t>(sx) * 4 + c];
+                        }
                     }
-                    add_weighted_pixel(row0.data(), row1.data(), xspans[cx], wy0, wy1, p);
+                    for (size_t c = 0; c < 4; ++c) {
+                        const float v = sum[c] + left * src_rgba[static_cast<size_t>(first) * 4 + c] + right * src_rgba[static_cast<size_t>(last) * 4 + c];
+                        row0[x * 4 + c] += v * wy0;
+                        if (wy1 > 0) {
+                            row1[x * 4 + c] += v * wy1;
+                        }
+                    }
                 }
             }
 

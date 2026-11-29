@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <ctime>
 #include <format>
 #include <limits>
 #include <ranges>
@@ -11,6 +10,7 @@
 
 #include "core/crypto.hpp"
 #include "core/log.hpp"
+#include "core/time.hpp"
 #include "qishui/media.hpp"
 
 namespace lyren::qishui {
@@ -419,7 +419,7 @@ namespace lyren::qishui {
         radio_title = "For You";
         release_categories[0] = {{"", "All"}};
         reload_after_edit = true;
-        first_use_ = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        first_use_ = unix_timestamp();
         features.recent_plays = [this] {
             return recent_plays();
         };
@@ -896,11 +896,10 @@ namespace lyren::qishui {
             }
             result.about += json::text(line);
         }
-        if (const auto milliseconds = json::number(json::field(info, "release_date")); milliseconds > 0 && milliseconds < 253402300800000.0) {
-            const auto seconds = static_cast<time_t>(milliseconds / 1000);
-            std::tm date{};
-            gmtime_r(&seconds, &date);
-            result.date = std::format("{:04d}-{:02d}-{:02d}", date.tm_year + 1900, date.tm_mon + 1, date.tm_mday);
+        if (const auto release_ms = json::number(json::field(info, "release_date")); release_ms > 0 && release_ms < 253402300800000.0) {
+            using namespace std::chrono;
+            const sys_time<milliseconds> released{milliseconds(static_cast<int64_t>(release_ms))};
+            result.date = std::format("{:%F}", floor<days>(released));
         }
         result.tracks = co_await ok(track_list(json::array(json::field(response, "tracks"))));
         co_return result;
