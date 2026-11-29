@@ -266,15 +266,15 @@ namespace lyren {
                     const std::string_view sv(&ch, 1);
                     auto glyph_style = st;
                     glyph_style.color = (ch == ':' ? fg.with_alpha(0.72f) : fg).with_alpha(alpha);
-                    const float gw = ch == ':' ? raw_colon_w : p.measure(sv, glyph_style);
+                    const float draw_x = gx + (ch == ':' ? (colon_w - raw_colon_w) * 0.5f : 0.f);
                     // Use Painter::Lift for continuous sub-pixel vertical glide instead of baseline pixel snapping.
                     if (dy != 0.f) {
                         const ui::Painter::Lift lift{0, -dy};
                         p.set_lifts(std::span(&lift, 1));
-                        p.text(gx + (cell_w - gw) * 0.5f, base_y, sv, glyph_style);
+                        p.text(draw_x, base_y, sv, glyph_style);
                         p.set_lifts({});
                     } else {
-                        p.text(gx + (cell_w - gw) * 0.5f, base_y, sv, glyph_style);
+                        p.text(draw_x, base_y, sv, glyph_style);
                     }
                 };
                 auto drum_alpha = [&](float dy) {
@@ -520,15 +520,10 @@ namespace lyren {
 
         const float step = compact ? 34.f : 36.f;
         const float group_gap = compact ? 10.f : 14.f;
-        auto draw_divider = [&](float right_edge, float alpha = 1.f) {
-            if (alpha > 0.01f) {
-                p.rect({std::round(right_edge - group_gap * 0.5f), std::round(cy - 7), 1, 14}, t.line(0.75f * alpha));
-            }
-        };
 
         // Group 2: Right-sliding panels (queue + stage comments), desktop lyrics, and active page-mode sleep indicator.
         // Keeping comments beside queue preserves spatial causality and caps the right side at 4 icons (232 px) in every state.
-        draw_divider(speaker.x);
+        p.rect({std::round(speaker.x - group_gap * 0.5f), std::round(cy - 7), 1, 14}, t.line(0.75f));
         float x = speaker.x - group_gap;
         if (ui.icon_button(ui.id("queue"), {x - 32, cy - 16, 32, 32}, "list-music", 18, shell_.panel.kind() == SidePanel::Kind::queue, lyren::tr("Queue"))) {
             shell_.panel.toggle(SidePanel::Kind::queue);
