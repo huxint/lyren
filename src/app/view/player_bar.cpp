@@ -23,11 +23,11 @@ namespace lyren {
         Rect r = l.card.inset(12, 0);
         // Both sides are equally wide, so the transport stands dead-centre in the window.
         const float side = std::clamp(std::round(l.card.w * 0.27f), 184.f, 300.f);
-        const Rect left = ui::cut_left(r, side);
+        l.left = ui::cut_left(r, side);
         l.tools = ui::cut_right(r, side);
         l.centre = r;
-        l.cover = {left.x, l.card.y + (l.card.h - 48) / 2, 48, 48};
-        l.caption = {l.cover.right() + 12, l.cover.y, std::max(0.f, left.right() - l.cover.right() - 16), l.cover.h};
+        l.cover = {l.left.x, l.card.y + (l.card.h - 48) / 2, 48, 48};
+        l.caption = {l.cover.right() + 12, l.cover.y, std::max(0.f, l.left.right() - l.cover.right() - 16), l.cover.h};
         return l;
     }
 
@@ -37,10 +37,268 @@ namespace lyren {
         const Layout l = layout(strip);
         // A refined floating console on the window; on the stage, a frosted glass pane over the cover.
         p.rect(l.card, t.surface, t.radius_l());
+        stage_left(ui, l.left, stage);
         const Rect centre = ui::center(l.centre, std::min(l.centre.w, 600.f), l.centre.h);
         transport(ui, {centre.x, l.card.y + 8, centre.w, 36});
         string(ui, {centre.x, l.card.y + 46, centre.w, 20}, l.card.y - 6, stage);
         tools(ui, l.tools, stage);
+    }
+
+    void PlayerBar::open_sleep_menu(ui::Ui &ui, Rect anchor) {
+        const auto smode = playback_.sleep_mode();
+        std::vector<ui::MenuItem> menu;
+        for (int mins : {15, 30, 45, 60}) {
+            menu.push_back({"clock", lyren::trf("{} min", mins), [this, &ui, mins] {
+                                playback_.set_sleep_timer(std::chrono::minutes(mins));
+                                ui.toast(lyren::trf("Sleep timer set for {} min", mins), "clock");
+                            }});
+        }
+        menu.push_back({smode == Playback::SleepMode::after_track ? "check" : "skip-forward", std::string(lyren::tr("After current song")), [this, &ui] {
+                            playback_.set_sleep_after_track();
+                            ui.toast(std::string(lyren::tr("Will pause after current song")), "clock");
+                        }});
+        menu.push_back({"pencil", std::string(lyren::tr("Custom...")), [this, &ui] {
+                            shell_.dialogs.sleep_timer(ui);
+                        }});
+        if (smode != Playback::SleepMode::off) {
+            menu.push_back({});
+            menu.push_back({"x", std::string(lyren::tr("Cancel timer")),
+                            [this, &ui] {
+                                playback_.cancel_sleep_timer();
+                                ui.toast(std::string(lyren::tr("Sleep timer cancelled")), "clock");
+                            },
+                            true});
+        }
+        ui.open_menu(anchor.x, anchor.y - 6, std::move(menu));
+    }
+
+    void PlayerBar::stage_left(ui::Ui &ui, Rect r, float stage) {
+        // Once the cover and title rise onto the stage, the left slot holds secondary lyric controls and any active sleep countdown.
+        const float shown = smooth01((stage - 0.7f) / 0.3f);
+        if (shown <= 0.01f) {
+            return;
+        }
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        const Track *track = playback_.current();
+        const float cy = r.y + r.h / 2;
+        const float step = shell_.compact() ? 34.f : 36.f;
+        float x = r.x + 2 - 8 * (1 - shown);
+
+        Fade fade(p, shown);
+        ui::Enabled reachable(ui, shown >= 0.9f, 1);
+
+        if (track) {
+            const bool has_t = has_translation(playback_.lyrics());
+            const bool has_r = has_romanization(playback_.lyrics());
+            const bool has_aux = has_t || has_r;
+            const ui::Id id = ui.id("translation"), present_id = ui::sub_id(id, 1);
+            const float present = ui.spring(present_id, playback_.lyrics_loading() ? ui.spring_value(present_id, 0) : has_aux ? 1.f : 0.f, 260);
+            if (present > 0.01f) {
+                Fade appear(p, std::clamp(present, 0.f, 1.f));
+                ui::Enabled there(ui, present >= 0.5f, 1);
+                const Rect aux_r{x, cy - 16, 32, 32};
+                const LyricAux aux = shell_.stage.aux();
+                const bool active = (wants_translation(aux) && has_t) || (wants_romanization(aux) && has_r);
+                const std::string_view tip = aux == LyricAux::both           ? lyren::tr("Translation & Romanization")
+                                             : aux == LyricAux::romanization ? lyren::tr("Romanization")
+                                             : aux == LyricAux::translation  ? lyren::tr("Translation")
+                                                                             : lyren::tr("Secondary lyrics");
+                const bool pick = ui.context_click(aux_r);
+                if (ui.icon_button(id, aux_r, "languages", 17, active, tip)) {
+                    shell_.stage.cycle_aux();
+                }
+                if (pick) {
+                    std::vector<ui::MenuItem> menu;
+                    auto add_mode = [&](LyricAux m, std::string_view lbl) {
+                        menu.push_back({aux == m ? "check" : "", std::string(lyren::tr(lbl)), [this, m] {
+                                            shell_.stage.set_aux(m);
+                                        }});
+                    };
+                    add_mode(LyricAux::none, "Off");
+                    if (has_t) {
+                        add_mode(LyricAux::translation, "Translation");
+                    }
+                    if (has_r) {
+                        add_mode(LyricAux::romanization, "Romanization");
+                    }
+                    if (has_t && has_r) {
+                        add_mode(LyricAux::both, "Translation & Romanization");
+                    }
+                    ui.open_menu(aux_r.x, aux_r.y - 6, std::move(menu));
+                }
+                x += step * std::clamp(present, 0.f, 1.f);
+            }
+        }
+
+        const auto smode = playback_.sleep_mode();
+        const bool sleep_active = smode != Playback::SleepMode::off;
+        const float sleep_present = ui.spring(ui.id("stage-sleep-present"), sleep_active ? 1.f : 0.f, 240);
+        if (sleep_present <= 0.01f) {
+            sleep_roller_.reset();
+            return;
+        }
+        if (smode != Playback::SleepMode::timed) {
+            sleep_roller_.reset();
+        }
+        Fade appear(p, std::clamp(sleep_present, 0.f, 1.f));
+        ui::Enabled there(ui, sleep_active && sleep_present >= 0.5f, 1);
+
+        const bool timed = smode == Playback::SleepMode::timed;
+        SmallText<16> clock_text;
+        std::string_view text_label;
+        std::string tip;
+        if (timed) {
+            const double rem_exact = playback_.sleep_remaining();
+            const int rem = rem_exact > 0.0 ? static_cast<int>(std::ceil(rem_exact)) : 0;
+            clock_text = mmss(rem);
+            text_label = clock_text;
+            tip = lyren::trf("Sleep timer: {}", text_label);
+            if (rem > 0) {
+                const double until_next = rem_exact - static_cast<double>(rem - 1);
+                ui.wake(ui.now + std::clamp(until_next, 0.02, 1.0) + 0.008);
+            }
+            const bool snap_now = sleep_roller_.last_sec < 0 || ui.now - sleep_roller_.last_seen > 2.5;
+            const size_t cur_n = std::min(text_label.size(), SleepRoller::max_slots);
+            if (snap_now) {
+                sleep_roller_.slots = {};
+                sleep_roller_.last_sec = rem;
+            } else if (rem != sleep_roller_.last_sec) {
+                const float dir = rem < sleep_roller_.last_sec ? -1.f : 1.f;
+                const std::string_view prev(sleep_roller_.chars.data(), sleep_roller_.len);
+                int changed_rank = 0;
+                for (size_t ri = 0; ri < cur_n; ++ri) {
+                    const char next_ch = text_label[cur_n - 1 - ri];
+                    const char prev_ch = ri < prev.size() ? prev[prev.size() - 1 - ri] : '\0';
+                    if (next_ch != prev_ch) {
+                        const double delay = 0.045 * t.motion * std::min(changed_rank, 3);
+                        sleep_roller_.slots[ri] = {prev_ch, ui.now + delay, dir};
+                        ++changed_rank;
+                    }
+                }
+                for (size_t ri = cur_n; ri < SleepRoller::max_slots; ++ri) {
+                    sleep_roller_.slots[ri] = {};
+                }
+                sleep_roller_.last_sec = rem;
+            }
+            std::ranges::copy_n(text_label.begin(), cur_n, sleep_roller_.chars.begin());
+            sleep_roller_.len = cur_n;
+            sleep_roller_.last_seen = ui.now;
+        } else if (smode == Playback::SleepMode::after_track) {
+            text_label = lyren::tr("After current song");
+            tip = std::string(lyren::tr("Sleep timer: after current song"));
+        } else {
+            tip = std::string(lyren::tr("Sleep timer"));
+        }
+
+        const auto num_style = t.style(type::label, t.accent, text::medium | text::tabular_nums | text::mono);
+        const auto txt_style = t.style(type::caption, t.accent, text::medium);
+        const float digit_w = timed ? p.measure("0", num_style) : 0.f;
+        const float raw_colon_w = timed ? p.measure(":", num_style) : 0.f;
+        const float colon_w = timed ? std::min(raw_colon_w, std::round(digit_w * 0.62f)) : 0.f;
+        float text_w = 0.f;
+        if (timed) {
+            for (char ch : text_label) {
+                text_w += ch == ':' ? colon_w : digit_w;
+            }
+            text_w = std::ceil(text_w);
+        } else if (!text_label.empty()) {
+            text_w = std::ceil(p.measure(text_label, txt_style));
+        }
+
+        constexpr float pad_x = 8.f, icon_sz = 15.f, icon_gap = 6.f;
+        const float target_w = text_w > 0 ? pad_x + icon_sz + icon_gap + text_w + pad_x : 32.f;
+        const float avail = r.right() - x - 4.f;
+        const bool show_label = text_w > 0 && target_w <= avail;
+        if (!show_label) {
+            const Rect at{x, cy - 16, 32, 32};
+            if (ui.icon_button(ui.id("stage-sleep"), at, "clock", 17, true, tip)) {
+                open_sleep_menu(ui, at);
+            }
+            return;
+        }
+        const ui::Id sid = ui.id("stage-sleep");
+        const float hit_w = timed ? ui.spring(ui::sub_id(sid, 0x51), target_w, 200) : target_w;
+        const Rect hit{x, cy - 16, hit_w, 32};
+        const auto it = ui.interact(sid, hit);
+        if (it.hovered) {
+            ui.cursor = wl::Cursor::pointer;
+            if (!it.held) {
+                ui.tooltip(sid, hit, tip);
+            }
+        }
+        const auto [hot, down] = ui.feel(sid, it);
+        const Rect box = hit.inset(down * 1.0f);
+        // No resting background block: stay clean on the player bar and show only a soft hover fill like icon_button.
+        if (hot > 0.005f) {
+            p.rect(box, t.fill((1.25f + 0.65f * down) * hot), t.round(box.h));
+        }
+        const ui::Color fg = t.accent.mix(white, 0.14f * hot);
+        p.icon("clock", {box.x + pad_x, box.y + (box.h - icon_sz) / 2, icon_sz, icon_sz}, fg);
+        const float text_x = box.x + pad_x + icon_sz + icon_gap;
+        if (!timed) {
+            auto st = txt_style;
+            st.color = fg;
+            ui.label({text_x, box.y, text_w + 2, box.h}, text_label, st);
+        } else {
+            auto st = num_style;
+            st.color = fg;
+            const float a = p.ascent(st.size), d = p.descent(st.size);
+            const float base_y = box.y + (box.h - a - d) / 2 + a;
+            // Pitch exceeds cap height so outgoing and incoming digits glide as one connected reel strip without overlapping.
+            const float pitch = std::ceil(st.size * 1.38f);
+            const float clip_h = std::ceil(st.size * 1.62f);
+            const float digit_center = base_y - st.size * 0.36f;
+            static constexpr ui::Bezier roll_ease{0.42f, 0.f, 0.32f, 1.f};
+
+            p.push_clip({text_x - 2.f, digit_center - clip_h * 0.5f, text_w + 4.f, clip_h});
+            float gx = text_x;
+            for (size_t i = 0; i < text_label.size(); ++i) {
+                const char cur_ch = text_label[i];
+                const bool is_colon = cur_ch == ':';
+                const float cell_w = is_colon ? colon_w : digit_w;
+                const size_t ri = text_label.size() - 1 - i;
+
+                auto draw_glyph = [&](char ch, float dy, float alpha) {
+                    if (ch == '\0' || alpha <= 0.005f) {
+                        return;
+                    }
+                    const std::string_view sv(&ch, 1);
+                    auto glyph_style = st;
+                    glyph_style.color = (ch == ':' ? fg.with_alpha(0.72f) : fg).with_alpha(alpha);
+                    const float gw = ch == ':' ? raw_colon_w : p.measure(sv, glyph_style);
+                    // Use Painter::Lift for continuous sub-pixel vertical glide instead of baseline pixel snapping.
+                    if (dy != 0.f) {
+                        const ui::Painter::Lift lift{0, -dy};
+                        p.set_lifts(std::span(&lift, 1));
+                        p.text(gx + (cell_w - gw) * 0.5f, base_y, sv, glyph_style);
+                        p.set_lifts({});
+                    } else {
+                        p.text(gx + (cell_w - gw) * 0.5f, base_y, sv, glyph_style);
+                    }
+                };
+                auto drum_alpha = [&](float dy) {
+                    const float u = std::clamp(std::abs(dy) / pitch, 0.f, 1.f);
+                    return 1.f - smooth01((u - 0.14f) / 0.86f);
+                };
+
+                const SleepRoller::Slot slot = ri < SleepRoller::max_slots ? sleep_roller_.slots[ri] : SleepRoller::Slot{};
+                const float k = slot.since >= 0.0 ? ui.progress(slot.since, 480.f, roll_ease) : 1.f;
+                if (k >= 1.f || is_colon) {
+                    draw_glyph(cur_ch, 0.f, 1.f);
+                } else {
+                    const float out_dy = -slot.dir * pitch * k;
+                    const float in_dy = out_dy + slot.dir * pitch;
+                    draw_glyph(slot.prev, out_dy, drum_alpha(out_dy));
+                    draw_glyph(cur_ch, in_dy, drum_alpha(in_dy));
+                }
+                gx += cell_w;
+            }
+            p.pop_clip();
+        }
+        if (it.clicked) {
+            open_sleep_menu(ui, hit);
+        }
     }
 
     void PlayerBar::transport(ui::Ui &ui, Rect r) {
@@ -233,20 +491,22 @@ namespace lyren {
 
     void PlayerBar::tools(ui::Ui &ui, Rect r, float stage) {
         auto &p = ui.painter();
+        const auto &t = ui.theme();
         const float cy = r.y + r.h / 2;
         const Track *track = playback_.current();
+        const bool compact = shell_.compact();
 
-        // The volume: a narrow window keeps only its icon, and the wheel turns it over either.
-        const float slider_w = ui.spring(ui.id("volume-w"), shell_.compact() ? 0 : 84, pace::glide);
+        // Group 1: Volume (a narrow window keeps only its icon, and the wheel turns it over either).
+        const float slider_w = ui.spring(ui.id("volume-w"), compact ? 0.f : 76.f, pace::glide);
         const Rect slider{r.right() - 2 - slider_w, cy - 10, slider_w, 20};
         float volume = playback_.volume();
         if (slider_w > 8) {
-            Fade fade(p, std::clamp(slider_w / 84, 0.f, 1.f));
+            Fade fade(p, std::clamp(slider_w / 76.f, 0.f, 1.f));
             if (ui.slider(ui.id("volume"), slider, volume, false)) {
                 playback_.set_volume(volume);
             }
         }
-        const Rect speaker{slider.x - (slider_w > 8 ? 38.f : 32.f), cy - 16, 32, 32};
+        const Rect speaker{slider.x - (slider_w > 8 ? 36.f : 32.f), cy - 16, 32, 32};
         const bool silent = volume == 0;
         if (ui.icon_button(ui.id("mute"), speaker, silent ? "volume-x" : volume < 0.5f ? "volume-1" : "volume-2", 18, false, lyren::tr(silent ? "Unmute" : "Mute"))) {
             playback_.toggle_mute();
@@ -257,12 +517,36 @@ namespace lyren {
             wheel = 0;
             ui.redraw();
         }
-        const float step = shell_.compact() ? 34.f : 36.f;
-        float x = speaker.x - (shell_.compact() ? 2.f : 4.f);
+
+        const float step = compact ? 34.f : 36.f;
+        const float group_gap = compact ? 10.f : 14.f;
+        auto draw_divider = [&](float right_edge, float alpha = 1.f) {
+            if (alpha > 0.01f) {
+                p.rect({std::round(right_edge - group_gap * 0.5f), std::round(cy - 7), 1, 14}, t.line(0.75f * alpha));
+            }
+        };
+
+        // Group 2: Right-sliding panels (queue + stage comments), desktop lyrics, and active page-mode sleep indicator.
+        // Keeping comments beside queue preserves spatial causality and caps the right side at 4 icons (232 px) in every state.
+        draw_divider(speaker.x);
+        float x = speaker.x - group_gap;
         if (ui.icon_button(ui.id("queue"), {x - 32, cy - 16, 32, 32}, "list-music", 18, shell_.panel.kind() == SidePanel::Kind::queue, lyren::tr("Queue"))) {
             shell_.panel.toggle(SidePanel::Kind::queue);
         }
         x -= step;
+
+        const float stage_shown = smooth01((stage - 0.7f) / 0.3f);
+        const bool has_comments = track != nullptr && provider(*track).capabilities.comments[0];
+        const float comment_present = ui.spring(ui.id("stage-comment-present"), stage_shown > 0.f && has_comments ? stage_shown : 0.f, 220);
+        if (comment_present > 0.01f && track) {
+            Fade appear(p, std::clamp(comment_present, 0.f, 1.f));
+            ui::Enabled there(ui, stage_shown >= 0.9f && comment_present >= 0.5f, 1);
+            const bool on = shell_.comments_open(track->source, Subject::song, track->id, true);
+            if (ui.icon_button(ui.id("comments"), {x - 32, cy - 16, 32, 32}, "message-square", 17, on, lyren::tr("Comments"))) {
+                shell_.toggle_comments(track->source, Subject::song, track->id, track->title + " · " + track->artist, track->cover, true);
+            }
+            x -= step * std::clamp(comment_present, 0.f, 1.f);
+        }
         {
             // The lyrics on the desktop: a click turns them on and off, a right click picks how they show.
             const Rect at{x - 32, cy - 16, 32, 32};
@@ -293,105 +577,32 @@ namespace lyren {
             x -= step;
         }
         {
-            // Sleep timer: pause after a chosen duration or when the current song ends.
-            const Rect at{x - 32, cy - 16, 32, 32};
+            // While on normal pages, an active sleep timer surfaces here (on the stage it sits in the left slot with its countdown).
             const auto smode = playback_.sleep_mode();
             const bool active = smode != Playback::SleepMode::off;
-            std::string tip;
-            if (smode == Playback::SleepMode::after_track) {
-                tip = std::string(lyren::tr("Pause after current song"));
-            } else if (smode == Playback::SleepMode::timed) {
-                const int rem = playback_.sleep_remaining_seconds();
-                tip = lyren::trf("Sleep timer · {}", std::string_view(mmss(rem)));
-                if (ui.hovering(at)) {
-                    ui.wake(ui.now + 1.0);
+            const bool show_here = active && stage < 0.7f;
+            const float present = ui.spring(ui.id("sleep-present"), show_here ? 1.f : 0.f, 240);
+            if (present > 0.01f) {
+                Fade appear(p, std::clamp(present, 0.f, 1.f));
+                ui::Enabled there(ui, show_here && present >= 0.5f, 1);
+                const Rect at{x - 32, cy - 16, 32, 32};
+                std::string tip;
+                if (smode == Playback::SleepMode::after_track) {
+                    tip = std::string(lyren::tr("Sleep timer: after current song"));
+                } else if (smode == Playback::SleepMode::timed) {
+                    const double rem_exact = playback_.sleep_remaining();
+                    const int rem = rem_exact > 0.0 ? static_cast<int>(std::ceil(rem_exact)) : 0;
+                    tip = lyren::trf("Sleep timer: {}", std::string_view(mmss(rem)));
+                    if (ui.hovering(at) && rem > 0) {
+                        const double until_next = rem_exact - static_cast<double>(rem - 1);
+                        ui.wake(ui.now + std::clamp(until_next, 0.02, 1.0) + 0.008);
+                    }
+                } else {
+                    tip = std::string(lyren::tr("Sleep timer"));
                 }
-            } else {
-                tip = std::string(lyren::tr("Sleep timer"));
-            }
-            if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 17, active, tip)) {
-                std::vector<ui::MenuItem> menu;
-                for (int mins : {15, 30, 45, 60}) {
-                    menu.push_back({"clock", lyren::trf("{} min", mins), [this, &ui, mins] {
-                                        playback_.set_sleep_timer(std::chrono::minutes(mins));
-                                        ui.toast(lyren::trf("Sleep timer set for {} min", mins), "clock");
-                                    }});
+                if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 17, active, tip)) {
+                    open_sleep_menu(ui, at);
                 }
-                menu.push_back({smode == Playback::SleepMode::after_track ? "check" : "skip-forward", std::string(lyren::tr("After current song")), [this, &ui] {
-                                    playback_.set_sleep_after_track();
-                                    ui.toast(std::string(lyren::tr("Will pause after current song")), "clock");
-                                }});
-                menu.push_back({"pencil", std::string(lyren::tr("Custom...")), [this, &ui] {
-                                    shell_.dialogs.sleep_timer(ui);
-                                }});
-                if (active) {
-                    menu.push_back({});
-                    menu.push_back({"x", std::string(lyren::tr("Cancel timer")),
-                                    [this, &ui] {
-                                        playback_.cancel_sleep_timer();
-                                        ui.toast(std::string(lyren::tr("Sleep timer cancelled")), "clock");
-                                    },
-                                    true});
-                }
-                ui.open_menu(at.x, at.y - 6, std::move(menu));
-            }
-            x -= step;
-        }
-
-        // On the stage the console also holds what belongs to the song on show: its comments, and secondary lyric tracks
-        // (translation / romanization) when available. They come in once the stage is nearly up.
-        const float shown = smooth01((stage - 0.7f) / 0.3f);
-        if (!track || shown <= 0) {
-            return;
-        }
-        Fade fade(p, shown);
-        ui::Enabled reachable(ui, shown >= 0.9f, 1);
-        x += 8 * (1 - shown);
-        if (provider(*track).capabilities.comments[0]) {
-            const bool on = shell_.comments_open(track->source, Subject::song, track->id, true);
-            if (ui.icon_button(ui.id("comments"), {x - 32, cy - 16, 32, 32}, "message-square", 17, on, lyren::tr("Comments"))) {
-                shell_.toggle_comments(track->source, Subject::song, track->id, track->title + " · " + track->artist, track->cover, true);
-            }
-            x -= step;
-        }
-        // The button keeps its place while the next song's lyrics load.
-        const bool has_t = has_translation(playback_.lyrics());
-        const bool has_r = has_romanization(playback_.lyrics());
-        const bool has_aux = has_t || has_r;
-        const ui::Id id = ui.id("translation"), present_id = ui::sub_id(id, 1);
-        const float present = ui.spring(present_id, playback_.lyrics_loading() ? ui.spring_value(present_id, 0) : has_aux ? 1 : 0, 260);
-        if (present > 0.01f) {
-            Fade appear(p, std::clamp(present, 0.f, 1.f));
-            ui::Enabled there(ui, present >= 0.5f, 1);
-            const Rect aux_r{x - 32, cy - 16, 32, 32};
-            const LyricAux aux = shell_.stage.aux();
-            const bool active = (wants_translation(aux) && has_t) || (wants_romanization(aux) && has_r);
-            const std::string_view tip = aux == LyricAux::both           ? lyren::tr("Translation & Romanization")
-                                         : aux == LyricAux::romanization ? lyren::tr("Romanization")
-                                         : aux == LyricAux::translation  ? lyren::tr("Translation")
-                                                                         : lyren::tr("Secondary lyrics");
-            const bool pick = ui.context_click(aux_r);
-            if (ui.icon_button(id, aux_r, "languages", 17, active, tip)) {
-                shell_.stage.cycle_aux();
-            }
-            if (pick) {
-                std::vector<ui::MenuItem> menu;
-                auto add_mode = [&](LyricAux m, std::string_view lbl) {
-                    menu.push_back({aux == m ? "check" : "", std::string(lyren::tr(lbl)), [this, m] {
-                                        shell_.stage.set_aux(m);
-                                    }});
-                };
-                add_mode(LyricAux::none, "Off");
-                if (has_t) {
-                    add_mode(LyricAux::translation, "Translation");
-                }
-                if (has_r) {
-                    add_mode(LyricAux::romanization, "Romanization");
-                }
-                if (has_t && has_r) {
-                    add_mode(LyricAux::both, "Translation & Romanization");
-                }
-                ui.open_menu(aux_r.x, aux_r.y - 6, std::move(menu));
             }
         }
     }

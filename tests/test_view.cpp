@@ -1567,9 +1567,53 @@ TEST_CASE("queue panel reorders rows, trims to current, and restores cleared que
         }
     }
     REQUIRE(queue_more != nullptr);
-    const auto more_runs = scene.click(*queue_more);
+    const ui::Rect more_box = queue_more->box;
+    const auto more_runs = scene.click(more_box.x + more_box.w / 2, more_box.y + more_box.h / 2);
     CHECK(drew(more_runs, "Save queue as playlist"));
     CHECK(drew(more_runs, "Keep only current"));
+    CHECK(drew(more_runs, "Sleep timer"));
+
+    // Sleep timer stays hidden on the player bar while inactive, surfaces while active, and clears on cancel.
+    auto bar_has_clock = [&](std::span<const ui::Painter::Run> runs) {
+        return std::ranges::any_of(runs, [](const ui::Painter::Run &run) {
+            return run.icon && run.text == "clock" && run.box.x > 860.f && run.box.y > 672.f;
+        });
+    };
+    CHECK_FALSE(bar_has_clock(qruns));
+    const auto *sleep_item = scene.find("Sleep timer");
+    REQUIRE(sleep_item != nullptr);
+    const auto sleep_modal = scene.click(*sleep_item);
+    CHECK(drew(sleep_modal, "After current song"));
+    const auto *after_chip = scene.find("After current song");
+    REQUIRE(after_chip != nullptr);
+    const auto after_sleep = scene.click(*after_chip);
+    CHECK(scene.shell.playback.sleep_mode() == Playback::SleepMode::after_track);
+    CHECK(bar_has_clock(after_sleep));
+
+    // On the stage, active sleep timer and lyric aux sit on the left slot while comments + queue stay on the right with room to spare.
+    scene.shell.stage.show(true);
+    scene.draw();
+    const auto stage_sleep = scene.draw();
+    const auto left_clock = std::ranges::find_if(stage_sleep, [](const ui::Painter::Run &run) {
+        return run.icon && run.text == "clock" && run.box.x < 300.f && run.box.y > 672.f;
+    });
+    CHECK(left_clock != stage_sleep.end());
+    CHECK_FALSE(bar_has_clock(stage_sleep));
+    const auto *stage_comments = scene.find("message-square", true);
+    const auto *stage_desktop = scene.find("captions", true);
+    REQUIRE(stage_comments != nullptr);
+    REQUIRE(stage_desktop != nullptr);
+    const auto bar_layout = PlayerBar::layout({0, 760.f - PlayerBar::height, 1180.f, PlayerBar::height});
+    CHECK(stage_comments->box.x > bar_layout.tools.x);
+    CHECK(stage_desktop->box.x > bar_layout.tools.x + 40.f);
+    scene.shell.stage.show(false);
+    scene.draw();
+
+    scene.shell.playback.cancel_sleep_timer();
+    CHECK_FALSE(bar_has_clock(scene.draw()));
+
+    // Re-open queue overflow menu and test Clear + Undo toast.
+    scene.click(more_box.x + more_box.w / 2, more_box.y + more_box.h / 2);
     const auto *clear_btn = scene.find("Clear");
     REQUIRE(clear_btn != nullptr);
     const auto after_clear = scene.click(*clear_btn);
@@ -2135,5 +2179,99 @@ TEST_CASE("queue drag reorders smoothly with live wave displacement and stage pa
             scene.draw_dt(720, 760, 0.02);
         }
         check_dots_clear();
+    }
+
+    SUBCASE("stage sleep countdown has no resting background block, rolls changed digits smoothly, and settles idle") {
+        Scene scene({.motion = 1.0, .queue = {test::Service::song(0)}, .current = 0});
+        scene.shell.stage.show(true);
+        scene.shell.playback.set_sleep_timer(std::chrono::seconds(900));
+        for (int i = 0; i < 60; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+        }
+        CHECK_FALSE(scene.ui.animating());
+
+        const auto rest_runs = scene.draw_dt(1180, 760, 0.016);
+        const auto clock_it = std::ranges::find_if(rest_runs, [](const ui::Painter::Run &run) {
+            return run.icon && run.text == "clock" && run.box.x < 300.f && run.box.y > 672.f;
+        });
+        REQUIRE(clock_it != rest_runs.end());
+        const ui::Rect clock_box = clock_it->box;
+
+        // No resting pill/card background rect should sit behind the unhovered sleep timer readout.
+        const bool has_resting_bg = std::ranges::any_of(scene.painter.prims(), [&](const gfx::Prim &prim) {
+            if (static_cast<gfx::Kind>(prim.info[0]) != gfx::Kind::rect) {
+                return false;
+            }
+            const ui::Rect box{prim.rect[0], prim.rect[1], prim.rect[2], prim.rect[3]};
+            return box.w < 300.f && box.h >= 24.f && box.h <= 40.f && overlaps(box, clock_box);
+        });
+        CHECK_FALSE(has_resting_bg);
+
+        auto find_left_char = [&](std::span<const ui::Painter::Run> runs, std::string_view ch, float min_x) -> const ui::Painter::Run * {
+            for (const auto &run : runs) {
+                if (!run.icon && run.text == ch && run.box.x >= min_x && run.box.x < 300.f && run.box.y > 672.f) {
+                    return &run;
+                }
+            }
+            return nullptr;
+        };
+        const auto *rest_one = find_left_char(rest_runs, "1", clock_box.x);
+        const auto *rest_colon = find_left_char(rest_runs, ":", clock_box.x);
+        REQUIRE(rest_one != nullptr);
+        REQUIRE(rest_colon != nullptr);
+        const float one_x0 = rest_one->box.x - 1.f, one_x1 = rest_one->box.right() + 1.f;
+        const auto *rest_last = [&]() -> const ui::Painter::Run * {
+            const ui::Painter::Run *rightmost = nullptr;
+            for (const auto &run : rest_runs) {
+                if (!run.icon && run.text == "0" && run.box.x > rest_colon->box.x && run.box.x < 300.f && run.box.y > 672.f) {
+                    if (!rightmost || run.box.x > rightmost->box.x) {
+                        rightmost = &run;
+                    }
+                }
+            }
+            return rightmost;
+        }();
+        REQUIRE(rest_last != nullptr);
+        const float last_x0 = rest_last->box.x - 1.f, last_x1 = rest_last->box.right() + 1.f;
+
+        auto glyph_ys = [&](float x0, float x1) {
+            std::vector<float> ys;
+            for (const gfx::Prim &prim : scene.painter.prims()) {
+                if (static_cast<gfx::Kind>(prim.info[0]) != gfx::Kind::glyph) {
+                    continue;
+                }
+                if (prim.rect[0] >= x0 && prim.rect[0] + prim.rect[2] <= x1 && prim.rect[1] > 672.f) {
+                    ys.push_back(prim.rect[1]);
+                }
+            }
+            return ys;
+        };
+        const auto rest_one_ys = glyph_ys(one_x0, one_x1);
+        const auto rest_last_ys = glyph_ys(last_x0, last_x1);
+        REQUIRE(rest_one_ys.size() == 1);
+        REQUIRE(rest_last_ys.size() == 1);
+
+        // Step from 15:00 to 14:59: changed digits glide as a connected sub-pixel reel while unchanged '1' stays pinned.
+        scene.shell.playback.set_sleep_timer(std::chrono::seconds(899));
+        scene.draw_dt(1180, 760, 0.016);
+        CHECK(scene.ui.animating());
+        scene.draw_dt(1180, 760, 0.18);
+        const auto mid_one_ys = glyph_ys(one_x0, one_x1);
+        const auto mid_last_ys = glyph_ys(last_x0, last_x1);
+        REQUIRE(mid_one_ys.size() == 1);
+        CHECK(std::abs(mid_one_ys[0] - rest_one_ys[0]) < 0.01f);
+        REQUIRE(mid_last_ys.size() == 2); // outgoing '0' gliding down + incoming '9' gliding in from above
+        CHECK(std::max(mid_last_ys[0], mid_last_ys[1]) > rest_last_ys[0] + 2.f);
+        CHECK(std::min(mid_last_ys[0], mid_last_ys[1]) < rest_last_ys[0] - 2.f);
+
+        // Once the roll finishes, all digits align at rest and animation stops completely.
+        for (int i = 0; i < 35; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+        }
+        CHECK_FALSE(scene.ui.animating());
+        scene.draw_dt(1180, 760, 0.016);
+        const auto settled_last_ys = glyph_ys(last_x0, last_x1);
+        REQUIRE(settled_last_ys.size() == 1);
+        CHECK(std::abs(settled_last_ys[0] - rest_last_ys[0]) < 0.5f);
     }
 }

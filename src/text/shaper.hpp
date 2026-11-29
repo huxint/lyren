@@ -24,11 +24,13 @@ namespace lyren::text {
         float width = 0; // em
     };
 
-    // tabular_nums is an OpenType feature; medium and semibold pick the weight (at most one of the two).
+    // tabular_nums is an OpenType feature; medium and semibold pick the weight (at most one of the two);
+    // mono selects a dedicated tabular/monospace numeric face for clocks and readouts.
     enum Feature : uint8_t {
         tabular_nums = 1,
         medium = 2,
-        semibold = 4
+        semibold = 4,
+        mono = 8
     };
 
     // Shapes in font units so one result serves every size. Results are cached by text.

@@ -107,6 +107,17 @@ TEST_CASE("weights shape as their own runs and never lose a glyph") {
     // Out-of-range weights clamp instead of reading past the chains.
     CHECK(fonts.face_for(U'A', false, 9) == fonts.face_for(U'A', false, text::Fonts::weights - 1));
     CHECK(&shaper.shape(text, text::semibold | text::tabular_nums) != &semibold);
+
+    // Dedicated numeric/monospace feature shapes separately, gives uniform digit advances, and keeps CJK fallback intact.
+    const auto &sans_clock = shaper.shape("14:32", text::medium | text::tabular_nums);
+    const auto &mono_clock = shaper.shape("14:32", text::medium | text::tabular_nums | text::mono);
+    CHECK(&mono_clock != &sans_clock);
+    CHECK(mono_clock.glyphs.size() == 5);
+    const float w0 = shaper.shape("0", text::medium | text::mono).width;
+    REQUIRE(w0 > 0);
+    CHECK(shaper.shape("1", text::medium | text::mono).width == doctest::Approx(w0));
+    CHECK(shaper.shape("8", text::medium | text::mono).width == doctest::Approx(w0));
+    CHECK(shaper.shape("14:32 弦间", text::medium | text::mono).glyphs.size() == shaper.shape("14:32 弦间", text::medium).glyphs.size());
 }
 
 TEST_CASE("every embedded icon rasterizes cleanly with supersampled antialiasing and dedicated fill variants") {

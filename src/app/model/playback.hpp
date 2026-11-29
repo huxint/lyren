@@ -139,6 +139,7 @@ namespace lyren {
         SleepMode sleep_mode() const {
             return sleep_mode_;
         }
+        double sleep_remaining() const;
         int sleep_remaining_seconds() const;
         void set_sleep_timer(std::chrono::seconds duration);
         void set_sleep_after_track();
