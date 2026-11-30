@@ -49,6 +49,40 @@ namespace lyren {
             });
             return has_upper ? hosts.contains(ascii_lower(raw)) : hosts.contains(raw);
         }
+
+        std::vector<uint8_t> read_image_file(const std::filesystem::path &path, std::string &error) {
+            std::ifstream in(path, std::ios::binary | std::ios::ate);
+            if (!in) {
+                error = "Could not open local image";
+                return {};
+            }
+            const auto size = in.tellg();
+            if (size <= 0 || size > (16u << 20)) {
+                error = "Local image is empty or too large";
+                return {};
+            }
+            std::vector<uint8_t> bytes(static_cast<size_t>(size));
+            in.seekg(0);
+            if (!in.read(reinterpret_cast<char *>(bytes.data()), size)) {
+                error = "Could not read local image";
+                return {};
+            }
+            return bytes;
+        }
+
+        gfx::Image decode_cached_image(std::span<const uint8_t> bytes, uint32_t variant, float &hue, std::string &error) {
+            if (variant & whole) {
+                return gfx::decode_fit(bytes, variant & ~whole, error);
+            }
+            auto img = gfx::decode_square(bytes, variant ? variant : 96, error);
+            if (img.w && !variant) {
+                img = gfx::downscale(img, blur_px, blur_px);
+                gfx::blur(img, 5);
+            } else if (img.w) {
+                hue = img.w > 64 ? gfx::dominant_hue(gfx::downscale(img, blur_px, blur_px)) : gfx::dominant_hue(img);
+            }
+            return img;
+        }
     } // namespace
 
     struct Images::Loader {
@@ -294,17 +328,9 @@ namespace lyren {
             using namespace huxint::nexus;
             auto submitted = loader_->pool.execute(task_priority::low, [loader = loader_, id, path = std::move(path), px]() mutable noexcept {
                 gfx::Image img;
-                std::ifstream in(path, std::ios::binary | std::ios::ate);
-                if (in) {
-                    const auto sz = in.tellg();
-                    if (sz > 0 && static_cast<size_t>(sz) <= (16u << 20)) {
-                        std::vector<uint8_t> bytes(static_cast<size_t>(sz));
-                        in.seekg(0);
-                        if (in.read(reinterpret_cast<char *>(bytes.data()), sz)) {
-                            std::string err;
-                            img = gfx::decode_square(bytes, px, err);
-                        }
-                    }
+                std::string error;
+                if (auto bytes = read_image_file(path, error); !bytes.empty()) {
+                    img = gfx::decode_square(bytes, px, error);
                 }
                 loader->loop.post([loader, id, img = std::move(img)]() mutable {
                     if (loader->owner) {
@@ -399,32 +425,8 @@ namespace lyren {
                         gfx::Image img;
                         std::string error;
                         float hue = -1;
-                        const bool blurred = key.variant == 0;
-                        std::ifstream in(path, std::ios::binary | std::ios::ate);
-                        if (!in) {
-                            error = "Could not open local image";
-                        } else {
-                            const auto sz = in.tellg();
-                            if (sz <= 0 || static_cast<size_t>(sz) > (16u << 20)) {
-                                error = "Local image is empty or too large";
-                            } else {
-                                std::vector<uint8_t> bytes(static_cast<size_t>(sz));
-                                in.seekg(0);
-                                if (!in.read(reinterpret_cast<char *>(bytes.data()), sz)) {
-                                    error = "Could not read local image";
-                                } else {
-                                    const std::span<const uint8_t> body{bytes.data(), bytes.size()};
-                                    img = key.variant & whole ? gfx::decode_fit(body, key.variant & ~whole, error) : gfx::decode_square(body, blurred ? 96 : key.variant, error);
-                                    if (img.w) {
-                                        if (blurred) {
-                                            img = gfx::downscale(img, blur_px, blur_px);
-                                            gfx::blur(img, 5);
-                                        } else if (!(key.variant & whole)) {
-                                            hue = img.w > 64 ? gfx::dominant_hue(gfx::downscale(img, blur_px, blur_px)) : gfx::dominant_hue(img);
-                                        }
-                                    }
-                                }
-                            }
+                        if (auto bytes = read_image_file(path, error); !bytes.empty()) {
+                            img = decode_cached_image(bytes, key.variant, hue, error);
                         }
                         loader->loop.post([loader, key = std::move(key), ticket, background, img = std::move(img), hue, error = std::move(error)] {
                             if (loader->owner) {
@@ -454,18 +456,9 @@ namespace lyren {
                         const bool tls_error = r.tls_error;
                         const bool transient = !error.empty() || r.status >= 500;
                         float hue = -1;
-                        const bool blurred = key.variant == 0;
                         if (error.empty() && r.status == 200) {
                             const std::span<const uint8_t> body{reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size()};
-                            img = key.variant & whole ? gfx::decode_fit(body, key.variant & ~whole, error) : gfx::decode_square(body, blurred ? 96 : key.variant, error);
-                            if (img.w) {
-                                if (blurred) {
-                                    img = gfx::downscale(img, blur_px, blur_px);
-                                    gfx::blur(img, 5);
-                                } else if (!(key.variant & whole)) {
-                                    hue = img.w > 64 ? gfx::dominant_hue(gfx::downscale(img, blur_px, blur_px)) : gfx::dominant_hue(img);
-                                }
-                            }
+                            img = decode_cached_image(body, key.variant, hue, error);
                         } else if (error.empty()) {
                             error = "HTTP " + std::to_string(r.status);
                         }

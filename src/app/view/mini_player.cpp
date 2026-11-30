@@ -19,6 +19,9 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const Track *track = playback_.current();
+        const auto clock = playback_.timeline();
+        const double duration = clock.duration(), position = playback_.position();
+        const double song_time = clock.to_song(position);
 
         constexpr float pad_x = 14.f, pad_y = 12.f, art_sz = 54.f;
         const Rect inner = area.inset(pad_x, pad_y);
@@ -66,7 +69,7 @@ namespace lyren {
             ui.label({tx, art.y + 1, tw, 21}, track->title, t.style(type::lead, t.text, text::semibold));
             const float sub_w = std::max(0.f, inner.right() - tx);
             ui.label({tx, art.y + 22, sub_w, 17}, track->artist, t.style(type::caption, t.text_dim));
-            if (const LyricLine *line = playback_.line_at(*track, playback_.song_time()); line && !line->text.empty()) {
+            if (const LyricLine *line = playback_.line_at(*track, song_time); line && !line->text.empty()) {
                 ui.label({tx, art.y + 39, sub_w, 16}, line->text, t.style(type::micro, t.faint()));
             }
         } else {
@@ -75,8 +78,6 @@ namespace lyren {
 
         // Middle progress strip with inline elapsed/total timestamps and drag-to-seek.
         const Rect prog_row{inner.x, art.bottom() + 8, inner.w, 16};
-        const auto clock = playback_.timeline();
-        const double duration = clock.duration(), position = playback_.position();
         const bool seekable = track != nullptr && duration > 0;
         const auto whole = mmss(duration);
         const auto time_st = t.style(type::micro, t.faint(), text::tabular_nums);
@@ -124,19 +125,15 @@ namespace lyren {
             const float dot = 6.f + 2.f * hot;
             p.rect({fill_x + fill_w - dot / 2, cy - dot / 2, dot, dot}, t.accent.mix(white, 0.5f * hot), dot / 2);
         }
-        const double song = held ? drag_v_ * duration : clock.to_song(position);
+        const double song = held ? drag_v_ * duration : song_time;
         ui.label(elapsed_r, mmss(song), time_st);
         ui.label(total_r, whole, time_st, Align::right);
         if (playback_.playing() && duration > 0) {
             double next_wake = std::min(duration / std::max(bar.w, 1.f), 1 - std::fmod(song, 1.0));
-            if (const auto &lines = playback_.lyrics(); !lines.empty()) {
-                const int cur = lyric_at(lines, song);
-                if (cur + 1 < static_cast<int>(lines.size())) {
-                    const double until_line = lines[static_cast<size_t>(cur + 1)].time - song;
-                    if (until_line > 0.01) {
-                        next_wake = std::min(next_wake, until_line);
-                    }
-                }
+            const auto &lines = playback_.lyrics();
+            const auto next = static_cast<size_t>(lyric_at(lines, song) + 1);
+            if (next < lines.size()) {
+                next_wake = std::min(next_wake, lines[next].time - song);
             }
             ui.wake(ui.now + std::max(playback_.wall_seconds(next_wake), 0.05));
         }

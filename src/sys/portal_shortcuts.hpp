@@ -58,13 +58,20 @@ namespace lyren {
             bind_shortcuts,
         };
 
+        // The portal permits one BindShortcuts attempt per session, including a dismissed request.
+        enum class Binding : uint8_t {
+            unrequested,
+            attempted,
+            granted
+        };
+
         void query_version();
         void start_session();
         void close_session(bool send_close);
         void list_shortcuts();
         void bind_shortcuts();
         void configure_shortcuts();
-        std::string next_token();
+        bool send_request(PendingOp op, const char *method, std::function_ref<int(sd_bus_message *, const char *)> append);
         std::string request_path(std::string_view token) const;
         bool watch_response(const std::string &req_path);
         void notify_change();
@@ -77,8 +84,7 @@ namespace lyren {
         uint64_t token_seq_ = 0;
         PendingOp pending_ = PendingOp::none;
         bool portal_available_ = false;
-        bool session_bound_ = false;
-        bool session_bind_ok_ = false;
+        Binding binding_ = Binding::unrequested;
         bool pending_configure_ = false;
 
         sd_bus_slot *owner_slot_ = nullptr;

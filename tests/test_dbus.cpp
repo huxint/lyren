@@ -97,30 +97,31 @@ TEST_CASE("tray exposes com.canonical.dbusmenu layout, property updates, and bat
 
     // 1. SNI Menu property points to /MenuBar.
     struct PropCtx {
-        std::string path;
+        const char *type;
+        Loop &loop;
+        std::string value;
         bool done = false;
-        Loop *loop = nullptr;
-    } prop_ctx{.loop = &loop};
+    };
+    auto read_property = [](sd_bus_message *m, void *data, sd_bus_error *) -> int {
+        auto &ctx = *static_cast<PropCtx *>(data);
+        const char *value = nullptr;
+        if (sd_bus_message_read(m, "v", ctx.type, &value) > 0) {
+            ctx.value = value;
+        }
+        ctx.done = true;
+        ctx.loop.quit();
+        return 0;
+    };
+    PropCtx menu_path{.type = "o", .loop = loop};
     sd_bus_slot *slot = nullptr;
-    REQUIRE(sd_bus_call_method_async(
-                client_bus.get(), &slot, dest.c_str(), "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get",
-                [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
-                    auto *c = static_cast<PropCtx *>(u);
-                    const char *o = nullptr;
-                    if (sd_bus_message_read(m, "v", "o", &o) > 0 && o) {
-                        c->path = o;
-                    }
-                    c->done = true;
-                    c->loop->quit();
-                    return 0;
-                },
-                &prop_ctx, "ss", "org.kde.StatusNotifierItem", "Menu") >= 0);
+    REQUIRE(sd_bus_call_method_async(client_bus.get(), &slot, dest.c_str(), "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", read_property, &menu_path, "ss",
+                                     "org.kde.StatusNotifierItem", "Menu") >= 0);
     client_bus.arm();
     REQUIRE(run_until(loop, [&] {
-        return prop_ctx.done;
+        return menu_path.done;
     }));
     sd_bus_slot_unref(slot);
-    CHECK(prop_ctx.path == "/MenuBar");
+    CHECK(menu_path.value == "/MenuBar");
 
     // 2. Tray::update emits both LayoutUpdated and ItemsPropertiesUpdated with changed enabled/label/toggle-state.
     struct SigCtx {
@@ -213,6 +214,17 @@ TEST_CASE("tray exposes com.canonical.dbusmenu layout, property updates, and bat
     CHECK(sig_ctx.prop_updates[5]["toggle-state"] == "1");
     CHECK(sig_ctx.prop_updates[6]["toggle-state"] == "1");
 
+    // A host querying a single property sees the same value it received in the update signal.
+    PropCtx menu_label{.type = "s", .loop = loop};
+    REQUIRE(sd_bus_call_method_async(client_bus.get(), &slot, dest.c_str(), "/MenuBar", "com.canonical.dbusmenu", "GetProperty", read_property, &menu_label, "is", 1, "label") >=
+            0);
+    client_bus.arm();
+    REQUIRE(run_until(loop, [&] {
+        return menu_label.done;
+    }));
+    sd_bus_slot_unref(slot);
+    CHECK(menu_label.value == sig_ctx.prop_updates[1]["label"]);
+
     // 3. GetLayout returns revision 2 and 9 child entries.
     struct LayoutResult {
         uint32_t rev = 0;
@@ -220,11 +232,8 @@ TEST_CASE("tray exposes com.canonical.dbusmenu layout, property updates, and bat
         bool done = false;
         Loop *loop = nullptr;
     } lr{.loop = &loop};
-    sd_bus_message *gl = nullptr;
-    REQUIRE(sd_bus_message_new_method_call(client_bus.get(), &gl, dest.c_str(), "/MenuBar", "com.canonical.dbusmenu", "GetLayout") >= 0);
-    REQUIRE(sd_bus_message_append(gl, "iias", int32_t{0}, int32_t{-1}, 0) >= 0);
-    REQUIRE(sd_bus_call_async(
-                client_bus.get(), &slot, gl,
+    REQUIRE(sd_bus_call_method_async(
+                client_bus.get(), &slot, dest.c_str(), "/MenuBar", "com.canonical.dbusmenu", "GetLayout",
                 [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
                     auto *r = static_cast<LayoutResult *>(u);
                     if (sd_bus_message_read(m, "u", &r->rev) >= 0 && sd_bus_message_enter_container(m, 'r', "ia{sv}av") >= 0) {
@@ -243,8 +252,7 @@ TEST_CASE("tray exposes com.canonical.dbusmenu layout, property updates, and bat
                     r->loop->quit();
                     return 0;
                 },
-                &lr, 0) >= 0);
-    sd_bus_message_unref(gl);
+                &lr, "iias", 0, -1, 0) >= 0);
     client_bus.arm();
     REQUIRE(run_until(loop, [&] {
         return lr.done;
@@ -259,15 +267,8 @@ TEST_CASE("tray exposes com.canonical.dbusmenu layout, property updates, and bat
         bool done = false;
         Loop *loop = nullptr;
     } sgr{.loop = &loop};
-    sd_bus_message *asg = nullptr;
-    REQUIRE(sd_bus_message_new_method_call(client_bus.get(), &asg, dest.c_str(), "/MenuBar", "com.canonical.dbusmenu", "AboutToShowGroup") >= 0);
-    REQUIRE(sd_bus_message_open_container(asg, 'a', "i") >= 0);
-    for (int32_t id : {0, 1, 99}) {
-        REQUIRE(sd_bus_message_append(asg, "i", id) >= 0);
-    }
-    REQUIRE(sd_bus_message_close_container(asg) >= 0);
-    REQUIRE(sd_bus_call_async(
-                client_bus.get(), &slot, asg,
+    REQUIRE(sd_bus_call_method_async(
+                client_bus.get(), &slot, dest.c_str(), "/MenuBar", "com.canonical.dbusmenu", "AboutToShowGroup",
                 [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
                     auto *r = static_cast<ShowGroupResult *>(u);
                     if (sd_bus_message_enter_container(m, 'a', "i") >= 0) {
@@ -288,8 +289,7 @@ TEST_CASE("tray exposes com.canonical.dbusmenu layout, property updates, and bat
                     r->loop->quit();
                     return 0;
                 },
-                &sgr, 0) >= 0);
-    sd_bus_message_unref(asg);
+                &sgr, "ai", 3, 0, 1, 99) >= 0);
     client_bus.arm();
     REQUIRE(run_until(loop, [&] {
         return sgr.done;
@@ -473,7 +473,7 @@ TEST_CASE("notifier escapes markup, unpremultiplies cover, forwards ActivationTo
 
     // 1. Markup escaping on body, unpremultiplication on semi-transparent RGBA, and queued replacement.
     std::vector<uint8_t> premul{64, 128, 0, 128}; // 1x1 premultiplied RGBA -> straight (128, 255, 0, 128)
-    notifier.notify("Song <A> & 1", "A & B <Live>", {.width = 1, .height = 1, .rgba = premul});
+    notifier.notify("Song <A> & 1", "A & B <Live>", {.w = 1, .h = 1, .px = std::move(premul)});
     notifier.notify("Song B", "Artist B");
 
     REQUIRE(run_until(loop, [&] {
@@ -605,12 +605,7 @@ TEST_CASE("global shortcuts portal restores saved bindings, prevents double-bind
                 sd_bus_message_open_container(sig, 'v', "a(sa{sv})");
                 sd_bus_message_open_container(sig, 'a', "(sa{sv})");
                 for (const auto &id : ids) {
-                    sd_bus_message_open_container(sig, 'r', "sa{sv}");
-                    sd_bus_message_append(sig, "s", id.c_str());
-                    sd_bus_message_open_container(sig, 'a', "{sv}");
-                    sd_bus_message_append(sig, "{sv}", "trigger_description", "s", trigger);
-                    sd_bus_message_close_container(sig);
-                    sd_bus_message_close_container(sig);
+                    sd_bus_message_append(sig, "(sa{sv})", id.c_str(), 1, "trigger_description", "s", trigger);
                 }
                 sd_bus_message_close_container(sig);
                 sd_bus_message_close_container(sig);
@@ -631,16 +626,8 @@ TEST_CASE("global shortcuts portal restores saved bindings, prevents double-bind
         const std::string sess = mp->current_session;
         sd_bus_reply_method_return(m, "o", rpath.c_str());
         mp->loop->defer([mp, rpath, sess] {
-            sd_bus_message *sig = nullptr;
-            if (sd_bus_message_new_signal(mp->srv->get(), &sig, rpath.c_str(), "org.freedesktop.portal.Request", "Response") >= 0) {
-                sd_bus_message_append(sig, "u", uint32_t{0});
-                sd_bus_message_open_container(sig, 'a', "{sv}");
-                sd_bus_message_append(sig, "{sv}", "session_handle", "s", sess.c_str());
-                sd_bus_message_close_container(sig);
-                sd_bus_send(mp->srv->get(), sig, nullptr);
-                sd_bus_message_unref(sig);
-                mp->srv->arm();
-            }
+            sd_bus_emit_signal(mp->srv->get(), rpath.c_str(), "org.freedesktop.portal.Request", "Response", "ua{sv}", 0u, 1, "session_handle", "s", sess.c_str());
+            mp->srv->arm();
         });
         return 1;
     };
@@ -650,11 +637,9 @@ TEST_CASE("global shortcuts portal restores saved bindings, prevents double-bind
         sd_bus_message_skip(m, "o");
         const std::string tok = MockPortal::read_handle_token(m);
         const std::string rpath = mp->req_path_from(m, tok);
-        sd_bus_reply_method_return(m, "o", rpath.c_str());
-        mp->loop->defer([mp, rpath] {
-            mp->send_shortcuts_response(rpath, mp->saved_list, "Saved");
-        });
-        return 1;
+        // A quick portal can finish the request before the ListShortcuts method reply arrives.
+        mp->send_shortcuts_response(rpath, mp->saved_list, "Saved");
+        return sd_bus_reply_method_return(m, "o", rpath.c_str());
     };
 
     auto bind_shortcuts = [](sd_bus_message *m, void *u, sd_bus_error *) -> int {

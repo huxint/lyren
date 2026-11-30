@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <fstream>
 #include <inplace_vector>
+#include <ranges>
 #include <sstream>
 
 #include "app/view/draw.hpp"
@@ -322,15 +323,6 @@ namespace lyren {
         }
     }
 
-    const ShortcutMap &Shell::shortcut_map() {
-        if (!shortcuts_valid_ || shortcuts_cfg_ != env.config.shortcuts) {
-            shortcuts_cfg_ = env.config.shortcuts;
-            shortcuts_ = ShortcutMap::from(shortcuts_cfg_);
-            shortcuts_valid_ = true;
-        }
-        return shortcuts_;
-    }
-
     void Shell::sync_frame(ui::Ui &ui) {
         for (auto &notice : env.notices) {
             ui.toast(std::move(notice.text), std::move(notice.icon), notice.error);
@@ -500,7 +492,7 @@ namespace lyren {
                             std::inplace_vector<SettingChange, 2> batch;
                             batch.push_back({"shortcuts", spec.key, quoted});
                             std::string_view replaced_label;
-                            if (auto conflict = shortcut_map().find(*captured, spec.action)) {
+                            if (auto conflict = shortcuts.find(*captured, spec.action)) {
                                 const auto &other = shortcut_spec(*conflict);
                                 batch.push_back({"shortcuts", other.key, "\"\""});
                                 replaced_label = other.label;
@@ -517,7 +509,8 @@ namespace lyren {
                 }
             }
 
-            const bool modified = sc != Config::Shortcuts{};
+            static const Config::Shortcuts default_bindings;
+            const bool modified = sc != default_bindings;
             const auto reset_lbl = lyren::tr("Reset");
             const float reset_w = modified ? u.button_width(reset_lbl, true) : 0.f;
             if (modified) {
@@ -528,7 +521,7 @@ namespace lyren {
                     defaults.push_back({"shortcuts", "single_key", "true"});
                     std::array<std::string, std::to_underlying(ShortcutAction::count)> quoted;
                     for (size_t i = 0; i < all_specs.size(); ++i) {
-                        quoted[i] = toml_quote(all_specs[i].default_binding);
+                        quoted[i] = toml_quote(default_bindings.*all_specs[i].member);
                         defaults.push_back({"shortcuts", all_specs[i].key, quoted[i]});
                     }
                     set_settings(defaults);
@@ -551,13 +544,14 @@ namespace lyren {
             p.rect({r.x, r.y + 92, r.w, 1}, t.line(0.6f));
 
             struct FixedEntry {
-                std::string_view key, label;
+                std::array<std::string_view, 5> keys;
+                std::string_view label;
             };
             static constexpr std::array<FixedEntry, 4> fixed_nav{{
-                {"Alt+← / →", "Back / Forward"},
-                {"Enter", "Play selected song"},
-                {"Ctrl+A", "Select all songs"},
-                {"Esc", "Close / Cancel"},
+                {{"Alt", "+", "←", "/", "→"}, "Back / Forward"},
+                {{"Enter"}, "Play selected song"},
+                {{"Ctrl", "+", "A"}, "Select all songs"},
+                {{"Esc"}, "Close / Cancel"},
             }};
             struct CliCmd {
                 std::string_view cmd, label;
@@ -597,50 +591,6 @@ namespace lyren {
             const auto sep_st = t.style(ui::type::micro, t.faint());
             const float cap_r = std::min(5.f, t.radius_s());
 
-            auto draw_static_tokens = [&](std::string_view spec_text, float gx, float gy, float gw) {
-                constexpr std::string_view sep_slash = " / ";
-                auto for_each = [&](auto &&fn) {
-                    size_t pos = 0;
-                    while (pos < spec_text.size()) {
-                        if (spec_text.substr(pos).starts_with(sep_slash)) {
-                            fn(std::string_view{"/"}, true);
-                            pos += sep_slash.size();
-                        } else if (spec_text[pos] == '+' && pos + 1 < spec_text.size()) {
-                            fn(std::string_view{"+"}, true);
-                            ++pos;
-                        } else {
-                            size_t end = pos;
-                            while (end < spec_text.size() && !(spec_text[end] == '+' && end + 1 < spec_text.size()) && !spec_text.substr(end).starts_with(sep_slash)) {
-                                ++end;
-                            }
-                            fn(spec_text.substr(pos, end - pos), false);
-                            pos = end;
-                        }
-                    }
-                };
-                auto tok_w = [&](std::string_view tok, bool sep) {
-                    return sep ? std::ceil(p.measure(tok, sep_st)) + (tok == "+" ? 6.f : 10.f) : std::max(24.f, std::ceil(p.measure(tok, key_st)) + 12.f);
-                };
-                float keys_w = 0;
-                for_each([&](std::string_view tok, bool sep) {
-                    keys_w += tok_w(tok, sep);
-                });
-                float kx = gx + gw - keys_w;
-                for_each([&](std::string_view tok, bool sep) {
-                    const float w = tok_w(tok, sep);
-                    if (sep) {
-                        u.label({kx, gy, w, row_h}, tok, sep_st, ui::Align::center);
-                    } else {
-                        const Rect cap{kx, gy + (row_h - cap_h) / 2, w, cap_h};
-                        p.rect(cap, t.fill(0.95f), cap_r, t.surface_edge(1.3f), 1);
-                        u.label(cap, tok, key_st, ui::Align::center);
-                    }
-                    kx += w;
-                });
-                return keys_w;
-            };
-
-            const auto &smap = shortcut_map();
             auto draw_group = [&](std::string_view group, float gx, float &gy, float gw, bool include_fixed) {
                 u.label({gx, gy, gw, group_h}, lyren::tr(group), head_st);
                 gy += group_h;
@@ -649,9 +599,9 @@ namespace lyren {
                         continue;
                     }
                     const bool rec = st.recording == spec.action;
-                    const auto parsed = smap.binding(spec.action);
+                    const auto &[parsed, key_label] = shortcuts.binding(spec.action);
                     const bool muted_single = parsed && !sc.single_key && is_single_key(*parsed);
-                    const std::string display = rec ? std::string(lyren::tr("Press keys...")) : parsed ? format_shortcut(*parsed, true) : std::string(lyren::tr("Unbound"));
+                    const std::string_view display = rec ? lyren::tr("Press keys...") : parsed ? std::string_view(key_label) : lyren::tr("Unbound");
                     const auto pill_st = t.style(ui::type::micro, rec ? t.accent : (!parsed || muted_single) ? t.faint() : t.text.with_alpha(0.88f), text::medium);
                     const float pill_w = std::clamp(std::ceil(p.measure(display, pill_st)) + 16.f, 44.f, gw * 0.48f);
                     const Rect pill{gx + gw - pill_w, gy + (row_h - cap_h) / 2, pill_w, cap_h};
@@ -673,8 +623,24 @@ namespace lyren {
                 }
                 if (include_fixed) {
                     for (const auto &item : fixed_nav) {
-                        const float kw = draw_static_tokens(item.key, gx, gy, gw);
-                        u.label({gx, gy, std::max(0.f, gw - kw - 10), row_h}, lyren::tr(item.label), t.style(ui::type::label, t.text_dim));
+                        float right = gx + gw;
+                        for (const auto key : item.keys | std::views::reverse) {
+                            if (key.empty()) {
+                                continue;
+                            }
+                            const bool separator = key == "+" || key == "/";
+                            const auto &style = separator ? sep_st : key_st;
+                            const float text_w = std::ceil(p.measure(key, style));
+                            const float width = separator ? text_w + (key == "+" ? 6.f : 10.f) : std::max(24.f, text_w + 12.f);
+                            right -= width;
+                            Rect rect{right, gy, width, row_h};
+                            if (!separator) {
+                                rect = {right, gy + (row_h - cap_h) / 2, width, cap_h};
+                                p.rect(rect, t.fill(0.95f), cap_r, t.surface_edge(1.3f), 1);
+                            }
+                            u.label(rect, key, style, ui::Align::center);
+                        }
+                        u.label({gx, gy, std::max(0.f, right - gx - 10), row_h}, lyren::tr(item.label), t.style(ui::type::label, t.text_dim));
                         gy += row_h;
                     }
                 }
@@ -759,13 +725,12 @@ namespace lyren {
     }
 
     void Shell::keys(ui::Ui &ui) {
-        const auto &smap = shortcut_map();
         auto &pressed = ui.input().keys;
 
         // Application quit stays reachable from normal modals and menus, yielding only to the shortcut recorder.
         if (!recording_shortcut_) {
             for (auto key = pressed.begin(); key != pressed.end();) {
-                if (smap.matches(ShortcutAction::quit, *key, ui.focus != 0)) {
+                if (shortcuts.matches(ShortcutAction::quit, *key, ui.focus != 0)) {
                     if (window.quit) {
                         window.quit();
                     }
@@ -802,7 +767,7 @@ namespace lyren {
             const bool down_key = key->keysym == XKB_KEY_Down || key->keysym == XKB_KEY_KP_Down;
             const bool enter_key = key->keysym == XKB_KEY_Return || key->keysym == XKB_KEY_KP_Enter;
             auto match = [&](ShortcutAction a) -> bool {
-                return !ui.menu_open() && smap.matches(a, *key, ui.focus != 0);
+                return !ui.menu_open() && shortcuts.matches(a, *key, ui.focus != 0);
             };
             bool used = true;
             if (escape && panel.kind() == SidePanel::Kind::comments) {
@@ -886,7 +851,7 @@ namespace lyren {
                 desktop.set_enabled(!desktop.enabled());
             } else if (match(ShortcutAction::shortcuts)) {
                 show_shortcuts(ui);
-            } else if (!mini_ && !stage.open() && !ui.menu_open() && smap.search_alias(*key)) {
+            } else if (!mini_ && !stage.open() && !ui.menu_open() && shortcuts.search_alias(*key)) {
                 ui.focus = ui.id("search");
             } else {
                 used = false;

@@ -109,7 +109,7 @@ namespace lyren {
         void reload_config(bool themes_changed);
         bool reload_custom_schemes();
         // Applies config_ after it replaced previous.
-        void config_updated(const Config &previous);
+        void config_updated(Config previous);
         void apply_config();
         void load_text();
         void toast(std::string message);

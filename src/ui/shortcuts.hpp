@@ -48,7 +48,6 @@ namespace lyren {
         std::string_view group;
         std::string_view key;
         std::string_view label;
-        std::string_view default_binding;
         bool repeatable;
         bool allow_with_focus;
         std::string Config::Shortcuts::*member;
@@ -74,11 +73,16 @@ namespace lyren {
     // Pre-parsed shortcut table shared across key dispatch, the shortcut recorder, and UI keycap hints.
     struct ShortcutMap {
         bool single_key = true;
-        std::array<std::optional<Shortcut>, std::to_underlying(ShortcutAction::count)> bindings{};
+        struct Binding {
+            std::optional<Shortcut> key;
+            std::string label;
+        };
+        std::array<Binding, std::to_underlying(ShortcutAction::count)> bindings{};
+        std::string search_hint;
 
         static ShortcutMap from(const Config::Shortcuts &cfg);
 
-        std::optional<Shortcut> binding(ShortcutAction action) const {
+        const Binding &binding(ShortcutAction action) const {
             return bindings[static_cast<size_t>(action)];
         }
         // Returns the first action bound to s (excluding except), if any.
@@ -86,8 +90,6 @@ namespace lyren {
         bool matches(ShortcutAction action, const wl::KeyEvent &e, bool has_focus = false) const;
         // True when default "/" search keeps Ctrl+F / Ctrl+K aliases (only if no other action claims that combo).
         bool search_alias(const wl::KeyEvent &e) const;
-        // Returns the effective search-box keycap hint (empty when unbound).
-        std::string search_hint() const;
     };
 
 } // namespace lyren

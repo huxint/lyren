@@ -114,10 +114,7 @@ namespace lyren {
                                for (const auto &c : changes) {
                                    log::info("config: {}.{} = {}", c.section, c.key, c.value);
                                }
-                               // Theme and font resources can only change after the current frame finishes.
-                               loop_.defer([this, previous = std::move(previous)] {
-                                   config_updated(previous);
-                               });
+                               config_updated(std::move(previous));
                            },
                        .desktop_changed =
                            [this] {
@@ -556,7 +553,7 @@ namespace lyren {
             notify_cover_req_ = 0;
             loop_.cancel(std::exchange(notify_timer_, 0));
             if (can_notify_track(tk)) {
-                notifier_->notify(title, body, {.width = static_cast<int>(img.w), .height = static_cast<int>(img.h), .rgba = img.px});
+                notifier_->notify(title, body, std::move(img));
             }
         });
     }
@@ -601,7 +598,6 @@ namespace lyren {
         if (!config_.config.interface.track_notifications) {
             cancel_pending_notification();
         }
-        update_tray();
         request_redraw();
     }
 
@@ -626,21 +622,27 @@ namespace lyren {
         }
         Config previous = std::exchange(config_.config, std::move(*parsed));
         log::info("config reloaded");
-        config_updated(previous);
+        config_updated(std::move(previous));
     }
 
-    void App::config_updated(const Config &previous) {
-        shell_.playback.config_changed(&previous.playback);
-        if (previous.local.folders != config_.config.local.folders) {
-            local_.set_folders(config_.config.local.folders);
+    void App::config_updated(Config previous) {
+        if (previous.shortcuts != config_.config.shortcuts) {
+            shell_.reload_shortcuts();
         }
-        if (previous.theme.fonts != config_.config.theme.fonts) {
-            load_text();
-        }
-        apply_config();
-        if (previous.gpu.device != config_.config.gpu.device) {
-            toast(std::string(tr("GPU changes take effect after restarting")));
-        }
+        // Key hints update in the current frame. Theme and font resources can only change after it finishes.
+        loop_.defer([this, previous = std::move(previous)] {
+            shell_.playback.config_changed(&previous.playback);
+            if (previous.local.folders != config_.config.local.folders) {
+                local_.set_folders(config_.config.local.folders);
+            }
+            if (previous.theme.fonts != config_.config.theme.fonts) {
+                load_text();
+            }
+            apply_config();
+            if (previous.gpu.device != config_.config.gpu.device) {
+                toast(std::string(tr("GPU changes take effect after restarting")));
+            }
+        });
     }
 
     void App::toast(std::string message) {

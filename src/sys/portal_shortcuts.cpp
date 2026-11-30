@@ -147,8 +147,9 @@ namespace lyren {
             if (gs.pending_ != GlobalShortcuts::PendingOp::none && sd_bus_message_read(m, "o", &handle) > 0 && handle && *handle) {
                 // Rebind response match only if the portal returned a non-standard handle path.
                 const std::string expected = gs.request_path(std::format("lyren_gs_{}", gs.token_seq_));
-                if (expected != handle) {
-                    gs.watch_response(handle);
+                if (expected != handle && !gs.watch_response(handle)) {
+                    gs.pending_ = GlobalShortcuts::PendingOp::none;
+                    gs.pending_configure_ = false;
                 }
             }
             return 0;
@@ -157,6 +158,7 @@ namespace lyren {
         static int on_response(sd_bus_message *m, void *u, sd_bus_error *) {
             auto &gs = self(u);
             gs.response_slot_ = sd_bus_slot_unref(gs.response_slot_);
+            gs.call_slot_ = sd_bus_slot_unref(gs.call_slot_);
             const auto op = std::exchange(gs.pending_, GlobalShortcuts::PendingOp::none);
             uint32_t code = 2;
             if (sd_bus_message_read(m, "u", &code) < 0) {
@@ -207,20 +209,9 @@ namespace lyren {
             if (op == GlobalShortcuts::PendingOp::create_session && !session_handle.empty()) {
                 gs.session_ = std::move(session_handle);
                 gs.portal_available_ = true;
-                gs.session_bound_ = false;
-                gs.session_bind_ok_ = false;
-                sd_bus_add_match(gs.bus_.get(), &gs.activated_slot_,
-                                 "type='signal',sender='org.freedesktop.portal.Desktop',path='/org/freedesktop/portal/desktop',"
-                                 "interface='org.freedesktop.portal.GlobalShortcuts',member='Activated'",
-                                 on_activated, &gs);
-                sd_bus_add_match(gs.bus_.get(), &gs.changed_slot_,
-                                 "type='signal',sender='org.freedesktop.portal.Desktop',path='/org/freedesktop/portal/desktop',"
-                                 "interface='org.freedesktop.portal.GlobalShortcuts',member='ShortcutsChanged'",
-                                 on_shortcuts_changed, &gs);
-                const std::string closed_rule = std::format("type='signal',sender='org.freedesktop.portal.Desktop',path='{}',"
-                                                            "interface='org.freedesktop.portal.Session',member='Closed'",
-                                                            gs.session_);
-                sd_bus_add_match(gs.bus_.get(), &gs.closed_slot_, closed_rule.c_str(), on_session_closed, &gs);
+                sd_bus_match_signal(gs.bus_.get(), &gs.activated_slot_, portal_bus, portal_path, gs_iface, "Activated", on_activated, &gs);
+                sd_bus_match_signal(gs.bus_.get(), &gs.changed_slot_, portal_bus, portal_path, gs_iface, "ShortcutsChanged", on_shortcuts_changed, &gs);
+                sd_bus_match_signal(gs.bus_.get(), &gs.closed_slot_, portal_bus, gs.session_.c_str(), sess_iface, "Closed", on_session_closed, &gs);
                 log::debug("global shortcuts: session ready ({})", gs.session_);
                 gs.notify_change();
                 if (std::exchange(gs.pending_configure_, false)) {
@@ -241,7 +232,7 @@ namespace lyren {
                     }
                 }
             } else if (op == GlobalShortcuts::PendingOp::bind_shortcuts) {
-                gs.session_bind_ok_ = true;
+                gs.binding_ = GlobalShortcuts::Binding::granted;
                 if (got_shortcuts) {
                     gs.bound_ = std::move(shortcuts);
                 } else {
@@ -320,10 +311,6 @@ namespace lyren {
         owner_slot_ = sd_bus_slot_unref(owner_slot_);
     }
 
-    std::string GlobalShortcuts::next_token() {
-        return std::format("lyren_gs_{}", ++token_seq_);
-    }
-
     std::string GlobalShortcuts::request_path(std::string_view token) const {
         const char *unique = nullptr;
         if (!bus_.get() || sd_bus_get_unique_name(bus_.get(), &unique) < 0 || !unique || !*unique) {
@@ -342,8 +329,7 @@ namespace lyren {
         if (req_path.empty() || !bus_.get()) {
             return false;
         }
-        const std::string rule = std::format("type='signal',sender='{}',path='{}',interface='{}',member='Response'", portal_bus, req_path, req_iface);
-        return sd_bus_add_match(bus_.get(), &response_slot_, rule.c_str(), PSC::on_response, this) >= 0;
+        return sd_bus_match_signal(bus_.get(), &response_slot_, portal_bus, req_path.c_str(), req_iface, "Response", PSC::on_response, this) >= 0;
     }
 
     void GlobalShortcuts::query_version() {
@@ -356,42 +342,38 @@ namespace lyren {
         bus_.arm();
     }
 
-    void GlobalShortcuts::start_session() {
-        if (!bus_.get()) {
-            return;
+    bool GlobalShortcuts::send_request(PendingOp op, const char *method, std::function_ref<int(sd_bus_message *, const char *)> append) {
+        if (pending_ != PendingOp::none) {
+            return false;
         }
-        const std::string token = next_token();
-        const std::string sess_token = std::format("lyren_sess_{}", token_seq_);
+        const auto token = std::format("lyren_gs_{}", ++token_seq_);
+        // Install the Response match before sending; some portals signal before the method reply.
         if (!watch_response(request_path(token))) {
-            return;
+            return false;
         }
         sd_bus_message *m = nullptr;
-        if (sd_bus_message_new_method_call(bus_.get(), &m, portal_bus, portal_path, gs_iface, "CreateSession") < 0) {
-            response_slot_ = sd_bus_slot_unref(response_slot_);
-            return;
-        }
-        int r = sd_bus_message_open_container(m, 'a', "{sv}");
+        int r = sd_bus_message_new_method_call(bus_.get(), &m, portal_bus, portal_path, gs_iface, method);
         if (r >= 0) {
-            r = sd_bus_message_append(m, "{sv}", "handle_token", "s", token.c_str());
+            r = append(m, token.c_str());
         }
         if (r >= 0) {
-            r = sd_bus_message_append(m, "{sv}", "session_handle_token", "s", sess_token.c_str());
-        }
-        if (r >= 0) {
-            r = sd_bus_message_close_container(m);
-        }
-        if (r >= 0) {
-            call_slot_ = sd_bus_slot_unref(call_slot_);
-            pending_ = PendingOp::create_session;
             r = sd_bus_call_async(bus_.get(), &call_slot_, m, PSC::on_call_reply, this, 0);
         }
         sd_bus_message_unref(m);
         if (r < 0) {
             response_slot_ = sd_bus_slot_unref(response_slot_);
-            pending_ = PendingOp::none;
-            return;
+            return false;
         }
+        pending_ = op;
         bus_.arm();
+        return true;
+    }
+
+    void GlobalShortcuts::start_session() {
+        send_request(PendingOp::create_session, "CreateSession", [this](sd_bus_message *m, const char *token) {
+            const auto session_token = std::format("lyren_sess_{}", token_seq_);
+            return sd_bus_message_append(m, "a{sv}", 2, "handle_token", "s", token, "session_handle_token", "s", session_token.c_str());
+        });
     }
 
     void GlobalShortcuts::close_session(bool send_close) {
@@ -411,135 +393,49 @@ namespace lyren {
         }
         session_.clear();
         bound_.clear();
-        session_bound_ = false;
-        session_bind_ok_ = false;
+        binding_ = Binding::unrequested;
     }
 
     void GlobalShortcuts::list_shortcuts() {
-        if (!bus_.get() || session_.empty() || pending_ != PendingOp::none) {
-            return;
-        }
-        const std::string token = next_token();
-        if (!watch_response(request_path(token))) {
-            return;
-        }
-        sd_bus_message *m = nullptr;
-        if (sd_bus_message_new_method_call(bus_.get(), &m, portal_bus, portal_path, gs_iface, "ListShortcuts") < 0) {
-            response_slot_ = sd_bus_slot_unref(response_slot_);
-            return;
-        }
-        int r = sd_bus_message_append(m, "o", session_.c_str());
-        if (r >= 0) {
-            r = sd_bus_message_open_container(m, 'a', "{sv}");
-        }
-        if (r >= 0) {
-            r = sd_bus_message_append(m, "{sv}", "handle_token", "s", token.c_str());
-        }
-        if (r >= 0) {
-            r = sd_bus_message_close_container(m);
-        }
-        if (r >= 0) {
-            call_slot_ = sd_bus_slot_unref(call_slot_);
-            pending_ = PendingOp::list_shortcuts;
-            r = sd_bus_call_async(bus_.get(), &call_slot_, m, PSC::on_call_reply, this, 0);
-        }
-        sd_bus_message_unref(m);
-        if (r < 0) {
-            response_slot_ = sd_bus_slot_unref(response_slot_);
-            pending_ = PendingOp::none;
-            return;
-        }
-        bus_.arm();
+        send_request(PendingOp::list_shortcuts, "ListShortcuts", [this](sd_bus_message *m, const char *token) {
+            return sd_bus_message_append(m, "oa{sv}", session_.c_str(), 1, "handle_token", "s", token);
+        });
     }
 
     void GlobalShortcuts::bind_shortcuts() {
-        if (!bus_.get() || session_.empty() || session_bound_ || pending_ != PendingOp::none) {
+        if (binding_ != Binding::unrequested) {
             return;
         }
-        const std::string token = next_token();
-        if (!watch_response(request_path(token))) {
-            return;
-        }
-        sd_bus_message *m = nullptr;
-        if (sd_bus_message_new_method_call(bus_.get(), &m, portal_bus, portal_path, gs_iface, "BindShortcuts") < 0) {
-            response_slot_ = sd_bus_slot_unref(response_slot_);
-            return;
-        }
-        int r = sd_bus_message_append(m, "o", session_.c_str());
-        if (r >= 0) {
-            r = sd_bus_message_open_container(m, 'a', "(sa{sv})");
-        }
-        for (const auto &a : portal_actions) {
-            const std::string desc(tr(a.label));
-            if (r >= 0) {
-                r = sd_bus_message_open_container(m, 'r', "sa{sv}");
+        const bool sent = send_request(PendingOp::bind_shortcuts, "BindShortcuts", [this](sd_bus_message *m, const char *token) {
+            int r = sd_bus_message_append(m, "o", session_.c_str());
+            if (r < 0 || (r = sd_bus_message_open_container(m, 'a', "(sa{sv})")) < 0) {
+                return r;
             }
-            if (r >= 0) {
-                r = sd_bus_message_append(m, "s", a.id);
+            for (const auto &action : portal_actions) {
+                const std::string description(tr(action.label));
+                if ((r = sd_bus_message_append(m, "(sa{sv})", action.id, 1, "description", "s", description.c_str())) < 0) {
+                    return r;
+                }
             }
-            if (r >= 0) {
-                r = sd_bus_message_open_container(m, 'a', "{sv}");
+            if ((r = sd_bus_message_close_container(m)) < 0) {
+                return r;
             }
-            if (r >= 0) {
-                r = sd_bus_message_append(m, "{sv}", "description", "s", desc.c_str());
-            }
-            if (r >= 0) {
-                r = sd_bus_message_close_container(m);
-            }
-            if (r >= 0) {
-                r = sd_bus_message_close_container(m);
-            }
+            return sd_bus_message_append(m, "sa{sv}", "", 1, "handle_token", "s", token);
+        });
+        if (sent) {
+            binding_ = Binding::attempted;
         }
-        if (r >= 0) {
-            r = sd_bus_message_close_container(m);
-        }
-        if (r >= 0) {
-            r = sd_bus_message_append(m, "s", ""); // parent_window
-        }
-        if (r >= 0) {
-            r = sd_bus_message_open_container(m, 'a', "{sv}");
-        }
-        if (r >= 0) {
-            r = sd_bus_message_append(m, "{sv}", "handle_token", "s", token.c_str());
-        }
-        if (r >= 0) {
-            r = sd_bus_message_close_container(m);
-        }
-        if (r >= 0) {
-            call_slot_ = sd_bus_slot_unref(call_slot_);
-            pending_ = PendingOp::bind_shortcuts;
-            r = sd_bus_call_async(bus_.get(), &call_slot_, m, PSC::on_call_reply, this, 0);
-        }
-        sd_bus_message_unref(m);
-        if (r < 0) {
-            response_slot_ = sd_bus_slot_unref(response_slot_);
-            pending_ = PendingOp::none;
-            return;
-        }
-        session_bound_ = true;
-        bus_.arm();
     }
 
     void GlobalShortcuts::configure_shortcuts() {
-        if (!bus_.get() || session_.empty()) {
-            return;
-        }
         sd_bus_message *m = nullptr;
-        if (sd_bus_message_new_method_call(bus_.get(), &m, portal_bus, portal_path, gs_iface, "ConfigureShortcuts") < 0) {
-            return;
+        if (sd_bus_message_new_method_call(bus_.get(), &m, portal_bus, portal_path, gs_iface, "ConfigureShortcuts") >= 0) {
+            if (sd_bus_message_append(m, "osa{sv}", session_.c_str(), "", 0) >= 0) {
+                sd_bus_send(bus_.get(), m, nullptr);
+                bus_.arm();
+            }
+            sd_bus_message_unref(m);
         }
-        int r = sd_bus_message_append(m, "os", session_.c_str(), "");
-        if (r >= 0) {
-            r = sd_bus_message_open_container(m, 'a', "{sv}");
-        }
-        if (r >= 0) {
-            r = sd_bus_message_close_container(m);
-        }
-        if (r >= 0) {
-            sd_bus_send(bus_.get(), m, nullptr);
-            bus_.arm();
-        }
-        sd_bus_message_unref(m);
     }
 
     void GlobalShortcuts::configure() {
@@ -557,11 +453,11 @@ namespace lyren {
             start_session();
             return;
         }
-        if (!session_bound_) {
+        if (binding_ == Binding::unrequested) {
             bind_shortcuts();
             return;
         }
-        if (portal_version_ >= 2 && session_bind_ok_) {
+        if (portal_version_ >= 2 && binding_ == Binding::granted) {
             configure_shortcuts();
             return;
         }

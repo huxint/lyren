@@ -163,8 +163,7 @@ namespace lyren {
                     }
                 }
             }
-            const std::string search_hint = shell_.shortcut_map().search_hint();
-            if (ui.text_box(search_id, search_box, browser_.query, lyren::tr("Search music"), "search", search_hint)) {
+            if (ui.text_box(search_id, search_box, browser_.query, lyren::tr("Search music"), "search", shell_.shortcuts.search_hint)) {
                 const auto &suggestions = browser_.suggestions();
                 if (search_sel_ >= 0 && search_sel_ < static_cast<int>(suggestions.size())) {
                     browser_.query = suggestions[static_cast<size_t>(search_sel_)].text;

@@ -135,11 +135,13 @@ namespace lyren {
         bool open_uris(std::span<const std::string> uris);
         // Opens the keyboard shortcut reference sheet modal.
         void show_shortcuts(ui::Ui &ui);
-        // Cached parsed shortcut bindings for key dispatch, recorder conflict checks, and search-box hints.
-        const ShortcutMap &shortcut_map();
+        void reload_shortcuts() {
+            shortcuts = ShortcutMap::from(env.config.shortcuts);
+        }
 
         WindowActions window;
         Env env;
+        ShortcutMap shortcuts = ShortcutMap::from(env.config.shortcuts);
         ui::ThemeEnv theme_env;
         Images &images;
         Pins pins;
@@ -191,9 +193,6 @@ namespace lyren {
         bool mini_ = false;
         bool reset_mini_ui_ = false;
         bool recording_shortcut_ = false;
-        bool shortcuts_valid_ = false;
-        Config::Shortcuts shortcuts_cfg_{};
-        ShortcutMap shortcuts_{};
         uint64_t visit_ = 0; // the page visit on show last frame
         Loop::TimerId save_timer_ = 0;
         std::optional<std::pair<int, int>> window_;

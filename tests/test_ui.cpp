@@ -230,6 +230,8 @@ TEST_CASE("shortcut parsing, capture, symbol shift normalization, and single-key
     CHECK_FALSE(matches_shortcut(*mute, {.keysym = XKB_KEY_m, .mods = 0, .pressed = true}, false));
 
     // Function keys stay active even when single-key shortcuts are disabled; keypad arrows normalize cleanly.
+    CHECK_FALSE(parse_shortcut("F4294967297"));
+    CHECK(parse_shortcut("F0011") == parse_shortcut("F11"));
     const auto f11 = parse_shortcut("F11");
     REQUIRE(f11.has_value());
     CHECK_FALSE(is_single_key(*f11));
@@ -263,15 +265,15 @@ TEST_CASE("shortcut parsing, capture, symbol shift normalization, and single-key
     CHECK_FALSE(parse_shortcut("NotAMod+A").has_value());
 
     Config::Shortcuts sc;
-    CHECK(ShortcutMap::from(sc).search_hint() == "/");
+    CHECK(ShortcutMap::from(sc).search_hint == "/");
     sc.single_key = false;
-    CHECK(ShortcutMap::from(sc).search_hint() == "Ctrl+F");
+    CHECK(ShortcutMap::from(sc).search_hint == "Ctrl+F");
     sc.mute = "Ctrl+F";
-    CHECK(ShortcutMap::from(sc).search_hint() == "Ctrl+K");
+    CHECK(ShortcutMap::from(sc).search_hint == "Ctrl+K");
     sc.stage = "Ctrl+K";
-    CHECK(ShortcutMap::from(sc).search_hint().empty());
+    CHECK(ShortcutMap::from(sc).search_hint.empty());
     sc.search = "Ctrl+K";
-    CHECK(ShortcutMap::from(sc).search_hint() == "Ctrl+K");
+    CHECK(ShortcutMap::from(sc).search_hint == "Ctrl+K");
     sc.search.clear();
-    CHECK(ShortcutMap::from(sc).search_hint().empty());
+    CHECK(ShortcutMap::from(sc).search_hint.empty());
 }

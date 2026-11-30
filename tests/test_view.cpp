@@ -2307,6 +2307,7 @@ TEST_CASE("mini player mode, customizable shortcuts, single-key toggle, CLI copy
     REQUIRE(scene.setting_changes.size() == 1);
     CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"shortcuts", "mute", "\"Ctrl+Shift+M\""});
     scene.config().shortcuts.mute = "Ctrl+Shift+M";
+    scene.shell.reload_shortcuts();
     scene.draw();
 
     scene.setting_changes.clear();
@@ -2325,6 +2326,7 @@ TEST_CASE("mini player mode, customizable shortcuts, single-key toggle, CLI copy
 
     // 3. Rebinding Mute to Ctrl+F while search stays "/" dispatches Mute instead of focusing search.
     scene.config().shortcuts.mute = "Ctrl+F";
+    scene.shell.reload_shortcuts();
     const bool muted_before = scene.shell.playback.muted();
     scene.key(XKB_KEY_f, wl::mod_ctrl);
     CHECK(scene.shell.playback.muted() != muted_before);
@@ -2333,6 +2335,7 @@ TEST_CASE("mini player mode, customizable shortcuts, single-key toggle, CLI copy
 
     // 4. Disabling single-key shortcuts suppresses single keys (P, D, L, /, ?) while keeping F11, Ctrl+F, Ctrl+Q, and rebound Ctrl+Shift+M.
     scene.config().shortcuts.single_key = false;
+    scene.shell.reload_shortcuts();
     const auto no_single_runs = scene.draw();
     CHECK(drew(no_single_runs, "Ctrl+F"));
     CHECK_FALSE(drew(no_single_runs, "/"));
@@ -2355,6 +2358,7 @@ TEST_CASE("mini player mode, customizable shortcuts, single-key toggle, CLI copy
 
     // 5. Entering mini mode from outside (e.g. tray) clears hidden search focus and dismisses any open modal so mini shortcuts work immediately.
     scene.config().shortcuts.single_key = true;
+    scene.shell.reload_shortcuts();
     scene.shell.panel.show(SidePanel::Kind::none);
     scene.ui.focus = scene.ui.id("search");
     scene.shell.show_shortcuts(scene.ui);

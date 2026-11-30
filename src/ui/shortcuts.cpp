@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <charconv>
 #include <utility>
 
 #include "core/string_map.hpp"
@@ -16,23 +17,23 @@ namespace lyren {
         constexpr uint32_t relevant_mods = wl::mod_ctrl | wl::mod_alt | wl::mod_shift | wl::mod_super;
 
         constexpr std::array<ShortcutSpec, std::to_underlying(ShortcutAction::count)> specs{{
-            {ShortcutAction::play_pause, "Playback", "play_pause", "Play / Pause", "Space", false, false, &Config::Shortcuts::play_pause},
-            {ShortcutAction::seek_back, "Playback", "seek_back", "Seek -5s", "Left", true, false, &Config::Shortcuts::seek_back},
-            {ShortcutAction::seek_forward, "Playback", "seek_forward", "Seek +5s", "Right", true, false, &Config::Shortcuts::seek_forward},
-            {ShortcutAction::previous, "Playback", "previous", "Previous", "Ctrl+Left", false, false, &Config::Shortcuts::previous},
-            {ShortcutAction::next, "Playback", "next", "Next", "Ctrl+Right", false, false, &Config::Shortcuts::next},
-            {ShortcutAction::volume_up, "Playback", "volume_up", "Volume up", "Up", true, false, &Config::Shortcuts::volume_up},
-            {ShortcutAction::volume_down, "Playback", "volume_down", "Volume down", "Down", true, false, &Config::Shortcuts::volume_down},
-            {ShortcutAction::mute, "Playback", "mute", "Mute / Unmute", "M", false, false, &Config::Shortcuts::mute},
-            {ShortcutAction::stage, "View", "stage", "Now playing", "L", false, false, &Config::Shortcuts::stage},
-            {ShortcutAction::fullscreen, "View", "fullscreen", "Fullscreen", "F11", false, true, &Config::Shortcuts::fullscreen},
-            {ShortcutAction::mini_player, "View", "mini_player", "Mini player", "P", false, false, &Config::Shortcuts::mini_player},
-            {ShortcutAction::queue, "View", "queue", "Queue", "Q", false, false, &Config::Shortcuts::queue},
-            {ShortcutAction::comments, "View", "comments", "Comments", "C", false, false, &Config::Shortcuts::comments},
-            {ShortcutAction::desktop_lyrics, "View", "desktop_lyrics", "Desktop lyrics", "D", false, false, &Config::Shortcuts::desktop_lyrics},
-            {ShortcutAction::search, "Navigation", "search", "Search music", "/", false, true, &Config::Shortcuts::search},
-            {ShortcutAction::shortcuts, "Navigation", "shortcuts", "Keyboard shortcuts", "?", false, false, &Config::Shortcuts::shortcuts},
-            {ShortcutAction::quit, "Navigation", "quit", "Quit", "Ctrl+Q", false, true, &Config::Shortcuts::quit},
+            {ShortcutAction::play_pause, "Playback", "play_pause", "Play / Pause", false, false, &Config::Shortcuts::play_pause},
+            {ShortcutAction::seek_back, "Playback", "seek_back", "Seek -5s", true, false, &Config::Shortcuts::seek_back},
+            {ShortcutAction::seek_forward, "Playback", "seek_forward", "Seek +5s", true, false, &Config::Shortcuts::seek_forward},
+            {ShortcutAction::previous, "Playback", "previous", "Previous", false, false, &Config::Shortcuts::previous},
+            {ShortcutAction::next, "Playback", "next", "Next", false, false, &Config::Shortcuts::next},
+            {ShortcutAction::volume_up, "Playback", "volume_up", "Volume up", true, false, &Config::Shortcuts::volume_up},
+            {ShortcutAction::volume_down, "Playback", "volume_down", "Volume down", true, false, &Config::Shortcuts::volume_down},
+            {ShortcutAction::mute, "Playback", "mute", "Mute / Unmute", false, false, &Config::Shortcuts::mute},
+            {ShortcutAction::stage, "View", "stage", "Now playing", false, false, &Config::Shortcuts::stage},
+            {ShortcutAction::fullscreen, "View", "fullscreen", "Fullscreen", false, true, &Config::Shortcuts::fullscreen},
+            {ShortcutAction::mini_player, "View", "mini_player", "Mini player", false, false, &Config::Shortcuts::mini_player},
+            {ShortcutAction::queue, "View", "queue", "Queue", false, false, &Config::Shortcuts::queue},
+            {ShortcutAction::comments, "View", "comments", "Comments", false, false, &Config::Shortcuts::comments},
+            {ShortcutAction::desktop_lyrics, "View", "desktop_lyrics", "Desktop lyrics", false, false, &Config::Shortcuts::desktop_lyrics},
+            {ShortcutAction::search, "Navigation", "search", "Search music", false, true, &Config::Shortcuts::search},
+            {ShortcutAction::shortcuts, "Navigation", "shortcuts", "Keyboard shortcuts", false, false, &Config::Shortcuts::shortcuts},
+            {ShortcutAction::quit, "Navigation", "quit", "Quit", false, true, &Config::Shortcuts::quit},
         }};
 
         struct NamedKey {
@@ -126,65 +127,24 @@ namespace lyren {
                 }
                 return 0;
             }
-            const std::string low = ascii_lower(token);
-            for (const auto &k : named_keys) {
-                if (ascii_lower(k.canonical) == low || k.display == token) {
-                    return k.sym;
+            const auto same_name = [&](std::string_view name) {
+                return std::ranges::equal(token, name, {}, ascii_fold, ascii_fold);
+            };
+            for (const auto &key : named_keys) {
+                if (same_name(key.canonical) || same_name(key.display)) {
+                    return key.sym;
                 }
             }
-            if (low == "return") {
-                return XKB_KEY_Return;
-            }
-            if (low == "del") {
-                return XKB_KEY_Delete;
-            }
-            if (low == "page_up" || low == "pgup" || low == "prior") {
-                return XKB_KEY_Page_Up;
-            }
-            if (low == "page_down" || low == "pgdn" || low == "next") {
-                return XKB_KEY_Page_Down;
-            }
-            if (low == "plus") {
-                return XKB_KEY_plus;
-            }
-            if (low == "minus") {
-                return XKB_KEY_minus;
-            }
-            if (low == "slash") {
-                return XKB_KEY_slash;
-            }
-            if (low == "question") {
-                return XKB_KEY_question;
-            }
-            if (low == "comma") {
-                return XKB_KEY_comma;
-            }
-            if (low == "period") {
-                return XKB_KEY_period;
-            }
-            if (low == "escape") {
-                return XKB_KEY_Escape;
-            }
-            if (low.size() >= 2 && low[0] == 'f') {
-                int n = 0;
-                bool ok = true;
-                for (size_t i = 1; i < low.size(); ++i) {
-                    if (!std::isdigit(static_cast<unsigned char>(low[i]))) {
-                        ok = false;
-                        break;
-                    }
-                    n = n * 10 + (low[i] - '0');
-                }
-                if (ok && n >= 1 && n <= 35) {
-                    return XKB_KEY_F1 + static_cast<uint32_t>(n - 1);
+            // Keep zero-padded function keys (F01); xkbcommon handles standard names and aliases.
+            if (ascii_fold(token.front()) == 'f' && token[1] == '0') {
+                unsigned n = 0;
+                const auto end = token.data() + token.size();
+                const auto [ptr, ec] = std::from_chars(token.data() + 1, end, n);
+                if (ec == std::errc{} && ptr == end && n >= 1 && n <= 35) {
+                    return XKB_KEY_F1 + n - 1;
                 }
             }
-            const std::string owned(token);
-            const xkb_keysym_t sym = xkb_keysym_from_name(owned.c_str(), XKB_KEYSYM_CASE_INSENSITIVE);
-            if (sym == XKB_KEY_NoSymbol) {
-                return 0;
-            }
-            return normalize_keysym(sym);
+            return normalize_keysym(xkb_keysym_from_name(std::string(token).c_str(), XKB_KEYSYM_CASE_INSENSITIVE));
         }
     } // namespace
 
@@ -330,13 +290,9 @@ namespace lyren {
             out.push_back(static_cast<char>(s.keysym));
             return out;
         }
-        if (s.keysym >= XKB_KEY_F1 && s.keysym <= XKB_KEY_F35) {
-            out += "F" + std::to_string(s.keysym - XKB_KEY_F1 + 1);
-            return out;
-        }
         std::array<char, 64> buf{};
         if (const int n = xkb_keysym_get_name(s.keysym, buf.data(), buf.size()); n > 0) {
-            out.append(buf.data(), static_cast<size_t>(n));
+            out.append(buf.data());
         }
         return out;
     }
@@ -362,7 +318,19 @@ namespace lyren {
     ShortcutMap ShortcutMap::from(const Config::Shortcuts &cfg) {
         ShortcutMap map{.single_key = cfg.single_key};
         for (const auto &spec : specs) {
-            map.bindings[static_cast<size_t>(spec.action)] = parse_shortcut(cfg.*(spec.member));
+            auto &b = map.bindings[std::to_underlying(spec.action)];
+            b.key = parse_shortcut(cfg.*(spec.member));
+            if (b.key) {
+                b.label = format_shortcut(*b.key, true);
+            }
+        }
+        const auto &search = map.bindings[std::to_underlying(ShortcutAction::search)];
+        if (search.key && (map.single_key || !is_single_key(*search.key))) {
+            map.search_hint = search.label;
+        } else if (map.search_alias({.keysym = XKB_KEY_f, .mods = wl::mod_ctrl})) {
+            map.search_hint = "Ctrl+F";
+        } else if (map.search_alias({.keysym = XKB_KEY_k, .mods = wl::mod_ctrl})) {
+            map.search_hint = "Ctrl+K";
         }
         return map;
     }
@@ -376,7 +344,7 @@ namespace lyren {
             if (except && *except == action) {
                 continue;
             }
-            if (bindings[i] && *bindings[i] == s) {
+            if (bindings[i].key == s) {
                 return action;
             }
         }
@@ -388,7 +356,7 @@ namespace lyren {
         if (e.repeat && !spec.repeatable) {
             return false;
         }
-        const auto b = binding(action);
+        const auto b = binding(action).key;
         if (!b || !matches_shortcut(*b, e, single_key)) {
             return false;
         }
@@ -402,7 +370,7 @@ namespace lyren {
         if (e.repeat) {
             return false;
         }
-        const auto s = binding(ShortcutAction::search);
+        const auto s = binding(ShortcutAction::search).key;
         if (!s || *s != Shortcut{XKB_KEY_slash, 0}) {
             return false;
         }
@@ -412,25 +380,6 @@ namespace lyren {
             return false;
         }
         return !find(Shortcut{sym, wl::mod_ctrl}).has_value();
-    }
-
-    std::string ShortcutMap::search_hint() const {
-        const auto s = binding(ShortcutAction::search);
-        if (!s) {
-            return {};
-        }
-        if (single_key || !is_single_key(*s)) {
-            return format_shortcut(*s, true);
-        }
-        if (*s == Shortcut{XKB_KEY_slash, 0}) {
-            if (!find(Shortcut{XKB_KEY_f, wl::mod_ctrl})) {
-                return "Ctrl+F";
-            }
-            if (!find(Shortcut{XKB_KEY_k, wl::mod_ctrl})) {
-                return "Ctrl+K";
-            }
-        }
-        return {};
     }
 
 } // namespace lyren

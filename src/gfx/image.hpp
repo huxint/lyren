@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -11,6 +12,17 @@ namespace lyren::gfx {
         uint32_t w = 0, h = 0;
         std::vector<uint8_t> px;
     };
+
+    // Convert complete premultiplied pixels to straight RGBA8 in place for external consumers.
+    inline void unpremultiply_rgba(std::span<uint8_t> rgba) {
+        for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
+            if (const uint32_t a = rgba[i + 3]; a > 0 && a < 255) {
+                for (int c = 0; c < 3; ++c) {
+                    rgba[i + c] = static_cast<uint8_t>(std::min<uint32_t>(255, (rgba[i + c] * 255 + a / 2) / a));
+                }
+            }
+        }
+    }
 
     // Decodes JPEG, PNG, WebP or GIF (its first frame) into a square of at most size×size: the centre is cropped, JPEGs are
     // scaled while decoding.

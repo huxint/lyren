@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <inplace_vector>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -57,68 +59,55 @@ namespace lyren {
         }
 
         struct MenuItemProps {
-            bool is_root = false;
-            bool is_sep = false;
-            std::string label;
-            const char *icon = nullptr;
+            std::string_view label;
+            std::string_view icon;
             bool enabled = true;
-            bool has_toggle = false;
-            int32_t toggle_state = 0;
-
-            bool operator==(const MenuItemProps &) const = default;
+            std::optional<bool> checked;
+            std::move_only_function<void()> Tray::Handlers::*click = nullptr;
         };
 
-        // Single source of truth for DBusMenu item properties, used by GetLayout, GetGroupProperties, GetProperty, and ItemsPropertiesUpdated.
         MenuItemProps item_props(const Tray::State &s, int32_t id) {
-            MenuItemProps p;
+            using H = Tray::Handlers;
             switch (id) {
-                case menu_root:
-                    p.is_root = true;
-                    break;
                 case menu_play_pause:
-                    p.label = escape_label(tr(s.playing ? "Pause" : "Play"));
-                    p.icon = s.playing ? "media-playback-pause" : "media-playback-start";
-                    p.enabled = s.has_track;
-                    break;
+                    return {
+                        .label = s.playing ? "Pause" : "Play", .icon = s.playing ? "media-playback-pause" : "media-playback-start", .enabled = s.has_track, .click = &H::toggle};
                 case menu_previous:
-                    p.label = escape_label(tr("Previous"));
-                    p.icon = "media-skip-backward";
-                    p.enabled = s.can_prev;
-                    break;
+                    return {.label = "Previous", .icon = "media-skip-backward", .enabled = s.can_prev, .click = &H::previous};
                 case menu_next:
-                    p.label = escape_label(tr("Next"));
-                    p.icon = "media-skip-forward";
-                    p.enabled = s.can_next;
-                    break;
-                case menu_sep_controls:
-                case menu_sep_window:
-                    p.is_sep = true;
-                    break;
+                    return {.label = "Next", .icon = "media-skip-forward", .enabled = s.can_next, .click = &H::next};
                 case menu_desktop_lyrics:
-                    p.label = escape_label(tr("Desktop lyrics"));
-                    p.has_toggle = true;
-                    p.toggle_state = s.lyrics_visible ? 1 : 0;
-                    break;
+                    return {.label = "Desktop lyrics", .checked = s.lyrics_visible, .click = &H::toggle_lyrics};
                 case menu_mini_player:
-                    p.label = escape_label(tr("Mini player"));
-                    p.has_toggle = true;
-                    p.toggle_state = s.mini_mode ? 1 : 0;
-                    break;
+                    return {.label = "Mini player", .checked = s.mini_mode, .click = &H::toggle_mini};
                 case menu_show_window:
-                    p.label = escape_label(tr("Show window"));
-                    break;
+                    return {.label = "Show window", .click = &H::show_window};
                 case menu_quit:
-                    p.label = escape_label(tr("Quit"));
-                    p.icon = "application-exit";
-                    break;
+                    return {.label = "Quit", .icon = "application-exit", .click = &H::quit};
                 default:
-                    break;
+                    return {};
             }
-            return p;
         }
 
-        bool want_prop(std::span<const std::string_view> filter, std::string_view name) {
-            return filter.empty() || std::ranges::contains(filter, name);
+        void visit_props(int32_t id, const MenuItemProps &p, auto put) {
+            if (id == menu_root) {
+                put("children-display", "s", "submenu");
+                return;
+            }
+            if (p.label.empty()) {
+                put("type", "s", "separator");
+            } else {
+                put("label", "s", escape_label(tr(p.label)).c_str());
+                if (!p.icon.empty()) {
+                    put("icon-name", "s", p.icon.data());
+                }
+                if (p.checked) {
+                    put("toggle-type", "s", "checkmark");
+                    put("toggle-state", "i", static_cast<int32_t>(*p.checked));
+                }
+                put("enabled", "b", static_cast<int>(p.enabled));
+            }
+            put("visible", "b", 1);
         }
 
         int read_string_array(sd_bus_message *m, std::vector<std::string_view> &out) {
@@ -268,39 +257,20 @@ namespace lyren {
             return sd_bus_message_append(m, "s", "");
         }
 
-        static int append_menu_props(sd_bus_message *m, const MenuItemProps &p, std::span<const std::string_view> filter) {
+        static int append_menu_props(sd_bus_message *m, int32_t id, const MenuItemProps &p, std::span<const std::string_view> filter) {
             int r = sd_bus_message_open_container(m, 'a', "{sv}");
-            auto put_s = [&](const char *k, const char *v) {
-                if (r >= 0 && want_prop(filter, k)) {
-                    r = sd_bus_message_append(m, "{sv}", k, "s", v);
+            visit_props(id, p, [&](const char *name, const char *type, auto value) {
+                if (r >= 0 && (filter.empty() || std::ranges::contains(filter, name))) {
+                    r = sd_bus_message_append(m, "{sv}", name, type, value);
                 }
-            };
-            auto put_b = [&](const char *k, bool v) {
-                if (r >= 0 && want_prop(filter, k)) {
-                    r = sd_bus_message_append(m, "{sv}", k, "b", static_cast<int>(v));
-                }
-            };
-            auto put_i = [&](const char *k, int32_t v) {
-                if (r >= 0 && want_prop(filter, k)) {
-                    r = sd_bus_message_append(m, "{sv}", k, "i", v);
-                }
-            };
-            if (p.is_root) {
-                put_s("children-display", "submenu");
-            } else if (p.is_sep) {
-                put_s("type", "separator");
-                put_b("visible", true);
-            } else {
-                put_s("label", p.label.c_str());
-                if (p.icon) {
-                    put_s("icon-name", p.icon);
-                }
-                if (p.has_toggle) {
-                    put_s("toggle-type", "checkmark");
-                    put_i("toggle-state", p.toggle_state);
-                }
-                put_b("enabled", p.enabled);
-                put_b("visible", true);
+            });
+            return r < 0 ? r : sd_bus_message_close_container(m);
+        }
+
+        static int append_group_item(sd_bus_message *m, int32_t id, const MenuItemProps &p, std::span<const std::string_view> filter) {
+            int r = sd_bus_message_open_container(m, 'r', "ia{sv}");
+            if (r >= 0 && (r = sd_bus_message_append(m, "i", id)) >= 0) {
+                r = append_menu_props(m, id, p, filter);
             }
             return r < 0 ? r : sd_bus_message_close_container(m);
         }
@@ -311,7 +281,7 @@ namespace lyren {
                 r = sd_bus_message_append(m, "i", id);
             }
             if (r >= 0) {
-                r = append_menu_props(m, item_props(s, id), filter);
+                r = append_menu_props(m, id, item_props(s, id), filter);
             }
             if (r >= 0) {
                 r = sd_bus_message_open_container(m, 'a', "v");
@@ -385,21 +355,9 @@ namespace lyren {
                 return r;
             }
             r = sd_bus_message_open_container(reply, 'a', "(ia{sv})");
-            for (int32_t item_id : ids) {
-                if (!valid_menu_id(item_id)) {
-                    continue;
-                }
-                if (r >= 0) {
-                    r = sd_bus_message_open_container(reply, 'r', "ia{sv}");
-                }
-                if (r >= 0) {
-                    r = sd_bus_message_append(reply, "i", item_id);
-                }
-                if (r >= 0) {
-                    r = append_menu_props(reply, item_props(t.state_, item_id), filter);
-                }
-                if (r >= 0) {
-                    r = sd_bus_message_close_container(reply);
+            for (int32_t id : ids) {
+                if (r >= 0 && valid_menu_id(id)) {
+                    r = append_group_item(reply, id, item_props(t.state_, id), filter);
                 }
             }
             if (r >= 0) {
@@ -421,81 +379,23 @@ namespace lyren {
             if (!valid_menu_id(id) || !name) {
                 return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "Unknown menu property");
             }
-            const MenuItemProps p = item_props(self(u).state_, id);
-            const std::string_view prop = name;
-            sd_bus_message *reply = nullptr;
-            int r = sd_bus_message_new_method_return(m, &reply);
-            if (r < 0) {
-                return r;
-            }
-            bool found = true;
-            if (p.is_root && prop == "children-display") {
-                r = sd_bus_message_append(reply, "v", "s", "submenu");
-            } else if (p.is_sep && prop == "type") {
-                r = sd_bus_message_append(reply, "v", "s", "separator");
-            } else if (!p.is_root && prop == "visible") {
-                r = sd_bus_message_append(reply, "v", "b", 1);
-            } else if (!p.is_root && !p.is_sep && prop == "label") {
-                r = sd_bus_message_append(reply, "v", "s", p.label.c_str());
-            } else if (!p.is_root && !p.is_sep && p.icon && prop == "icon-name") {
-                r = sd_bus_message_append(reply, "v", "s", p.icon);
-            } else if (!p.is_root && !p.is_sep && prop == "enabled") {
-                r = sd_bus_message_append(reply, "v", "b", static_cast<int>(p.enabled));
-            } else if (p.has_toggle && prop == "toggle-type") {
-                r = sd_bus_message_append(reply, "v", "s", "checkmark");
-            } else if (p.has_toggle && prop == "toggle-state") {
-                r = sd_bus_message_append(reply, "v", "i", p.toggle_state);
-            } else {
-                found = false;
-            }
-            if (!found) {
-                sd_bus_message_unref(reply);
-                return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "Property not set on menu item");
-            }
-            if (r >= 0) {
-                r = sd_bus_send(nullptr, reply, nullptr);
-            }
-            sd_bus_message_unref(reply);
-            return r < 0 ? r : 1;
+            std::optional<int> result;
+            visit_props(id, item_props(self(u).state_, id), [&](std::string_view key, const char *type, auto value) {
+                if (key == name) {
+                    result = sd_bus_reply_method_return(m, "v", type, value);
+                }
+            });
+            return result ? *result : sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "Property not set on menu item");
         }
 
         static bool dispatch_click(Tray &t, int32_t id) {
-            auto call = [](auto &fn) {
-                if (fn) {
-                    fn();
+            const auto item = item_props(t.state_, id);
+            if (item.click && item.enabled) {
+                if (auto &callback = t.h_.*item.click) {
+                    callback();
                 }
-            };
-            switch (id) {
-                case menu_play_pause:
-                    if (t.state_.has_track) {
-                        call(t.h_.toggle);
-                    }
-                    return true;
-                case menu_previous:
-                    if (t.state_.can_prev) {
-                        call(t.h_.previous);
-                    }
-                    return true;
-                case menu_next:
-                    if (t.state_.can_next) {
-                        call(t.h_.next);
-                    }
-                    return true;
-                case menu_desktop_lyrics:
-                    call(t.h_.toggle_lyrics);
-                    return true;
-                case menu_mini_player:
-                    call(t.h_.toggle_mini);
-                    return true;
-                case menu_show_window:
-                    call(t.h_.show_window);
-                    return true;
-                case menu_quit:
-                    call(t.h_.quit);
-                    return true;
-                default:
-                    return valid_menu_id(id);
             }
+            return valid_menu_id(id);
         }
 
         static int event(sd_bus_message *m, void *u, sd_bus_error *) {
@@ -739,61 +639,29 @@ namespace lyren {
             sd_bus_message *sig = nullptr;
             if (sd_bus_message_new_signal(bus_.get(), &sig, menu_path, menu_iface, "ItemsPropertiesUpdated") >= 0) {
                 int r = sd_bus_message_open_container(sig, 'a', "(ia{sv})");
-                bool any = false;
                 for (int32_t id : menu_items) {
-                    const MenuItemProps now_p = item_props(state_, id);
-                    if (now_p.is_sep) {
+                    const auto before = item_props(prev, id), after = item_props(state_, id);
+                    if (after.label.empty()) {
                         continue;
                     }
-                    const bool lang_changed = prev.language != state_.language;
-                    const bool label_changed = lang_changed || (id == menu_play_pause && prev.playing != state_.playing);
-                    const bool icon_changed = id == menu_play_pause && prev.playing != state_.playing;
-                    const bool enabled_changed = (id == menu_play_pause && prev.has_track != state_.has_track) || (id == menu_previous && prev.can_prev != state_.can_prev) ||
-                                                 (id == menu_next && prev.can_next != state_.can_next);
-                    const bool toggle_changed =
-                        (id == menu_desktop_lyrics && prev.lyrics_visible != state_.lyrics_visible) || (id == menu_mini_player && prev.mini_mode != state_.mini_mode);
-                    if (!label_changed && !icon_changed && !enabled_changed && !toggle_changed) {
-                        continue;
+                    std::inplace_vector<std::string_view, 4> changed;
+                    if (before.label != after.label || prev.language != state_.language) {
+                        changed.push_back("label");
                     }
-                    any = true;
-                    if (r >= 0) {
-                        r = sd_bus_message_open_container(sig, 'r', "ia{sv}");
+                    if (before.icon != after.icon) {
+                        changed.push_back("icon-name");
                     }
-                    if (r >= 0) {
-                        r = sd_bus_message_append(sig, "i", id);
+                    if (before.enabled != after.enabled) {
+                        changed.push_back("enabled");
                     }
-                    if (r >= 0) {
-                        r = sd_bus_message_open_container(sig, 'a', "{sv}");
+                    if (before.checked != after.checked) {
+                        changed.push_back("toggle-state");
                     }
-                    if (r >= 0 && label_changed) {
-                        r = sd_bus_message_append(sig, "{sv}", "label", "s", now_p.label.c_str());
-                    }
-                    if (r >= 0 && icon_changed && now_p.icon) {
-                        r = sd_bus_message_append(sig, "{sv}", "icon-name", "s", now_p.icon);
-                    }
-                    if (r >= 0 && enabled_changed) {
-                        r = sd_bus_message_append(sig, "{sv}", "enabled", "b", static_cast<int>(now_p.enabled));
-                    }
-                    if (r >= 0 && toggle_changed) {
-                        r = sd_bus_message_append(sig, "{sv}", "toggle-state", "i", now_p.toggle_state);
-                    }
-                    if (r >= 0) {
-                        r = sd_bus_message_close_container(sig);
-                    }
-                    if (r >= 0) {
-                        r = sd_bus_message_close_container(sig);
+                    if (r >= 0 && !changed.empty()) {
+                        r = TC::append_group_item(sig, id, after, changed);
                     }
                 }
-                if (r >= 0) {
-                    r = sd_bus_message_close_container(sig);
-                }
-                if (r >= 0) {
-                    r = sd_bus_message_open_container(sig, 'a', "(ias)");
-                }
-                if (r >= 0) {
-                    r = sd_bus_message_close_container(sig);
-                }
-                if (r >= 0 && any) {
+                if (r >= 0 && sd_bus_message_close_container(sig) >= 0 && sd_bus_message_append(sig, "a(ias)", 0) >= 0) {
                     sd_bus_send(bus_.get(), sig, nullptr);
                 }
                 sd_bus_message_unref(sig);
