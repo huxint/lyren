@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <fstream>
@@ -16,7 +15,6 @@
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
-#include "core/time.hpp"
 #include "gfx/image.hpp"
 #include "sys/paths.hpp"
 
@@ -27,51 +25,6 @@ namespace lyren {
     namespace pace = ui::pace;
 
     namespace {
-        std::filesystem::path xdg_user_dir(const char *env_name, std::string_view key_prefix, std::string_view home_fallback, std::filesystem::path last_resort) {
-            const char *home = std::getenv("HOME");
-            if (const char *env = std::getenv(env_name); env && env[0] == '/') {
-                return std::filesystem::path(env) / "Lyren";
-            }
-            std::filesystem::path user_dirs;
-            if (const char *cfg = std::getenv("XDG_CONFIG_HOME"); cfg && cfg[0] == '/') {
-                user_dirs = std::filesystem::path(cfg) / "user-dirs.dirs";
-            } else if (home && home[0]) {
-                user_dirs = std::filesystem::path(home) / ".config" / "user-dirs.dirs";
-            }
-            if (!user_dirs.empty()) {
-                std::ifstream in(user_dirs);
-                std::string line;
-                while (std::getline(in, line)) {
-                    const std::string_view sv = trim(line);
-                    if (!sv.starts_with(key_prefix)) {
-                        continue;
-                    }
-                    std::string_view val = sv.substr(key_prefix.size());
-                    if (val.size() >= 2 && val.front() == '"' && val.back() == '"') {
-                        val = val.substr(1, val.size() - 2);
-                    }
-                    if (val.starts_with("$HOME/") && home && home[0]) {
-                        return std::filesystem::path(home) / std::string(val.substr(6)) / "Lyren";
-                    }
-                    if (!val.empty() && val.front() == '/') {
-                        return std::filesystem::path(val) / "Lyren";
-                    }
-                }
-            }
-            if (home && home[0]) {
-                return std::filesystem::path(home) / std::string(home_fallback) / "Lyren";
-            }
-            return last_resort;
-        }
-
-        std::filesystem::path pictures_dir() {
-            return xdg_user_dir("XDG_PICTURES_DIR", "XDG_PICTURES_DIR=", "Pictures", paths::cache_dir() / "pictures");
-        }
-
-        std::filesystem::path playlists_dir() {
-            return xdg_user_dir("XDG_MUSIC_DIR", "XDG_MUSIC_DIR=", "Music", paths::state_dir() / "exports");
-        }
-
         std::string sanitize_filename(std::string_view name) {
             std::string out;
             out.reserve(name.size());
@@ -84,22 +37,6 @@ namespace lyren {
             }
             const std::string_view t = trim(out);
             return t.empty() ? std::string("playlist") : std::string(t);
-        }
-
-        std::filesystem::path expand_user_path(std::string_view raw) {
-            std::string_view sv = trim(raw);
-            if (sv.starts_with("file://")) {
-                sv.remove_prefix(7);
-                if (sv.starts_with("localhost/")) {
-                    sv.remove_prefix(9);
-                }
-            }
-            if (sv == "~" || sv.starts_with("~/")) {
-                if (const char *home = std::getenv("HOME"); home && home[0]) {
-                    return sv.size() <= 2 ? std::filesystem::path(home) : std::filesystem::path(home) / std::string(sv.substr(2));
-                }
-            }
-            return std::filesystem::path(sv);
         }
 
         std::string toml_string_array(std::span<const std::string> values) {
@@ -410,7 +347,7 @@ namespace lyren {
             return;
         }
         auto write_file = [&ui](std::string_view pl_name, std::string_view ext, const std::string &content) {
-            const auto dir = playlists_dir();
+            const auto dir = paths::music_dir();
             std::error_code ec;
             std::filesystem::create_directories(dir, ec);
             if (ec) {
@@ -575,7 +512,7 @@ namespace lyren {
                 std::filesystem::path base = job->base_dir;
                 const std::string_view raw = trim(job->source_input);
                 if (raw.find('\n') == std::string_view::npos) {
-                    const auto path = expand_user_path(raw);
+                    const auto path = paths::expand_user_path(raw);
                     std::error_code ec;
                     if (std::filesystem::is_regular_file(path, ec)) {
                         std::ifstream in(path, std::ios::binary);
@@ -849,7 +786,7 @@ namespace lyren {
         if (submit) {
             const std::string_view raw = trim(folder_input_);
             if (!raw.empty()) {
-                const auto expanded = expand_user_path(raw);
+                const auto expanded = paths::expand_user_path(raw);
                 std::error_code ec;
                 if (!std::filesystem::is_directory(expanded, ec)) {
                     ui.toast(std::string(lyren::tr("Folder does not exist")), "triangle-alert", true);
@@ -991,8 +928,9 @@ namespace lyren {
             return;
         }
         Loop *loop = &env_.loop;
+        const uint32_t serial = shell_.window.input_serial();
         std::weak_ptr<int> alive = life_;
-        env_.http.request({.url = std::move(url)}, [this, loop, alive = std::move(alive)](net::Response r) {
+        env_.http.request({.url = std::move(url)}, [this, loop, serial, alive = std::move(alive)](net::Response r) {
             std::string png;
             if (r.error.empty() && r.status >= 200 && r.status < 300 && !r.body.empty()) {
                 const auto raw = std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size());
@@ -1005,17 +943,15 @@ namespace lyren {
                     }
                 }
             }
-            loop->post([this, alive, png = std::move(png)]() mutable {
+            loop->post([this, alive, serial, png = std::move(png)]() mutable {
                 if (alive.expired()) {
                     return;
                 }
-                if (png.empty()) {
+                if (png.empty() || !shell_.window.copy_png(std::move(png), serial)) {
                     env_.notify(std::string(lyren::tr("Could not copy image")), "triangle-alert", true);
                     return;
                 }
-                shell_.pending_copy_data = ui::Ui::CopyData{std::move(png), "image/png"};
                 env_.notify(std::string(lyren::tr("Image copied")), "copy");
-                env_.redraw();
             });
         });
     }
@@ -1030,23 +966,7 @@ namespace lyren {
             std::string saved_name;
             if (r.error.empty() && r.status >= 200 && r.status < 300 && !r.body.empty()) {
                 const auto raw = std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size());
-                const std::string_view ext = gfx::image_extension(raw);
-                const auto dir = pictures_dir();
-                std::error_code ec;
-                std::filesystem::create_directories(dir, ec);
-                if (!ec) {
-                    const auto local = local_calendar(std::chrono::system_clock::now().time_since_epoch());
-                    const std::string stem =
-                        std::format("lyren-{:04}{:02}{:02}-{:02}{:02}{:02}", local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec);
-                    std::filesystem::path target = dir / std::format("{}.{}", stem, ext);
-                    for (int n = 1; std::filesystem::exists(target, ec) && n < 100; ++n) {
-                        target = dir / std::format("{}-{}.{}", stem, n, ext);
-                    }
-                    std::ofstream out(target, std::ios::binary | std::ios::trunc);
-                    if (out.write(r.body.data(), static_cast<std::streamsize>(r.body.size())) && out.good()) {
-                        saved_name = target.filename().string();
-                    }
-                }
+                saved_name = paths::save_unique_file(paths::pictures_dir(), "lyren", gfx::image_extension(raw), r.body);
             }
             loop->post([this, alive, saved_name = std::move(saved_name)]() mutable {
                 if (alive.expired()) {

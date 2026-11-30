@@ -13,6 +13,18 @@ namespace lyren::ui {
         out = {c.r * a, c.g * a, c.b * a, a};
     }
 
+    gfx::Image Painter::render_offscreen(gfx::Renderer &renderer, uint32_t width, uint32_t height, float scale, std::function_ref<void(Painter &)> paint) {
+        for (int pass = 0; pass < 3; ++pass) {
+            atlas_.begin_frame();
+            begin(scale, 0, 0);
+            paint(*this);
+            if (!atlas_.reset()) {
+                return renderer.render_offscreen(width, height, prims_);
+            }
+        }
+        return {};
+    }
+
     void Painter::begin(float scale, float origin_x, float origin_y) {
         prims_.clear();
         deferred_.clear();

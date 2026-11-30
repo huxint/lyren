@@ -32,26 +32,6 @@
 namespace lyren::local {
 
     namespace {
-        std::string ascii_lower(std::string_view s) {
-            std::string out(s);
-            for (char &c : out) {
-                if (c >= 'A' && c <= 'Z') {
-                    c = static_cast<char>(c - 'A' + 'a');
-                }
-            }
-            return out;
-        }
-
-        std::string ascii_upper(std::string_view s) {
-            std::string out(s);
-            for (char &c : out) {
-                if (c >= 'a' && c <= 'z') {
-                    c = static_cast<char>(c - 'a' + 'A');
-                }
-            }
-            return out;
-        }
-
         std::filesystem::path normalize_path(const std::filesystem::path &path) {
             std::error_code ec;
             auto canon = std::filesystem::weakly_canonical(path, ec);
@@ -587,13 +567,7 @@ namespace lyren::local {
             if (v.empty()) {
                 continue;
             }
-            std::string path_str(v);
-            if (path_str.starts_with("~/")) {
-                if (const char *home = std::getenv("HOME")) {
-                    path_str = std::string(home) + path_str.substr(1);
-                }
-            }
-            std::string norm = normalize_path(path_str).string();
+            std::string norm = normalize_path(paths::expand_user_path(v)).string();
             if (!std::ranges::contains(cleaned, norm)) {
                 cleaned.push_back(std::move(norm));
             }

@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <span>
 #include <string>
@@ -160,6 +162,38 @@ namespace lyren::test {
             stage_ = theme_.stage(theme_.stage_accent);
             REQUIRE(errors.empty());
         }
+        void flush_deferred() {
+            g.loop.defer([this] {
+                g.loop.quit();
+            });
+            g.loop.run();
+        }
+        bool wait_until(std::function_ref<bool()> done, std::chrono::milliseconds limit = std::chrono::milliseconds(3000)) {
+            if (done()) {
+                return true;
+            }
+            auto timeout = g.loop.after(limit, [this] {
+                g.loop.quit();
+            });
+            on_redraw_ = [&] {
+                if (done()) {
+                    g.loop.quit();
+                }
+            };
+            g.loop.run();
+            on_redraw_ = {};
+            g.loop.cancel(timeout);
+            return done();
+        }
+        struct CopiedData {
+            std::string bytes;
+            uint32_t serial = 0;
+        };
+        bool fullscreen = false;
+        bool reject_fullscreen = false;
+        uint32_t input_serial = 42;
+        std::optional<CopiedData> copied_data;
+        std::vector<ui::Painter::Run> last_offscreen_runs;
         std::vector<std::tuple<std::string, std::string, std::string>> setting_changes;
 
         // The first thing drawn last frame with this text, or this icon's name.
@@ -241,14 +275,41 @@ namespace lyren::test {
                         },
                     .desktop_changed = [] {},
                     .open_config = [] {},
-                    .redraw = [] {},
+                    .redraw =
+                        [this] {
+                            if (on_redraw_) {
+                                on_redraw_();
+                            }
+                        },
                     .now =
                         [this] {
                             return now;
                         },
                     .silent = true,
                     .bus = bus_,
-                    .raise = [](std::string_view) {}};
+                    .raise = [](std::string_view) {},
+                    .window = {.set_fullscreen =
+                                   [this](bool on) {
+                                       fullscreen = on && !reject_fullscreen;
+                                       shell.stage.on_window_configure(fullscreen);
+                                   },
+                               .input_serial =
+                                   [this] {
+                                       return input_serial;
+                                   },
+                               .copy_png =
+                                   [this](std::string bytes, uint32_t serial) {
+                                       copied_data = CopiedData{std::move(bytes), serial};
+                                       return true;
+                                   },
+                               .render_offscreen =
+                                   [this](uint32_t w, uint32_t h, float scale, std::function_ref<void(ui::Painter &)> paint) {
+                                       ui::Painter card(atlas, shaper, fonts);
+                                       card.record(true);
+                                       auto image = card.render_offscreen(g.renderer, w, h, scale, paint);
+                                       last_offscreen_runs.assign(card.runs().begin(), card.runs().end());
+                                       return image;
+                                   }}};
         }
         static SavedState saved(const Options &options) {
             SavedState state;
@@ -283,6 +344,7 @@ namespace lyren::test {
         Config config_;
         ui::Theme theme_, stage_;
         ui::FrameInput pointer_;
+        std::move_only_function<void()> on_redraw_;
 
     public:
         Shell shell;

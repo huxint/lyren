@@ -45,7 +45,9 @@ namespace lyren::wl {
     : Surface(display),
       cb_(std::move(cb)),
       width_(width),
-      height_(height) {
+      height_(height),
+      normal_w_(width),
+      normal_h_(height) {
         xdg_surface_ = xdg_wm_base_get_xdg_surface(display_.wm_base, surface_);
         xdg_surface_add_listener(xdg_surface_, &xdg_surface_listener_, this);
         toplevel_ = xdg_surface_get_toplevel(xdg_surface_);
@@ -130,6 +132,13 @@ namespace lyren::wl {
             xdg_toplevel_set_maximized(toplevel_);
         }
     }
+    void Window::set_fullscreen(bool on) {
+        if (on) {
+            xdg_toplevel_set_fullscreen(toplevel_, nullptr);
+        } else {
+            xdg_toplevel_unset_fullscreen(toplevel_);
+        }
+    }
 
     void Window::toplevel_configure(int w, int h, wl_array *states) {
         pending_w_ = w, pending_h_ = h;
@@ -158,7 +167,7 @@ namespace lyren::wl {
     // The work area; only the initial size has to fit inside it.
     void Window::configure_bounds(int w, int h) {
         if (!configured_ && w > 0 && h > 0) {
-            width_ = std::min(width_, w), height_ = std::min(height_, h);
+            width_ = normal_w_ = std::min(width_, w), height_ = normal_h_ = std::min(height_, h);
         }
     }
 
@@ -167,8 +176,11 @@ namespace lyren::wl {
     }
 
     void Window::surface_configure(uint32_t serial) {
-        if (pending_w_ > 0 && pending_h_ > 0) {
-            width_ = pending_w_, height_ = pending_h_;
+        const bool normal = !pending_max_ && !pending_full_ && !pending_tiled_;
+        width_ = pending_w_ > 0 ? pending_w_ : normal ? normal_w_ : width_;
+        height_ = pending_h_ > 0 ? pending_h_ : normal ? normal_h_ : height_;
+        if (normal) {
+            normal_w_ = width_, normal_h_ = height_;
         }
         maximized_ = pending_max_, fullscreen_ = pending_full_, activated_ = pending_act_, tiled_ = pending_tiled_;
         ack_serial_ = serial;
@@ -176,14 +188,14 @@ namespace lyren::wl {
         update_margin();
         geometry_dirty_ = true;
         if (cb_.configure) {
-            cb_.configure();
+            cb_.configure(fullscreen_);
         }
     }
 
     void Window::on_scale_changed() {
         geometry_dirty_ = true;
         if (cb_.configure) {
-            cb_.configure();
+            cb_.configure(std::nullopt);
         }
     }
 

@@ -414,7 +414,7 @@ namespace lyren {
         while (index_.count < posts.items.size()) {
             const size_t i = index_.count++;
             const auto ms = posts.items[i].time;
-            const int year = ms > 0 ? local_calendar(std::chrono::milliseconds(ms)).tm_year + 1900 : 0;
+            const int year = ms > 0 ? int(local_calendar(std::chrono::milliseconds(ms)).date.year()) : 0;
             // Undated posts following a dated chapter stay with it instead of splitting the year in two.
             if (!index_.groups.empty() && (index_.groups.back().year == year || (year == 0 && index_.groups.back().year > 0))) {
                 index_.groups.back().to = i + 1;
@@ -495,13 +495,13 @@ namespace lyren {
             const auto when = local_calendar(std::chrono::milliseconds(post.time));
             const float day_x = x + timeline->year_rail_w;
             const float base = head_y + timeline->baseline;
-            const SmallText<8> day = small_format<8>("{:02}", when.tm_mday);
+            const SmallText<8> day = small_format<8>("{:%d}", when.date);
             const float day_w = p.measure(day, timeline->day_style);
             p.text(day_x + (timeline->day_box_w - day_w) / 2, base, day, timeline->day_style);
-            const std::string_view month = month_short(when.tm_mon);
+            const std::string_view month = month_short(when.date.month());
             const float month_w = p.measure(month, timeline->month_style);
             p.text(day_x + (timeline->day_box_w - month_w) / 2, base + timeline->month_offset, month, timeline->month_style);
-            p.text(cx, base, small_format<8>("{:02}:{:02}", when.tm_hour, when.tm_min), quiet, std::max(0.f, inner - 40));
+            p.text(cx, base, small_format<8>("{:%R}", when.time), quiet, std::max(0.f, inner - 40));
         }
         const auto marks = highlights(post.text);
         float line_y = text_y;

@@ -40,9 +40,7 @@ namespace lyren::kugou {
         }
 
         std::string lower_hash(std::string value) {
-            std::ranges::transform(value, value.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
+            std::ranges::transform(value, value.begin(), ascii_fold);
             return value;
         }
 

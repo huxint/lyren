@@ -48,6 +48,11 @@ namespace lyren {
         return small_format<16>("{}:{:02}", duration_cast<minutes>(whole).count(), (whole % minutes{1}).count());
     }
 
+    inline SmallText<32> codec_label(std::string_view codec, uint32_t rate) {
+        const auto name = ascii_upper(codec);
+        return rate ? small_format<32>("{} {:.1f} kHz", name, rate / 1000.0) : small_format<32>("{}", name);
+    }
+
     inline SmallText<24> int_text(int64_t n) {
         SmallText<24> out;
         const auto res = std::to_chars(out.buf.data(), out.buf.data() + out.buf.size(), n);
@@ -222,10 +227,10 @@ namespace lyren {
     }
 
     // Short month label for calendar emblems and timelines (0..11), zero-allocation.
-    inline std::string_view month_short(int month) {
+    inline std::string_view month_short(std::chrono::month month) {
         static constexpr std::array<std::string_view, 12> en{"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
         static constexpr std::array<std::string_view, 12> zh{"1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月"};
-        const auto idx = static_cast<size_t>(std::clamp(month, 0, 11));
+        const auto idx = std::clamp(unsigned(month), 1u, 12u) - 1;
         return language() == Language::zh ? zh[idx] : en[idx];
     }
 
@@ -236,19 +241,19 @@ namespace lyren {
         }
         const auto now = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
         static thread_local std::chrono::sys_seconds cached_sec = std::chrono::sys_seconds::min();
-        static thread_local std::tm cached_now{};
+        static thread_local std::chrono::year_month_day today;
         if (now != cached_sec) {
-            cached_now = local_calendar(now.time_since_epoch());
+            today = local_calendar(now.time_since_epoch()).date;
             cached_sec = now;
         }
         const auto a = local_calendar(std::chrono::milliseconds(ms));
-        if (a.tm_year == cached_now.tm_year && a.tm_yday == cached_now.tm_yday) {
-            return small_format<16>("{:02}:{:02}", a.tm_hour, a.tm_min);
+        if (a.date == today) {
+            return small_format<16>("{:%R}", a.time);
         }
-        if (a.tm_year == cached_now.tm_year) {
-            return small_format<16>("{}/{} {:02}:{:02}", a.tm_mon + 1, a.tm_mday, a.tm_hour, a.tm_min);
+        if (a.date.year() == today.year()) {
+            return small_format<16>("{}/{} {:%R}", unsigned(a.date.month()), unsigned(a.date.day()), a.time);
         }
-        return small_format<16>("{}/{}/{}", a.tm_year + 1900, a.tm_mon + 1, a.tm_mday);
+        return small_format<16>("{}/{}/{}", int(a.date.year()), unsigned(a.date.month()), unsigned(a.date.day()));
     }
 
     // Topics (#…#) and mentions (@…), as byte ranges of s.

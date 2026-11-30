@@ -8,9 +8,9 @@
 #include <cerrno>
 #include <array>
 #include <memory>
+#include <ranges>
 #include <string_view>
 
-#include "core/encoding.hpp"
 #include "core/loop.hpp"
 #include "core/string_map.hpp"
 #include "wl/display.hpp"
@@ -20,24 +20,9 @@ namespace lyren::wl {
     namespace {
         std::vector<std::string> parse_uri_list(std::string_view text) {
             std::vector<std::string> out;
-            while (!text.empty()) {
-                const size_t nl = text.find('\n');
-                std::string_view line = trim(nl == text.npos ? text : text.substr(0, nl));
-                text = nl == text.npos ? std::string_view{} : text.substr(nl + 1);
-                if (line.empty() || line.starts_with('#')) {
-                    continue;
-                }
-                if (line.starts_with("file://")) {
-                    std::string_view rest = line.substr(7);
-                    // Strip optional localhost authority ("file://localhost/path" -> "/path").
-                    if (rest.starts_with("localhost/")) {
-                        rest.remove_prefix(9);
-                    }
-                    std::string decoded = encoding::url_decode(rest);
-                    if (!decoded.empty()) {
-                        out.push_back("file://" + decoded);
-                    }
-                } else {
+            for (auto row : text | std::views::split('\n')) {
+                const auto line = trim(std::string_view(row));
+                if (!line.empty() && !line.starts_with('#')) {
                     out.emplace_back(line);
                 }
             }
@@ -221,90 +206,71 @@ namespace lyren::wl {
     }
 
     void Clipboard::set_text(std::string text, uint32_t serial) {
-        if (!device_) {
-            return;
-        }
-        if (source_) {
-            wl_data_source_destroy(source_);
-        }
-        text_ = std::move(text);
-        source_ = wl_data_device_manager_create_data_source(display_.data_device_manager);
-        wl_data_source_add_listener(source_, &source_listener, this);
-        for (const char *t : text_types) {
-            wl_data_source_offer(source_, t);
-        }
-        wl_data_device_set_selection(device_, source_, serial);
+        set_data(std::move(text), text_types, serial);
     }
 
-    void Clipboard::set_data(std::string data, std::string mime, uint32_t serial) {
-        if (!device_ || mime.empty()) {
-            return;
+    bool Clipboard::set_png(std::string data, uint32_t serial) {
+        static constexpr std::array types{"image/png"};
+        return set_data(std::move(data), types, serial);
+    }
+
+    bool Clipboard::set_data(std::string data, std::span<const char *const> types, uint32_t serial) {
+        if (!device_ || !serial) {
+            return false;
         }
         if (source_) {
             wl_data_source_destroy(source_);
         }
-        text_ = std::move(data);
+        data_ = std::make_shared<const std::string>(std::move(data));
         source_ = wl_data_device_manager_create_data_source(display_.data_device_manager);
         wl_data_source_add_listener(source_, &source_listener, this);
-        wl_data_source_offer(source_, mime.c_str());
+        for (const char *type : types) {
+            wl_data_source_offer(source_, type);
+        }
         wl_data_device_set_selection(device_, source_, serial);
+        return wl_display_flush(display_.display) >= 0 || errno == EAGAIN;
+    }
+
+    bool Clipboard::Outgoing::pending(int fd) {
+        while (offset < bytes->size()) {
+            const ssize_t n = write(fd, bytes->data() + offset, bytes->size() - offset);
+            if (n > 0) {
+                offset += static_cast<size_t>(n);
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                return n < 0 && errno == EAGAIN;
+            }
+        }
+        return false;
     }
 
     void Clipboard::send(int fd) {
         const int flags = fcntl(fd, F_GETFL, 0);
-        if (flags >= 0) {
-            fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
+            close(fd);
+            return;
         }
-        size_t off = 0;
-        while (off < text_.size()) {
-            const ssize_t n = write(fd, text_.data() + off, text_.size() - off);
-            if (n > 0) {
-                off += static_cast<size_t>(n);
-                continue;
-            }
-            if (n < 0 && errno == EINTR) {
-                continue;
-            }
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                sending_[fd] = {std::make_shared<const std::string>(text_), off};
-                display_.loop.watch(fd, EPOLLOUT, [this, fd](uint32_t events) {
-                    auto it = sending_.find(fd);
-                    if (it == sending_.end()) {
-                        return;
-                    }
-                    auto &out = it->second;
-                    bool keep_waiting = false;
-                    if (!(events & (EPOLLERR | EPOLLHUP))) {
-                        while (out.offset < out.bytes->size()) {
-                            const ssize_t k = write(fd, out.bytes->data() + out.offset, out.bytes->size() - out.offset);
-                            if (k > 0) {
-                                out.offset += static_cast<size_t>(k);
-                                continue;
-                            }
-                            if (k < 0 && errno == EINTR) {
-                                continue;
-                            }
-                            keep_waiting = k < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
-                            break;
-                        }
-                    }
-                    if (keep_waiting && out.offset < out.bytes->size()) {
-                        return;
-                    }
-                    sending_.erase(it);
-                    display_.loop.unwatch(fd);
-                    close(fd);
-                });
+        Outgoing out{data_};
+        if (!out.pending(fd)) {
+            close(fd);
+            return;
+        }
+        sending_.emplace(fd, std::move(out));
+        display_.loop.watch(fd, EPOLLOUT, [this, fd](uint32_t events) {
+            if (!(events & (EPOLLERR | EPOLLHUP)) && sending_.at(fd).pending(fd)) {
                 return;
             }
-            break;
-        }
-        close(fd);
+            sending_.erase(fd);
+            display_.loop.unwatch(fd);
+            close(fd);
+        });
     }
 
     void Clipboard::cancelled() {
         wl_data_source_destroy(source_);
         source_ = nullptr;
+        data_.reset();
     }
 
     void Clipboard::get_text(std::move_only_function<void(std::string)> fn) {

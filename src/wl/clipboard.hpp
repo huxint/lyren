@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -25,7 +26,7 @@ namespace lyren::wl {
         std::move_only_function<void(std::vector<std::string>)> on_drop;
 
         void set_text(std::string text, uint32_t serial);
-        void set_data(std::string data, std::string mime, uint32_t serial);
+        bool set_png(std::string data, uint32_t serial);
         // Reads the selection without blocking; fn receives "" when it holds no text.
         void get_text(std::move_only_function<void(std::string)> fn);
 
@@ -40,25 +41,27 @@ namespace lyren::wl {
         void cancelled();
 
     private:
+        bool set_data(std::string data, std::span<const char *const> types, uint32_t serial);
         bool read_offer(wl_data_offer *offer, const char *mime, std::move_only_function<void(std::string)> fn, wl_data_offer *owned_dnd_offer = nullptr);
 
         Display &display_;
         wl_data_device *device_ = nullptr;
         wl_data_source *source_ = nullptr;
-        std::string text_;
+        std::shared_ptr<const std::string> data_;
         wl_data_offer *selection_ = nullptr;
         wl_data_offer *drag_ = nullptr;
         uint32_t drag_serial_ = 0;
         std::unordered_map<wl_data_offer *, std::string> mimes_; // best text type each offer advertises
         std::unordered_set<wl_data_offer *> uri_offers_;         // offers advertising text/uri-list
-        struct Outgoing {
-            std::shared_ptr<const std::string> bytes;
-            size_t offset = 0;
-        };
         struct Incoming {
             std::string text;
             std::move_only_function<void(std::string)> done;
             wl_data_offer *dnd_offer = nullptr; // finished and destroyed when this DnD read completes or Clipboard destructs
+        };
+        struct Outgoing {
+            std::shared_ptr<const std::string> bytes;
+            size_t offset = 0;
+            bool pending(int fd);
         };
         std::unordered_map<int, Outgoing> sending_;
         std::unordered_map<int, Incoming> reading_;

@@ -50,10 +50,10 @@ namespace lyren {
     }
 
     void Browser::refresh_clock() {
-        const auto local = local_calendar(std::chrono::system_clock::now().time_since_epoch());
-        const auto midnight = std::chrono::local_days(calendar_date(local));
+        const auto local = local_calendar();
+        const auto midnight = std::chrono::local_days(local.date);
         // Daily mixes roll over at 00:00 (QQ) and 06:00 (NetEase) local time.
-        const auto previous = std::exchange(daily_slot_, midnight + (local.tm_hour < 6 ? 0h : 6h));
+        const auto previous = std::exchange(daily_slot_, midnight + (local.time < 6h ? 0h : 6h));
         if (previous && daily_slot_ != previous) {
             for (const auto &entry : env_.providers.entries()) {
                 if (!entry.provider) {
@@ -598,21 +598,12 @@ namespace lyren {
             return;
         }
         StringHashSet seen;
-        auto fold = [](std::string_view s) {
-            std::string out(s);
-            for (char &ch : out) {
-                if (ch >= 'A' && ch <= 'Z') {
-                    ch = static_cast<char>(ch - 'A' + 'a');
-                }
-            }
-            return out;
-        };
         auto push = [&](std::string text, bool history) {
             const std::string_view trimmed = trim(text);
             if (trimmed.empty() || suggestions_.size() >= 8) {
                 return;
             }
-            if (!seen.insert(fold(trimmed)).second) {
+            if (!seen.insert(ascii_lower(trimmed)).second) {
                 return;
             }
             suggestions_.push_back({.text = std::string(trimmed), .from_history = history});
@@ -710,27 +701,9 @@ namespace lyren {
         if (gen != mention_gen_ || nav != navigations_) {
             co_return;
         }
-        auto fold_eq = [](std::string_view a, std::string_view b) {
-            if (a.size() != b.size()) {
-                return false;
-            }
-            for (size_t i = 0; i < a.size(); ++i) {
-                auto ca = static_cast<unsigned char>(a[i]), cb = static_cast<unsigned char>(b[i]);
-                if (ca >= 'A' && ca <= 'Z') {
-                    ca = static_cast<unsigned char>(ca - 'A' + 'a');
-                }
-                if (cb >= 'A' && cb <= 'Z') {
-                    cb = static_cast<unsigned char>(cb - 'A' + 'a');
-                }
-                if (ca != cb) {
-                    return false;
-                }
-            }
-            return true;
-        };
         if (r && !r->cards.empty()) {
             auto exact = std::ranges::find_if(r->cards, [&](const Card &c) {
-                return c.kind == CardKind::user && fold_eq(c.title, name);
+                return c.kind == CardKind::user && std::ranges::equal(c.title, name, {}, ascii_fold, ascii_fold);
             });
             if (exact != r->cards.end()) {
                 open_profile(source, exact->id, exact->title, exact->cover);

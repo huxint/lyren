@@ -4,11 +4,12 @@
 
 #include <array>
 #include <bit>
-#include <cctype>
+#include <algorithm>
 #include <charconv>
 #include <span>
 
 #include "core/encoding.hpp"
+#include "core/string_map.hpp"
 
 namespace lyren::qq {
 
@@ -42,9 +43,7 @@ namespace lyren::qq {
         for (int i : tail) {
             out += h[static_cast<size_t>(i)];
         }
-        for (char &c : out) {
-            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-        }
+        std::ranges::transform(out, out.begin(), ascii_fold);
         return out;
     }
 

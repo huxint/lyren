@@ -129,6 +129,22 @@ namespace lyren {
                 }
                 x += step * std::clamp(present, 0.f, 1.f);
             }
+            const bool has_lyrics = !playback_.lyrics().empty() && !playback_.lyrics_loading();
+            const ui::Id card_id = ui.id("lyric-card"), card_present_id = ui::sub_id(card_id, 1);
+            const float card_present = ui.spring(card_present_id, has_lyrics ? 1.f : 0.f, 260);
+            if (card_present > 0.01f) {
+                Fade appear(p, std::clamp(card_present, 0.f, 1.f));
+                ui::Enabled there(ui, has_lyrics && card_present >= 0.5f, 1);
+                const Rect card_r{x, cy - 16, 32, 32};
+                if (ui.icon_button(card_id, card_r, "image", 17, shell_.stage.selecting(), lyren::tr("Share lyric card"))) {
+                    if (shell_.stage.selecting()) {
+                        shell_.stage.cancel_selection();
+                    } else {
+                        shell_.stage.start_selection();
+                    }
+                }
+                x += step * std::clamp(card_present, 0.f, 1.f);
+            }
         }
 
         const auto smode = playback_.sleep_mode();

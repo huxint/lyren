@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
 #include <png.h>
+#include <fcntl.h>
+#include <sys/epoll.h>
+#include <unistd.h>
 #include <linux/input-event-codes.h>
 
 #include <algorithm>
@@ -15,6 +18,7 @@
 #include "sys/bus.hpp"
 #include "text/atlas.hpp"
 #include "ui/ui.hpp"
+#include "wl/clipboard.hpp"
 #include "wl/display.hpp"
 #include "wl/window.hpp"
 #include "http_server.hpp"
@@ -668,7 +672,7 @@ TEST_CASE("texture replacement preserves the uploaded pixels across submissions"
     bool configured = false;
     wl::Window window(g.display,
                       {.configure =
-                           [&] {
+                           [&](std::optional<bool>) {
                                configured = true;
                                g.loop.quit();
                            },
@@ -726,7 +730,7 @@ TEST_CASE("a plucked progress string stays continuous when both displacements re
     bool configured = false;
     wl::Window window(g.display,
                       {.configure =
-                           [&] {
+                           [&](std::optional<bool>) {
                                configured = true;
                                g.loop.quit();
                            },
@@ -798,7 +802,7 @@ TEST_CASE("emoji are drawn in colour from their own sheet") {
     bool configured = false;
     wl::Window window(g.display,
                       {.configure =
-                           [&] {
+                           [&](std::optional<bool>) {
                                configured = true;
                                g.loop.quit();
                            },
@@ -870,7 +874,7 @@ TEST_CASE("Vulkan staging allocates from empty, compacts evicted textures while 
     bool configured = false;
     wl::Window window(g.display,
                       {.configure =
-                           [&] {
+                           [&](std::optional<bool>) {
                                configured = true;
                                g.loop.quit();
                            },
@@ -998,7 +1002,7 @@ TEST_CASE("clearing image cache mid-frame defers Vulkan texture destruction unti
     wl::Window window(g.display,
                       wl::Window::Callbacks{
                           .configure =
-                              [&] {
+                              [&](std::optional<bool>) {
                                   configured = true;
                                   g.loop.quit();
                               },
@@ -1118,4 +1122,117 @@ TEST_CASE("image loader falls back to original http on TLS upgrade failure but n
     CHECK_FALSE(strict.ready);
     CHECK(strict.failed);
     CHECK(http_hits.load() == 2);
+}
+
+TEST_CASE("a clipboard transfer completes after the selection is replaced under pipe backpressure") {
+    Loop loop;
+    wl::Display display(loop);
+    std::array<int, 2> pipe;
+    REQUIRE(pipe2(pipe.data(), O_NONBLOCK | O_CLOEXEC) == 0);
+    const auto capacity = fcntl(pipe[1], F_GETPIPE_SZ);
+    REQUIRE(capacity > 0);
+    const std::string bytes = std::string(capacity, 'a') + std::string(capacity, 'b') + std::string(capacity, 'c');
+    REQUIRE(display.clipboard->set_png(bytes, 1));
+    display.clipboard->send(pipe[1]);
+    display.clipboard->set_text("next selection", 1);
+
+    std::string received;
+    loop.watch(pipe[0], EPOLLIN, [&](uint32_t) {
+        std::array<char, 4096> chunk;
+        const auto n = read(pipe[0], chunk.data(), chunk.size());
+        if (n > 0) {
+            received.append(chunk.data(), n);
+        } else if (n == 0) {
+            loop.quit();
+        }
+    });
+    auto timeout = loop.after(2s, [&] {
+        loop.quit();
+    });
+    loop.run();
+    loop.cancel(timeout);
+    loop.unwatch(pipe[0]);
+    close(pipe[0]);
+    CHECK(received == bytes);
+}
+
+TEST_CASE("offscreen readback consumes staged uploads and preserves transparent pixels") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    text::Atlas atlas(g.renderer, fonts);
+    ui::Painter painter(atlas, shaper, fonts);
+    const auto tex = g.renderer.create_texture(1, 1, VK_FORMAT_R8G8B8A8_UNORM, false);
+    for (const std::array<uint8_t, 4> color : {std::array<uint8_t, 4>{220, 40, 50, 255}, {30, 210, 60, 255}}) {
+        g.renderer.upload(tex, 0, 0, 1, 1, color.data(), 4);
+        const auto image = painter.render_offscreen(g.renderer, 128, 40, 2.f, [&](ui::Painter &p) {
+            p.image({0, 0, 1, 1}, tex, 0);
+            p.text(8, 15, "Lyren", {.size = 12, .color = {1, 1, 1, 1}});
+        });
+        REQUIRE(image.px.size() == 128 * 40 * 4);
+        CHECK(std::ranges::equal(std::span(image.px).first<4>(), color));
+        CHECK(image.px.back() == 0);
+        // Below the two-pixel tile only glyphs contribute to the transparent image.
+        CHECK(std::ranges::max(std::span(image.px).subspan(2 * 128 * 4)) > 200);
+    }
+    g.renderer.destroy_texture(tex);
+}
+
+TEST_CASE("wayland window toggles xdg_toplevel fullscreen state and drops CSD shadow margin") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    wl::Window window(g.display,
+                      {.configure =
+                           [&](std::optional<bool>) {
+                               g.loop.quit();
+                           },
+                       .pointer = [](const wl::PointerEvent &) {},
+                       .key = [](const wl::KeyEvent &) {},
+                       .focus = [](bool) {},
+                       .text_input = [](const wl::TextInputEvent &) {}},
+                      720, 480);
+    window.set_shadow(28, 8);
+    auto *target = g.renderer.create_target(g.display.display, window.surface());
+    auto present_once = [&] {
+        g.renderer.resize(*target, window.buffer_width(), window.buffer_height());
+        g.renderer.draw(*target, {}, {0.05f, 0.05f, 0.06f, 1.f}, [&] {
+            window.prepare_present();
+        });
+    };
+    auto toggle = [&](bool fullscreen) {
+        window.set_fullscreen(fullscreen);
+        bool expired = false;
+        auto timeout = g.loop.after(2s, [&] {
+            expired = true;
+            g.loop.quit();
+        });
+        while (!expired && window.fullscreen() != fullscreen) {
+            g.loop.run();
+            present_once();
+        }
+        g.loop.cancel(timeout);
+    };
+
+    const int before_w = window.width(), before_h = window.height();
+    present_once();
+    CHECK_FALSE(window.fullscreen());
+    CHECK(window.normal_size() == std::pair{before_w, before_h});
+    if (window.client_side()) {
+        CHECK(window.margin() == 28);
+    }
+
+    toggle(true);
+    CHECK(window.fullscreen());
+    CHECK(window.margin() == 0);
+    CHECK(window.normal_size() == std::pair{before_w, before_h});
+
+    toggle(false);
+    CHECK_FALSE(window.fullscreen());
+    CHECK(window.width() == before_w);
+    CHECK(window.height() == before_h);
+    if (window.client_side()) {
+        CHECK(window.margin() == 28);
+    }
+    g.renderer.destroy_target(target);
 }

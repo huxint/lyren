@@ -2,7 +2,6 @@
 
 #include <curl/curl.h>
 
-#include <cctype>
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -40,7 +39,7 @@ namespace lyren::net {
             std::string key;
             key.reserve(f[0].size() + f[1].size() + f[2].size() + f[5].size() + 3);
             for (unsigned char c : f[0]) {
-                key.push_back(static_cast<char>(std::tolower(c)));
+                key.push_back(static_cast<char>(ascii_fold(c)));
             }
             key.push_back('\t');
             key.append(f[1]);
@@ -54,11 +53,7 @@ namespace lyren::net {
         bool matches(const CookieFields &fields, std::string_view host, std::string_view path, bool secure, int64_t now) {
             auto domain = fields[0], cookie_path = fields[2];
             domain.remove_prefix(domain.starts_with('.'));
-            if (host.size() < domain.size() ||
-                !std::ranges::equal(host.substr(host.size() - domain.size()), domain,
-                                    [](unsigned char a, unsigned char b) {
-                                        return std::tolower(a) == std::tolower(b);
-                                    }) ||
+            if (!std::ranges::ends_with(host, domain, {}, ascii_fold, ascii_fold) ||
                 (host.size() != domain.size() && (fields[1] != "TRUE" || host[host.size() - domain.size() - 1] != '.'))) {
                 return false;
             }
@@ -210,15 +205,7 @@ namespace lyren::net {
     };
 
     static bool has_key(std::string_view line, std::string_view key) {
-        if (line.size() < key.size()) {
-            return false;
-        }
-        for (size_t i = 0; i < key.size(); ++i) {
-            if (std::tolower(static_cast<unsigned char>(line[i])) != key[i]) {
-                return false;
-            }
-        }
-        return true;
+        return std::ranges::starts_with(line, key, {}, ascii_fold, ascii_fold);
     }
 
     // Keep cookies from the whole redirect chain; Location belongs to the final response.

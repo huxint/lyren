@@ -505,22 +505,13 @@ TEST_CASE("Player reports the position after a load failure and Spool reuses per
 
     SUBCASE("Spool caches completed streams on disk and evicts oldest entries above limit") {
         lyren::test::TempDir dir;
+        lyren::test::ScopedEnv cache_home("XDG_CACHE_HOME", dir.path.c_str());
         struct RestoreCache {
             uint64_t limit = Spool::cache_limit();
-            std::optional<std::string> previous;
             ~RestoreCache() {
                 Spool::set_cache_limit(limit);
-                if (previous) {
-                    setenv("XDG_CACHE_HOME", previous->c_str(), 1);
-                } else {
-                    unsetenv("XDG_CACHE_HOME");
-                }
             }
         } restore;
-        if (const char *previous = std::getenv("XDG_CACHE_HOME")) {
-            restore.previous = previous;
-        }
-        REQUIRE(setenv("XDG_CACHE_HOME", dir.path.c_str(), 1) == 0);
         std::ifstream input(LYREN_TEST_DATA "/tone.mp3", std::ios::binary);
         const std::string audio_bytes{std::istreambuf_iterator<char>(input), {}};
         REQUIRE(audio_bytes.size() > 1024);
@@ -576,24 +567,15 @@ TEST_CASE("Player reports the position after a load failure and Spool reuses per
 
     SUBCASE("pinned cache entries survive LRU eviction and default clear_cache and reopen offline") {
         lyren::test::TempDir dir;
+        lyren::test::ScopedEnv cache_home("XDG_CACHE_HOME", dir.path.c_str());
         struct RestorePinCache {
             uint64_t limit = Spool::cache_limit();
-            std::optional<std::string> previous;
             ~RestorePinCache() {
                 Spool::set_pinned_hashes({});
                 Spool::clear_cache(true);
                 Spool::set_cache_limit(limit);
-                if (previous) {
-                    setenv("XDG_CACHE_HOME", previous->c_str(), 1);
-                } else {
-                    unsetenv("XDG_CACHE_HOME");
-                }
             }
         } restore;
-        if (const char *previous = std::getenv("XDG_CACHE_HOME")) {
-            restore.previous = previous;
-        }
-        REQUIRE(setenv("XDG_CACHE_HOME", dir.path.c_str(), 1) == 0);
         std::ifstream input(LYREN_TEST_DATA "/tone.mp3", std::ios::binary);
         const std::string audio_bytes{std::istreambuf_iterator<char>(input), {}};
         REQUIRE(audio_bytes.size() > 1024);

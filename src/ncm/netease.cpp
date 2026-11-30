@@ -465,7 +465,7 @@ namespace lyren::ncm {
 
         Card album_card(const NAlbumInfo &a) {
             std::string artist = a.artists ? names(a.artists) : a.artist ? a.artist->name.value_or("") : "";
-            std::string year = a.publishTime > 0 ? std::to_string(local_calendar(std::chrono::milliseconds(a.publishTime)).tm_year + 1900) : "";
+            std::string year = a.publishTime > 0 ? std::format("{:%Y}", local_calendar(std::chrono::milliseconds(a.publishTime)).date) : "";
             return {.kind = CardKind::album,
                     .id = std::to_string(a.id),
                     .title = a.name.value_or(""),
@@ -1248,7 +1248,7 @@ namespace lyren::ncm {
                 out.artist_id = std::to_string(a->artists->front().id);
             }
             if (a->publishTime > 0) {
-                out.date = std::format("{:%F}", calendar_date(local_calendar(std::chrono::milliseconds(a->publishTime))));
+                out.date = std::format("{:%F}", local_calendar(std::chrono::milliseconds(a->publishTime)).date);
             }
             out.company = a->company.value_or("");
             out.about = trimmed(a->description);

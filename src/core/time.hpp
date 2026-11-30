@@ -9,17 +9,21 @@ namespace lyren {
         return std::chrono::duration_cast<Precision>(std::chrono::system_clock::now().time_since_epoch()).count();
     }
 
-    // libc observes the process TZ, including POSIX rules that need no IANA zone name.
-    template <class Rep, class Period>
-    std::tm local_calendar(std::chrono::duration<Rep, Period> since_epoch) {
-        const std::time_t at = std::chrono::duration_cast<std::chrono::seconds>(since_epoch).count();
-        std::tm local{};
-        localtime_r(&at, &local);
-        return local;
-    }
+    struct LocalCalendar {
+        std::chrono::year_month_day date;
+        std::chrono::seconds time; // since local midnight
+    };
 
-    inline std::chrono::year_month_day calendar_date(const std::tm &local) {
-        return std::chrono::year(local.tm_year + 1900) / (local.tm_mon + 1) / local.tm_mday;
+    // libc observes the process TZ, including POSIX rules that need no IANA zone name.
+    template <class Duration = std::chrono::system_clock::duration>
+    LocalCalendar local_calendar(Duration since_epoch = std::chrono::system_clock::now().time_since_epoch()) {
+        using namespace std::chrono;
+        const std::time_t at = floor<seconds>(since_epoch).count();
+        std::tm local{};
+        if (!localtime_r(&at, &local)) {
+            return {};
+        }
+        return {year(local.tm_year + 1900) / (local.tm_mon + 1) / local.tm_mday, hours(local.tm_hour) + minutes(local.tm_min) + seconds(local.tm_sec)};
     }
 
 } // namespace lyren

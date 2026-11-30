@@ -94,10 +94,7 @@ namespace lyren::ncm {
             return;
         }
         std::string_view key = trim(first.substr(0, eq)), value = trim(first.substr(eq + 1));
-        std::string lower(raw);
-        for (auto &ch : lower) {
-            ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-        }
+        const auto lower = ascii_lower(raw);
         bool expired = lower.contains("max-age=0") || lower.contains("max-age=-");
         if (expired || value.empty()) {
             cookies.erase(key);

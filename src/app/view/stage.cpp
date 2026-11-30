@@ -23,27 +23,28 @@ namespace lyren {
 
     namespace {
         // The size the lyrics are set in, before the theme's text size scales it.
-        constexpr float lyric_size = 26;
+        constexpr float lyric_size = 26, fullscreen_lyric_size = 30;
 
         // Wide, a large cover with the lyrics beside it; narrow, a small cover above them.
         struct Layout {
             Rect cover, lyrics;
         };
 
-        Layout layout(Rect page, bool wide) {
+        Layout layout(Rect page, bool wide, bool fullscreen = false) {
             Rect body = page.inset(52, 32);
             if (!wide) {
                 return {{body.x, body.y + 4, 64, 64}, {body.x, body.y + 96, body.w, body.h - 96}};
             }
-            if (body.w > 1320) {
-                body = ui::center(body, 1320, body.h);
+            const float max_w = fullscreen ? 1480.f : 1320.f;
+            if (body.w > max_w) {
+                body = ui::center(body, max_w, body.h);
             }
             const Rect left = ui::cut_left(body, std::round(body.w * 0.44f));
             ui::cut_left(body, 48);
-            const float max_side = body.h > 780 ? 440.f : 380.f;
+            const float max_side = fullscreen && body.h > 840 ? 500.f : body.h > 780 ? 440.f : 380.f;
             const float side = std::floor(std::min({left.w - 24, left.h - 136, max_side}));
             // Keep a quiet right gutter for the seek timestamp on hover so long lyric lines never collide with it.
-            const float lyrics_w = std::min(std::max(body.w - 48, 200.f), 620.f);
+            const float lyrics_w = std::min(std::max(body.w - 48, 200.f), fullscreen ? 700.f : 620.f);
             return {{left.x + (left.w - side) / 2, left.y + (left.h - side - 112) / 2, side, side}, {body.x, body.y, lyrics_w, body.h}};
         }
 
@@ -56,6 +57,7 @@ namespace lyren {
                 return {std::lerp(x, to.x, k), std::lerp(y, to.y, k), std::lerp(title, to.title, k), std::lerp(sub, to.sub, k), std::lerp(gap, to.gap, k), std::lerp(w, to.w, k)};
             }
         };
+
     } // namespace
 
     Stage::Stage(Shell &shell, const SavedState &saved)
@@ -71,13 +73,72 @@ namespace lyren {
     }
 
     void Stage::show(bool open) {
-        if (!open && shell_.panel.kind() == SidePanel::Kind::comments && comments_.thread().follows) {
-            shell_.panel.show(SidePanel::Kind::none);
+        if (!open) {
+            cancel_selection();
+            if (open_) {
+                exit_fullscreen();
+            }
+            if (shell_.panel.kind() == SidePanel::Kind::comments && comments_.thread().follows) {
+                shell_.panel.show(SidePanel::Kind::none);
+            }
         }
         if (open_ != open) {
             open_ = open;
             env_.redraw();
         }
+    }
+
+    void Stage::toggle_fullscreen() {
+        if (fullscreen_origin_ == FullscreenOrigin::page) {
+            show(false);
+        } else if (fullscreen_origin_ == FullscreenOrigin::stage || fullscreen_) {
+            exit_fullscreen();
+        } else {
+            fullscreen_origin_ = open_ ? FullscreenOrigin::stage : FullscreenOrigin::page;
+            show(true);
+            shell_.window.set_fullscreen(true);
+        }
+    }
+
+    bool Stage::exit_fullscreen() {
+        if (std::exchange(fullscreen_origin_, FullscreenOrigin::none) == FullscreenOrigin::none && !fullscreen_) {
+            return false;
+        }
+        shell_.window.set_fullscreen(false);
+        return true;
+    }
+
+    void Stage::on_window_configure(bool fullscreen) {
+        fullscreen_ = fullscreen;
+        if (!fullscreen) {
+            fullscreen_origin_ = FullscreenOrigin::none;
+        }
+    }
+
+    void Stage::start_selection(int initial_index, uint64_t expected_serial) {
+        const auto &lines = playback_.lyrics();
+        if (lines.empty() || (expected_serial != 0 && expected_serial != playback_.lyrics_serial())) {
+            return;
+        }
+        ++selection_revision_;
+        selecting_ = need_scroll_freeze_ = true;
+        int seed = initial_index;
+        if (seed < 0 || static_cast<size_t>(seed) >= lines.size()) {
+            seed = std::max(lyric_at(lines, playback_.song_time() + lyric_lead), 0);
+        }
+        selected_ = {static_cast<size_t>(seed)};
+        env_.redraw();
+    }
+
+    void Stage::cancel_selection() {
+        if (!selecting_) {
+            return;
+        }
+        selecting_ = false;
+        need_scroll_freeze_ = false;
+        selected_.clear();
+        manual_until_ = 0;
+        env_.redraw();
     }
 
     void Stage::set_aux(LyricAux aux) {
@@ -133,8 +194,9 @@ namespace lyren {
 
         // On the stage the text sits under a large cover and beside a small one; it goes round the cover's corner
         // while the cover is small.
-        Layout large = layout(page, true);
-        const Layout stacked = layout(page, false);
+        const bool fs = fullscreen_;
+        Layout large = layout(page, true, fs);
+        const Layout stacked = layout(page, false, fs);
         const Rect body = page.inset(56, 44);
         const float presence = t.motion > 0 ? ui.spring(ui.id("cover-presence"), playback_.playing() ? 1.f : 0.f, 520) : 1.f;
         const float resting = 0.97f + 0.03f * presence;
@@ -168,7 +230,7 @@ namespace lyren {
 
         // The thumbnail stays through the move; the stage's larger picture fades in over it once it has loaded.
         const float change = ui.progress(playback_.changed_at(), 520);
-        const int preview_px = Images::tier(small.w * p.scale()), sharp_px = Images::tier((wide_ ? 420.f : stacked.cover.w) * p.scale());
+        const int preview_px = Images::tier(small.w * p.scale()), sharp_px = Images::tier((wide_ ? std::max(420.f, large.cover.w) : stacked.cover.w) * p.scale());
         auto artwork = [&](const std::string &url) {
             const auto &preview = images_.get(url, static_cast<uint32_t>(preview_px));
             const float shown = preview.ready ? ui.progress(preview.ready_at, 320, ease::standard) : 0;
@@ -231,15 +293,6 @@ namespace lyren {
         float text_w = 0;
         const auto &player = playback_.player();
         const bool has_audio_info = !player.codec().empty() || !playback_.level().empty() || playback_.fallback_source().has_value();
-        auto upper_codec = [](std::string_view raw) {
-            std::string out(raw);
-            for (char &ch : out) {
-                if (ch >= 'a' && ch <= 'z') {
-                    ch = static_cast<char>(ch - 'a' + 'A');
-                }
-            }
-            return out;
-        };
         auto caption = [&](const Track &song, float alpha, float dy, bool live) {
             Fade fade(p, alpha);
             const float y = cap.y + dy, k = cap.sub / t.fs(type::lead);
@@ -255,40 +308,26 @@ namespace lyren {
             }
             if (detail > 0 && live && has_audio_info) {
                 Fade more(p, detail);
-                std::string format;
-                if (!playback_.level().empty()) {
-                    format = std::string(quality_name(playback_.level()));
-                }
-                if (!player.codec().empty()) {
+                auto &format = audio_label_;
+                format = quality_name(playback_.level());
+                auto append = [&](std::string_view part) {
                     if (!format.empty()) {
                         format += ", ";
                     }
-                    const std::string codec = upper_codec(player.codec());
-                    if (player.format().rate > 0) {
-                        format += std::format("{} {:.1f} kHz", codec, player.format().rate / 1000.0);
-                    } else {
-                        format += codec;
-                    }
+                    format += part;
+                };
+                if (!player.codec().empty()) {
+                    append(codec_label(player.codec(), player.format().rate));
                 }
                 if (playback_.trial()) {
-                    if (!format.empty()) {
-                        format += ", ";
-                    }
-                    format += lyren::tr("Preview");
+                    append(lyren::tr("Preview"));
                 }
                 if (const auto &fb = playback_.fallback_source()) {
-                    if (!format.empty()) {
-                        format += ", ";
-                    }
                     const auto *entry = env_.providers.entry(fb->source, fb->instance);
-                    const std::string_view fb_name = entry ? lyren::tr(entry->short_name) : lyren::tr(platform(fb->source).short_name);
-                    format += lyren::trf("via {}", fb_name);
+                    append(lyren::trf("via {}", lyren::tr(entry ? entry->short_name : platform(fb->source).short_name)));
                 }
                 if (const float spd = playback_.speed(); std::abs(spd - 1.f) > 1e-3f) {
-                    if (!format.empty()) {
-                        format += ", ";
-                    }
-                    format += std::format("{:g}x", spd);
+                    append(small_format<16>("{:g}x", spd));
                 }
                 const float format_y = y + cap.gap + 24 * k;
                 const float fs = t.fs(type::caption) * k;
@@ -443,10 +482,9 @@ namespace lyren {
         p.hgradient(window, t.bg.with_alpha(0.12f), t.bg.with_alpha(0.68f), radius);
         p.gradient(window, t.bg.with_alpha(0), t.bg.with_alpha(0.45f), radius);
 
-        // The title strip holds the way back down, on a disc that shows on light covers too.
-        {
-            const ui::Id id = ui.id("stage-close");
-            const Rect at{window.x + 14, window.y + 6, 36, 36};
+        // The title strip holds the way back down and the fullscreen toggle, on quiet discs that show on light covers too.
+        const bool fs = fullscreen_;
+        auto disc_btn = [&](ui::Id id, Rect at, std::string_view icon, float icon_sz, std::string_view tip) {
             const auto it = ui.interact(id, at);
             if (it.hovered) {
                 ui.cursor = wl::Cursor::pointer;
@@ -454,30 +492,39 @@ namespace lyren {
             const auto [hot, down] = ui.feel(id, it);
             const Rect disc = at.inset(down * 1.5f);
             p.rect(disc, white.with_alpha(0.08f + 0.1f * hot), disc.h / 2, white.with_alpha(0.08f), 1);
-            p.set_zoom((20 - down * 1.2f) / 20.f, at.x + at.w / 2, at.y + at.h / 2);
-            p.icon("chevron-down", ui::center(at, 20, 20), white.with_alpha(0.72f + 0.28f * hot));
+            p.set_zoom((icon_sz - down * 1.2f) / icon_sz, at.x + at.w / 2, at.y + at.h / 2);
+            p.icon(icon, ui::center(at, icon_sz, icon_sz), white.with_alpha(0.72f + 0.28f * hot));
             p.set_zoom(1);
             if (it.hovered && !it.held) {
-                ui.tooltip(id, at, lyren::tr("Close"));
+                ui.tooltip(id, at, tip);
             }
-            if (it.clicked) {
-                show(false);
+            return it.clicked;
+        };
+        if (disc_btn(ui.id("stage-close"), {window.x + 14, window.y + 6, 36, 36}, "chevron-down", 20, lyren::tr("Close"))) {
+            show(false);
+        }
+        if (disc_btn(ui.id("stage-fullscreen"), {window.x + 56, window.y + 6, 36, 36}, fs ? "minimize" : "maximize", 17, lyren::tr(fs ? "Exit fullscreen" : "Fullscreen"))) {
+            if (fs) {
+                exit_fullscreen();
+            } else {
+                toggle_fullscreen();
             }
         }
-        ui.label({window.x + 62, window.y + 10, 240, 28}, lyren::tr("Now playing"), t.style(type::label, t.text_dim, text::medium));
+        ui.label({window.x + 104, window.y + 10, 240, 28}, lyren::tr("Now playing"), t.style(type::label, t.text_dim, text::medium));
         page.y += (1 - k) * 24;
         if (!track) {
             return empty(ui, page, "music", lyren::tr("Nothing playing"), lyren::tr("Play a song to see its lyrics here"));
         }
         // The lyrics move between the column beside the cover and the space under it.
-        lyrics(ui, mix(layout(page, false).lyrics, layout(page, true).lyrics, wide), 1 - wide);
+        lyrics(ui, mix(layout(page, false, fs).lyrics, layout(page, true, fs).lyrics, wide), 1 - wide);
     }
 
     void Stage::lyrics(ui::Ui &ui, Rect r, float centered) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &lines = playback_.lyrics();
-        const TextStyle main{.size = t.fs(lyric_size), .features = text::semibold | text::lyrics}, roma{.size = t.fs(type::label), .features = text::lyrics},
+        const float base_size = fullscreen_ ? fullscreen_lyric_size : lyric_size;
+        const TextStyle main{.size = t.fs(base_size), .features = text::semibold | text::lyrics}, roma{.size = t.fs(type::label), .features = text::lyrics},
             sub{.size = t.fs(type::lead), .features = text::lyrics};
         const float main_lh = std::round(main.size * 1.45f), roma_lh = std::round(roma.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = 20, soft = main.size * 0.8f;
         const uint64_t serial = playback_.lyrics_serial();
@@ -488,6 +535,7 @@ namespace lyren {
             manual_until_ = 0;
             ripple_ = false;
             switched_ = -10;
+            cancel_selection();
             layout_serial_ = serial;
         }
         if (playback_.lyrics_loading()) {
@@ -498,22 +546,43 @@ namespace lyren {
             const float w = p.measure(lyren::tr("No lyrics available"), style);
             return ui.label({r.x + (r.w - w) / 2 * centered, r.y, w + 1, r.h}, lyren::tr("No lyrics available"), style);
         }
+        bool cancel_sel = false;
+        if (selecting_ && r.h > 88) {
+            const Rect bar = ui::cut_top(r, 46);
+            ui::cut_top(r, 8);
+            const auto make_lbl = lyren::tr("Create card"), cancel_lbl = lyren::tr("Cancel");
+            const float make_w = ui.button_width(make_lbl, true), cancel_w = ui.button_width(cancel_lbl);
+            const float by = bar.y + (bar.h - ui::control::medium) / 2;
+            const Rect make_r{bar.right() - make_w, by, make_w, ui::control::medium};
+            const Rect cancel_r{make_r.x - cancel_w - 8, by, cancel_w, ui::control::medium};
+            const std::string status = selected_.empty() ? std::string(lyren::tr("Select lyric lines")) : lyren::trf("{} / {} selected", selected_.size(), selected_.capacity());
+            ui.label({bar.x, bar.y, std::max(0.f, cancel_r.x - bar.x - 12), bar.h}, status, t.style(type::label, t.text_dim, text::medium | text::tabular_nums));
+            cancel_sel = ui.button(ui.id("lyric-sel-cancel"), cancel_r, cancel_lbl, ui::ButtonKind::ghost);
+            {
+                ui::Enabled can_make(ui, !selected_.empty());
+                if (ui.button(ui.id("lyric-sel-create"), make_r, make_lbl, ui::ButtonKind::primary, "image")) {
+                    show_lyric_card(ui);
+                }
+            }
+            p.rect({bar.x, bar.bottom() - 1, bar.w, 1}, t.line(0.55f));
+        }
+        const float text_w = selecting_ && centered >= 0.5f ? std::max(120.f, r.w - 32.f) : r.w;
         const bool new_lines = layout_.size() != lines.size();
-        if (new_lines || layout_w_ != r.w || layout_size_ != main.size || layout_aux_ != aux_) {
+        if (new_lines || layout_w_ != text_w || layout_size_ != main.size || layout_aux_ != aux_) {
             layout_.resize(lines.size());
             wrapped_.clear();
             float y = 0;
             const bool show_roma = wants_romanization(aux_), show_trans = wants_translation(aux_);
             for (auto &&[block, l] : std::views::zip(layout_, lines)) {
                 const size_t start = wrapped_.size();
-                p.wrap_into(wrapped_, l.text, main.size, r.w, main.features);
+                p.wrap_into(wrapped_, l.text, main.size, text_w, main.features);
                 block.main_end = wrapped_.size();
                 if (show_roma && !l.romanization.empty()) {
-                    p.wrap_into(wrapped_, l.romanization, roma.size, r.w, roma.features);
+                    p.wrap_into(wrapped_, l.romanization, roma.size, text_w, roma.features);
                 }
                 block.roma_end = wrapped_.size();
                 if (show_trans && !l.translation.empty()) {
-                    p.wrap_into(wrapped_, l.translation, sub.size, r.w, sub.features);
+                    p.wrap_into(wrapped_, l.translation, sub.size, text_w, sub.features);
                 }
                 block.end = wrapped_.size();
                 block.y = y;
@@ -521,7 +590,7 @@ namespace lyren {
                           static_cast<float>(block.end - block.roma_end) * sub_lh;
                 y += block.h + gap;
             }
-            layout_w_ = r.w, layout_size_ = main.size, layout_aux_ = aux_;
+            layout_w_ = text_w, layout_size_ = main.size, layout_aux_ = aux_;
         }
         const auto &blocks = layout_;
         const float total = blocks.back().y + blocks.back().h;
@@ -531,7 +600,7 @@ namespace lyren {
         // three dots take the stage and fill up until the line comes.
         int pause = -1;
         double pause_from = 0, pause_to = 0;
-        if (const auto next = static_cast<size_t>(current + 1); next < lines.size()) {
+        if (const auto next = static_cast<size_t>(current + 1); !selecting_ && next < lines.size()) {
             const LyricLine *before = current >= 0 ? &lines[static_cast<size_t>(current)] : nullptr;
             const double from = !before ? 0 : before->words.empty() ? -1 : before->words.back().time() + before->words.back().duration() + 0.3;
             const double to = lines[next].time - lyric_lead;
@@ -555,26 +624,37 @@ namespace lyren {
             settled_ = target;
         } else if (focus != focus_) {
             // Only the next line coming up ripples down the lyrics; a jump (a click, a seek, going back) moves them as one.
-            ripple_ = focus > focus_ && focus - focus_ <= 2 && ui.now >= manual_until_;
+            ripple_ = !selecting_ && focus > focus_ && focus - focus_ <= 2 && ui.now >= manual_until_;
             switched_ = ui.now;
         }
         focus_ = focus;
 
+        if (selecting_ && std::exchange(need_scroll_freeze_, false)) {
+            if (ui.now >= manual_until_) {
+                manual_ = focused.scroll.value + target.gap;
+            }
+            ripple_ = false;
+        }
+
         // The wheel browses freely for a few seconds, then the view glides back to the current line.
         if (ui.hovering(r) && ui.input().scroll_y != 0) {
-            if (ui.now >= manual_until_) {
+            if (!selecting_ && ui.now >= manual_until_) {
                 manual_ = focused.scroll.value + target.gap;
             }
             manual_ = std::clamp(manual_ + ui.input().scroll_y, -anchor, total + (has_dots ? room : 0.f) - anchor);
             ui.input().scroll_y = 0;
-            manual_until_ = ui.now + 3;
+            if (!selecting_) {
+                manual_until_ = ui.now + 3;
+            }
             ripple_ = false;
             ui.redraw();
         }
-        const bool manual = ui.now < manual_until_;
+        const bool manual = selecting_ || ui.now < manual_until_;
         if (manual) {
-            target.offset = manual_;
-            ui.wake(manual_until_);
+            target.offset = std::clamp(manual_, -anchor, total + (has_dots ? room : 0.f) - anchor);
+            if (!selecting_) {
+                ui.wake(manual_until_);
+            }
         }
         // With a ripple each line below the current one sets off a little later, until then still heading where it
         // was; frames can be far apart, so the time before and after that moment is stepped separately.
@@ -669,29 +749,42 @@ namespace lyren {
                 ui.cursor = wl::Cursor::pointer;
             }
             const float hot = ui.anim(id, it.hovered ? 1 : 0, 150);
-            const bool sung = static_cast<int>(i) == current && pause < 0;
+            const bool picked = selecting_ && std::ranges::binary_search(selected_, i);
+            const bool sung = !selecting_ && static_cast<int>(i) == current && pause < 0;
             const float on = ui.anim(ui::sub_id(id, 1), sung ? 1 : 0, 420, ease::standard);
             // The current line stands a little larger than the rest.
-            const float scale = ui.spring(ui::sub_id(id, 2), sung ? 1 : 0.94f, 480);
+            const float scale = ui.spring(ui::sub_id(id, 2), selecting_ || sung ? 1 : 0.94f, 480);
             // Lines fade with their distance from the current one.
             const auto distance = static_cast<float>(std::abs(static_cast<int>(i) - (focus + 1) / 2));
             const float base = std::max(0.2f, 0.5f - 0.06f * (distance - 1));
-            const float alpha = (base + (1 - base) * on) * edge(top, block.h) * in;
+            const float row_fade = selecting_ ? 1.f : edge(top, block.h);
+            const float alpha = (selecting_ ? (picked ? 1.f : 0.46f + 0.24f * hot) : (base + (1 - base) * on)) * row_fade * in;
             // A word-timed current line lights up as it is sung, and each word rises a little as it starts.
             const LyricLine &l = lines[i];
             const bool wipe = sung && !l.words.empty();
-            const ui::Color unsung = t.text.with_alpha((base + (1 - base) * 0.25f * on) * edge(top, block.h) * in);
-            if (hot > 0) {
+            const ui::Color unsung = t.text.with_alpha((base + (1 - base) * 0.25f * on) * row_fade * in);
+            if (selecting_) {
+                if (picked || hot > 0) {
+                    p.rect(hit, t.fill(picked ? 1.35f + 0.35f * hot : hot), t.radius_s());
+                }
+                const float indicator_x = hit.right() - 28;
+                const float indicator_y = top + (main_lh - 16) / 2;
+                if (picked) {
+                    p.icon("check", {indicator_x, indicator_y, 16, 16}, t.accent.with_alpha(in));
+                } else if (hot > 0) {
+                    p.rect({indicator_x + 1, indicator_y + 1, 14, 14}, {}, 4, t.text.with_alpha(0.32f * hot * in), 1.2f);
+                }
+            } else if (hot > 0) {
                 p.rect(hit, t.fill(hot), t.radius_s());
                 if (time_gutter > 0) {
                     ui.label({hit.right() - 52, top + (main_lh - 18) / 2, 40, 18}, mmss(l.time),
                              t.style(type::micro, t.faint().with_alpha(hot * (1 - centered)), text::tabular_nums), Align::right);
                 }
             }
-            p.set_zoom(scale, r.x + r.w / 2 * centered, top + block.h / 2);
+            p.set_zoom(scale, r.x + text_w / 2 * centered, top + block.h / 2);
             float y = top;
             auto row = [&](std::string_view s, const TextStyle &style, float lh, ui::Color color, bool wiped) {
-                const float x = r.x + (r.w - std::min(p.measure(s, style), r.w)) / 2 * centered;
+                const float x = centered == 0 ? r.x : r.x + (text_w - std::min(p.measure(s, style), text_w)) / 2 * centered;
                 lyric_lifts_.clear();
                 if (wiped) {
                     p.set_wipe(x + lyric_sung_x(p, l, s, style.size, soft, now, style.features), soft, unsung);
@@ -700,7 +793,7 @@ namespace lyren {
                     fill_lyric_wave(lyric_lifts_, p.shape(l.text, style), l, s, style.size, now, on);
                 }
                 p.set_lifts(lyric_lifts_);
-                p.text(x, y + lh * 0.72f, s, {.size = style.size, .color = color, .features = style.features}, r.w);
+                p.text(x, y + lh * 0.72f, s, {.size = style.size, .color = color, .features = style.features}, text_w);
                 p.set_lifts({});
                 p.clear_wipe();
                 y += lh;
@@ -716,14 +809,27 @@ namespace lyren {
                 row(wrapped_[j], sub, sub_lh, t.text.with_alpha(alpha * 0.78f), false);
             }
             p.set_zoom(1);
-            if (it.clicked) {
-                // A preview clip ends long before the song does; a line beyond it must not end the song.
-                const auto clock = playback_.timeline();
-                if (clock.file_duration() <= 0 || l.time < clock.to_song(clock.file_duration())) {
-                    playback_.seek(l.time);
+            if (it.clicked && !cancel_sel) {
+                if (selecting_) {
+                    auto pos = std::ranges::lower_bound(selected_, i);
+                    if (pos != selected_.end() && *pos == i) {
+                        selected_.erase(pos);
+                        ++selection_revision_;
+                    } else if (selected_.size() >= selected_.capacity()) {
+                        ui.toast(lyren::trf("Select up to {} lines", selected_.capacity()), "image");
+                    } else {
+                        selected_.insert(pos, i);
+                        ++selection_revision_;
+                    }
+                } else {
+                    // A preview clip ends long before the song does; a line beyond it must not end the song.
+                    const auto clock = playback_.timeline();
+                    if (clock.file_duration() <= 0 || l.time < clock.to_song(clock.file_duration())) {
+                        playback_.seek(l.time);
+                    }
+                    manual_until_ = 0;
                 }
-                manual_until_ = 0;
-            } else if (it.right_clicked) {
+            } else if (it.right_clicked && !cancel_sel) {
                 std::vector<ui::MenuItem> items;
                 auto add = [&](std::string_view icon, std::string_view label, std::move_only_function<void()> action) {
                     items.push_back({std::string(icon), std::string(lyren::tr(label)), std::move(action)});
@@ -749,6 +855,21 @@ namespace lyren {
                     ui.copy = format_lrc(playback_.lyrics(), aux_);
                     ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
                 });
+                if (selecting_) {
+                    if (!selected_.empty()) {
+                        items.push_back({});
+                        add("image", "Create card", [this, &ui, serial] {
+                            if (serial == playback_.lyrics_serial()) {
+                                show_lyric_card(ui);
+                            }
+                        });
+                    }
+                } else {
+                    items.push_back({});
+                    add("image", "Share lyric card", [this, i, serial] {
+                        start_selection(static_cast<int>(i), serial);
+                    });
+                }
                 const Track *track = playback_.current();
                 const bool can_comment = track && provider(*track).capabilities.comments[0] && provider(*track).capabilities.comment_post;
                 const bool can_post = track && provider(*track).capabilities.post_write;
@@ -778,9 +899,12 @@ namespace lyren {
         }
         ui.pop_id();
         ui.pop_clip();
+        if (cancel_sel) {
+            cancel_selection();
+        }
 
         // A wipe or the dots move with the music; otherwise nothing changes before the next line.
-        if (!playback_.playing()) {
+        if (!playback_.playing() || selecting_) {
             return;
         }
         if (pause >= 0 || (current >= 0 && !lines[static_cast<size_t>(current)].words.empty())) {
@@ -805,12 +929,7 @@ namespace lyren {
             if (playback_.trial()) {
                 quality += std::format(" ({})", lyren::tr("Preview"));
             }
-            std::string codec = player.codec().empty() ? "—" : std::string(player.codec());
-            for (char &ch : codec) {
-                if (ch >= 'a' && ch <= 'z') {
-                    ch = static_cast<char>(ch - 'a' + 'A');
-                }
-            }
+            const std::string codec = player.codec().empty() ? "—" : ascii_upper(player.codec());
             const int kbps = player.bitrate_kbps();
             const std::string bitrate = kbps > 0 ? std::format("{} kbps", kbps) : "—";
             std::string sample_rate = "—";

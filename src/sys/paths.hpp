@@ -1,11 +1,22 @@
 #pragma once
 #include <filesystem>
+#include <string>
+#include <string_view>
 
 namespace lyren::paths {
+
+    // Accepts a native path, ~/path, or a percent-encoded file URI.
+    std::filesystem::path expand_user_path(std::string_view input);
 
     // XDG base directories with a "lyren" subdirectory; created on first use.
     std::filesystem::path config_dir();
     std::filesystem::path state_dir();
     std::filesystem::path cache_dir();
+    // XDG user export directories with a "Lyren" subdirectory (not created until written to).
+    std::filesystem::path pictures_dir();
+    std::filesystem::path music_dir();
+    // Atomically creates a new unique timestamped file in dir using exclusive creation (never overwrites).
+    // Returns the created filename on success, or an empty string on error.
+    std::string save_unique_file(const std::filesystem::path &dir, std::string_view prefix, std::string_view ext, std::string_view bytes);
 
 } // namespace lyren::paths

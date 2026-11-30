@@ -191,16 +191,6 @@ namespace lyren {
     }
 
     namespace {
-        std::string ascii_lower_str(std::string_view s) {
-            std::string out(s);
-            for (char &ch : out) {
-                if (ch >= 'A' && ch <= 'Z') {
-                    ch = static_cast<char>(ch - 'A' + 'a');
-                }
-            }
-            return out;
-        }
-
         std::string_view extract_url(std::string_view input) {
             size_t pos = input.find("https://");
             if (pos == input.npos) {
@@ -270,7 +260,7 @@ namespace lyren {
         }
         std::string_view rest = url.substr(scheme + 3);
         const size_t path_pos = rest.find_first_of("/?#");
-        std::string host = ascii_lower_str(path_pos == rest.npos ? rest : rest.substr(0, path_pos));
+        std::string host = ascii_lower(path_pos == rest.npos ? rest : rest.substr(0, path_pos));
         if (const size_t colon = host.find(':'); colon != host.npos) {
             host.resize(colon);
         }
@@ -283,7 +273,7 @@ namespace lyren {
         const auto question = route.find('?');
         const auto path = route.substr(0, question);
         const auto query = question == route.npos ? std::string_view{} : route.substr(question + 1);
-        const std::string lpath = ascii_lower_str(path);
+        const std::string lpath = ascii_lower(path);
 
         using Kind = ShareLink::Kind;
         auto make = [](Source src, Kind kind, std::string_view id) -> std::optional<ShareLink> {

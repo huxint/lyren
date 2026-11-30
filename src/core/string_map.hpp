@@ -34,6 +34,20 @@ namespace lyren {
         return c >= 'A' && c <= 'Z' ? static_cast<unsigned char>(c - 'A' + 'a') : c;
     }
 
+    inline std::string ascii_lower(std::string_view text) {
+        std::string out(text);
+        std::ranges::transform(out, out.begin(), ascii_fold);
+        return out;
+    }
+
+    inline std::string ascii_upper(std::string_view text) {
+        std::string out(text);
+        std::ranges::transform(out, out.begin(), [](unsigned char c) {
+            return c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c;
+        });
+        return out;
+    }
+
     inline bool contains_ci(std::string_view text, std::string_view query) {
         return std::ranges::contains_subrange(text, query, {}, ascii_fold, ascii_fold);
     }

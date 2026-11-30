@@ -1420,6 +1420,17 @@ TEST_CASE("LocalPlaylists persist mixed-platform playlists and roundtrip M3U8, J
     CHECK(parsed_m3u8.entries[1].track->source == Source::netease);
     CHECK(parsed_m3u8.entries[1].track->id == "n1");
 
+    // Both a URI and a relative native path identify the literal percent escape in this filename.
+    test::TempDir dir;
+    const auto percent_file = dir.path / "Demo%20 + mix.flac";
+    std::ofstream(percent_file).put('x');
+    const auto paths =
+        parse_playlist_import(std::format("#EXTM3U\nfile://localhost{}/Demo%2520%20+%20mix.flac\nDemo%20 + mix.flac\n", dir.path.string()), PlaylistFormat::m3u8, dir.path);
+    REQUIRE(paths.entries.size() == 2);
+    for (const auto &entry : paths.entries) {
+        CHECK(entry.local_path == percent_file.string());
+    }
+
     // JSON roundtrip preserves full mixed track list.
     const std::string json = export_playlist_json("Road Trip", list);
     const auto parsed_json = parse_playlist_import(json);

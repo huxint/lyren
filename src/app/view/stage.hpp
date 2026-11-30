@@ -1,6 +1,9 @@
 #pragma once
+#include <inplace_vector>
+#include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "app/state.hpp"
@@ -19,6 +22,14 @@ namespace lyren {
         }
         // Leaving the stage closes the comments it opened.
         void show(bool open);
+        void toggle_fullscreen();
+        bool exit_fullscreen();
+        void on_window_configure(bool fullscreen);
+        bool selecting() const {
+            return selecting_;
+        }
+        void start_selection(int initial_index = -1, uint64_t expected_serial = 0);
+        void cancel_selection();
         // How far the stage is up, 0..1.
         float raised(ui::Ui &ui);
         // Secondary lyric tracks (none / translation / romanization / both).
@@ -61,13 +72,28 @@ namespace lyren {
             bool operator==(const ScrollTarget &) const = default;
         };
 
+        struct LyricCard;
+        enum class FullscreenOrigin {
+            none,
+            page,
+            stage
+        };
+
         // centered: 0 lines start at the left, 1 they are centred.
         void lyrics(ui::Ui &ui, ui::Rect r, float centered);
         void show_audio_info(ui::Ui &ui);
+        void show_lyric_card(ui::Ui &ui);
+        void export_lyric_card(std::shared_ptr<LyricCard> card, bool copy, uint32_t serial);
 
-        bool open_ = false, wide_ = true;
+        std::shared_ptr<int> life_ = std::make_shared<int>(0);
+        bool open_ = false, wide_ = true, fullscreen_ = false;
+        FullscreenOrigin fullscreen_origin_ = FullscreenOrigin::none;
+        bool selecting_ = false, need_scroll_freeze_ = false, exporting_ = false;
+        std::inplace_vector<size_t, 10> selected_;
+        uint64_t selection_revision_ = 0;
         LyricAux aux_ = LyricAux::translation;
         float cover_px_ = 64;
+        std::string audio_label_;
         std::vector<Block> layout_;
         std::vector<std::string_view> wrapped_; // all display lines, borrowing from the current lyrics
         float layout_w_ = 0, layout_size_ = 0;
@@ -79,6 +105,7 @@ namespace lyren {
         int focus_ = 0; // what the view centres on: 2i is line i, 2i - 1 the pause before it
         bool ripple_ = false;
         double switched_ = -10, manual_until_ = 0, last_frame_ = 0;
+        std::jthread export_thread_; // declared last so destruction joins before other members tear down
     };
 
 } // namespace lyren

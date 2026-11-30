@@ -33,16 +33,6 @@ namespace lyren {
             return rest.substr(0, rest.find_first_of("/?#"));
         }
 
-        std::string lower_ascii(std::string_view text) {
-            std::string out(text);
-            for (char &ch : out) {
-                if (ch >= 'A' && ch <= 'Z') {
-                    ch = static_cast<char>(ch - 'A' + 'a');
-                }
-            }
-            return out;
-        }
-
         bool contains_authority(const StringHashSet &hosts, std::string_view url) {
             if (hosts.empty()) {
                 return false;
@@ -54,7 +44,7 @@ namespace lyren {
             const bool has_upper = std::ranges::any_of(raw, [](char ch) {
                 return ch >= 'A' && ch <= 'Z';
             });
-            return has_upper ? hosts.contains(lower_ascii(raw)) : hosts.contains(raw);
+            return has_upper ? hosts.contains(ascii_lower(raw)) : hosts.contains(raw);
         }
     } // namespace
 
@@ -115,10 +105,6 @@ namespace lyren {
         if (inserted || priority == Priority::foreground) {
             e.used = frame_;
         }
-        if (key.text.empty()) {
-            e.failed = true;
-            return e;
-        }
         if (e.failed && now_() >= e.ready_at) {
             e.failed = false;
         }
@@ -174,28 +160,36 @@ namespace lyren {
         return nullptr;
     }
 
-    const Images::Entry &Images::lookup(std::string_view url, uint32_t px, uint32_t flags, bool tiers) {
+    Images::Lookup Images::lookup(std::string_view url, uint32_t px, uint32_t flags, bool tiers) {
+        static constexpr Entry empty{.failed = true};
+        if (url.empty()) {
+            return {empty, false};
+        }
         const CacheKey::View key{url, px | flags};
         if (auto it = entries_.find(key); it != entries_.end() && it->second.ready) {
             it->second.used = frame_;
-            return it->second;
+            return {it->second, false};
         }
         if (const Entry *larger = tiers ? other_tier(url, px, flags, true) : nullptr) {
-            return *larger;
+            return {*larger, false};
         }
         Cached &e = request(key, Priority::foreground);
         if (const Entry *smaller = tiers ? other_tier(url, px, flags, false) : nullptr) {
-            return *smaller;
+            return {*smaller, !e.failed};
         }
-        return e;
+        return {e, !e.failed};
     }
 
     const Images::Entry &Images::get(std::string_view url, uint32_t px, bool blurred) {
-        return blurred ? lookup(url, 0, 0, false) : lookup(url, px, 0, true);
+        return lookup(url, blurred ? 0u : px, 0, !blurred).image;
     }
 
     const Images::Entry &Images::picture(std::string_view url, uint32_t px) {
-        return lookup(url, px, whole, true);
+        return lookup(url, px, whole, true).image;
+    }
+
+    Images::Lookup Images::cover(std::string_view url, uint32_t px) {
+        return lookup(url, px, 0, true);
     }
 
     void Images::prefetch(std::string_view url, uint32_t px, bool blurred) {
@@ -417,7 +411,7 @@ namespace lyren {
             } else if (upgraded && tls_error) {
                 // Only fall back when the upstream service gave an http:// URL and our opportunistic HTTPS upgrade
                 // failed TLS verification or handshake (e.g. legacy avatar CDN nodes or LAN HTTP servers).
-                if (auto host = lower_ascii(url_authority_view(key.text)); !host.empty() && http_only_hosts_.size() < max_http_only_hosts) {
+                if (auto host = ascii_lower(url_authority_view(key.text)); !host.empty() && http_only_hosts_.size() < max_http_only_hosts) {
                     http_only_hosts_.insert(std::move(host));
                 }
                 e.plain_http = true;

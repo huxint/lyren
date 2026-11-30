@@ -49,6 +49,11 @@ namespace lyren {
         const Entry &picture(std::string_view url, uint32_t px);
         // Best effort: queued pixels and entries must fit the cache budget.
         void prefetch(std::string_view url, uint32_t px, bool blurred = false);
+        struct Lookup {
+            const Entry &image; // may be a thumbnail while the requested size loads
+            bool loading;
+        };
+        Lookup cover(std::string_view url, uint32_t px);
         void put(std::string_view key, uint32_t px, const gfx::Image &image); // generated images, such as the login QR code
         void erase(std::string_view key);
         size_t bytes() const {
@@ -73,7 +78,7 @@ namespace lyren {
         struct Loader;
         Cached &request(CacheKey::View key, Priority priority);
         // The entry for the key, a sharper or else a softer tier standing in while it loads (with tiers).
-        const Entry &lookup(std::string_view url, uint32_t px, uint32_t flags, bool tiers);
+        Lookup lookup(std::string_view url, uint32_t px, uint32_t flags, bool tiers);
         // A sharper or a softer tier of the same image that is ready, or nullptr. flags mark pictures in the key.
         const Entry *other_tier(std::string_view url, uint32_t px, uint32_t flags, bool larger);
         void erase(CacheMap<Cached>::iterator it);

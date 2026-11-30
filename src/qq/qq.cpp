@@ -658,16 +658,15 @@ namespace lyren::qq {
         }
 
         // Comment times use the day and year relative to today.
-        std::string when(int64_t seconds) {
+        std::string when(int64_t seconds, std::chrono::year_month_day today) {
             const auto a = local_calendar(std::chrono::seconds(seconds));
-            const auto b = local_calendar(std::chrono::system_clock::now().time_since_epoch());
-            if (a.tm_year == b.tm_year && a.tm_yday == b.tm_yday) {
-                return std::format("{:02}:{:02}", a.tm_hour, a.tm_min);
+            if (a.date == today) {
+                return std::format("{:%R}", a.time);
             }
-            if (a.tm_year == b.tm_year) {
-                return std::format("{}/{}", a.tm_mon + 1, a.tm_mday);
+            if (a.date.year() == today.year()) {
+                return std::format("{}/{}", unsigned(a.date.month()), unsigned(a.date.day()));
             }
-            return std::format("{}/{}/{}", a.tm_year + 1900, a.tm_mon + 1, a.tm_mday);
+            return std::format("{}/{}/{}", int(a.date.year()), unsigned(a.date.month()), unsigned(a.date.day()));
         }
 
         // The text of the next <tag><![CDATA[…]]></tag> in s after at, moving at past it; at becomes npos when there is none.
@@ -1581,6 +1580,7 @@ namespace lyren::qq {
             out.total = l.Total;
             out.more = l.HasMore != 0;
             if (l.Comments) {
+                const auto today = local_calendar().date;
                 for (const auto &c : *l.Comments) {
                     if (!c.CmId || c.CmId->empty()) {
                         return std::unexpected("QQ Music returned a comment without an ID");
@@ -1605,7 +1605,7 @@ namespace lyren::qq {
                         std::from_chars(size.data(), size.data() + size.find('x'), m.image_w);
                         std::from_chars(size.data() + size.find('x') + 1, size.data() + size.size(), m.image_h);
                     }
-                    m.time = when(c.PubTime);
+                    m.time = when(c.PubTime, today);
                     m.likes = c.PraiseNum;
                     m.id = *c.CmId;
                     m.replies = c.ReplyCnt;

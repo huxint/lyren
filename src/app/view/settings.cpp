@@ -1397,12 +1397,7 @@ namespace lyren {
                 const std::string_view tier_sv = quality_name(playback_.level());
                 SmallText<32> tech;
                 if (!player.codec().empty() && player.format().rate > 0) {
-                    tech = small_format<32>("{} {:.1f} kHz", player.codec(), player.format().rate / 1000.0);
-                    for (char &ch : std::span(tech.buf).first(std::min(tech.len, player.codec().size()))) {
-                        if (ch >= 'a' && ch <= 'z') {
-                            ch = static_cast<char>(ch - 'a' + 'A');
-                        }
-                    }
+                    tech = codec_label(player.codec(), player.format().rate);
                 }
                 const float col_w = std::min(148.f, std::max(0.f, right - r.x - 180));
                 if (col_w > 48) {

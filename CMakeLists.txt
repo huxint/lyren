@@ -54,6 +54,7 @@ const std::size_t icon_source_count = std::size(icon_sources);
     @ONLY)
 
 # Headless services, playback and persistence.
+pkg_check_modules(SDBUS REQUIRED IMPORTED_TARGET libsystemd)
 pkg_check_modules(
     MEDIA
     REQUIRED
@@ -113,7 +114,7 @@ add_library(
     src/media/provider.cpp
     src/media/lyrics.cpp)
 target_include_directories(lyren_base PUBLIC src)
-target_link_libraries(lyren_base PUBLIC PkgConfig::MEDIA PRIVATE glaze Threads::Threads)
+target_link_libraries(lyren_base PUBLIC PkgConfig::MEDIA PRIVATE glaze Threads::Threads PkgConfig::SDBUS)
 target_compile_options(
     lyren_base
     PUBLIC -Wall
@@ -131,7 +132,6 @@ endif()
 pkg_check_modules(UILIBS REQUIRED IMPORTED_TARGET libturbojpeg libwebp libwebpdemux)
 find_package(GIF REQUIRED)
 pkg_check_modules(QRENCODE REQUIRED IMPORTED_TARGET libqrencode)
-pkg_check_modules(SDBUS REQUIRED IMPORTED_TARGET libsystemd)
 pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
 pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib)
 add_library(
@@ -199,6 +199,7 @@ add_library(
     src/app/view/side_panel.cpp
     src/app/view/comments_view.cpp
     src/app/view/player_bar.cpp
+    src/app/view/lyric_card.cpp
     src/app/view/stage.cpp
     src/app/view/desktop.cpp)
 target_link_libraries(lyren_lib PUBLIC lyren_model lyren_ui PRIVATE nexus)

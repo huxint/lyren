@@ -40,6 +40,13 @@
 
 namespace lyren {
 
+    struct WindowActions {
+        std::move_only_function<void(bool)> set_fullscreen;
+        std::move_only_function<uint32_t() const> input_serial;
+        std::move_only_function<bool(std::string bytes, uint32_t serial)> copy_png;
+        std::move_only_function<gfx::Image(uint32_t width, uint32_t height, float scale, std::function_ref<void(ui::Painter &)>)> render_offscreen;
+    };
+
     // What the window content needs from the app.
     struct ShellDeps {
         Loop &loop;
@@ -60,6 +67,7 @@ namespace lyren {
         std::move_only_function<void(std::string_view token)> raise; // bring the window forward
         local::LocalProvider *local = nullptr;                       // local music library provider (optional in tests)
         std::move_only_function<std::vector<std::pair<std::string, std::string>>()> list_outputs;
+        WindowActions window;
     };
 
     // The window's content. It owns what the app knows (the models) and what it shows (the parts), lays the parts out,
@@ -115,9 +123,8 @@ namespace lyren {
         bool open_uris(std::span<const std::string> uris);
         // Opens the keyboard shortcut reference sheet modal.
         void show_shortcuts(ui::Ui &ui);
-        // Binary clipboard payload queued from async completions, flushed into ui.copy_data on the next frame.
-        std::optional<ui::Ui::CopyData> pending_copy_data;
 
+        WindowActions window;
         Env env;
         ui::ThemeEnv theme_env;
         Images &images;

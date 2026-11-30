@@ -11,6 +11,7 @@
 #include "app/store.hpp"
 #include "core/string_map.hpp"
 #include "local/local.hpp"
+#include "sys/paths.hpp"
 
 namespace lyren {
 
@@ -57,13 +58,10 @@ namespace lyren {
 
         std::string resolve_local_candidate(std::string_view raw, const std::filesystem::path &base_dir) {
             std::string_view v = trim(raw);
-            if (v.starts_with("file://")) {
-                v.remove_prefix(7);
-            }
             if (v.empty()) {
                 return {};
             }
-            std::filesystem::path p(v);
+            auto p = paths::expand_user_path(v);
             if (p.is_relative() && !base_dir.empty()) {
                 p = base_dir / p;
             }

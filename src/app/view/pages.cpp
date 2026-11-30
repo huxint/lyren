@@ -446,7 +446,7 @@ namespace lyren {
         std::inplace_vector<Hero, 4> heroes;
         const auto today = browser_.today();
         const auto day = small_format<8>("{:02}", static_cast<unsigned>(today.day()));
-        const std::string_view month_lbl = month_short(static_cast<unsigned>(today.month()) - 1);
+        const std::string_view month_lbl = month_short(today.month());
         const std::string date = date_label();
         if (features.daily.songs) {
             heroes.push_back({Page::daily, "hero-daily", day, month_lbl, "Daily mix", "Fresh picks, every day", {}, "play-fill"});

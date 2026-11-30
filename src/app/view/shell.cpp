@@ -4,12 +4,11 @@
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <fstream>
 #include <sstream>
 
 #include "app/view/draw.hpp"
-#include "core/encoding.hpp"
+#include "sys/paths.hpp"
 #include "core/i18n.hpp"
 
 namespace lyren {
@@ -23,24 +22,10 @@ namespace lyren {
             if (sv.empty()) {
                 return std::nullopt;
             }
-            std::filesystem::path p;
-            if (sv.starts_with("file://")) {
-                sv.remove_prefix(7);
-                if (sv.starts_with("localhost/")) {
-                    sv.remove_prefix(9);
-                }
-                p = std::filesystem::path(encoding::url_decode(sv));
-            } else if (sv.starts_with("~/")) {
-                const char *home = std::getenv("HOME");
-                if (!home || !home[0]) {
-                    return std::nullopt;
-                }
-                p = std::filesystem::path(home) / std::string(sv.substr(2));
-            } else if (sv.starts_with('/')) {
-                p = std::filesystem::path(sv);
-            } else {
+            if (!sv.starts_with("file://") && !sv.starts_with("~/") && !sv.starts_with('/')) {
                 return std::nullopt;
             }
+            auto p = paths::expand_user_path(sv);
             std::error_code ec;
             if (std::filesystem::exists(p, ec)) {
                 return p;
@@ -49,18 +34,14 @@ namespace lyren {
         }
 
         bool is_playlist_file(const std::filesystem::path &p) {
-            std::string ext = p.extension().string();
-            for (char &c : ext) {
-                if (c >= 'A' && c <= 'Z') {
-                    c = static_cast<char>(c - 'A' + 'a');
-                }
-            }
+            const auto ext = ascii_lower(p.extension().string());
             return ext == ".m3u8" || ext == ".m3u" || ext == ".json";
         }
     } // namespace
 
     Shell::Shell(ShellDeps d, SavedState saved)
-    : env{.loop = d.loop,
+    : window(std::move(d.window)),
+      env{.loop = d.loop,
           .http = d.http,
           .providers = d.providers,
           .config = d.config,
@@ -345,10 +326,6 @@ namespace lyren {
             ui.toast(std::move(notice.text), std::move(notice.icon), notice.error);
         }
         env.notices.clear();
-        if (pending_copy_data) {
-            ui.copy_data = std::move(pending_copy_data);
-            pending_copy_data.reset();
-        }
         if (pending_import_ && !ui.modal_open()) {
             auto req = std::move(*pending_import_);
             pending_import_.reset();
@@ -451,7 +428,7 @@ namespace lyren {
                 Entry{"M", "Mute / Unmute"},
             };
             static constexpr std::array view_keys{
-                Entry{"L", "Now playing"}, Entry{"Q", "Queue"}, Entry{"C", "Comments"}, Entry{"D", "Desktop lyrics"}, Entry{"Esc", "Close / Cancel"},
+                Entry{"L", "Now playing"}, Entry{"F11", "Fullscreen"}, Entry{"Q", "Queue"}, Entry{"C", "Comments"}, Entry{"D", "Desktop lyrics"}, Entry{"Esc", "Close / Cancel"},
             };
             static constexpr std::array nav_keys{
                 Entry{"/, Ctrl+F", "Search music"},  Entry{"Alt+← / →", "Back / Forward"}, Entry{"Enter", "Play selected song"},
@@ -579,10 +556,16 @@ namespace lyren {
             bool used = true;
             if (plain && key->keysym == XKB_KEY_space && !key->repeat && no_input) {
                 playback.toggle();
+            } else if (plain && !key->repeat && !ui.menu_open() && key->keysym == XKB_KEY_F11) {
+                stage.toggle_fullscreen();
             } else if (escape && panel.kind() == SidePanel::Kind::comments) {
                 panel.show(SidePanel::Kind::none);
+            } else if (escape && stage.selecting()) {
+                stage.cancel_selection();
             } else if (escape && stage.open()) {
-                stage.show(false);
+                if (!stage.exit_fullscreen()) {
+                    stage.show(false);
+                }
             } else if (escape && browser.selection().choosing) {
                 browser.reset_selection();
             } else if (escape && tracks.filtering()) {

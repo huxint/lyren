@@ -543,18 +543,17 @@ namespace lyren {
 
         // 5. 24-hour local listening rhythm and active day count.
         {
-            std::unordered_set<int> days;
+            std::unordered_set<std::chrono::year_month_day> days;
             Stmt st(db_, "SELECT played_at, seconds FROM listen_events WHERE played_at >= ?1;");
             if (st) {
                 st.bind(1, since);
                 while (st.step_row()) {
-                    const std::time_t at = static_cast<std::time_t>(st.i64(0));
-                    std::tm local{};
-                    if (localtime_r(&at, &local) != nullptr && local.tm_hour >= 0 && local.tm_hour < 24) {
-                        const auto h = static_cast<size_t>(local.tm_hour);
+                    const auto [date, time] = local_calendar(std::chrono::seconds(st.i64(0)));
+                    if (date.ok()) {
+                        const auto h = static_cast<size_t>(std::min(std::chrono::floor<std::chrono::hours>(time), std::chrono::hours{23}).count());
                         out.by_hour[h] += std::max<int64_t>(0, st.i64(1));
                         ++out.plays_by_hour[h];
-                        days.insert(local.tm_year * 512 + local.tm_yday);
+                        days.insert(date);
                     }
                 }
             }

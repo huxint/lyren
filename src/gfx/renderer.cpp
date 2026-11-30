@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <experimental/scope>
 #include <utility>
 
 #include "core/log.hpp"
@@ -100,12 +101,8 @@ namespace lyren::gfx {
             r.release();
         }
         retired_.clear();
-        for (TextureId id = 0; id < textures_.size(); ++id) {
-            if (textures_[id].image) {
-                vkDestroyImageView(dev, textures_[id].view, nullptr);
-                vkDestroyImage(dev, textures_[id].image, nullptr);
-                vkFreeMemory(dev, textures_[id].memory, nullptr);
-            }
+        for (const auto &t : textures_) {
+            release_image(t);
         }
         free_staging();
         for (auto &[f, p] : pipelines_) {
@@ -180,19 +177,30 @@ namespace lyren::gfx {
         auto *t = new Target;
         VkWaylandSurfaceCreateInfoKHR ci{.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR, .display = display, .surface = surface};
         check(vkCreateWaylandSurfaceKHR(ctx_.instance, &ci, nullptr, &t->surface));
-        VkBool32 supported = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(ctx_.physical, ctx_.queue_family, t->surface, &supported);
-        VkCommandBufferAllocateInfo ai{
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool_, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
         for (auto &s : t->slots) {
-            check(vkAllocateCommandBuffers(ctx_.device, &ai, &s.cmd));
-            VkFenceCreateInfo fci{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = VK_FENCE_CREATE_SIGNALED_BIT};
-            check(vkCreateFence(ctx_.device, &fci, nullptr, &s.fence));
+            init_slot(s, VK_FENCE_CREATE_SIGNALED_BIT);
             VkSemaphoreCreateInfo sci{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
             check(vkCreateSemaphore(ctx_.device, &sci, nullptr, &s.acquired));
         }
         targets_.push_back(t);
         return t;
+    }
+
+    void Renderer::init_slot(Target::Slot &s, VkFenceCreateFlags flags) {
+        VkCommandBufferAllocateInfo ai{
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = pool_, .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+        check(vkAllocateCommandBuffers(ctx_.device, &ai, &s.cmd));
+        VkFenceCreateInfo fci{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .flags = flags};
+        check(vkCreateFence(ctx_.device, &fci, nullptr, &s.fence));
+    }
+
+    void Renderer::release_slot(const Target::Slot &s) {
+        VkDevice dev = ctx_.device;
+        vkFreeCommandBuffers(dev, pool_, 1, &s.cmd);
+        vkDestroyFence(dev, s.fence, nullptr);
+        vkDestroySemaphore(dev, s.acquired, nullptr);
+        vkDestroyBuffer(dev, s.prims, nullptr);
+        vkFreeMemory(dev, s.prims_mem, nullptr);
     }
 
     void Renderer::release_swapchain(Target &t) {
@@ -216,13 +224,7 @@ namespace lyren::gfx {
         }
         vkDestroySurfaceKHR(ctx_.instance, t->surface, nullptr);
         for (auto &s : t->slots) {
-            vkFreeCommandBuffers(dev, pool_, 1, &s.cmd);
-            vkDestroyFence(dev, s.fence, nullptr);
-            vkDestroySemaphore(dev, s.acquired, nullptr);
-            if (s.prims) {
-                vkDestroyBuffer(dev, s.prims, nullptr);
-                vkFreeMemory(dev, s.prims_mem, nullptr);
-            }
+            release_slot(s);
         }
         std::erase(targets_, t);
         delete t;
@@ -310,27 +312,64 @@ namespace lyren::gfx {
         t.stale = false;
     }
 
-    void Renderer::ensure_capacity(Target::Slot &s, size_t count) {
-        if (count <= s.capacity) {
-            return;
-        }
+    std::pair<VkBuffer, VkDeviceMemory> Renderer::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage) {
         VkDevice dev = ctx_.device;
-        if (s.prims) {
+        VkBuffer buf = VK_NULL_HANDLE;
+        VkBufferCreateInfo bci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage};
+        check(vkCreateBuffer(dev, &bci, nullptr, &buf));
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(dev, buf, &req);
+        VkDeviceMemory mem = ctx_.allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        check(vkBindBufferMemory(dev, buf, mem, 0));
+        return {buf, mem};
+    }
+
+    void Renderer::record_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr,
+                               size_t prim_count, const std::array<float, 4> &clear) {
+        record_uploads(cmd);
+        image_barrier(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
+                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+        VkRenderingAttachmentInfo att{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+                                      .imageView = view,
+                                      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                                      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+                                      .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+        std::ranges::copy(clear, att.clearValue.color.float32);
+        VkRenderingInfo ri{
+            .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {width, height}}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &att};
+        vkCmdBeginRendering(cmd, &ri);
+        if (prim_count > 0) {
+            VkViewport viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0, 1};
+            VkRect2D scissor{{0, 0}, {width, height}};
+            vkCmdSetViewport(cmd, 0, 1, &viewport);
+            vkCmdSetScissor(cmd, 0, 1, &scissor);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_for(format));
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set_, 0, nullptr);
+            PushConstants pc{prims_addr, {static_cast<float>(width), static_cast<float>(height)}};
+            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+            vkCmdDraw(cmd, 4, static_cast<uint32_t>(prim_count), 0, 0);
+        }
+        vkCmdEndRendering(cmd);
+    }
+
+    VkResult Renderer::write_prims(Target::Slot &s, std::span<const Prim> prims) {
+        if (prims.empty()) {
+            return VK_SUCCESS;
+        }
+        if (prims.size() > s.capacity) {
+            VkDevice dev = ctx_.device;
             vkDestroyBuffer(dev, s.prims, nullptr);
             vkFreeMemory(dev, s.prims_mem, nullptr);
+            s.capacity = std::max<size_t>(256, std::bit_ceil(prims.size()));
+            std::tie(s.prims, s.prims_mem) = create_buffer(s.capacity * sizeof(Prim), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+            if (auto r = vkMapMemory(dev, s.prims_mem, 0, VK_WHOLE_SIZE, 0, &s.prims_map); r != VK_SUCCESS) {
+                return r;
+            }
+            VkBufferDeviceAddressInfo bai{.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = s.prims};
+            s.prims_addr = vkGetBufferDeviceAddress(dev, &bai);
         }
-        s.capacity = std::max<size_t>(256, std::bit_ceil(count));
-        VkBufferCreateInfo bci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
-                               .size = s.capacity * sizeof(Prim),
-                               .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT};
-        check(vkCreateBuffer(dev, &bci, nullptr, &s.prims));
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(dev, s.prims, &req);
-        s.prims_mem = ctx_.allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, true);
-        vkBindBufferMemory(dev, s.prims, s.prims_mem, 0);
-        vkMapMemory(dev, s.prims_mem, 0, VK_WHOLE_SIZE, 0, &s.prims_map);
-        VkBufferDeviceAddressInfo bai{.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = s.prims};
-        s.prims_addr = vkGetBufferDeviceAddress(dev, &bai);
+        std::memcpy(s.prims_map, prims.data(), prims.size_bytes());
+        return VK_SUCCESS;
     }
 
     void Renderer::draw(Target &t, std::span<const Prim> prims, const std::array<float, 4> &clear, std::function_ref<void()> before_present) {
@@ -359,52 +398,18 @@ namespace lyren::gfx {
         }
         check(vkResetFences(dev, 1, &s.fence));
 
-        ensure_capacity(s, prims.size());
-        std::memcpy(s.prims_map, prims.data(), prims.size_bytes());
+        check(write_prims(s, prims));
 
         VkCommandBuffer cmd = s.cmd;
         vkResetCommandBuffer(cmd, 0);
         VkCommandBufferBeginInfo bi{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
         vkBeginCommandBuffer(cmd, &bi);
         bool uploaded = !copies_.empty();
-        record_uploads(cmd);
-        image_barrier(cmd, t.images[index], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
-        VkRenderingAttachmentInfo att{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-                                      .imageView = t.views[index],
-                                      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                                      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-                                      .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-        std::ranges::copy(clear, att.clearValue.color.float32);
-        VkRenderingInfo ri{
-            .sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {t.width, t.height}}, .layerCount = 1, .colorAttachmentCount = 1, .pColorAttachments = &att};
-        vkCmdBeginRendering(cmd, &ri);
-        if (!prims.empty()) {
-            VkViewport viewport{0, 0, static_cast<float>(t.width), static_cast<float>(t.height), 0, 1};
-            VkRect2D scissor{{0, 0}, {t.width, t.height}};
-            vkCmdSetViewport(cmd, 0, 1, &viewport);
-            vkCmdSetScissor(cmd, 0, 1, &scissor);
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_for(t.format));
-            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout_, 0, 1, &set_, 0, nullptr);
-            PushConstants pc{s.prims_addr, {static_cast<float>(t.width), static_cast<float>(t.height)}};
-            vkCmdPushConstants(cmd, layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-            vkCmdDraw(cmd, 4, static_cast<uint32_t>(prims.size()), 0, 0);
-        }
-        vkCmdEndRendering(cmd);
+        record_pass(cmd, t.images[index], t.views[index], t.format, t.width, t.height, s.prims_addr, prims.size(), clear);
         VkBuffer readback = VK_NULL_HANDLE;
         VkDeviceMemory readback_mem = VK_NULL_HANDLE;
         if (capture_ && capture_target_ == &t) {
-            VkBufferCreateInfo bci{
-                .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = static_cast<VkDeviceSize>(t.width) * t.height * 4, .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
-            check(vkCreateBuffer(dev, &bci, nullptr, &readback));
-            VkMemoryRequirements req;
-            vkGetBufferMemoryRequirements(dev, readback, &req);
-            readback_mem = ctx_.allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-            vkBindBufferMemory(dev, readback, readback_mem, 0);
-            image_barrier(cmd, t.images[index], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
-                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
-            VkBufferImageCopy region{.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {t.width, t.height, 1}};
-            vkCmdCopyImageToBuffer(cmd, t.images[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback, 1, &region);
+            std::tie(readback, readback_mem) = copy_to_host(cmd, t.images[index], t.width, t.height);
             image_barrier(cmd, t.images[index], VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT,
                           VK_PIPELINE_STAGE_2_NONE, 0);
         } else {
@@ -453,7 +458,7 @@ namespace lyren::gfx {
         if (readback) {
             check(vkWaitForFences(dev, 1, &s.fence, VK_TRUE, UINT64_MAX));
             void *map;
-            vkMapMemory(dev, readback_mem, 0, VK_WHOLE_SIZE, 0, &map);
+            check(vkMapMemory(dev, readback_mem, 0, VK_WHOLE_SIZE, 0, &map));
             auto *pixels = static_cast<uint8_t *>(map);
             if (t.format == VK_FORMAT_R8G8B8A8_UNORM) {
                 for (size_t i = 0; i < static_cast<size_t>(t.width) * t.height * 4; i += 4) {
@@ -465,6 +470,97 @@ namespace lyren::gfx {
             vkDestroyBuffer(dev, readback, nullptr);
             vkFreeMemory(dev, readback_mem, nullptr);
         }
+    }
+
+    std::pair<VkBuffer, VkDeviceMemory> Renderer::copy_to_host(VkCommandBuffer cmd, VkImage image, uint32_t width, uint32_t height) {
+        auto [readback, memory] = create_buffer(static_cast<VkDeviceSize>(width) * height * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT);
+        image_barrier(cmd, image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_READ_BIT);
+        VkBufferImageCopy region{.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {width, height, 1}};
+        vkCmdCopyImageToBuffer(cmd, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, readback, 1, &region);
+        VkMemoryBarrier2 host_mb{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                                 .srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                                 .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                 .dstStageMask = VK_PIPELINE_STAGE_2_HOST_BIT,
+                                 .dstAccessMask = VK_ACCESS_2_HOST_READ_BIT};
+        VkDependencyInfo host_dep{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &host_mb};
+        vkCmdPipelineBarrier2(cmd, &host_dep);
+        return {readback, memory};
+    }
+
+    Image Renderer::render_offscreen(uint32_t width, uint32_t height, std::span<const Prim> prims, const std::array<float, 4> &clear) {
+        if (!width || !height) {
+            return {};
+        }
+        constexpr VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+        VkDevice dev = ctx_.device;
+        Target::Slot slot;
+        init_slot(slot, 0);
+        std::experimental::scope_exit release_frame([&] {
+            release_slot(slot);
+        });
+        if (write_prims(slot, prims) != VK_SUCCESS) {
+            return {};
+        }
+        const auto target = create_image(width, height, format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+        std::experimental::scope_exit release_target([&] {
+            release_image(target);
+        });
+        auto cmd = slot.cmd;
+        VkCommandBufferBeginInfo bi{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
+        check(vkBeginCommandBuffer(cmd, &bi));
+        record_pass(cmd, target.image, target.view, format, width, height, slot.prims_addr, prims.size(), clear);
+        auto [readback, memory] = copy_to_host(cmd, target.image, width, height);
+        std::experimental::scope_exit release_readback([&] {
+            vkDestroyBuffer(dev, readback, nullptr);
+            vkFreeMemory(dev, memory, nullptr);
+        });
+        check(vkEndCommandBuffer(cmd));
+        VkCommandBufferSubmitInfo cbi{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cmd};
+        VkSubmitInfo2 si{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = 1, .pCommandBufferInfos = &cbi};
+        check(vkQueueSubmit2(ctx_.queue, 1, &si, slot.fence));
+        check(vkWaitForFences(dev, 1, &slot.fence, VK_TRUE, UINT64_MAX));
+        free_staging();
+        completed_ = submitted_; // the same queue also finished every earlier window frame
+        poll_completed();
+        void *map;
+        if (vkMapMemory(dev, memory, 0, VK_WHOLE_SIZE, 0, &map) != VK_SUCCESS) {
+            return {};
+        }
+        auto *bytes = static_cast<const uint8_t *>(map);
+        return {width, height, {bytes, bytes + static_cast<size_t>(width) * height * 4}};
+    }
+
+    Renderer::Texture Renderer::create_image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage) {
+        VkDevice dev = ctx_.device;
+        Texture t{.texel = texel_size(format)};
+        VkImageCreateInfo ici{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                              .imageType = VK_IMAGE_TYPE_2D,
+                              .format = format,
+                              .extent = {width, height, 1},
+                              .mipLevels = 1,
+                              .arrayLayers = 1,
+                              .samples = VK_SAMPLE_COUNT_1_BIT,
+                              .tiling = VK_IMAGE_TILING_OPTIMAL,
+                              .usage = usage};
+        check(vkCreateImage(dev, &ici, nullptr, &t.image));
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(dev, t.image, &req);
+        t.memory = ctx_.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        check(vkBindImageMemory(dev, t.image, t.memory, 0));
+        VkImageViewCreateInfo vci{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                                  .image = t.image,
+                                  .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                                  .format = format,
+                                  .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+        check(vkCreateImageView(dev, &vci, nullptr, &t.view));
+        return t;
+    }
+
+    void Renderer::release_image(const Texture &t) {
+        vkDestroyImageView(ctx_.device, t.view, nullptr);
+        vkDestroyImage(ctx_.device, t.image, nullptr);
+        vkFreeMemory(ctx_.device, t.memory, nullptr);
     }
 
     TextureId Renderer::create_texture(uint32_t width, uint32_t height, VkFormat format, bool smooth) {
@@ -481,27 +577,7 @@ namespace lyren::gfx {
             textures_.emplace_back();
         }
         Texture &t = textures_[id];
-        t = {.texel = texel_size(format)};
-        VkImageCreateInfo ici{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                              .imageType = VK_IMAGE_TYPE_2D,
-                              .format = format,
-                              .extent = {width, height, 1},
-                              .mipLevels = 1,
-                              .arrayLayers = 1,
-                              .samples = VK_SAMPLE_COUNT_1_BIT,
-                              .tiling = VK_IMAGE_TILING_OPTIMAL,
-                              .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
-        check(vkCreateImage(dev, &ici, nullptr, &t.image));
-        VkMemoryRequirements req;
-        vkGetImageMemoryRequirements(dev, t.image, &req);
-        t.memory = ctx_.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        vkBindImageMemory(dev, t.image, t.memory, 0);
-        VkImageViewCreateInfo vci{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                                  .image = t.image,
-                                  .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                                  .format = format,
-                                  .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
-        check(vkCreateImageView(dev, &vci, nullptr, &t.view));
+        t = create_image(width, height, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         VkDescriptorImageInfo dii{smooth ? linear_ : nearest_, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet w{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                .dstSet = set_,
@@ -563,13 +639,10 @@ namespace lyren::gfx {
         }
         const size_t size = std::max<size_t>(256u << 10, std::bit_ceil(want));
         Staging next;
-        VkBufferCreateInfo bci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
-        check(vkCreateBuffer(ctx_.device, &bci, nullptr, &next.buffer));
-        VkMemoryRequirements req;
-        vkGetBufferMemoryRequirements(ctx_.device, next.buffer, &req);
-        next.memory = ctx_.allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        vkBindBufferMemory(ctx_.device, next.buffer, next.memory, 0);
-        vkMapMemory(ctx_.device, next.memory, 0, VK_WHOLE_SIZE, 0, reinterpret_cast<void **>(&next.map));
+        std::tie(next.buffer, next.memory) = create_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        void *map;
+        check(vkMapMemory(ctx_.device, next.memory, 0, VK_WHOLE_SIZE, 0, &map));
+        next.map = static_cast<uint8_t *>(map);
         next.size = size;
         size_t dst = 0;
         for (auto &c : copies_) {
@@ -645,9 +718,7 @@ namespace lyren::gfx {
         }
         textures_[id] = {};
         retire([this, t, id] {
-            vkDestroyImageView(ctx_.device, t.view, nullptr);
-            vkDestroyImage(ctx_.device, t.image, nullptr);
-            vkFreeMemory(ctx_.device, t.memory, nullptr);
+            release_image(t);
             free_slots_.push_back(id);
         });
     }

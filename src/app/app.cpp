@@ -158,7 +158,26 @@ namespace lyren {
                                    }
                                }
                                return out;
-                           }},
+                           },
+                       .window = {.set_fullscreen =
+                                      [this](bool on) {
+                                          if (window_) {
+                                              window_->set_fullscreen(on);
+                                          }
+                                      },
+                                  .input_serial =
+                                      [this] {
+                                          return display_.input->serial();
+                                      },
+                                  .copy_png =
+                                      [this](std::string bytes, uint32_t serial) {
+                                          return display_.clipboard->set_png(std::move(bytes), serial);
+                                      },
+                                  .render_offscreen =
+                                      [this](uint32_t w, uint32_t h, float scale, std::function_ref<void(ui::Painter &)> paint) {
+                                          ui::Painter card(text_->atlas, text_->shaper, text_->fonts);
+                                          return card.render_offscreen(renderer_, w, h, scale, paint);
+                                      }}},
              std::move(saved_)),
       script_(std::move(script)),
       main_(
@@ -254,7 +273,10 @@ namespace lyren {
     void App::create_window() {
         wl::Window::Callbacks cb{
             .configure =
-                [this] {
+                [this](std::optional<bool> fullscreen) {
+                    if (fullscreen) {
+                        shell_.stage.on_window_configure(*fullscreen);
+                    }
                     if (!window_) {
                         return;
                     }
@@ -308,13 +330,9 @@ namespace lyren {
         if (!window_) {
             return;
         }
-        if (!window_->maximized()) {
-            saved_w_ = window_->width();
-            saved_h_ = window_->height();
-            shell_.save(std::pair{saved_w_, saved_h_}, false);
-        } else {
-            shell_.save(std::nullopt, false);
-        }
+        std::tie(saved_w_, saved_h_) = window_->normal_size();
+        shell_.stage.on_window_configure(false);
+        shell_.save(std::pair{saved_w_, saved_h_}, false);
         main_.frames.reset();
         renderer_.destroy_target(main_.target);
         main_.target = nullptr;
@@ -360,11 +378,7 @@ namespace lyren {
     }
 
     App::~App() {
-        if (window_) {
-            shell_.save(window_->maximized() ? std::nullopt : std::optional{std::pair{window_->width(), window_->height()}}, true);
-        } else {
-            shell_.save(saved_w_ > 0 && saved_h_ > 0 ? std::optional{std::pair{saved_w_, saved_h_}} : std::nullopt, true);
-        }
+        shell_.save(window_ ? std::optional{window_->normal_size()} : std::nullopt, true);
         if (lyrics_) {
             close_desktop_lyrics();
         }
@@ -571,7 +585,7 @@ namespace lyren {
         const auto &saved = ui.use_theme(mixed);
         const auto &t = mixed;
         ui::Rect r = bar;
-        if (window_->client_side()) {
+        if (window_->client_side() && !window_->fullscreen()) {
             ui::Rect ctl = ui::cut_right(r, 3 * 36 + 2 * 4 + 16);
             float x = ctl.x + 4, y = bar.y + (bar.h - 28) / 2;
             if (window_button(ui.id("win-min"), {x, y, 36, 28}, "minus", 16, false)) {
@@ -619,7 +633,7 @@ namespace lyren {
 
     // Presses no widget took: empty title bar space moves, maximizes or opens the window menu.
     void App::caption_press(const ui::PointerAction &a) {
-        if (!window_->client_side() || a.y >= titlebar_h) {
+        if (!window_->client_side() || window_->fullscreen() || a.y >= titlebar_h) {
             return;
         }
         if (a.button == BTN_LEFT) {
@@ -646,10 +660,6 @@ namespace lyren {
         if (ui.copy) {
             display_.clipboard->set_text(std::move(*ui.copy), display_.input->serial());
             ui.copy.reset();
-        }
-        if (ui.copy_data) {
-            display_.clipboard->set_data(std::move(ui.copy_data->bytes), std::move(ui.copy_data->mime), display_.input->serial());
-            ui.copy_data.reset();
         }
         if (std::exchange(ui.want_paste, false)) {
             display_.clipboard->get_text([this](std::string s) {

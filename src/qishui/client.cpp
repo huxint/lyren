@@ -181,12 +181,7 @@ namespace lyren::qishui {
             bool helios = false, medusa = false;
             if (signatures.is_object()) {
                 for (const auto &[name, value] : signatures.get_object()) {
-                    std::string lower = name;
-                    for (auto &c : lower) {
-                        if (c >= 'A' && c <= 'Z') {
-                            c += 'a' - 'A';
-                        }
-                    }
+                    const auto lower = ascii_lower(name);
                     if (lower == "x-helios" || lower == "x-medusa") {
                         std::string signature = json::text(value);
                         if (signature.empty() || signature.find_first_of("\r\n") != signature.npos) {

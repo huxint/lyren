@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "gfx/context.hpp"
+#include "gfx/image.hpp"
 
 namespace lyren::gfx {
 
@@ -80,6 +81,8 @@ namespace lyren::gfx {
         void resize(Target &t, uint32_t width, uint32_t height);
         // Renders and presents. before_present runs between submit and present (the present commits the surface).
         void draw(Target &t, std::span<const Prim> prims, const std::array<float, 4> &clear, std::function_ref<void()> before_present);
+        // Renders primitives into an offscreen premultiplied RGBA8 image.
+        Image render_offscreen(uint32_t width, uint32_t height, std::span<const Prim> prims, const std::array<float, 4> &clear = {});
 
         // Bindless textures. Uploads are staged now and copied at the start of the next draw.
         TextureId create_texture(uint32_t width, uint32_t height, VkFormat format, bool smooth);
@@ -126,7 +129,15 @@ namespace lyren::gfx {
 
         void recreate(Target &t);
         void release_swapchain(Target &t);
-        void ensure_capacity(Target::Slot &s, size_t count);
+        void init_slot(Target::Slot &s, VkFenceCreateFlags flags);
+        void release_slot(const Target::Slot &s);
+        VkResult write_prims(Target::Slot &s, std::span<const Prim> prims);
+        Texture create_image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage);
+        void release_image(const Texture &t);
+        std::pair<VkBuffer, VkDeviceMemory> copy_to_host(VkCommandBuffer cmd, VkImage image, uint32_t width, uint32_t height);
+        std::pair<VkBuffer, VkDeviceMemory> create_buffer(VkDeviceSize size, VkBufferUsageFlags usage);
+        void record_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr, size_t prim_count,
+                         const std::array<float, 4> &clear);
         void record_uploads(VkCommandBuffer cmd);
         size_t live_staging_bytes() const;
         void compact_staging(size_t extra_bytes = 0);

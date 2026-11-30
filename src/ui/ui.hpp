@@ -237,14 +237,9 @@ namespace lyren::ui {
         }
 
         // Results the platform layer applies after the frame. copy and want_paste stay set until the app takes them.
-        struct CopyData {
-            std::string bytes;
-            std::string mime;
-        };
         wl::Cursor cursor = wl::Cursor::arrow;
         wl::TextInputState text_input; // caret in window geometry coordinates
         std::optional<std::string> copy;
-        std::optional<CopyData> copy_data;
         bool want_paste = false;
 
         // Widgets.

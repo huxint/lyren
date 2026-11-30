@@ -1,7 +1,13 @@
 #include <doctest/doctest.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+
+#include "gfx/image.hpp"
 #include "scene.hpp"
+#include "temp_dir.hpp"
 
 using namespace lyren;
 using test::Scene;
@@ -1940,4 +1946,263 @@ TEST_CASE("appearance settings switch schemes by polarity and open interactive f
         scene.shell.playback.play({Track{.id = "b", .title = "B", .artist = "Y", .cover = "https://example.invalid/cover-b.jpg", .source = Source::netease}}, 0);
         CHECK(scene.shell.accent(4.0, true, moving, fallback) == fallback);
     }
+}
+
+TEST_CASE("stage fullscreen mode toggles cleanly via F11, button, Esc, and stage close") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(0)}, .current = 0});
+    scene.draw();
+    REQUIRE_FALSE(scene.shell.stage.open());
+    REQUIRE_FALSE(scene.fullscreen);
+
+    // 1. Pressing F11 on a normal page opens Stage in fullscreen; pressing F11 again exits both.
+    scene.key(XKB_KEY_F11);
+    CHECK(scene.shell.stage.open());
+    CHECK(scene.fullscreen);
+    CHECK(scene.find("minimize", true) != nullptr);
+
+    scene.key(XKB_KEY_F11);
+    CHECK_FALSE(scene.fullscreen);
+    CHECK_FALSE(scene.shell.stage.open());
+
+    // 2. Opening Stage first, then clicking the fullscreen button, keeps Stage open when Esc exits fullscreen.
+    scene.shell.stage.show(true);
+    scene.draw();
+    const auto *enter_btn = scene.find("maximize", true);
+    REQUIRE(enter_btn != nullptr);
+    scene.click(*enter_btn);
+    CHECK(scene.fullscreen);
+    CHECK(scene.shell.stage.open());
+
+    scene.key(XKB_KEY_Escape);
+    CHECK_FALSE(scene.fullscreen);
+    CHECK(scene.shell.stage.open());
+
+    scene.key(XKB_KEY_Escape);
+    CHECK_FALSE(scene.shell.stage.open());
+
+    // 3. Closing Stage while fullscreen exits fullscreen too.
+    scene.key(XKB_KEY_F11);
+    REQUIRE(scene.fullscreen);
+    REQUIRE(scene.shell.stage.open());
+    const auto *close_btn = scene.find("chevron-down", true);
+    REQUIRE(close_btn != nullptr);
+    scene.click(*close_btn);
+    CHECK_FALSE(scene.shell.stage.open());
+    CHECK_FALSE(scene.fullscreen);
+
+    // 4. Compositor fullscreen rejection or external WM exit reconciles Stage state so the next F11 enters fullscreen.
+    scene.reject_fullscreen = true;
+    scene.key(XKB_KEY_F11);
+    CHECK(scene.shell.stage.open());
+    CHECK_FALSE(scene.fullscreen);
+    CHECK(scene.find("maximize", true) != nullptr);
+
+    scene.reject_fullscreen = false;
+    scene.key(XKB_KEY_F11);
+    CHECK(scene.shell.stage.open());
+    CHECK(scene.fullscreen);
+    CHECK(scene.find("minimize", true) != nullptr);
+
+    scene.fullscreen = false;
+    scene.shell.stage.on_window_configure(false);
+    scene.draw();
+    CHECK(scene.shell.stage.open());
+    CHECK(scene.find("maximize", true) != nullptr);
+    scene.key(XKB_KEY_F11);
+    CHECK(scene.fullscreen);
+    CHECK(scene.shell.stage.open());
+}
+
+TEST_CASE("stage lyric card selection previews and exports PNG to clipboard and Pictures directory") {
+    gfx::select_driver(GpuChoice::integrated);
+    Track song0 = test::Service::song(0);
+    song0.cover = "https://example.invalid/cover-0.jpg";
+    Scene scene({.queue = {song0, test::Service::song(1)}, .current = 0});
+    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "", .level = "lossless"};
+    };
+    scene.service.on_lyrics = [](Track track) -> Task<Result<std::vector<LyricLine>>> {
+        if (track.id == "song-1") {
+            co_return std::vector<LyricLine>{{0.0, "Second track line", "", ""}};
+        }
+        co_return std::vector<LyricLine>{
+            {0.0, "Midnight platform lights", "午夜月台的灯火", "mayonaka no akari"},
+            {4.0, "Paper planes over the bay", "海湾上空的纸飞机", ""},
+            {8.0, "Quiet static on the wire", "线路上轻柔的杂音", ""},
+        };
+    };
+    // Seed only a 64px thumbnail first so 512px cover and blurred backdrop are still loading.
+    const gfx::Image thumb{64, 64, std::vector<uint8_t>(64u * 64u * 4u, 90)};
+    scene.shell.images.put(song0.cover, 64, thumb);
+
+    scene.shell.playback.jump(0);
+    scene.shell.stage.show(true);
+    scene.draw();
+    const auto stage_runs = scene.draw();
+    REQUIRE(drew(stage_runs, "Midnight platform lights"));
+
+    // 1. A right-click menu opened before a track change does not start selection on the next song's lyrics.
+    const auto *line0 = scene.find("Midnight platform lights");
+    REQUIRE(line0 != nullptr);
+    const auto stale_menu = scene.click(line0->box.x + 12, line0->box.y + 8, 1180, 760, BTN_RIGHT);
+    REQUIRE(drew(stale_menu, "Share lyric card"));
+    const auto *stale_share = scene.find("Share lyric card");
+    REQUIRE(stale_share != nullptr);
+    scene.shell.playback.jump(1);
+    scene.click(*stale_share);
+    CHECK_FALSE(scene.shell.stage.selecting());
+    scene.shell.playback.jump(0);
+    scene.draw();
+
+    // 2. Right-click a lyric line -> Share lyric card enters selection mode and stays visible in compact viewports.
+    line0 = scene.find("Midnight platform lights");
+    REQUIRE(line0 != nullptr);
+    const auto menu = scene.click(line0->box.x + 12, line0->box.y + 8, 1180, 760, BTN_RIGHT);
+    REQUIRE(drew(menu, "Share lyric card"));
+    const auto *share_item = scene.find("Share lyric card");
+    REQUIRE(share_item != nullptr);
+    const auto selecting = scene.click(*share_item);
+    CHECK(scene.shell.stage.selecting());
+    CHECK(drew(selecting, "1 / 10 selected"));
+    CHECK(drew(scene.draw(720, 480), "Midnight platform lights"));
+    scene.draw(1180, 760);
+
+    // Select a second line and open the live preview modal.
+    const auto *line2 = scene.find("Quiet static on the wire");
+    REQUIRE(line2 != nullptr);
+    const auto picked_two = scene.click(*line2);
+    CHECK(drew(picked_two, "2 / 10 selected"));
+
+    const auto *create_btn = scene.find("Create card");
+    REQUIRE(create_btn != nullptr);
+    const auto modal_runs = scene.click(*create_btn);
+    REQUIRE(scene.ui.modal_open());
+    CHECK(drew(modal_runs, "Lyric card"));
+    CHECK(drew(modal_runs, "Copy image"));
+    CHECK(drew(modal_runs, "Save image"));
+
+    // Export buttons stay disabled until the 512px cover and blurred backdrop finish loading.
+    const auto *copy_btn = scene.find("Copy image");
+    REQUIRE(copy_btn != nullptr);
+    scene.click(*copy_btn);
+    CHECK(scene.ui.modal_open());
+    CHECK_FALSE(scene.copied_data.has_value());
+
+    std::vector<uint8_t> warm_px(64u * 64u * 4u);
+    for (size_t i = 0; i < warm_px.size(); i += 4) {
+        warm_px[i + 0] = 220;
+        warm_px[i + 1] = 90;
+        warm_px[i + 2] = 40;
+        warm_px[i + 3] = 255;
+    }
+    const gfx::Image full_cover{64, 64, warm_px};
+    scene.shell.images.put(song0.cover, 512, full_cover);
+    scene.shell.images.put(song0.cover, 0, thumb);
+    scene.draw();
+
+    // 3. Copy PNG asynchronously to clipboard; clipboard commits immediately with click serial without another frame.
+    scene.input_serial = 777;
+    copy_btn = scene.find("Copy image");
+    REQUIRE(copy_btn != nullptr);
+    scene.click(*copy_btn);
+    // Dismiss this preview and begin a new selection before the old export completes.
+    scene.key(XKB_KEY_Escape);
+    REQUIRE_FALSE(scene.ui.modal_open());
+    scene.shell.stage.start_selection(1);
+    REQUIRE(scene.wait_until([&] {
+        return scene.copied_data.has_value();
+    }));
+    CHECK(scene.copied_data->serial == 777);
+    CHECK(drew(scene.last_offscreen_runs, "Midnight platform lights"));
+    CHECK(drew(scene.last_offscreen_runs, "Quiet static on the wire"));
+    CHECK(drew(scene.last_offscreen_runs, song0.title));
+    CHECK(drew(scene.last_offscreen_runs, "Lyren"));
+
+    std::string err;
+    const auto &bytes = scene.copied_data->bytes;
+    const gfx::Image copied = gfx::decode_fit({reinterpret_cast<const uint8_t *>(bytes.data()), bytes.size()}, 4096, err);
+    CHECK(err.empty());
+    REQUIRE(copied.w == 880);
+    REQUIRE(copied.h > 900);
+    REQUIRE(copied.px.size() == static_cast<size_t>(copied.w) * copied.h * 4u);
+    // Dark card background corner is dark and opaque; cover interior carries the uploaded warm-red art.
+    CHECK(copied.px[0] < 80);
+    CHECK(copied.px[3] == 255);
+    const uint8_t *cov_px = copied.px.data() + (static_cast<size_t>(300) * copied.w + 300) * 4u;
+    CHECK(cov_px[0] > 180);
+    CHECK(cov_px[2] < 80);
+    CHECK(cov_px[3] == 255);
+
+    scene.draw();
+    CHECK_FALSE(scene.ui.modal_open());
+    CHECK(scene.shell.stage.selecting());
+    scene.key(XKB_KEY_Escape);
+    if (scene.ui.needs_redraw()) {
+        scene.draw();
+    }
+
+    // 4. Save PNG twice to XDG_PICTURES_DIR/Lyren/ and verify exclusive creation produces two distinct files.
+    test::TempDir temp_pics;
+    test::ScopedEnv pictures("XDG_PICTURES_DIR", temp_pics.path.c_str());
+    const auto out_dir = temp_pics.path / "Lyren";
+    auto saved_files = [&] {
+        std::vector<std::filesystem::path> files;
+        if (std::filesystem::is_directory(out_dir)) {
+            for (const auto &entry : std::filesystem::directory_iterator(out_dir)) {
+                if (entry.path().extension() == ".png" && entry.path().filename().string().starts_with("lyren-lyrics-")) {
+                    files.push_back(entry.path());
+                }
+            }
+        }
+        return files;
+    };
+
+    for (size_t expected = 1; expected <= 2; ++expected) {
+        const auto *bar_btn = scene.find("image", true);
+        REQUIRE(bar_btn != nullptr);
+        scene.click(*bar_btn);
+        REQUIRE(scene.shell.stage.selecting());
+        create_btn = scene.find("Create card");
+        REQUIRE(create_btn != nullptr);
+        scene.click(*create_btn);
+        const auto *save_btn = scene.find("Save image");
+        REQUIRE(save_btn != nullptr);
+        scene.click(*save_btn);
+        REQUIRE(scene.wait_until([&] {
+            return !scene.shell.stage.selecting() && saved_files().size() == expected;
+        }));
+        scene.draw();
+        CHECK_FALSE(scene.ui.modal_open());
+        if (scene.ui.needs_redraw()) {
+            scene.draw();
+        }
+    }
+
+    const auto files = saved_files();
+    REQUIRE(files.size() == 2);
+    std::ifstream in(files[0], std::ios::binary);
+    const std::string disk_png{std::istreambuf_iterator<char>(in), {}};
+    const gfx::Image saved_img = gfx::decode_fit({reinterpret_cast<const uint8_t *>(disk_png.data()), disk_png.size()}, 4096, err);
+    CHECK(err.empty());
+    REQUIRE(saved_img.w == 880);
+    REQUIRE(saved_img.h > 900);
+    REQUIRE(saved_img.px.size() == static_cast<size_t>(saved_img.w) * saved_img.h * 4u);
+    CHECK(saved_img.px[0] < 80);
+    CHECK(saved_img.px[3] == 255);
+
+    // 5. Esc exits selection mode without closing Stage, and track switch clears selection mode.
+    scene.shell.stage.start_selection(0);
+    scene.draw();
+    REQUIRE(scene.shell.stage.selecting());
+    scene.key(XKB_KEY_Escape);
+    CHECK_FALSE(scene.shell.stage.selecting());
+    CHECK(scene.shell.stage.open());
+
+    scene.shell.stage.start_selection(0);
+    scene.draw();
+    REQUIRE(scene.shell.stage.selecting());
+    scene.shell.playback.play({test::Service::song(1)}, 0);
+    scene.draw();
+    CHECK_FALSE(scene.shell.stage.selecting());
 }

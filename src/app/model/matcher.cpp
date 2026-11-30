@@ -24,16 +24,6 @@ namespace lyren {
             return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
         }
 
-        std::string ascii_lower(std::string_view input) {
-            std::string out(input);
-            for (char &ch : out) {
-                if (ch >= 'A' && ch <= 'Z') {
-                    ch = static_cast<char>(ch - 'A' + 'a');
-                }
-            }
-            return out;
-        }
-
         bool contains_word(std::string_view haystack, std::string_view word) {
             size_t pos = 0;
             while ((pos = haystack.find(word, pos)) != haystack.npos) {

@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <optional>
+#include <utility>
 #include <string>
 
 #include "wl/surface.hpp"
@@ -12,7 +14,7 @@ namespace lyren::wl {
     class Window : public Surface {
     public:
         struct Callbacks {
-            std::move_only_function<void()> configure; // size, scale, state or decoration mode changed
+            std::move_only_function<void(std::optional<bool> fullscreen)> configure; // compositor state, or nullopt for a scale change
             std::move_only_function<void()> close;
             std::move_only_function<void()> frame; // the compositor is ready for the next frame
             std::move_only_function<void(const PointerEvent &)> pointer;
@@ -29,6 +31,9 @@ namespace lyren::wl {
         }
         int height() const {
             return height_;
+        }
+        std::pair<int, int> normal_size() const {
+            return {normal_w_, normal_h_};
         }
         int margin() const {
             return margin_;
@@ -70,11 +75,12 @@ namespace lyren::wl {
         void resize(uint32_t xdg_edges);
         // Takes another size, as a floating window may; the compositor follows the next commit (scripted runs).
         void set_size(int width, int height) {
-            width_ = width, height_ = height, geometry_dirty_ = true;
+            width_ = normal_w_ = width, height_ = normal_h_ = height, geometry_dirty_ = true;
         }
         void show_menu(int x, int y);
         void minimize();
         void toggle_maximize();
+        void set_fullscreen(bool on);
         // Asks to be focused. A launcher's token is honoured; without one the compositor decides, and KWin then only
         // marks the window as wanting attention unless it is already active.
         void activate(const std::string &token);
@@ -115,6 +121,7 @@ namespace lyren::wl {
         zxdg_toplevel_decoration_v1 *decoration_ = nullptr;
 
         int width_, height_;
+        int normal_w_, normal_h_;
         int pending_w_ = 0, pending_h_ = 0;
         bool pending_max_ = false, pending_full_ = false, pending_act_ = false, pending_tiled_ = false;
         bool maximized_ = false, fullscreen_ = false, activated_ = false, tiled_ = false;

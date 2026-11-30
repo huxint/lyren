@@ -443,18 +443,9 @@ namespace lyren::qishui {
             }
             return normalized;
         }
-        if (raw.size() >= 7) {
-            bool prefix = true;
-            for (size_t i = 0; i < 6; ++i) {
-                const auto c = static_cast<unsigned char>(raw[i]);
-                if ((c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c) != static_cast<unsigned char>("cookie"[i])) {
-                    prefix = false;
-                    break;
-                }
-            }
-            if (prefix && raw[6] == ':') {
-                raw = trim(raw.substr(7));
-            }
+        constexpr std::string_view header = "cookie:";
+        if (std::ranges::starts_with(raw, header, {}, ascii_fold, ascii_fold)) {
+            raw = trim(raw.substr(header.size()));
         }
         std::string jar;
         bool any = false;
