@@ -22,7 +22,7 @@ namespace lyren::qq {
 
     Task<Reply> Client::call(std::vector<Rpc> parts, Comm comm, net::Retry retry) {
         const uint64_t gen = session_gen;
-        const bool authenticated = comm == Comm::app && logged_in() && refresh_session;
+        const bool authenticated = (comm == Comm::app || comm == Comm::android) && logged_in() && refresh_session;
         if (authenticated) {
             auto ready = co_await refresh_session(false);
             if (!ready) {
@@ -71,10 +71,16 @@ namespace lyren::qq {
 
     Task<Reply> Client::request(const std::vector<Rpc> &parts, Comm comm, net::Retry retry) {
         // The signature covers these exact bytes, so the body is built once and sent as is.
-        std::string body = comm == Comm::app ? R"({"comm":{"ct":20,"cv":1770,"tmeAppID":"qqmusic"})" : R"({"comm":{"ct":19,"cv":1,"tmeAppID":"qqmusic"})";
-        if (comm == Comm::app && logged_in()) {
-            body.pop_back();
-            std::format_to(std::back_inserter(body), R"(,"uin":{},"g_tk":{}}})", music_id(), hash33(get("musickey"), 5381));
+        std::string body;
+        if (comm == Comm::android) {
+            body = std::format(R"({{"comm":{{"ct":11,"cv":13020508,"tmeAppID":"qqmusic","uin":{},"authst":{}}})", logged_in() ? music_id() : 1,
+                               glz::write_json(logged_in() ? get("musickey") : std::string("placeholder-musickey")).value());
+        } else {
+            body = comm == Comm::app ? R"({"comm":{"ct":20,"cv":1770,"tmeAppID":"qqmusic"})" : R"({"comm":{"ct":19,"cv":1,"tmeAppID":"qqmusic"})";
+            if (comm == Comm::app && logged_in()) {
+                body.pop_back();
+                std::format_to(std::back_inserter(body), R"(,"uin":{},"g_tk":{}}})", music_id(), hash33(get("musickey"), 5381));
+            }
         }
         std::string what;
         for (size_t i = 0; i < parts.size(); ++i) {
@@ -82,7 +88,7 @@ namespace lyren::qq {
             std::format_to(std::back_inserter(what), "{}{}.{}", i ? ", " : "", parts[i].module, parts[i].method);
         }
         body += '}';
-        std::string url = comm == Comm::linux ? base_url_ + "musicu.fcg" : base_url_ + "musics.fcg?sign=" + sign(body);
+        std::string url = comm == Comm::app ? base_url_ + "musics.fcg?sign=" + sign(body) : base_url_ + "musicu.fcg";
         net::Request req{.url = std::move(url), .body = std::move(body), .headers = {"Content-Type: application/json", "Referer: https://y.qq.com/", "Origin: https://y.qq.com"}};
         if (logged_in()) {
             req.headers.push_back(std::format("Cookie: uin={0}; qqmusic_uin={0}; qqmusic_key={1}; qqmusic_version=17; qqmusic_miniversion=70; "

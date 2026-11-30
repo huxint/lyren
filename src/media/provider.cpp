@@ -27,6 +27,11 @@ namespace lyren {
     Task<Result<std::vector<Card>>> Provider::recommended_playlists() {
         return unavailable<std::vector<Card>>();
     }
+    Task<Result<PlaylistInfo>> Provider::playlist(Card card) {
+        co_return (co_await tracks(std::move(card))).transform([](std::vector<Track> songs) {
+            return PlaylistInfo{.count = static_cast<int>(songs.size()), .tracks = std::move(songs)};
+        });
+    }
     Task<Result<std::vector<Card>>> Provider::toplists() {
         return unavailable<std::vector<Card>>();
     }

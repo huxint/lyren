@@ -77,6 +77,7 @@ Origin: https://y.qq.com
 | --- | --- |
 | 常规资料接口、歌词及普通取流 | `ct:20, cv:1770, tmeAppID:"qqmusic"` |
 | Linux 授权码兑换与凭据续期 | `ct:19, cv:1, tmeAppID:"qqmusic"` |
+| 移动端主页资料读取 | `ct:11, cv:13020508, tmeAppID:"qqmusic"`（附 `uin` 与 `authst`） |
 
 `ct`、`cv` 是请求协议的客户端配置，不等同于软件安装包版本。各接口示例明确指定对应配置。
 
@@ -900,6 +901,7 @@ Lyren 将 `GetAll` 返回的榜单 ID 作为 `topId`，传 `num: 300` 读取当�
 | 喜欢歌曲 | `GetUniformSongDetailInfo`，目录 `201` | 目录 `201` 的 `AddSonglist, DelSonglist` |
 | 收藏歌单 | `GetPlaylistFavInfo_v2` | `FavPlaylist, CancelFavPlaylist` |
 | 收藏专辑 | `GetAlbumFavInfo` | `FavAlbum, CancelFavAlbum` |
+| 最近播放 | `music.musicasset.PlayRecentlyRead / GetPlayRecentlyInfo` | 只读（`requestCnt:200, type:2, updateTime:0, lastTime:0`） |
 
 方法所属模块及完整参数见第 7、8 节。
 
@@ -973,11 +975,13 @@ Lyren 将 `GetAll` 返回的榜单 ID 作为 `topId`，传 `num: 300` 读取当�
 
 屏蔽偏好属于账号设置；临时跳过歌曲仅影响本地播放队列。
 
-### 12.3 账号资料
+### 12.3 账号资料与听众主页
 
 | RPC | 参数 | 返回 |
 | --- | --- | --- |
 | `userInfo.BaseUserInfoServer / get_user_baseinfo_v2` | `vec_uin:[音乐账号ID字符串]` | `data.code, data.map_userinfo[uin]`，账号资料含 `headurl, nick` |
+| `music.UnifiedHomepage.UnifiedHomepageSrv / GetHomepageHeader` | `uin:<加密UIN>, IsQueryTabDetail:0`（需 Android `comm`） | `data.Info` 含 `BaseInfo`（名称、头像、背景）、`FansNum`、`FollowNum`、`IP.Location`、`IsFollowed` |
+| `music.recommend.UserProfileSettingSvr / GetProfileReport` | `VisitAccount:<加密UIN>` | `data.UserInfoCard` 含 `NickName, HeadUrl, Signature` |
 
 会员状态与歌曲播放授权分别判断，资源可用性由取流响应确定。
 

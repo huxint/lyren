@@ -479,7 +479,7 @@ namespace lyren {
                     } else if (!c.owned && provider(c).capabilities.collect_playlists) {
                         menu.push_back({"trash", std::string(lyren::tr("Remove")),
                                         [this, c] {
-                                            library_.toggle_collect_playlist(c);
+                                            library_.set_collected(c, false);
                                         },
                                         true});
                     }

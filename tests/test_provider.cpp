@@ -127,9 +127,15 @@ TEST_CASE("sharing preserves platform resource namespaces") {
     CHECK(share_url(Card{.source = Source::qishui, .id = "123"}) == "https://www.qishui.com/playlist/123");
     CHECK(share_url(Card{.kind = CardKind::album, .source = Source::qishui, .id = "123"}) == "https://www.qishui.com/share/album?album_id=123");
     CHECK(share_url(Card{.source = Source::qishui, .id = "top:123"}).empty());
+    CHECK(share_url(Track{.id = "ABCDEF0123456789ABCDEF0123456789", .source = Source::kugou}) == "https://www.kugou.com/song/#hash=ABCDEF0123456789ABCDEF0123456789");
+    CHECK(share_url(Track{.id = "ABCDEF0123456789ABCDEF0123456789", .album_id = "42", .source = Source::kugou}) ==
+          "https://www.kugou.com/song/#hash=ABCDEF0123456789ABCDEF0123456789&album_id=42");
+    CHECK(share_url(Track{.id = "not-a-hash", .source = Source::kugou}).empty());
     CHECK(share_url(Card{.source = Source::kugou, .id = "123"}) == "https://www.kugou.com/yy/special/single/123.html");
     CHECK(share_url(Card{.source = Source::kugou, .id = "account:123"}).empty());
-    CHECK(share_url(Card{.source = Source::kugou, .id = "top:123"}).empty());
+    CHECK(share_url(Card{.source = Source::kugou, .id = "top:8888"}) == "https://www.kugou.com/yy/rank/home/1-8888.html");
+    CHECK(share_url(Card{.kind = CardKind::album, .source = Source::kugou, .id = "98765"}) == "https://www.kugou.com/yy/album/single/98765.html");
+    CHECK(share_url(Card{.kind = CardKind::artist, .source = Source::kugou, .id = "3520"}) == "https://www.kugou.com/yy/singer/home/3520.html");
     CHECK(share_url(Track{.id = "123", .source = Source::bodian}) == "https://h5app.kuwo.cn/m/bodian/playMusic.html?uid=-1&musicId=123&opusId=");
     CHECK(share_url(Card{.source = Source::bodian, .id = "13:123"}) == "https://h5app.kuwo.cn/m/bodian/collection.html?uid=-1&playlistId=123&source=13");
     CHECK(share_url(Card{.kind = CardKind::album, .source = Source::bodian, .id = "123"}) == "https://h5app.kuwo.cn/m/bodian/album.html?uid=-1&albumid=123");
@@ -215,9 +221,19 @@ TEST_CASE("parse_share_url reverse-parses share links across all five platforms 
 
     // Kugou Music.
     check(share_url(Card{.source = Source::kugou, .id = "554433"}), Source::kugou, ShareLink::Kind::playlist, "554433");
-    check("https://www.kugou.com/yy/album/single/98765.html", Source::kugou, ShareLink::Kind::album, "98765");
-    check("https://www.kugou.com/yy/singer/home/3520.html", Source::kugou, ShareLink::Kind::artist, "3520");
-    check("https://www.kugou.com/song/#hash=ABCDEF0123456789ABCDEF0123456789", Source::kugou, ShareLink::Kind::song, "ABCDEF0123456789ABCDEF0123456789");
+    check(share_url(Card{.source = Source::kugou, .id = "top:8888"}), Source::kugou, ShareLink::Kind::playlist, "top:8888");
+    check(share_url(Card{.kind = CardKind::album, .source = Source::kugou, .id = "98765"}), Source::kugou, ShareLink::Kind::album, "98765");
+    check(share_url(Card{.kind = CardKind::album, .source = Source::kugou, .id = "info:247h95"}), Source::kugou, ShareLink::Kind::album, "info:247h95");
+    check("https://www.kugou.com/album/info/247h95/", Source::kugou, ShareLink::Kind::album, "info:247h95");
+    check(share_url(Card{.kind = CardKind::artist, .source = Source::kugou, .id = "3520"}), Source::kugou, ShareLink::Kind::artist, "3520");
+    check(share_url(Track{.id = "ABCDEF0123456789ABCDEF0123456789", .source = Source::kugou}), Source::kugou, ShareLink::Kind::song, "ABCDEF0123456789ABCDEF0123456789");
+    check(share_url(Track{.id = "ABCDEF0123456789ABCDEF0123456789", .album_id = "42", .source = Source::kugou}), Source::kugou, ShareLink::Kind::song,
+          "ABCDEF0123456789ABCDEF0123456789:42");
+    check("https://www.kugou.com/mixsong/gdpjybae.html", Source::kugou, ShareLink::Kind::song, "mixsong:gdpjybae");
+    check("https://www.kugou.com/mixsong/gdpjybae.html#hash=ABCDEF0123456789ABCDEF0123456789&album_id=42", Source::kugou, ShareLink::Kind::song,
+          "ABCDEF0123456789ABCDEF0123456789:42");
+    CHECK_FALSE(parse_share_url("https://www.kugou.com/song/#hash=GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG").has_value());
+    CHECK(short_number(14'272'825'344LL) == "14.3B");
 
     // Bodian Music.
     check(share_url(Track{.id = "228908", .source = Source::bodian}), Source::bodian, ShareLink::Kind::song, "228908");

@@ -51,6 +51,7 @@ namespace lyren {
         struct TrackList : Fetch {
             std::vector<Track> tracks;
             AlbumInfo album;                             // album pages: the details; the tracks are above
+            std::shared_ptr<PlaylistInfo> playlist;      // playlist pages: the details; the tracks are above
             std::optional<DailySlot> daily_slot;         // day-cycle stamp (00:00 / 06:00) for daily mix rollover
             bool ordering = false, saving_order = false; // a playlist being put in order by hand
         };
@@ -213,13 +214,13 @@ namespace lyren {
 
     private:
         struct CachedList {
-            Source source = Source::netease;
+            std::string source;
             Page page = Page::playlist;
             std::string id;
             std::shared_ptr<TrackList> list;
         };
         struct CachedArtist {
-            Source source = Source::netease;
+            std::string source;
             std::string id;
             std::shared_ptr<Artist> artist;
         };
@@ -262,8 +263,8 @@ namespace lyren {
         }
         static void trim_history(std::vector<Route> &stack);
         void refresh_clock();
-        std::shared_ptr<TrackList> cached_list(Source source, Page page, std::string_view id, bool create);
-        std::shared_ptr<Artist> cached_artist(Source source, std::string_view id);
+        std::shared_ptr<TrackList> cached_list(const Card &card, Page page, bool create);
+        std::shared_ptr<Artist> cached_artist(const Card &card);
         void enter(Route route, int direction);
         void on_library(const Library::Event &event);
         template <class F>

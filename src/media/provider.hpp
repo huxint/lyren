@@ -105,6 +105,7 @@ namespace lyren {
         virtual Task<Result<std::vector<LyricLine>>> lyrics(Track track) = 0;
         // The tracks of a playlist, an album, or an artist's top songs.
         virtual Task<Result<std::vector<Track>>> tracks(Card card) = 0;
+        virtual Task<Result<PlaylistInfo>> playlist(Card card);
 
         virtual Task<Result<std::vector<Card>>> recommended_playlists();
         virtual Task<Result<std::vector<Card>>> toplists();

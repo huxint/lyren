@@ -153,8 +153,8 @@ namespace lyren {
     };
 
     std::string card_subtitle(const Card &card);
-    // Counts as "1.2k", or "1.2万" in Chinese.
-    std::string short_number(int n);
+    // Counts as "1.2K", "1.2M", "1.2B".
+    std::string short_number(int64_t n);
     std::string share_url(const Card &card);
 
     struct ShareLink {
@@ -231,6 +231,15 @@ namespace lyren {
         std::string artist, artist_id, date, company, about;
         std::string thread; // what its comments are filed under (QQ Music: the numeric id)
         std::optional<bool> collected;
+        std::vector<Track> tracks;
+    };
+
+    struct PlaylistInfo {
+        std::string title, cover, creator, creator_id, about;
+        std::vector<std::string> tags;
+        int64_t play_count = -1, subscribed_count = -1;
+        int count = -1;
+        std::optional<bool> collected, commentable, collectable;
         std::vector<Track> tracks;
     };
 

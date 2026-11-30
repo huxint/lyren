@@ -141,18 +141,22 @@ namespace lyren {
         if (auto it = edits.find(id); it != edits.end()) {
             return it->second.value;
         }
-        if (kind == Preference::album || kind == Preference::artist) {
+        const std::vector<Card> *cards = nullptr;
+        if (kind == Preference::playlist) {
+            cards = lib.playlists_loaded ? &lib.playlists : nullptr;
+        } else if (kind == Preference::album || kind == Preference::artist) {
             const auto &caps = env_.provider(source).capabilities;
             const bool supported = kind == Preference::artist ? caps.follow_artists : caps.collect_albums;
             const auto &collection = lib.collection[kind == Preference::artist ? 1 : 0];
-            if (supported && collection.loaded) {
-                return std::ranges::any_of(collection.cards, [&](const Card &card) {
-                    return card.id == id;
-                });
-            }
-            if (!env_.signed_in(source)) {
-                return false;
-            }
+            cards = supported && collection.loaded ? &collection.cards : nullptr;
+        } else {
+            return reported;
+        }
+        if (cards) {
+            return std::ranges::contains(*cards, id, &Card::id);
+        }
+        if (!env_.signed_in(source)) {
+            return false;
         }
         return reported;
     }
@@ -327,25 +331,15 @@ namespace lyren {
         set(source, Preference::artist, {}, std::move(artist), on);
     }
 
-    void Library::set_collected(Card album, bool on) {
-        if (!env_.provider(album).logged_in()) {
-            return env_.notify(std::string(lyren::tr("Sign in to this album's platform to save it")), "star");
+    void Library::set_collected(Card card, bool on) {
+        const bool playlist = card.kind == CardKind::playlist;
+        if (!env_.provider(card).logged_in()) {
+            return env_.notify(std::string(lyren::tr(playlist ? "Sign in to this playlist's platform to save it" : "Sign in to this album's platform to save it")), "star");
         }
-        env_.notify(std::string(lyren::tr(on ? "Album saved" : "Album removed")), on ? "star-fill" : "star");
-        const Source source = album.source;
-        set(source, Preference::album, {}, std::move(album), on);
-    }
-
-    void Library::toggle_collect_playlist(Card playlist) {
-        if (!env_.provider(playlist).logged_in()) {
-            return env_.notify(std::string(lyren::tr("Sign in to this playlist's platform to save it")), "star");
-        }
-        const bool on = !std::ranges::any_of(shelf(playlist.source).playlists, [&](const Card &card) {
-            return same(card, playlist);
-        });
-        env_.notify(std::string(lyren::tr(on ? "Playlist saved" : "Playlist removed")), on ? "star-fill" : "star");
-        const Source source = playlist.source;
-        set(source, Preference::playlist, {}, std::move(playlist), on);
+        const auto message = playlist ? (on ? "Playlist saved" : "Playlist removed") : (on ? "Album saved" : "Album removed");
+        env_.notify(std::string(lyren::tr(message)), on ? "star-fill" : "star");
+        const Source source = card.source;
+        set(source, playlist ? Preference::playlist : Preference::album, {}, std::move(card), on);
     }
 
     void Library::toggle_follow_user(Source source, const Person &person) {

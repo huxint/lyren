@@ -2,10 +2,9 @@
 
 #include <openssl/evp.h>
 #include <openssl/pem.h>
-#include <openssl/rand.h>
 #include <openssl/rsa.h>
 
-#include <array>
+#include <cstdlib>
 #include <chrono>
 #include <format>
 #include <memory>
@@ -23,6 +22,38 @@ namespace lyren::kugou {
                                                        "X51HBNnEl5HXqTW6lQ7LC8jr9fWZTwusknp+sVGzwd40MwP6U5yDE27M/X1+UR4tvOG"
                                                        "Oqp94TJtQ1EPnWGWXngpeIW5GxoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WL"
                                                        "FxwAtRQIDAQAB\n-----END PUBLIC KEY-----\n";
+        Result<std::string> rsa_portrait(std::string_view secret, json::Value uid, std::string_view token, bool upper) {
+            const auto portrait = json::write(json::Value{{"aes", std::string(secret)}, {"uid", std::move(uid)}, {"token", std::string(token)}});
+            std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(device_public_key.data(), static_cast<int>(device_public_key.size())), BIO_free);
+            std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(bio ? PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr) : nullptr, EVP_PKEY_free);
+            std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> rsa(key ? EVP_PKEY_CTX_new(key.get(), nullptr) : nullptr, EVP_PKEY_CTX_free);
+            if (!rsa || EVP_PKEY_encrypt_init(rsa.get()) <= 0 || EVP_PKEY_CTX_set_rsa_padding(rsa.get(), RSA_PKCS1_PADDING) <= 0) {
+                return std::unexpected(std::string(tr("Could not prepare KuGou Music encrypted request")));
+            }
+            size_t size = static_cast<size_t>(EVP_PKEY_get_size(key.get()));
+            std::string encrypted(size, '\0');
+            if (EVP_PKEY_encrypt(rsa.get(), reinterpret_cast<unsigned char *>(encrypted.data()), &size, reinterpret_cast<const unsigned char *>(portrait.data()),
+                                 portrait.size()) != 1) {
+                return std::unexpected(std::string(tr("Could not prepare KuGou Music encrypted request")));
+            }
+            encrypted.resize(size);
+            return encoding::hex(encrypted, upper);
+        }
+
+        std::string aes_encrypt(std::string_view secret, std::string_view plain) {
+            const auto digest = crypto::md5_hex(secret);
+            const std::string_view view(digest);
+            return crypto::aes_cbc_encrypt(view.substr(0, 16), view.substr(16, 16), plain);
+        }
+
+        std::string random_secret() {
+            constexpr std::string_view alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
+            std::string secret(6, '0');
+            for (auto &ch : secret) {
+                ch = alphabet[::arc4random_uniform(alphabet.size())];
+            }
+            return secret;
+        }
     } // namespace
 
     std::string sign(const Params &query, std::string_view body, std::string_view salt) {
@@ -81,20 +112,11 @@ namespace lyren::kugou {
         if (logged_in()) {
             query.insert({{"userid", get("userid")}, {"token", get("token")}});
         }
-        const auto portrait = json::write(json::Value{{"aes", std::string(secret)}, {"uid", logged_in() ? json::Value(get("userid")) : json::Value(0)}, {"token", get("token")}});
-        std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(device_public_key.data(), static_cast<int>(device_public_key.size())), BIO_free);
-        std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr), EVP_PKEY_free);
-        std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> rsa(EVP_PKEY_CTX_new(key.get(), nullptr), EVP_PKEY_CTX_free);
-        EVP_PKEY_encrypt_init(rsa.get());
-        EVP_PKEY_CTX_set_rsa_padding(rsa.get(), RSA_PKCS1_PADDING);
-        size_t size = static_cast<size_t>(EVP_PKEY_get_size(key.get()));
-        std::string encrypted(size, '\0');
-        if (EVP_PKEY_encrypt(rsa.get(), reinterpret_cast<unsigned char *>(encrypted.data()), &size, reinterpret_cast<const unsigned char *>(portrait.data()), portrait.size()) !=
-            1) {
+        auto p = rsa_portrait(secret, logged_in() ? json::Value(get("userid")) : json::Value(0), get("token"), false);
+        if (!p) {
             return std::unexpected(std::string(tr("Could not prepare KuGou Music device registration")));
         }
-        encrypted.resize(size);
-        query.insert({{"part", "1"}, {"platid", "1"}, {"p", encoding::hex(encrypted)}});
+        query.insert({{"part", "1"}, {"platid", "1"}, {"p", std::move(*p)}});
 
         // Register this Linux client with its persistent ID; no phone hardware or sensor data is claimed.
         json::Value device{{"availableRamSize", 0}, {"availableRomSize", 0},    {"availableSDSize", 0}, {"basebandVer", ""}, {"batteryLevel", 0}, {"batteryStatus", 1},
@@ -104,32 +126,75 @@ namespace lyren::kugou {
             device[sensor] = false;
             device[std::string(sensor) + "Value"] = "";
         }
-        const auto plain = json::write(device), digest = crypto::md5_hex(secret);
-        const std::string_view view(digest);
-        const auto body = crypto::aes_cbc_encrypt(view.substr(0, 16), view.substr(16, 16), plain);
+        const auto body = aes_encrypt(secret, json::write(device));
         return request("https://userservice.kugou.com/risk/v3/r_register_dev", query, encoding::base64(body), android_salt, headers(query), "application/x-www-form-urlencoded");
     }
 
-    Result<std::string> parse_device_response(std::string_view body, std::string_view secret) {
-        std::string plain;
-        // Service errors may be plain JSON; successful registration replies are AES-CBC bytes.
-        if (!parse_json(body)) {
-            const auto digest = crypto::md5_hex(secret);
-            const std::string_view view(digest);
-            auto decoded = crypto::aes_cbc_decrypt(view.substr(0, 16), view.substr(16, 16), body);
-            if (!decoded) {
-                return std::unexpected(std::string(tr("KuGou Music returned an invalid device registration")));
-            }
-            plain = std::move(*decoded);
-            body = plain;
+    Result<net::Request> Client::cloud_request(std::string url, std::string_view plain_body, std::string_view secret, bool signed_base64) const {
+        auto query = common();
+        auto p = rsa_portrait(secret, logged_in() ? json::Value(get("userid")) : json::Value(0), get("token"), true);
+        if (!p) {
+            return std::unexpected(p.error());
         }
-        return parse_response(body, true).and_then([](const json::Value &value) -> Result<std::string> {
+        const auto &clienttime = query.at("clienttime");
+        query["key"] = crypto::md5_hex(query.at("appid") + std::string(android_salt) + query.at("clientver") + clienttime);
+        query["p"] = std::move(*p);
+        const auto encrypted = aes_encrypt(secret, plain_body);
+        if (signed_base64) {
+            query.insert({{"last_area", "gztx"}, {"last_time", clienttime}, {"userid", get("userid")}, {"token", get("token")}});
+            return request(std::move(url), query, encoding::base64(encrypted), android_salt, headers(query, "cloudlist.service.kugou.com"), "application/x-www-form-urlencoded");
+        }
+        query.erase("uuid");
+        auto hdrs = headers(query, "cloudlist.service.kugou.com");
+        hdrs.insert(hdrs.end(), {"kg-rc: 1", "kg-thash: 5d816a0", "kg-rec: 1", "kg-rf: B9EDA08A64250DEFFBCADDEE00F8F25F"});
+        return request(std::move(url), query, encrypted, {}, std::move(hdrs), "application/json;charset=utf-8");
+    }
+
+    Result<std::string> decrypt_cloud_response(std::string_view body, std::string_view secret) {
+        // Service errors may be plain JSON; successful encrypted replies are raw or Base64 AES-CBC JSON bytes.
+        if (parse_json(body)) {
+            return std::string(body);
+        }
+        const auto digest = crypto::md5_hex(secret);
+        const std::string_view view(digest);
+        if (auto decoded = crypto::aes_cbc_decrypt(view.substr(0, 16), view.substr(16, 16), body); decoded && parse_json(*decoded)) {
+            return std::move(*decoded);
+        }
+        if (const auto raw = encoding::unbase64(body); !raw.empty()) {
+            if (auto decoded = crypto::aes_cbc_decrypt(view.substr(0, 16), view.substr(16, 16), raw); decoded && parse_json(*decoded)) {
+                return std::move(*decoded);
+            }
+        }
+        return std::unexpected(std::string(tr("KuGou Music returned an unreadable encrypted response")));
+    }
+
+    Result<std::string> parse_device_response(std::string_view body, std::string_view secret) {
+        auto plain = decrypt_cloud_response(body, secret);
+        if (!plain) {
+            return std::unexpected(std::string(tr("KuGou Music returned an invalid device registration")));
+        }
+        return parse_response(*plain, true).and_then([](const json::Value &value) -> Result<std::string> {
             const auto *dfid = json::field(json::field(value, "data"), "dfid").get_if<std::string>();
             if (!dfid || dfid->empty() || *dfid == "-") {
                 return std::unexpected(std::string(tr("KuGou Music returned an invalid device registration")));
             }
             return *dfid;
         });
+    }
+
+    Task<Result<void>> Client::write_cloud(std::string url, std::string body, bool signed_base64) {
+        const auto secret = random_secret();
+        auto req = co_await ok(cloud_request(std::move(url), body, secret, signed_base64));
+        auto reply = co_await ok(co_await send(std::move(req), net::Retry::never));
+        auto plain = co_await ok(decrypt_cloud_response(reply, secret));
+        co_return parse_response(plain, true).transform([](const auto &) {});
+    }
+
+    Task<Result<void>> Client::ensure_account() {
+        if (!logged_in()) {
+            co_return std::unexpected("Sign in to KuGou Music and try again");
+        }
+        co_return co_await ensure_device();
     }
 
     Task<Result<void>> Client::ensure_device() {
@@ -139,13 +204,7 @@ namespace lyren::kugou {
         if (!get("dfid").empty() && get("dfid") != "-") {
             co_return Result<void>{};
         }
-        constexpr std::string_view alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
-        std::array<unsigned char, 6> random;
-        RAND_bytes(random.data(), static_cast<int>(random.size()));
-        std::string secret;
-        for (auto byte : random) {
-            secret += alphabet[byte % alphabet.size()];
-        }
+        const std::string secret = random_secret();
         auto req = co_await ok(device_request(secret));
         auto reply = co_await ok(co_await send(std::move(req), net::Retry::never));
         session["dfid"] = co_await ok(parse_device_response(reply, secret));

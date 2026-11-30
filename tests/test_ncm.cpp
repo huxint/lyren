@@ -423,3 +423,59 @@ TEST_CASE("NetEase enforces business status for reads and writes and preserves Q
     response = 10;
     CHECK_FALSE(test::run(loop, provider.follow_user("1", true)));
 }
+
+TEST_CASE("NetEase playlist detail parses metadata, tags, 64-bit play counts, and fills missing trackIds in order") {
+    using namespace lyren;
+    std::atomic<int> mode = 0;
+    std::atomic<int> detail_calls = 0;
+    test::Server server([&](std::string_view req) {
+        if (req.contains("/playlist/detail")) {
+            if (mode == 0) {
+                return test::ok(R"({"code":200,"playlist":{
+                    "id":3778678,"name":"热歌榜","coverImgUrl":"http://p1.music.126.net/cover.jpg",
+                    "description":"\n 第一行简介\n第二行简介 \n","tags":["华语"," 流行 ",""],
+                    "playCount":14272825344,"subscribedCount":8000000,"trackCount":5,"specialType":0,"privacy":0,"subscribed":true,
+                    "creator":{"userId":1,"nickname":"网易云音乐"},
+                    "tracks":[{"id":1,"name":"一","dt":100000},{"id":3,"name":"三","dt":300000}],
+                    "trackIds":[{"id":3},{"id":2},{"id":1},{"id":3},{"id":4}]
+                }})");
+            }
+            if (mode == 1) {
+                return test::ok(R"({"code":200,"playlist":{"id":99,"name":"私密","privacy":10,"tracks":[]}})");
+            }
+            return test::ok(R"({"code":200,"playlist":null})");
+        }
+        ++detail_calls;
+        return test::ok(R"({"code":200,"songs":[{"id":2,"name":"二","dt":200000}]})");
+    });
+    Loop loop;
+    net::Http http;
+    Netease provider(loop, http, server.url());
+
+    // ID 3 appears twice and the detail endpoint omits unavailable ID 4.
+    auto full = test::run(loop, provider.playlist({.id = "3778678"}));
+    REQUIRE(full);
+    CHECK(full->title == "热歌榜");
+    CHECK(full->cover == "https://p1.music.126.net/cover.jpg");
+    CHECK(full->creator == "网易云音乐");
+    CHECK(full->creator_id == "1");
+    CHECK(full->about == "第一行简介\n第二行简介");
+    CHECK(full->tags == std::vector<std::string>{"华语", "流行"});
+    CHECK(full->play_count == 14272825344LL);
+    CHECK(full->subscribed_count == 8000000LL);
+    CHECK(full->count == 5);
+    CHECK(full->collected == true);
+    CHECK(full->collectable == true);
+    CHECK(full->commentable == true);
+    CHECK(detail_calls == 1);
+    CHECK(std::ranges::equal(full->tracks, std::array{"3", "2", "1", "3"}, {}, &Track::id));
+
+    mode = 1;
+    auto priv = test::run(loop, provider.playlist({.id = "99"}));
+    REQUIRE(priv);
+    CHECK(priv->collectable == false);
+    CHECK(priv->commentable == false);
+
+    mode = 2;
+    CHECK_FALSE(test::run(loop, provider.playlist({.id = "99"})));
+}

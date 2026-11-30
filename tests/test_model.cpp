@@ -35,12 +35,27 @@ namespace {
         bool fail_writes = false;
         int like_calls = 0;
         std::vector<std::string> deleted_playlists;
+        std::vector<std::pair<std::string, bool>> collected_playlist_calls;
+        std::optional<PlaylistInfo> playlist_detail;
 
         Task<Result<Account>> account() override {
             co_return current_account;
         }
         Task<Result<std::pair<Card, std::vector<Card>>>> user_playlists(std::string) override {
             co_return std::pair{Card{.id = "liked", .owned = true}, playlists};
+        }
+        Task<Result<PlaylistInfo>> playlist(Card card) override {
+            if (playlist_detail) {
+                co_return *playlist_detail;
+            }
+            co_return co_await test::Service::playlist(std::move(card));
+        }
+        Task<Result<void>> collect_playlist(std::string id, bool on) override {
+            collected_playlist_calls.emplace_back(std::move(id), on);
+            co_return Result<void>{};
+        }
+        Task<Result<std::vector<Card>>> collected_playlists() override {
+            co_return std::vector<Card>{};
         }
         Task<Result<void>> like(Track, bool) override {
             ++like_calls;
@@ -978,6 +993,22 @@ TEST_CASE("ProviderRegistry isolates accountless local and multi-instance subson
     CHECK(work_track.title == "Work jazz");
     CHECK_FALSE(same(home_track, work_track));
     CHECK(key(home_track) != key(work_track));
+
+    sub_home.on_tracks = [&](Card) -> Task<Result<std::vector<Track>>> {
+        co_return std::vector{home_track};
+    };
+    sub_work.on_tracks = [&](Card) -> Task<Result<std::vector<Track>>> {
+        co_return std::vector{work_track};
+    };
+    const Card list{.source = Source::subsonic, .instance = "home", .id = "shared"};
+    browser.open(list);
+    REQUIRE(browser.route().list->tracks.size() == 1);
+    CHECK(same(browser.route().list->tracks.front(), home_track));
+    browser.open({.source = Source::subsonic, .instance = "work", .id = list.id});
+    REQUIRE(browser.route().list->tracks.size() == 1);
+    CHECK(same(browser.route().list->tracks.front(), work_track));
+    REQUIRE(browser.back());
+    CHECK(same(browser.route().list->tracks.front(), home_track));
 }
 
 TEST_CASE("Browser merges search history with debounced provider suggestions and cancels stale lookups") {
@@ -1501,4 +1532,65 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     REQUIRE(restored.all_tracks().size() == 1);
     CHECK(restored.all_tracks().front().title == "Demo Take B");
     CHECK(restored.all_tracks().front().cover.empty());
+}
+
+TEST_CASE("Browser playlist load backfills share-link cards on fetch and cache hit, updates on refresh, and reconciles collected state") {
+    ModelRig<LibraryService> rig;
+    rig.service.playlist_detail = PlaylistInfo{
+        .title = "Night Drive",
+        .cover = "https://example.com/playlist.jpg",
+        .creator = "DJ",
+        .creator_id = "77",
+        .about = "Late night tracks",
+        .tags = {"Indie", "Synth"},
+        .play_count = 123456,
+        .count = 1,
+        .collected = true,
+        .commentable = true,
+        .collectable = true,
+        .tracks = {make_track("s1")},
+    };
+    Library library(rig.env);
+    Social social(rig.env, library);
+    Browser browser(rig.env, library, social, Source::netease);
+
+    // 1) Open via bare share-link card -> backfills full card fields.
+    browser.open(Page::playlist, {.kind = CardKind::playlist, .source = Source::netease, .id = "p42", .commentable = false, .collectable = false});
+    REQUIRE(browser.route().list);
+    CHECK(browser.route().list->loaded);
+    REQUIRE(browser.route().list->playlist);
+    CHECK(browser.route().card.title == "Night Drive");
+    CHECK(browser.route().card.cover == "https://example.com/playlist.jpg");
+    CHECK(browser.route().card.collectable);
+    CHECK(browser.route().card.commentable);
+
+    const auto saved = library.kept(Source::netease, Library::Preference::playlist, "p42", browser.route().list->playlist->collected);
+    REQUIRE(saved == true);
+    library.set_collected(browser.route().card, !*saved);
+    REQUIRE(rig.service.collected_playlist_calls.size() == 1);
+    CHECK(rig.service.collected_playlist_calls[0] == std::pair<std::string, bool>{"p42", false});
+
+    // 3) Leave and re-open within 5 minutes via another bare share-link card -> cache hit still backfills route.card.
+    browser.open(Page::recommend);
+    browser.open(Page::playlist, {.kind = CardKind::playlist, .source = Source::netease, .id = "p42", .commentable = false, .collectable = false});
+    CHECK(browser.route().card.title == "Night Drive");
+    CHECK(browser.route().card.cover == "https://example.com/playlist.jpg");
+    CHECK(browser.route().card.collectable);
+    CHECK(browser.route().card.commentable);
+
+    // 4) Remote rename / cover change updates non-empty card fields on manual refresh.
+    rig.service.playlist_detail->title = "Night Drive v2";
+    rig.service.playlist_detail->cover = "https://example.com/playlist-v2.jpg";
+    browser.reload_list();
+    CHECK(browser.route().card.title == "Night Drive v2");
+    CHECK(browser.route().card.cover == "https://example.com/playlist-v2.jpg");
+
+    // A newer directory read must survive leaving and reopening the cached detail page.
+    rig.service.playlists = {{.id = "p42", .title = "Renamed", .count = 2, .count_kind = Card::Count::songs, .owned = true}};
+    spawn(library.load(Source::netease));
+    browser.open(Page::recommend);
+    browser.open({.id = "p42"});
+    CHECK(browser.route().card.title == "Renamed");
+    CHECK(browser.route().card.count == 2);
+    CHECK(browser.route().card.cover == "https://example.com/playlist-v2.jpg");
 }

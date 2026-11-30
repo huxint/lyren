@@ -51,14 +51,29 @@ namespace lyren::kugou {
         Task<Result<CommentPage>> comments(Subject subject, std::string id, bool hot, int page, std::string cursor) override;
         Task<Result<CommentPage>> comment_replies(Subject subject, std::string id, std::string root, int page, std::string cursor) override;
         Task<Result<std::pair<Card, std::vector<Card>>>> user_playlists(std::string uid) override;
+        Task<Result<std::vector<std::string>>> liked_ids(std::string uid) override;
+        Task<Result<void>> like(Track track, bool on) override;
         Task<Result<std::vector<Card>>> collected_playlists() override;
+        Task<Result<Card>> create_playlist(std::string name, bool hidden) override;
+        Task<Result<void>> rename_playlist(std::string id, std::string name) override;
+        Task<Result<void>> delete_playlist(std::string id) override;
+        using Provider::edit_playlist;
+        Task<Result<void>> edit_playlist(std::string id, std::vector<Track> tracks, bool add) override;
         Task<Result<std::vector<Track>>> daily_songs();
-        Task<Result<Track>> song_detail(std::string hash);
+        Task<Result<Track>> song_detail(std::string hash, uint64_t album_id = 0);
 
     private:
-        Task<Result<std::vector<Track>>> metadata(std::vector<std::string> hashes);
+        struct PlaylistEntry {
+            std::string hash;
+            uint64_t fileid = 0;
+        };
+        Task<Result<std::string>> resolve_liked_list_id();
+        Task<Result<std::string>> resolve_album_id(std::string_view id);
+        Task<Result<std::vector<PlaylistEntry>>> account_playlist_entries(std::string_view listid);
+        Task<Result<std::vector<Track>>> metadata(std::span<const std::string> hashes, uint64_t album_id = 0);
         Task<Result<Batch>> song_page(std::string url, Params query, int offset, int limit, std::string album_id = {});
-        Task<Result<std::vector<Card>>> account_playlists();
+        std::string liked_list_id_;
+        uint64_t liked_session_gen_ = 0;
         std::string qr_key_;
         Clock::time_point qr_expires_{};
         uint64_t qr_gen_ = 0;

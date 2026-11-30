@@ -12,6 +12,7 @@
 #include <map>
 #include <source_location>
 #include <tuple>
+#include <unordered_map>
 
 #include "core/log.hpp"
 #include "core/time.hpp"
@@ -112,6 +113,13 @@ namespace lyren::ncm {
             uint64_t id = 0;
         };
         struct NPlaylistDetail {
+            Str name, coverImgUrl, description;
+            Strs tags;
+            int64_t playCount = -1, subscribedCount = -1;
+            int32_t trackCount = -1;
+            int specialType = 0, privacy = 0;
+            std::optional<bool> subscribed;
+            std::optional<NCreator> creator;
             std::optional<std::vector<NSong>> tracks;
             std::optional<std::vector<NTrackId>> trackIds;
         };
@@ -577,6 +585,45 @@ namespace lyren::ncm {
             return out;
         }
 
+        Task<Result<std::vector<NSong>>> song_details(Client &client, std::span<const NTrackId> ids) {
+            std::vector<NSong> songs;
+            for (auto batch : ids | std::views::chunk(500)) {
+                const auto c = glz::write_json(batch).value();
+                auto r = co_await ok(parse<SongsReply>(co_await client.call("/api/v3/song/detail", std::format(R"("c":{})", glz::write_json(c).value()), Api::weapi)));
+                if (r.songs) {
+                    songs.append_range(std::views::as_rvalue(*r.songs));
+                }
+            }
+            co_return songs;
+        }
+
+        PlaylistInfo playlist_detail(const NPlaylistDetail &p) {
+            PlaylistInfo info;
+            info.title = p.name.value_or("");
+            info.cover = https(p.coverImgUrl.value_or(""));
+            if (p.creator) {
+                info.creator = p.creator->nickname.value_or("");
+                if (p.creator->userId) {
+                    info.creator_id = std::to_string(p.creator->userId);
+                }
+            }
+            info.about = trimmed(p.description);
+            if (p.tags) {
+                info.tags.reserve(p.tags->size());
+                for (const auto &tag : *p.tags) {
+                    if (auto t = trimmed(tag); !t.empty()) {
+                        info.tags.push_back(std::move(t));
+                    }
+                }
+            }
+            info.play_count = p.playCount;
+            info.subscribed_count = p.subscribedCount;
+            info.count = p.trackCount;
+            info.collected = p.subscribed;
+            info.collectable = p.specialType != 5 && p.privacy != 10;
+            info.commentable = p.privacy != 10;
+            return info;
+        }
     } // namespace
 
     Netease::Netease(Loop &loop, net::Http &http, std::string base_url)
@@ -759,6 +806,45 @@ namespace lyren::ncm {
             });
     }
 
+    Task<Result<PlaylistInfo>> Netease::playlist(Card card) {
+        auto r = co_await ok(parse<PlaylistReply>(co_await client.call("/api/v6/playlist/detail", std::format(R"("id":{},"n":100000,"s":8)", card.id))));
+        if (!r.playlist) {
+            co_return std::unexpected("NetEase Music returned no playlist details");
+        }
+        PlaylistInfo info = playlist_detail(*r.playlist);
+        const auto &p = *r.playlist;
+        const auto ids = p.trackIds ? std::span(*p.trackIds) : std::span<const NTrackId>{};
+        const auto songs = p.tracks ? std::span(*p.tracks) : std::span<const NSong>{};
+        if (ids.empty() || std::ranges::equal(ids, songs, {}, &NTrackId::id, &NSong::id)) {
+            info.tracks = tracks_of(p.tracks);
+        } else {
+            // trackIds gives the order even when details are sparse, repeated or unavailable.
+            std::unordered_map<uint64_t, const NSong *> by_id;
+            by_id.reserve(ids.size());
+            for (const auto &song : songs) {
+                by_id.try_emplace(song.id, &song);
+            }
+            std::vector<NTrackId> missing;
+            for (auto entry : ids) {
+                if (by_id.try_emplace(entry.id, nullptr).second) {
+                    missing.push_back(entry);
+                }
+            }
+            auto more = co_await ok(co_await song_details(client, missing));
+            for (const auto &song : more) {
+                by_id[song.id] = &song;
+            }
+            info.tracks.reserve(ids.size());
+            for (auto entry : ids) {
+                if (const auto *song = by_id.at(entry.id)) {
+                    info.tracks.push_back(track(*song));
+                }
+            }
+        }
+        info.count = std::max<int>(info.count, static_cast<int>(info.tracks.size()));
+        co_return info;
+    }
+
     Task<Result<std::vector<Track>>> Netease::tracks(Card card) {
         if (card.kind == CardKind::album) {
             co_return (co_await album(card.id)).transform([&](auto r) -> std::vector<Track> {
@@ -770,50 +856,22 @@ namespace lyren::ncm {
                 return tracks_of(r.hotSongs);
             });
         }
-        auto r = co_await ok(parse<PlaylistReply>(co_await client.call("/api/v6/playlist/detail", std::format(R"("id":{},"n":100000,"s":8)", card.id))));
-        if (!r.playlist) {
-            co_return std::vector<Track>{};
-        }
-        auto out = tracks_of(r.playlist->tracks);
-        // Long playlists list every id but only the first tracks in full.
-        const auto &ids = r.playlist->trackIds;
-        if (ids && ids->size() > out.size()) {
-            std::vector<std::string> rest;
-            for (size_t i = out.size(); i < ids->size(); ++i) {
-                rest.push_back(std::to_string((*ids)[i].id));
-            }
-            auto more = co_await ok(co_await song_detail(std::move(rest)));
-            out.insert(out.end(), std::make_move_iterator(more.begin()), std::make_move_iterator(more.end()));
-        }
-        co_return out;
+        co_return (co_await playlist(std::move(card))).transform([](PlaylistInfo r) {
+            return std::move(r.tracks);
+        });
     }
 
     Task<Result<Track>> Netease::track_detail(std::string id) {
-        if (id.empty() || !std::ranges::all_of(id, [](unsigned char c) {
-                return c >= '0' && c <= '9';
-            })) {
+        NTrackId entry;
+        auto [end, ec] = std::from_chars(id.data(), id.data() + id.size(), entry.id);
+        if (ec != std::errc{} || end != id.data() + id.size()) {
             co_return std::unexpected("Invalid song ID");
         }
-        auto songs = co_await ok(co_await song_detail({std::move(id)}));
+        auto songs = co_await ok(co_await song_details(client, std::span(&entry, 1)));
         if (songs.empty()) {
             co_return std::unexpected("NetEase Cloud Music returned no details for this song");
         }
-        co_return std::move(songs.front());
-    }
-
-    Task<Result<std::vector<Track>>> Netease::song_detail(std::vector<std::string> ids) {
-        std::vector<Track> out;
-        for (size_t i = 0; i < ids.size(); i += 500) {
-            std::string c = "[";
-            for (size_t k = i; k < std::min(ids.size(), i + 500); ++k) {
-                std::format_to(std::back_inserter(c), "{}{{\"id\":{}}}", k > i ? "," : "", ids[k]);
-            }
-            c += "]";
-            auto r = co_await ok(parse<SongsReply>(co_await client.call("/api/v3/song/detail", std::format(R"("c":{})", glz::write_json(c).value()), Api::weapi)));
-            auto part = tracks_of(r.songs);
-            out.append_range(std::views::as_rvalue(part));
-        }
-        co_return out;
+        co_return track(songs.front());
     }
 
     Task<Result<QrCode>> Netease::qr_start() {

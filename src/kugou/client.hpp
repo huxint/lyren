@@ -15,6 +15,7 @@ namespace lyren::kugou {
     std::string sign(const Params &query, std::string_view body, std::string_view salt);
     net::Request request(std::string url, const Params &query = {}, std::optional<std::string> body = {}, std::string_view salt = {}, std::vector<std::string> headers = {},
                          std::string_view content_type = "application/json");
+    Result<std::string> decrypt_cloud_response(std::string_view body, std::string_view secret);
     Result<std::string> parse_device_response(std::string_view body, std::string_view secret);
 
     class Client {
@@ -35,6 +36,9 @@ namespace lyren::kugou {
         Params common() const;
         std::vector<std::string> headers(const Params &query, std::string_view router = {}) const;
         Result<net::Request> device_request(std::string_view secret) const;
+        Result<net::Request> cloud_request(std::string url, std::string_view plain_body, std::string_view secret, bool signed_base64 = false) const;
+        Task<Result<void>> write_cloud(std::string url, std::string body, bool signed_base64);
+        Task<Result<void>> ensure_account();
         Task<Result<void>> ensure_device();
         Task<Result<std::string>> send(net::Request req, net::Retry retry = net::Retry::network);
 

@@ -91,9 +91,10 @@ namespace lyren {
         }
     }
 
-    std::shared_ptr<Browser::TrackList> Browser::cached_list(Source source, Page page, std::string_view id, bool create) {
+    std::shared_ptr<Browser::TrackList> Browser::cached_list(const Card &card, Page page, bool create) {
+        const auto sid = source_id(card.source, card.instance);
         if (const int slot = page_meta(page).built_in_slot; slot >= 0) {
-            auto &entry = built_in_lists_[source_id(source)][static_cast<size_t>(slot)];
+            auto &entry = built_in_lists_[sid][static_cast<size_t>(slot)];
             if (!entry && create) {
                 entry = std::make_shared<TrackList>();
             }
@@ -103,7 +104,7 @@ namespace lyren {
             return {};
         }
         if (auto *found = list_cache_.find([&](const CachedList &entry) {
-                return entry.source == source && entry.page == page && entry.id == id;
+                return entry.source == sid && entry.page == page && entry.id == card.id;
             })) {
             return found->list;
         }
@@ -111,18 +112,19 @@ namespace lyren {
             return {};
         }
         auto list = std::make_shared<TrackList>();
-        list_cache_.push({.source = source, .page = page, .id = std::string(id), .list = list});
+        list_cache_.push({.source = sid, .page = page, .id = card.id, .list = list});
         return list;
     }
 
-    std::shared_ptr<Browser::Artist> Browser::cached_artist(Source source, std::string_view id) {
+    std::shared_ptr<Browser::Artist> Browser::cached_artist(const Card &card) {
+        const auto sid = source_id(card.source, card.instance);
         if (auto *found = artist_cache_.find([&](const CachedArtist &entry) {
-                return entry.source == source && entry.id == id;
+                return entry.source == sid && entry.id == card.id;
             })) {
             return found->artist;
         }
         auto artist = std::make_shared<Artist>();
-        artist_cache_.push({.source = source, .id = std::string(id), .artist = artist});
+        artist_cache_.push({.source = sid, .id = card.id, .artist = artist});
         return artist;
     }
 
@@ -186,8 +188,8 @@ namespace lyren {
 
     void Browser::open(Page page, const Card &card) {
         // Opening the account's own liked playlist card goes straight to the dedicated Liked songs page.
-        if (page == Page::playlist && !card.id.empty() && card.id == library_.shelf(card.source).liked.id) {
-            return open(Page::liked, {.source = card.source});
+        if (page == Page::playlist && !card.id.empty() && card.id == library_.shelf(card.source, card.instance).liked.id) {
+            return open(Page::liked, {.source = card.source, .instance = card.instance});
         }
         if (route_.page == page && same(route_.card, card) && page != Page::search) {
             // Already there, which still counts as going there: whatever covers the page steps aside.
@@ -199,7 +201,7 @@ namespace lyren {
         trim_history(history_);
         Card target = card;
         if (page == Page::playlist) {
-            const auto &playlists = library_.shelf(card.source).playlists;
+            const auto &playlists = library_.shelf(card.source, card.instance).playlists;
             if (std::ranges::any_of(playlists, [&](const Card &mine) {
                     return same(mine, card) && mine.owned;
                 })) {
@@ -359,6 +361,26 @@ namespace lyren {
         open(page, {.source = target.source, .instance = target.instance});
     }
 
+    static void apply_playlist(Card &card, const PlaylistInfo &info) {
+        if (!info.title.empty()) {
+            card.title = info.title;
+        }
+        if (!info.cover.empty()) {
+            card.cover = info.cover;
+        }
+        if (!info.creator.empty()) {
+            card.subtitle = info.creator;
+        }
+        if (info.count >= 0) {
+            card.count = info.count;
+            card.count_kind = Card::Count::songs;
+        }
+        if (!card.owned) {
+            card.collectable = info.collectable.value_or(card.collectable);
+        }
+        card.commentable = info.commentable.value_or(card.commentable);
+    }
+
     void Browser::ensure() {
         const Page page = route_.page;
         auto &lib = shelf();
@@ -375,18 +397,23 @@ namespace lyren {
         // The liked songs wait for the account's playlists, which name the list behind them.
         if (meta.listed && !(meta.needs_login && !signed_in) && !(page == Page::liked && !lib.playlists_loaded)) {
             if (!route_.list) {
-                route_.list = cached_list(route_.card.source, page, route_.card.id, true);
+                route_.list = cached_list(route_.card, page, true);
             }
-            if (auto &list = route_.list; list && !list->busy()) {
+            const auto &list = route_.list;
+            if (list && list->playlist) {
+                apply_playlist(route_.card, *list->playlist);
+            }
+            if (list && !list->busy()) {
                 const bool empty_error = !list->error.empty() && list->tracks.empty();
                 const bool swr_page = page == Page::liked || page == Page::cloud || page == Page::playlist;
                 const double now = env_.now();
                 const bool expired = swr_page && list->loaded && now - list->fetched_at >= 300.0;
                 const bool daily_rolled = page == Page::daily && list->loaded && list->daily_slot && list->daily_slot != daily_slot_;
+                const bool missing_details = page == Page::playlist && !list->playlist;
                 const bool busy_write = page == Page::playlist && (list->ordering || list->saving_order || library_.writing(route_.card.source, route_.card.id));
                 if (!list->loaded || empty_error) {
                     spawn(load_list(list, page, route_.card, false));
-                } else if (!busy_write && (list->stale || expired || daily_rolled) && now >= list->retry_at) {
+                } else if (!busy_write && (list->stale || expired || daily_rolled || missing_details) && now >= list->retry_at) {
                     spawn(load_list(list, page, route_.card, !list->tracks.empty()));
                 }
             }
@@ -399,7 +426,7 @@ namespace lyren {
                 library_.ensure_collection(route_.card.source);
             }
             if (!route_.artist) {
-                route_.artist = cached_artist(route_.card.source, route_.card.id);
+                route_.artist = cached_artist(route_.card);
             }
             if (auto &artist = route_.artist; !artist->loading) {
                 if (!artist->info && (!artist->error.empty() || (!artist->songs.loaded && !artist->songs.loading))) {
@@ -750,7 +777,7 @@ namespace lyren {
     }
 
     Task<void> Browser::load_list(std::shared_ptr<TrackList> list, Page page, Card card, bool background) {
-        auto &lib = library_.shelf(card.source);
+        auto &lib = library_.shelf(card.source, card.instance);
         Provider &provider = env_.provider(card);
         const bool quiet = background && list->loaded && !list->tracks.empty();
         const uint64_t gen = ++list->gen, account_gen = lib.account_gen, revision = lib.preference_gen;
@@ -770,6 +797,25 @@ namespace lyren {
                 }
             } else {
                 r = std::unexpected(album.error());
+            }
+        } else if (page == Page::playlist) {
+            auto info = co_await provider.playlist(card);
+            if (gen != list->gen || account_gen != lib.account_gen) {
+                co_return;
+            }
+            if (info) {
+                r = std::move(info->tracks);
+                if (info->collected) {
+                    info->collected = library_.reconcile(card.source, Library::Preference::playlist, card.id, *info->collected, revision);
+                }
+                list->playlist = std::make_shared<PlaylistInfo>(std::move(*info));
+                each_route([&](Route &route) {
+                    if (route.page == Page::playlist && same(route.card, card)) {
+                        apply_playlist(route.card, *list->playlist);
+                    }
+                });
+            } else {
+                r = std::unexpected(info.error());
             }
         } else if (page == Page::liked) {
             if (!lib.liked.id.empty()) {
@@ -859,7 +905,7 @@ namespace lyren {
     }
 
     Task<void> Browser::load_artist(std::shared_ptr<Artist> page, Card card) {
-        const auto &lib = library_.shelf(card.source);
+        const auto &lib = library_.shelf(card.source, card.instance);
         const uint64_t account_gen = lib.account_gen, revision = lib.preference_gen;
         page->loading = true;
         page->error.clear();
@@ -1129,15 +1175,38 @@ namespace lyren {
             }
             case Kind::playlists: {
                 const auto &playlists = library_.shelf(source).playlists;
-                each_route([&](Route &route) {
-                    if (route.page != Page::playlist || route.card.source != source) {
+                auto sync = [&](std::string_view id, const std::shared_ptr<TrackList> &list, Card *card = nullptr) {
+                    auto it = std::ranges::find(playlists, id, &Card::id);
+                    if (it == playlists.end()) {
                         return;
                     }
-                    auto it = std::ranges::find_if(playlists, [&](const Card &card) {
-                        return same(card, route.card);
-                    });
-                    if (it != playlists.end()) {
-                        route.card = *it;
+                    if (card) {
+                        *card = *it;
+                    }
+                    if (list && list->playlist) {
+                        auto &info = *list->playlist;
+                        if (!it->title.empty()) {
+                            info.title = it->title;
+                        }
+                        if (!it->cover.empty()) {
+                            info.cover = it->cover;
+                        }
+                        if (it->count_kind == Card::Count::songs) {
+                            info.count = it->count;
+                        }
+                        if (card) {
+                            apply_playlist(*card, info);
+                        }
+                    }
+                };
+                for (const auto &entry : list_cache_.items) {
+                    if (entry.source == sid && entry.list->playlist) {
+                        sync(entry.id, entry.list);
+                    }
+                }
+                each_route([&](Route &route) {
+                    if (route.page == Page::playlist && route.card.source == source && route.card.instance.empty()) {
+                        sync(route.card.id, route.list, &route.card);
                     }
                 });
                 break;
@@ -1145,7 +1214,7 @@ namespace lyren {
             case Kind::playlist_deleted: {
                 const Card &playlist = *event.playlist;
                 list_cache_.erase_if([&](const CachedList &entry) {
-                    return entry.page == Page::playlist && entry.source == playlist.source && entry.id == playlist.id;
+                    return entry.page == Page::playlist && entry.source == source_id(playlist.source, playlist.instance) && entry.id == playlist.id;
                 });
                 auto purge = [&](std::vector<Route> &stack) {
                     std::erase_if(stack, [&](const Route &route) {
@@ -1182,10 +1251,10 @@ namespace lyren {
                 }
                 built_in_lists_.erase(sid);
                 list_cache_.erase_if([&](const CachedList &entry) {
-                    return entry.source == source;
+                    return entry.source == sid;
                 });
                 artist_cache_.erase_if([&](const CachedArtist &entry) {
-                    return entry.source == source;
+                    return entry.source == sid;
                 });
                 each_route([&](Route &route) {
                     if (route.search) {
@@ -1209,7 +1278,7 @@ namespace lyren {
                 }
                 break;
             case Kind::tracks_failed: {
-                auto cached = cached_list(event.playlist->source, Page::playlist, event.playlist->id, false);
+                auto cached = cached_list(*event.playlist, Page::playlist, false);
                 const bool visible = route_.page == Page::playlist && same(route_.card, *event.playlist);
                 if (cached) {
                     if (visible || cached->tracks.empty()) {
@@ -1259,7 +1328,7 @@ namespace lyren {
                     }
                 }
                 // Every visit to the playlist shows the same songs.
-                std::shared_ptr<TrackList> list = cached_list(playlist.source, Page::playlist, playlist.id, false);
+                std::shared_ptr<TrackList> list = cached_list(playlist, Page::playlist, false);
                 if (!list) {
                     each_route([&](Route &route) {
                         if (!list && route.page == Page::playlist && same(route.card, playlist)) {
@@ -1268,17 +1337,20 @@ namespace lyren {
                     });
                 }
                 if (!list) {
-                    list = cached_list(playlist.source, Page::playlist, playlist.id, true);
+                    list = cached_list(playlist, Page::playlist, true);
                     list->since = env_.now();
                 } else if (!list_cache_.find(
                                [&](const CachedList &entry) {
                                    return entry.list == list;
                                },
                                false)) {
-                    list_cache_.push({.source = playlist.source, .page = Page::playlist, .id = playlist.id, .list = list});
+                    list_cache_.push({.source = source_id(playlist.source, playlist.instance), .page = Page::playlist, .id = playlist.id, .list = list});
                 }
                 ++list->gen;
                 list->tracks = fresh;
+                if (list->playlist) {
+                    list->playlist->count = static_cast<int>(fresh.size());
+                }
                 list->succeed(env_.now(), false);
                 if (s.list == &list->tracks) {
                     s.selected = s.anchor = -1;

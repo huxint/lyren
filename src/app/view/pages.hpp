@@ -60,6 +60,11 @@ namespace lyren {
         static float special_hue(Page page);
         ui::Id search_scroll_id(ui::Ui &ui, int tab) const;
 
+        std::weak_ptr<const PlaylistInfo> caption_playlist_;
+        Language caption_language_{};
+        int caption_count_ = -1;
+        std::string playlist_caption_, playlist_preview_;
+
         // Cached listening stats and pinned cache size to avoid per-frame work.
         int stats_range_ = 0;
         int stats_cached_range_ = -1;

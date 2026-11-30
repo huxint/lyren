@@ -164,8 +164,7 @@ namespace lyren {
         }
         void toggle_like(Track track);
         void set_followed(Card artist, bool on);
-        void set_collected(Card album, bool on);
-        void toggle_collect_playlist(Card playlist);
+        void set_collected(Card card, bool on);
         void toggle_follow_user(Source source, const Person &person);
         // A read that began at revision came back with value: it stands unless a write has happened since. Returns
         // what to show.

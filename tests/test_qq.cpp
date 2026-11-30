@@ -927,3 +927,131 @@ TEST_CASE("QQ shares credential renewal across callers even when the initiator a
     CHECK(run(loop, provider.renew()));
     CHECK(requests == 2);
 }
+
+TEST_CASE("QQ recent plays parses cloud history and propagates nested service errors") {
+    auto tracks = qq::parse_recent_plays({.body = R"({"req_0":{"code":0,"data":{"type":2,"code":0,"data":{"songList":[
+        {"track":{"id":101,"mid":"m1","title":"最近一首","interval":210,"file":{"media_mid":"mm1"},
+                  "singer":[{"mid":"s1","name":"歌手"}],"album":{"mid":"a1","title":"专辑"}},"lastTime":1700000000}
+    ]}}}})"});
+    REQUIRE(tracks);
+    REQUIRE(tracks->size() == 1);
+    CHECK(tracks->front().id == "101");
+    CHECK(tracks->front().mid == "m1");
+    CHECK(tracks->front().media == "mm1");
+    CHECK(tracks->front().title == "最近一首");
+    CHECK(tracks->front().duration == 210);
+
+    auto empty = qq::parse_recent_plays({.body = R"({"req_0":{"code":0,"data":{"type":2,"code":0,"data":{"songList":[]}}}})"});
+    REQUIRE(empty);
+    CHECK(empty->empty());
+
+    // Missing inner data/songList must fail instead of returning empty and wiping cached history.
+    CHECK_FALSE(qq::parse_recent_plays({.body = R"({"req_0":{"code":0,"data":{}}})"}));
+    CHECK_FALSE(qq::parse_recent_plays({.body = R"({"req_0":{"code":0,"data":{"code":0,"data":{}}}})"}));
+    CHECK_FALSE(qq::parse_recent_plays({.body = R"({"req_0":{"code":0,"data":{"code":1000}}})"}));
+    CHECK_FALSE(qq::parse_recent_plays({.body = R"({"req_0":{"code":0,"data":{"code":0,"data":{"songList":[{"track":{"mid":"no-id"}}]}}}})"}));
+}
+
+TEST_CASE("QQ listener profiles combine homepage header and profile report via Android comm") {
+    auto full = qq::parse_profile({.body = R"({"code":0,
+            "req_0":{"code":0,"data":{"Info":{
+                "BaseInfo":{"EncryptedUin":"enc-1","Name":"听友","Avatar":"https://a/small.jpg","BigAvatar":"https://a/big.jpg","BackgroundImage":"https://a/bg.jpg"},
+                "FansNum":{"Num":6072},"FollowNum":{"Num":65},"IP":{"Location":" 贵州 "},"IsFollowed":1
+            }}},
+            "req_1":{"code":0,"data":{"UserInfoCard":{"HeadUrl":"https://a/card.jpg","NickName":"卡片名","Signature":"\n 音乐人 \n"}}}
+        })"},
+                                  "enc-1");
+    REQUIRE(full);
+    CHECK(full->id == "enc-1");
+    CHECK(full->name == "听友");
+    CHECK(full->avatar == "https://a/big.jpg");
+    CHECK(full->background == "https://a/bg.jpg");
+    CHECK(full->signature == "音乐人");
+    CHECK(full->location == "贵州");
+    CHECK(full->follows == 65);
+    CHECK(full->fans == 6072);
+    CHECK(full->followed);
+
+    // Partial failure: report alone still provides name, avatar, and signature.
+    auto partial = qq::parse_profile(
+        {.body = R"({"code":0,"req_0":{"code":10000},"req_1":{"code":0,"data":{"UserInfoCard":{"HeadUrl":"https://a/card.jpg","NickName":"备用名","Signature":"签名"}}}})"},
+        "enc-2");
+    REQUIRE(partial);
+    CHECK(partial->name == "备用名");
+    CHECK(partial->avatar == "https://a/card.jpg");
+    CHECK(partial->signature == "签名");
+    CHECK(partial->fans == -1);
+
+    CHECK_FALSE(qq::parse_profile({.body = R"({"code":0,"req_0":{"code":10000},"req_1":{"code":10000}})"}, "enc-3"));
+
+    // End-to-end: uses Android comm on musicu.fcg for other users and falls back to account() for own profile without encrypt_uin.
+    std::string seen_body;
+    bool hit_account = false;
+    test::Server server([&](std::string_view req) {
+        const auto body = http_body(req);
+        if (body.contains("GetHomepageHeader")) {
+            CHECK(req.starts_with("POST /musicu.fcg "));
+            seen_body = std::string(body);
+            return test::ok(R"({"code":0,
+                "req_0":{"code":0,"data":{"Info":{"BaseInfo":{"Name":"他人","Avatar":"https://a/u.jpg"},"FansNum":{"Num":9},"FollowNum":{"Num":3},"IsFollowed":0}}},
+                "req_1":{"code":0,"data":{"UserInfoCard":{"Signature":"你好"}}}})");
+        }
+        hit_account = true;
+        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"code":0,"map_userinfo":{"123":{"nick":"自己","headurl":"https://a/me.jpg"}}}}})");
+    });
+    Loop loop;
+    net::Http http;
+    qq::Qq provider(loop, http, server.url() + '/');
+    auto other = run(loop, provider.profile("enc-other"));
+    REQUIRE(other);
+    CHECK(seen_body.contains(R"("ct":11,"cv":13020508)"));
+    CHECK(seen_body.contains(R"("uin":"enc-other")"));
+    CHECK(seen_body.contains(R"("VisitAccount":"enc-other")"));
+    CHECK(other->name == "他人");
+    CHECK(other->fans == 9);
+    CHECK(other->signature == "你好");
+
+    provider.session() = {{"musicid", "123"}, {"musickey", "key"}};
+    provider.client.refresh_session = [](bool) -> Task<Result<void>> {
+        co_return Result<void>{};
+    };
+    auto own = run(loop, provider.profile("123"));
+    REQUIRE(own);
+    CHECK(hit_account);
+    CHECK(own->id == "123");
+    CHECK(own->name == "自己");
+
+    // Switching accounts while own profile RPC is in flight must not fall back to the new account's account().
+    std::atomic<bool> fallback_hit = false;
+    test::Server switch_server([&](std::string_view req) {
+        if (http_body(req).contains("GetHomepageHeader")) {
+            return test::ok(R"({"code":0,"req_0":{"code":10000},"req_1":{"code":10000}})");
+        }
+        fallback_hit = true;
+        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"code":0,"map_userinfo":{"999":{"nick":"新账号","headurl":"https://a/b.jpg"}}}}})");
+    });
+    qq::Qq switched(loop, http, switch_server.url() + '/');
+    switched.session() = {{"musicid", "123"}, {"musickey", "key"}, {"encrypt_uin", "enc-123"}};
+    switched.client.refresh_session = [](bool) -> Task<Result<void>> {
+        co_return Result<void>{};
+    };
+    std::optional<Result<Profile>> aborted;
+    auto collect = [&]() -> Task<void> {
+        aborted = co_await switched.profile("123");
+        loop.quit();
+    };
+    auto pending = collect();
+    pending.await_suspend({}).resume();
+    switched.session() = {{"musicid", "999"}, {"musickey", "key2"}};
+    ++switched.client.session_gen;
+    if (!aborted) {
+        const auto timeout = loop.after(5s, [&] {
+            loop.quit();
+        });
+        loop.run();
+        loop.cancel(timeout);
+    }
+    REQUIRE(aborted.has_value());
+    CHECK_FALSE(*aborted);
+    CHECK_FALSE(fallback_hit.load());
+}

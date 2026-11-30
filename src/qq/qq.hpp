@@ -42,6 +42,7 @@ namespace lyren::qq {
     Result<std::vector<Track>> parse_similar(const Reply &reply);
     Result<std::vector<Track>> parse_radio(const Reply &reply);
     Result<std::vector<Track>> parse_radar(const Reply &reply);
+    Result<std::vector<Track>> parse_recent_plays(const Reply &reply);
     Result<std::vector<Track>> parse_new_songs(const Reply &reply);
     Result<Batch> parse_new_albums(const Reply &reply, int offset = 0);
     Result<Batch> parse_search(const Reply &reply, SearchKind kind, int limit);
@@ -59,6 +60,7 @@ namespace lyren::qq {
 
     Result<DislikesPage> parse_dislikes(const Reply &reply, DislikeKind kind);
     Result<void> parse_dislike_write(const Reply &reply);
+    Result<Profile> parse_profile(const Reply &reply, std::string_view uid);
     // from: where the page asked for starts.
     Result<PeoplePage> parse_people(const Reply &reply, int from);
 
@@ -90,6 +92,7 @@ namespace lyren::qq {
         Task<Result<std::vector<Track>>> fm() override;
         Task<Result<void>> fm_trash(Track track) override;
         Task<Result<std::vector<Track>>> radar();
+        Task<Result<std::vector<Track>>> recent_plays();
         Task<Result<std::vector<Track>>> new_songs(std::string type) override;
         Task<Result<Batch>> new_albums(std::string area, int offset) override;
         Task<Result<Categories>> categories() override;

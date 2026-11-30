@@ -250,3 +250,219 @@ TEST_CASE("KuGou can validate a session without paging through the listener's li
     CHECK(account->id == "42");
     CHECK(pages == 1);
 }
+
+TEST_CASE("KuGou resolves liked list by is_def=2, maps quality hashes for removal, and refuses generic id as fileid") {
+    constexpr std::string_view hash_a = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    constexpr std::string_view hash_c = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+    constexpr std::string_view hash_bad = "DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD";
+    std::string added_body, deleted_body;
+    bool has_liked = true;
+    test::Server server([&](std::string_view req) {
+        const auto body = req.substr(req.find("\r\n\r\n") + 4);
+        if (req.starts_with("POST /v7/get_all_list?")) {
+            if (!has_liked) {
+                return test::ok(R"({"status":1,"data":{"total":1,"total_ver":1,"info":[
+                    {"listid":2,"name":"普通歌单","is_def":0,"count":1,"list_create_userid":"42"}
+                ]}})");
+            }
+            return test::ok(R"({"status":1,"data":{"total":3,"total_ver":12,"info":[
+                {"listid":2,"name":"非红心歌单","is_def":0,"count":1,"list_create_userid":"42"},
+                {"listid":4,"name":"我喜欢","is_def":2,"count":2,"list_create_userid":"42"},
+                {"listid":9,"name":"自建歌单","is_def":0,"count":1,"list_create_userid":"42"}
+            ]}})");
+        }
+        if (req.starts_with("POST /v4/get_list_all_file_v3?")) {
+            auto parsed = kugou::parse_json(body);
+            if (parsed && json::text(*parsed, "listid") == "9") {
+                return test::ok(std::format(R"({{"status":1,"data":{{"count":1,"info":[{{"hash":"{}","id":17}}]}}}})", hash_bad));
+            }
+            return test::ok(std::format(R"({{"status":1,"data":{{"count":1,"info":[{{"hash":"{}","fileid":1002}}]}}}})", hash_c));
+        }
+        if (req.starts_with("POST /v3/album_audio/audio")) {
+            return test::ok(std::format(R"({{"error_code":0,"data":[[{{"songname":"Canonical","author_name":"Singer",
+                "audio_info":{{"hash":"{}","hash_320":"{}","audio_id":"11","timelength":210000}}}}]]}})",
+                                        hash_a, hash_c));
+        }
+        if (req.starts_with("POST /cloudlist.service/v6/add_song?")) {
+            added_body = std::string(body);
+            return test::ok(R"({"status":1,"error_code":0,"data":{}})");
+        }
+        if (req.starts_with("POST /v4/delete_songs?")) {
+            deleted_body = std::string(body);
+            return test::ok(R"({"status":1,"error_code":0,"data":{}})");
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.session() = {{"userid", "42"}, {"token", "unit-token"}, {"mid", "device"}, {"dfid", "registered"}};
+
+    auto lists = test::run(loop, provider.user_playlists("42"));
+    REQUIRE(lists);
+    CHECK(lists->first.id == "account:4");
+    CHECK(lists->first.owned);
+    REQUIRE(lists->second.size() == 2);
+    CHECK(lists->second[0].id == "account:2");
+    CHECK(lists->second[1].id == "account:9");
+
+    // Quality hash C stored in playlist resolves to canonical Track::id A for both liked_ids and removal.
+    auto liked = test::run(loop, provider.liked_ids("42"));
+    REQUIRE(liked);
+    CHECK(*liked == std::vector<std::string>{std::string(hash_a)});
+
+    Track song{.id = std::string(hash_a), .media = "7788", .title = "Song A", .artist = "Singer", .album_id = "99", .duration = 210, .source = Source::kugou};
+    REQUIRE(test::run(loop, provider.like(song, true)));
+    auto added = kugou::parse_json(added_body);
+    REQUIRE(added);
+    CHECK(json::text(*added, "listid") == "4");
+    const auto &added_rows = json::array(json::field(*added, "data"));
+    REQUIRE(added_rows.size() == 1);
+    CHECK(json::text(added_rows[0], "hash") == "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    CHECK(json::count(json::field(added_rows[0], "album_id")) == 99);
+    CHECK(json::count(json::field(added_rows[0], "mixsongid")) == 7788);
+
+    REQUIRE(test::run(loop, provider.like(song, false)));
+    auto deleted = kugou::parse_json(deleted_body);
+    REQUIRE(deleted);
+    CHECK(json::text(*deleted, "listid") == "4");
+    const auto &deleted_rows = json::array(json::field(*deleted, "data"));
+    REQUIRE(deleted_rows.size() == 1);
+    CHECK(json::count(json::field(deleted_rows[0], "fileid")) == 1002);
+
+    // A playlist row lacking fileid (having only generic "id") fails before calling delete_songs.
+    deleted_body.clear();
+    auto missing_fileid = test::run(loop, provider.edit_playlist("account:9", Track{.id = std::string(hash_bad), .source = Source::kugou}, false));
+    CHECK_FALSE(missing_fileid);
+    CHECK(deleted_body.empty());
+
+    // An account with no is_def == 2 playlist refuses to mutate listid 2.
+    has_liked = false;
+    ++provider.client.session_gen;
+    added_body.clear();
+    CHECK_FALSE(test::run(loop, provider.like(song, true)));
+    CHECK(added_body.empty());
+}
+
+TEST_CASE("KuGou creates, renames, and deletes playlists with encrypted cloudlist protocol and safe fields") {
+    std::string create_body, modify_url, delete_url;
+    std::atomic<int> repeated_pages = 0;
+    test::Server server([&](std::string_view req) {
+        const auto line_end = req.find("\r\n");
+        const auto line = req.substr(0, line_end);
+        const auto body = req.substr(req.find("\r\n\r\n") + 4);
+        if (req.starts_with("POST /cloudlist.service/v5/add_list?")) {
+            create_body = std::string(body);
+            return test::ok(R"({"status":1,"error_code":0,"data":{"info":{"listid":321}}})");
+        }
+        if (req.starts_with("POST /v7/get_all_list?")) {
+            if (repeated_pages > 0) {
+                ++repeated_pages;
+                return test::ok(R"({"status":1,"data":{"total":3,"info":[{"listid":321}]}})");
+            }
+            return test::ok(R"({"status":1,"data":{"total":1,"total_ver":88,"info":[
+                {"listid":321,"name":"Old","type":0,"sort":3,"pic":"http://imge.kugou.com/{size}/a.jpg","list_create_userid":"42"}
+            ]}})");
+        }
+        if (req.starts_with("POST /v1/modify_list?")) {
+            modify_url = std::string(line);
+            CHECK(req.contains("x-router: cloudlist.service.kugou.com"));
+            CHECK_FALSE(body.empty());
+            return test::ok(R"({"status":1,"error_code":0})");
+        }
+        if (req.starts_with("POST /v2/delete_list?")) {
+            delete_url = std::string(line);
+            CHECK(req.contains("x-router: cloudlist.service.kugou.com"));
+            CHECK(req.contains("Content-Type: application/x-www-form-urlencoded"));
+            CHECK_FALSE(encoding::unbase64(body).empty());
+            return test::ok(R"({"status":1,"error_code":0})");
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.session() = {{"userid", "42"}, {"token", "unit-token"}, {"mid", "device"}, {"dfid", "registered"}};
+
+    auto created = test::run(loop, provider.create_playlist("Night", true));
+    REQUIRE(created);
+    CHECK(created->id == "account:321");
+    CHECK(created->owned);
+    auto create_json = kugou::parse_json(create_body);
+    REQUIRE(create_json);
+    CHECK(json::text(*create_json, "name") == "Night");
+    CHECK(json::count(json::field(*create_json, "is_pri")) == 1);
+
+    // Base64-wrapped AES-CBC with secret "000437" (where raw decrypt yields valid PKCS#7 garbage) still decodes to valid JSON.
+    auto b64_req = provider.client.cloud_request("https://gateway.kugou.com/v2/delete_list", R"({"status":1,"error_code":0,"data":{}})", "000437", true);
+    REQUIRE(b64_req);
+    CHECK(std::ranges::contains(b64_req->headers, std::string("Content-Type: application/x-www-form-urlencoded")));
+    CHECK(b64_req->url.contains("signature="));
+    auto b64_dec = kugou::decrypt_cloud_response(*b64_req->body, "000437");
+    REQUIRE(b64_dec);
+    CHECK(*b64_dec == R"({"status":1,"error_code":0,"data":{}})");
+
+    REQUIRE(test::run(loop, provider.rename_playlist("account:321", "New")));
+    CHECK(modify_url.contains("p="));
+    CHECK(modify_url.contains("key="));
+    CHECK_FALSE(test::run(loop, provider.rename_playlist("account:999", "Missing")));
+
+    repeated_pages = 1;
+    modify_url.clear();
+    CHECK_FALSE(test::run(loop, provider.rename_playlist("account:999", "Missing")));
+    CHECK(repeated_pages == 3);
+    CHECK(modify_url.empty());
+
+    REQUIRE(test::run(loop, provider.delete_playlist("account:321")));
+    CHECK(delete_url.contains("signature="));
+    CHECK(delete_url.contains("p="));
+    CHECK_FALSE(test::run(loop, provider.delete_playlist("not-an-account-id")));
+}
+
+TEST_CASE("KuGou share links preserve album_id and resolve mixsong and album/info pages") {
+    constexpr std::string_view hash_a = "FB6C0A7EC637ECFA8438A4B4475F0170";
+    std::string audio_req_body;
+    std::string album_song_req;
+    test::Server server([&](std::string_view req) {
+        const auto body = req.substr(req.find("\r\n\r\n") + 4);
+        if (req.starts_with("GET /mixsong/gdpjybae.html")) {
+            return test::ok(std::format(R"(<html><script>var dataFromSmarty = [{{"hash":"{}","album_id":216090078}}];</script></html>)", hash_a));
+        }
+        if (req.starts_with("GET /album/info/247h95/")) {
+            return test::ok(R"(<html><script>var label = "list_id"; var unrelated = "123"; var list_id = "98765";</script></html>)");
+        }
+        if (req.starts_with("GET /api/v3/album/song?")) {
+            album_song_req = std::string(req.substr(0, req.find("\r\n")));
+            return test::ok(std::format(R"json({{"errcode":0,"data":{{"total":1,"info":[{{"hash":"{}","album_audio_id":"55"}}]}}}})json", hash_a));
+        }
+        if (req.starts_with("POST /v3/album_audio/audio")) {
+            audio_req_body = std::string(body);
+            return test::ok(std::format(R"({{"error_code":0,"data":[[{{"songname":"Track","author_name":"Artist",
+                "album_info":{{"album_id":"216090078","album_name":"Edition"}},
+                "audio_info":{{"hash":"{}","audio_id":"11","timelength":180000}}}}]]}})",
+                                        hash_a));
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+
+    auto direct = test::run(loop, provider.track_detail(std::string(hash_a) + ":216090078"));
+    REQUIRE(direct);
+    CHECK(direct->id == hash_a);
+    CHECK(direct->album_id == "216090078");
+    CHECK(audio_req_body.contains(R"("album_id":216090078)"));
+
+    audio_req_body.clear();
+    auto via_mixsong = test::run(loop, provider.track_detail("mixsong:gdpjybae"));
+    REQUIRE(via_mixsong);
+    CHECK(via_mixsong->id == hash_a);
+    CHECK(audio_req_body.contains(R"("album_id":216090078)"));
+
+    auto alb = test::run(loop, provider.album("info:247h95"));
+    REQUIRE(alb);
+    CHECK(album_song_req.contains("albumid=98765"));
+    REQUIRE(alb->tracks.size() == 1);
+    CHECK(alb->tracks.front().album_id == "98765");
+}

@@ -205,11 +205,11 @@ namespace lyren::qq {
             int FromLimit = 0;
             bool HasMore = false;
         };
-        struct QRelatedSong {
+        struct QTrackEntry {
             std::optional<QSong> track;
         };
         struct QSimilar {
-            Vec<QRelatedSong> vecSong;
+            Vec<QTrackEntry> vecSong;
         };
         struct QRadio {
             Vec<QSong> tracks;
@@ -219,6 +219,37 @@ namespace lyren::qq {
         };
         struct QRadar {
             Vec<QRadarSong> VecSongs;
+        };
+        struct QRecentInner {
+            Vec<QTrackEntry> songList;
+        };
+        struct QRecent {
+            std::optional<int> code;
+            std::optional<QRecentInner> data;
+        };
+        struct QHomepageBase {
+            Str Name, Avatar, BigAvatar, BackgroundImage;
+        };
+        struct QHomepageCount {
+            int Num = -1;
+        };
+        struct QHomepageIp {
+            Str Location;
+        };
+        struct QHomepageInfo {
+            std::optional<QHomepageBase> BaseInfo;
+            std::optional<QHomepageCount> FansNum, FollowNum;
+            std::optional<QHomepageIp> IP;
+            std::optional<int> IsFollowed;
+        };
+        struct QHomepageHeader {
+            std::optional<QHomepageInfo> Info;
+        };
+        struct QProfileCard {
+            Str HeadUrl, NickName, Signature;
+        };
+        struct QProfileReport {
+            std::optional<QProfileCard> UserInfoCard;
         };
         struct QNewSongs {
             Vec<QSong> songlist;
@@ -820,6 +851,26 @@ namespace lyren::qq {
         });
     }
 
+    Result<std::vector<Track>> parse_recent_plays(const Reply &reply) {
+        return parse_data<QRecent>(reply).and_then([](const QRecent &d) -> Result<std::vector<Track>> {
+            if (d.code && *d.code != 0) {
+                return std::unexpected(lyren::trf("QQ Music request failed ({})", *d.code));
+            }
+            if (!d.data || !d.data->songList) {
+                return std::unexpected("QQ Music returned no recent plays");
+            }
+            std::vector<Track> out;
+            out.reserve(d.data->songList->size());
+            for (const auto &item : *d.data->songList) {
+                if (!item.track || !item.track->id) {
+                    return std::unexpected("QQ Music returned incomplete song details");
+                }
+                out.push_back(track(*item.track));
+            }
+            return out;
+        });
+    }
+
     Result<std::vector<Track>> parse_new_songs(const Reply &reply) {
         return parse_data<QNewSongs>(reply).and_then([&](auto d) -> Result<std::vector<Track>> {
             return discovery_tracks(d.songlist);
@@ -945,6 +996,9 @@ namespace lyren::qq {
         features.radar = [this] {
             return radar();
         };
+        features.recent_plays = [this] {
+            return recent_plays();
+        };
         std::mt19937_64 rng{std::random_device{}()};
         guid_ = std::to_string(1000000000 + rng() % 9000000000);
     }
@@ -972,6 +1026,11 @@ namespace lyren::qq {
 
     Task<Result<std::vector<Track>>> Qq::radar() {
         co_return parse_radar(co_await client.call({{"music.recommend.TrackRelationServer", "GetRadarSong", R"({"Page":1,"ReqType":0,"FavSongs":[],"EntranceSongs":[]})"}}));
+    }
+
+    Task<Result<std::vector<Track>>> Qq::recent_plays() {
+        co_return parse_recent_plays(
+            co_await client.call({{"music.musicasset.PlayRecentlyRead", "GetPlayRecentlyInfo", R"({"requestCnt":200,"type":2,"updateTime":0,"lastTime":0})"}}));
     }
 
     Task<Result<std::vector<Track>>> Qq::new_songs(std::string type) {
@@ -1886,14 +1945,89 @@ namespace lyren::qq {
         });
     }
 
-    Task<Result<Profile>> Qq::profile(std::string uid) {
-        // Another listener's page has no head the app can read: their name and picture come from where they were found.
-        if (uid != client.get("musicid")) {
-            co_return Profile{.id = std::move(uid)};
-        }
-        co_return (co_await account()).transform([](Account a) {
-            return Profile{.id = std::move(a.id), .name = std::move(a.name), .avatar = std::move(a.avatar)};
+    Result<Profile> parse_profile(const Reply &reply, std::string_view uid) {
+        return parse<Two<QHomepageHeader, QProfileReport>>(reply).and_then([uid](auto r) -> Result<Profile> {
+            const auto head = take_data(r.req_0);
+            const auto report = take_data(r.req_1);
+            if (!head && !report) {
+                return std::unexpected(head.error());
+            }
+            Profile out{.id = std::string(uid)};
+            if (head && head->Info) {
+                const auto &info = *head->Info;
+                if (info.BaseInfo) {
+                    const auto &base = *info.BaseInfo;
+                    out.name = std::string(nonempty(base.Name));
+                    out.avatar = first_nonempty({nonempty(base.BigAvatar), nonempty(base.Avatar)});
+                    out.background = std::string(nonempty(base.BackgroundImage));
+                }
+                if (info.FollowNum && info.FollowNum->Num >= 0) {
+                    out.follows = info.FollowNum->Num;
+                }
+                if (info.FansNum && info.FansNum->Num >= 0) {
+                    out.fans = info.FansNum->Num;
+                }
+                if (info.IP) {
+                    out.location = std::string(trim(nonempty(info.IP->Location)));
+                }
+                if (info.IsFollowed) {
+                    out.followed = *info.IsFollowed != 0;
+                }
+            }
+            if (report && report->UserInfoCard) {
+                const auto &card = *report->UserInfoCard;
+                if (out.name.empty()) {
+                    out.name = std::string(nonempty(card.NickName));
+                }
+                if (out.avatar.empty()) {
+                    out.avatar = std::string(nonempty(card.HeadUrl));
+                }
+                out.signature = std::string(trim(nonempty(card.Signature)));
+            }
+            return out;
         });
+    }
+
+    Task<Result<Profile>> Qq::profile(std::string uid) {
+        const uint64_t gen = client.session_gen;
+        const bool own = uid == client.get("musicid");
+        const auto &target = own ? client.get("encrypt_uin") : uid;
+        std::optional<Profile> profile;
+        if (!target.empty()) {
+            const auto quoted = glz::write_json(target).value();
+            auto parsed =
+                parse_profile(co_await client.call({{"music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader", std::format(R"({{"uin":{},"IsQueryTabDetail":0}})", quoted)},
+                                                    {"music.recommend.UserProfileSettingSvr", "GetProfileReport", std::format(R"({{"VisitAccount":{}}})", quoted)}},
+                                                   Comm::android),
+                              uid);
+            if (gen != client.session_gen || !own || (parsed && !parsed->name.empty() && !parsed->avatar.empty())) {
+                co_return parsed;
+            }
+            if (parsed) {
+                profile = std::move(*parsed);
+            }
+        }
+        auto acc = co_await account();
+        if (gen != client.session_gen) {
+            co_return std::unexpected("QQ Music session changed; retry the action");
+        }
+        if (!acc) {
+            if (profile) {
+                co_return std::move(*profile);
+            }
+            co_return std::unexpected(std::move(acc.error()));
+        }
+        if (!profile) {
+            profile.emplace();
+            profile->id = std::move(acc->id);
+        }
+        if (profile->name.empty()) {
+            profile->name = std::move(acc->name);
+        }
+        if (profile->avatar.empty()) {
+            profile->avatar = std::move(acc->avatar);
+        }
+        co_return std::move(*profile);
     }
 
     Task<Result<PeoplePage>> Qq::people(std::string uid, bool fans, std::string cursor) {

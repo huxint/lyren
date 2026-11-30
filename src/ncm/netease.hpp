@@ -45,6 +45,7 @@ namespace lyren::ncm {
         Task<Result<Stream>> stream(Track track, Quality quality) override;
         Task<Result<std::vector<LyricLine>>> lyrics(Track track) override;
         Task<Result<std::vector<Track>>> tracks(Card card) override;
+        Task<Result<PlaylistInfo>> playlist(Card card) override;
 
         bool logged_in() const override {
             return client.logged_in();
@@ -74,7 +75,6 @@ namespace lyren::ncm {
         Task<Result<std::pair<Card, std::vector<Card>>>> user_playlists(std::string uid) override;
         Task<Result<std::vector<std::string>>> liked_ids(std::string uid) override;
         Task<Result<void>> like(Track track, bool on) override;
-        Task<Result<std::vector<Track>>> song_detail(std::vector<std::string> ids);
 
         Task<Result<Categories>> categories() override;
         Task<Result<Batch>> square(std::string category, int offset) override;

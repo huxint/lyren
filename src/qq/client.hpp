@@ -23,10 +23,12 @@ namespace lyren::qq {
         bool needs_login = false;
     };
 
-    // The comm block: the app's for reads and playback, the Linux client's for the login exchange and its renewal.
+    // The comm block: the app's for reads and playback, the Linux client's for the login exchange and its renewal,
+    // and Android's for mobile-only RPCs such as UnifiedHomepageSrv.
     enum class Comm : uint8_t {
         app,
-        linux
+        linux,
+        android
     };
 
     // Reads and writes use signed RPC: unsigned searches soon answer with 2001. The Linux login exchange uses musicu.fcg.

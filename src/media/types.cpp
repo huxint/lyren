@@ -3,6 +3,7 @@
 #include "core/string_map.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <format>
 #include <ranges>
 #include <utility>
@@ -10,6 +11,12 @@
 namespace lyren {
 
     namespace {
+        bool kugou_hash(std::string_view id) {
+            return id.size() == 32 && std::ranges::all_of(id, [](unsigned char c) {
+                       return std::isxdigit(c);
+                   });
+        }
+
         std::string image_url(std::string_view url, int px) {
             if (url.starts_with("file://") || url.starts_with('/')) {
                 return std::string(url);
@@ -66,7 +73,13 @@ namespace lyren {
                 return "https://www.qishui.com/track/" + track.id;
             case Source::bodian:
                 return "https://h5app.kuwo.cn/m/bodian/playMusic.html?uid=-1&musicId=" + track.id + "&opusId=";
-            case Source::kugou:
+            case Source::kugou: {
+                if (!kugou_hash(track.id)) {
+                    return {};
+                }
+                return track.album_id.empty() ? "https://www.kugou.com/song/#hash=" + track.id
+                                              : std::format("https://www.kugou.com/song/#hash={}&album_id={}", track.id, track.album_id);
+            }
             case Source::local:
             case Source::subsonic:
                 return {};
@@ -92,7 +105,27 @@ namespace lyren {
             return card.kind == CardKind::playlist && !card.id.starts_with("top:") ? "https://www.qishui.com/playlist/" + card.id : "";
         }
         if (card.source == Source::kugou) {
-            return card.kind == CardKind::playlist && !card.id.contains(':') ? "https://www.kugou.com/yy/special/single/" + card.id + ".html" : "";
+            if (card.id.empty()) {
+                return {};
+            }
+            if (card.kind == CardKind::album) {
+                if (card.id.starts_with("info:") && card.id.size() > 5) {
+                    return "https://www.kugou.com/album/info/" + card.id.substr(5) + "/";
+                }
+                return "https://www.kugou.com/yy/album/single/" + card.id + ".html";
+            }
+            if (card.kind == CardKind::artist) {
+                return "https://www.kugou.com/yy/singer/home/" + card.id + ".html";
+            }
+            if (card.kind == CardKind::playlist) {
+                if (card.id.starts_with("top:") && card.id.size() > 4) {
+                    return "https://www.kugou.com/yy/rank/home/1-" + card.id.substr(4) + ".html";
+                }
+                if (!card.id.contains(':')) {
+                    return "https://www.kugou.com/yy/special/single/" + card.id + ".html";
+                }
+            }
+            return {};
         }
         if (card.source == Source::bodian) {
             constexpr std::string_view base = "https://h5app.kuwo.cn/m/bodian/";
@@ -362,17 +395,37 @@ namespace lyren {
             if (auto seg = segment_after(path, "/yy/special/single/"); !seg.empty()) {
                 return make(Source::kugou, Kind::playlist, seg);
             }
+            if (auto seg = segment_after(path, "/yy/rank/home/"); !seg.empty()) {
+                if (const auto dash = seg.rfind('-'); dash != seg.npos) {
+                    seg.remove_prefix(dash + 1);
+                }
+                if (valid_token(seg)) {
+                    return ShareLink{Source::kugou, Kind::playlist, "top:" + std::string(seg)};
+                }
+            }
             if (auto seg = segment_after(path, "/yy/album/single/"); !seg.empty()) {
                 return make(Source::kugou, Kind::album, seg);
+            }
+            if (auto seg = segment_after(path, "/album/info/"); valid_token(seg) && !seg.contains(':')) {
+                return ShareLink{Source::kugou, Kind::album, "info:" + std::string(seg)};
             }
             if (auto seg = segment_after(path, "/yy/singer/home/"); !seg.empty()) {
                 return make(Source::kugou, Kind::artist, seg);
             }
-            if (auto hash = query_param(query, "hash"); hash.size() == 32 && valid_token(hash)) {
-                return ShareLink{Source::kugou, Kind::song, std::string(hash)};
+            for (auto params : {query, fragment}) {
+                const auto hash = query_param(params, "hash");
+                if (!kugou_hash(hash)) {
+                    continue;
+                }
+                auto album = query_param(params, "album_id");
+                if (album.empty() && params == fragment) {
+                    album = query_param(query, "album_id");
+                }
+                const bool has_album = !album.empty() && album != "0" && album.find_first_not_of("0123456789") == album.npos;
+                return ShareLink{Source::kugou, Kind::song, has_album ? std::format("{}:{}", hash, album) : std::string(hash)};
             }
-            if (auto hash = query_param(fragment, "hash"); hash.size() == 32 && valid_token(hash)) {
-                return ShareLink{Source::kugou, Kind::song, std::string(hash)};
+            if (auto seg = segment_after(path, "/mixsong/"); valid_token(seg) && !seg.contains(':')) {
+                return ShareLink{Source::kugou, Kind::song, "mixsong:" + std::string(seg)};
             }
             return std::nullopt;
         }
@@ -413,10 +466,10 @@ namespace lyren {
         return card.subtitle.empty() ? count : count + " · " + card.subtitle;
     }
 
-    std::string short_number(int n) {
-        return n >= 1'000'000'000 ? std::format("{:.1f}B", n / 1e9)
-               : n >= 1'000'000   ? std::format("{:.1f}M", n / 1e6)
-               : n >= 1'000       ? std::format("{:.1f}K", n / 1e3)
+    std::string short_number(int64_t n) {
+        return n >= 1'000'000'000 ? std::format("{:.1f}B", static_cast<double>(n) / 1e9)
+               : n >= 1'000'000   ? std::format("{:.1f}M", static_cast<double>(n) / 1e6)
+               : n >= 1'000       ? std::format("{:.1f}K", static_cast<double>(n) / 1e3)
                                   : std::to_string(n);
     }
 
