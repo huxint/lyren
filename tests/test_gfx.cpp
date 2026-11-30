@@ -106,7 +106,7 @@ TEST_CASE("previous and next keep their direction through unavailable songs and 
             CAPTURE(scenario.direction);
             gfx::select_driver(GpuChoice::integrated);
             Graphics g;
-            text::Fonts fonts("sans-serif");
+            text::Fonts fonts;
             text::Shaper shaper(fonts);
             text::Atlas atlas(g.renderer, fonts);
             ui::Painter painter(atlas, shaper, fonts);
@@ -181,7 +181,7 @@ TEST_CASE("previous and next keep their direction through unavailable songs and 
 TEST_CASE("pointer chords keep press modifiers after keys are released before a frame") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
-    text::Fonts fonts("sans-serif");
+    text::Fonts fonts;
     text::Shaper shaper(fonts);
     text::Atlas atlas(g.renderer, fonts);
     ui::Painter painter(atlas, shaper, fonts);
@@ -205,7 +205,7 @@ TEST_CASE("pointer chords keep press modifiers after keys are released before a 
 TEST_CASE("a font reload rewraps an editor with unchanged text and width") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
-    text::Fonts fonts("sans-serif");
+    text::Fonts fonts;
     text::Atlas atlas(g.renderer, fonts);
     ui::Ui ui;
     const ui::Theme theme{.text = {1, 1, 1, 1}};
@@ -235,7 +235,7 @@ TEST_CASE("a font reload rewraps an editor with unchanged text and width") {
 TEST_CASE("scroll motion requests paced animation frames after consuming input") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
-    text::Fonts fonts("sans-serif");
+    text::Fonts fonts;
     text::Shaper shaper(fonts);
     text::Atlas atlas(g.renderer, fonts);
     ui::Painter painter(atlas, shaper, fonts);
@@ -719,7 +719,7 @@ TEST_CASE("texture replacement preserves the uploaded pixels across submissions"
 TEST_CASE("a plucked progress string stays continuous when both displacements reinforce") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
-    text::Fonts fonts("sans-serif");
+    text::Fonts fonts;
     text::Shaper shaper(fonts);
     text::Atlas atlas(g.renderer, fonts);
     ui::Painter painter(atlas, shaper, fonts);
@@ -774,7 +774,7 @@ TEST_CASE("a plucked progress string stays continuous when both displacements re
 TEST_CASE("emoji are drawn in colour from their own sheet") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
-    text::Fonts fonts("sans-serif");
+    text::Fonts fonts;
     text::Shaper shaper(fonts);
     const text::Shaped &shaped = shaper.shape("a😀");
     REQUIRE(shaped.glyphs.size() == 2);

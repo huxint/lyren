@@ -209,11 +209,16 @@ namespace lyren {
         // rests on it, it opens into a card with the track, the whole line, progress and controls.
         constexpr float pill_h = 40, line_size = 14, open_w = 400, pad = 18;
         const float left = art ? 46.f : 20.f, right = 42;
-        const float text_w = p.measure(text, {.size = line_size});
-        const float pill_w = ui.spring(ui.id("island-w"), std::clamp(left + text_w + right, 230.f, 460.f), 420, 0.2f);
-        const auto lines = p.wrap(text, 16, open_w - 2 * pad);
         const bool lyric_text = line || !track;
-        const size_t shown_lines = lyric_text ? std::min(lines.size(), size_t{2}) : 0;
+        const uint8_t lyric_feat = line ? text::lyrics : 0;
+        const float text_w = p.measure(text, {.size = line_size, .features = lyric_feat});
+        const float pill_w = ui.spring(ui.id("island-w"), std::clamp(left + text_w + right, 230.f, 460.f), 420, 0.2f);
+        auto &lines = island_.wrapped;
+        lines.clear();
+        if (lyric_text) {
+            p.wrap_into(lines, text, 16, open_w - 2 * pad, lyric_feat);
+        }
+        const size_t shown_lines = std::min(lines.size(), size_t{2});
         const bool has_trans = lyric_text && !trans.empty();
         const float was = std::clamp(ui.spring_value(ui.id("island-open"), 0), 0.f, 1.f);
         const float head_h = art ? 52.f : 40.f;
@@ -328,9 +333,9 @@ namespace lyren {
         auto sung = [&](std::string_view value, float x, float baseline, float size, float limit) {
             if (line && timed) {
                 const float soft = size * 0.7f;
-                p.set_wipe(x + lyric_sung_x(p, *line, value, size, soft, now), soft, white.with_alpha(0.42f));
+                p.set_wipe(x + lyric_sung_x(p, *line, value, size, soft, now, lyric_feat), soft, white.with_alpha(0.42f));
             }
-            p.text(x, baseline, value, {.size = size, .color = white.with_alpha(0.96f)}, limit);
+            p.text(x, baseline, value, {.size = size, .color = white.with_alpha(0.96f), .features = lyric_feat}, limit);
             p.clear_wipe();
         };
         {
@@ -345,13 +350,13 @@ namespace lyren {
             const Rect area{x, std::lerp(pill.y, end_y - 20, open), std::lerp(avail, end_w, open), std::lerp(pill_h, lyric_text ? lines_h + 10 : 28.f, open)};
             ui.push_clip(area);
             auto slide = [&](std::string_view value, double since, bool current) {
-                const float overflow = p.measure(value, {.size = line_size}) - avail;
+                const float overflow = p.measure(value, {.size = line_size, .features = lyric_feat}) - avail;
                 if (overflow <= 0) {
                     return 0.f;
                 }
                 float target = 0;
                 if (current && line && timed) {
-                    target = std::clamp(lyric_sung_x(p, *line, value, line_size, 8, now) - avail * 0.6f, 0.f, overflow);
+                    target = std::clamp(lyric_sung_x(p, *line, value, line_size, 8, now, lyric_feat) - avail * 0.6f, 0.f, overflow);
                 } else if (current && line) {
                     const double from = line->time, to = static_cast<size_t>(at + 1) < playback_.lyrics().size() ? playback_.lyrics()[static_cast<size_t>(at + 1)].time : from + 5;
                     target = overflow * smooth01((static_cast<float>((now + lyric_lead - from) / std::max(to - from, 0.5)) - 0.15f) / 0.6f);
@@ -362,7 +367,7 @@ namespace lyren {
                 Fade old(p, 1 - change);
                 const float ox = x - slide(island_.line.prev.text, island_.line.prev_since, false) * (1 - open), oy = baseline - 7 * change;
                 p.set_zoom(zoom, ox, oy);
-                p.text(ox, oy, island_.line.prev.text, {.size = size, .color = white.with_alpha(0.96f)});
+                p.text(ox, oy, island_.line.prev.text, {.size = size, .color = white.with_alpha(0.96f), .features = lyric_feat});
                 p.set_zoom(1);
             }
             {
@@ -371,7 +376,7 @@ namespace lyren {
                 const float folded = lyric_text && lines.size() > 1 ? reveal(open, 0.2f, 0.85f) : 0;
                 if (folded < 1) {
                     Fade single(p, 1 - folded);
-                    const float limit = lyric_text ? 1e9f : std::lerp(p.measure(text, {.size = size}), end_w / zoom, open);
+                    const float limit = lyric_text ? 1e9f : std::lerp(p.measure(text, {.size = size, .features = lyric_feat}), end_w / zoom, open);
                     p.set_zoom(zoom, tx, ty);
                     sung(text, tx, ty, size, limit);
                     p.set_zoom(1);
@@ -419,7 +424,7 @@ namespace lyren {
             detail({head_x, head_y + 35, head_w, 0}, track ? std::string_view(track->artist) : lyren::tr("Nothing playing"), {.size = 12.5f, .color = white.with_alpha(0.55f)});
             if (lyric_text && options.translation) {
                 const float trans_y = card.y + pad + head_h + 14 + static_cast<float>(shown_lines) * 23 + 15;
-                const ui::TextStyle trans_style{.size = 13, .color = white.with_alpha(0.62f)};
+                const ui::TextStyle trans_style{.size = 13, .color = white.with_alpha(0.62f), .features = text::lyrics};
                 if (change < 1 && !island_.line.prev.trans.empty()) {
                     Fade old(p, 1 - change);
                     detail({card.x + pad, trans_y - 5 * change, card.w - 2 * pad, 0}, island_.line.prev.trans, trans_style);
@@ -585,8 +590,8 @@ namespace lyren {
             c.duration = following && t.motion > 0 ? std::clamp(static_cast<float>((following->time - now) * 800 / t.motion), 120.f, 620.f) : 620.f;
         }
         const float change = ui.progress(c.since, c.duration, ease::linear);
-        const bool has_trans = has_translation(playback_.lyrics());
-        const bool has_roma = has_romanization(playback_.lyrics());
+        const bool has_trans = playback_.has_translation();
+        const bool has_roma = playback_.has_romanization();
         const bool has_aux = has_trans || has_roma;
 
         const bool two_lines = opts.lines != 1;
@@ -610,13 +615,17 @@ namespace lyren {
                 const size_t active_rows = two_lines ? 2 : 1;
                 float text_width = 0;
                 for (size_t i = 0; i < active_rows; ++i) {
-                    text_width = std::max({text_width, p.measure(texts[i], {.size = size}), p.measure(romas[i], {.size = roma_sz}), p.measure(trans[i], {.size = sub})});
+                    auto width = [&](const ShownLine &row) {
+                        const uint8_t features = text::lyrics | (i == 0 ? text::semibold : 0);
+                        return std::max({p.measure(row.text, {.size = size, .features = features}), p.measure(row.roma, {.size = roma_sz, .features = text::lyrics}),
+                                         p.measure(row.trans, {.size = sub, .features = text::lyrics})});
+                    };
+                    text_width = std::max(text_width, width(c.shown[i]));
                     if (change < 1) {
-                        text_width = std::max(
-                            {text_width, p.measure(c.prev[i].text, {.size = size}), p.measure(c.prev[i].roma, {.size = roma_sz}), p.measure(c.prev[i].trans, {.size = sub})});
+                        text_width = std::max(text_width, width(c.prev[i]));
                     }
                 }
-                desktop_w = std::clamp(text_width + 64, 360.f, area.w - 2 * desktop_edge);
+                desktop_w = std::min(std::max(text_width + 64, 360.f), area.w - 2 * desktop_edge);
             }
             panel_width = ui.spring(ui.id("floating-width"), desktop_w, 320);
         }
@@ -671,7 +680,7 @@ namespace lyren {
             const float baseline = top + line_height * 0.76f;
             p.set_zoom(pose.scale, anchor, baseline);
             // Active line leads in semibold + highlight; waiting line stays regular, smaller and quieter.
-            const uint8_t weight = active ? text::semibold : 0;
+            const uint8_t weight = static_cast<uint8_t>((active ? text::semibold : 0) | text::lyrics);
             const ui::Color lead_color = active ? (shown.timed || line ? sung : t.lyric_text) : t.lyric_text;
             const float halo = active ? 1.f : 0.45f;
             floating_text(ui, anchor, baseline, live ? std::string_view(live->text) : std::string_view(shown.text), active ? live : nullptr, size, text_max_w, lead_color,
@@ -679,12 +688,12 @@ namespace lyren {
             float sub_y = top + line_height;
             if (!shown.roma.empty()) {
                 floating_text(ui, anchor, sub_y + roma_sz * 1.05f, shown.roma, nullptr, roma_sz, text_max_w, t.lyric_text.with_alpha(active ? 0.72f : 0.56f), t.lyric_text, 0,
-                              align, 0, halo * 0.6f);
+                              align, text::lyrics, halo * 0.6f);
                 sub_y += std::round(roma_sz * 1.3f);
             }
             if (!shown.trans.empty()) {
-                floating_text(ui, anchor, sub_y + sub * 1.05f, shown.trans, nullptr, sub, text_max_w, t.lyric_text.with_alpha(active ? 0.82f : 0.65f), t.lyric_text, 0, align, 0,
-                              halo * 0.7f);
+                floating_text(ui, anchor, sub_y + sub * 1.05f, shown.trans, nullptr, sub, text_max_w, t.lyric_text.with_alpha(active ? 0.82f : 0.65f), t.lyric_text, 0, align,
+                              text::lyrics, halo * 0.7f);
             }
             p.set_zoom(1);
         };

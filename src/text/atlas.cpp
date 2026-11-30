@@ -125,8 +125,8 @@ namespace lyren::text {
     }
 
     const AtlasEntry &Atlas::glyph(uint16_t face, uint32_t gid, float size, int subpixel) {
-        Face &f = fonts_.face(face);
-        if (f.color) {
+        const bool color = fonts_.is_color(face);
+        if (color) {
             subpixel = 0; // bitmaps do not shift by a fraction of a pixel
         }
         uint32_t q = static_cast<uint32_t>(std::lround(size * 4));
@@ -135,8 +135,9 @@ namespace lyren::text {
             return it->second;
         }
 
+        Face &f = fonts_.face(face);
         AtlasEntry e;
-        if (f.color) {
+        if (color) {
             e = color_glyph(f, gid, static_cast<float>(q) / 4);
         } else if (f.ft) {
             FT_Set_Char_Size(f.ft, 0, FT_F26Dot6(q * 16), 0, 0);

@@ -36,7 +36,7 @@ struct glz::meta<lyren::TrialMode> {
 template <>
 struct glz::meta<lyren::ThemeMode> {
     using enum lyren::ThemeMode;
-    static constexpr auto value = enumerate(dark, light);
+    static constexpr auto value = enumerate(dark, light, system);
 };
 
 template <>
@@ -65,11 +65,25 @@ namespace lyren {
         return {reinterpret_cast<const char *>(default_config), sizeof default_config};
     }
 
+    struct RoleOverrides {
+        struct Theme {
+            text::FontSpec fonts;
+        } theme;
+    };
+
     std::expected<Config, std::string> parse_config(std::string_view toml) {
         Config c;
         std::string buf(toml);
         if (auto ec = glz::read<glz::opts{.format = glz::TOML}>(c, buf)) {
             return std::unexpected(glz::format_error(ec, buf));
+        }
+        if (!c.theme.font.empty()) {
+            // Apply explicit per-role values (including an empty system default) over the old shared family.
+            RoleOverrides roles{{{c.theme.font, c.theme.font}}};
+            if (auto ec = glz::read<glz::opts{.format = glz::TOML, .error_on_unknown_keys = false}>(roles, buf)) {
+                return std::unexpected(glz::format_error(ec, buf));
+            }
+            c.theme.fonts = std::move(roles.theme.fonts);
         }
         return c;
     }
@@ -126,7 +140,8 @@ namespace lyren {
                     if (value.empty()) {
                         return std::string(toml.substr(0, pos)) + std::string(toml.substr(std::min(end + 1, toml.size())));
                     }
-                    auto old = trim(l.substr(l.find('=') + 1));
+                    auto old = l.substr(l.find('=') + 1);
+                    old.remove_prefix(std::min(old.find_first_not_of(" \t"), old.size()));
                     size_t begin = static_cast<size_t>(old.data() - toml.data());
                     return std::format("{}{}{}", toml.substr(0, begin), value, toml.substr(begin + value_size(old)));
                 }
@@ -191,7 +206,7 @@ namespace lyren {
         std::ifstream in(f.path);
         f.text.assign(std::istreambuf_iterator<char>(in), {});
         if (auto c = parse_config(f.text)) {
-            f.config = *c;
+            f.config = std::move(*c);
         } else {
             f.error = c.error();
         }
@@ -229,36 +244,60 @@ namespace lyren {
             std::filesystem::remove(tmp, ec);
             return std::unexpected("Settings were not saved: could not replace " + f.path.string());
         }
-        f.config = *c;
+        f.config = std::move(*c);
         f.error.clear();
         f.text = std::move(text);
         return {};
     }
 
-    ConfigWatcher::ConfigWatcher(Loop &loop, std::filesystem::path path, std::move_only_function<void()> on_change)
+    void ConfigWatcher::rebind_themes() {
+        if (themes_wd_ >= 0) {
+            inotify_rm_watch(fd_, themes_wd_);
+            themes_wd_ = -1;
+        }
+        const auto dir = path_.parent_path() / "themes";
+        themes_wd_ = inotify_add_watch(fd_, dir.c_str(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_DELETE_SELF | IN_MOVE_SELF | IN_ONLYDIR);
+    }
+
+    ConfigWatcher::ConfigWatcher(Loop &loop, std::filesystem::path path, std::move_only_function<void(bool themes_changed)> on_change)
     : loop_(loop),
       path_(std::move(path)),
       on_change_(std::move(on_change)),
       fd_(inotify_init1(IN_CLOEXEC | IN_NONBLOCK)) {
-        // Editors save by rename, so watch the directory rather than the file.
-        inotify_add_watch(fd_, path_.parent_path().c_str(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE);
+        // Editors save by rename, so watch the config directory (which also catches themes/ creation and replacement).
+        dir_wd_ = inotify_add_watch(fd_, path_.parent_path().c_str(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_MOVED_FROM);
+        rebind_themes();
         loop_.watch(fd_, EPOLLIN, [this](uint32_t) {
             alignas(inotify_event) std::array<char, 4096> buf;
-            bool hit = false;
+            bool hit = false, themes = false, rebind = false;
             ssize_t n;
             while ((n = read(fd_, buf.data(), buf.size())) > 0) {
                 for (char *p = buf.data(); p < buf.data() + n;) {
                     auto *e = reinterpret_cast<inotify_event *>(p);
-                    hit |= e->len && path_.filename() == e->name;
+                    const std::string_view name = e->len ? std::string_view(e->name) : std::string_view{};
+                    if (e->wd == dir_wd_) {
+                        rebind |= name == "themes";
+                        hit |= name == path_.filename();
+                    } else if (e->wd == themes_wd_ && themes_wd_ >= 0) {
+                        rebind |= (e->mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED)) != 0;
+                        themes |= name.ends_with(".toml");
+                    } else if (e->mask & IN_Q_OVERFLOW) {
+                        rebind = true;
+                    }
                     p += sizeof(inotify_event) + e->len;
                 }
             }
-            if (!hit) {
+            if (rebind) {
+                rebind_themes();
+                themes = true;
+            }
+            if (!hit && !themes) {
                 return;
             }
+            themes_changed_ |= themes;
             loop_.cancel(pending_);
             pending_ = loop_.after(150ms, [this] {
-                on_change_();
+                on_change_(std::exchange(themes_changed_, false));
             });
         });
     }

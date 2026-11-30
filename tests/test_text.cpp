@@ -36,7 +36,7 @@ TEST_CASE("cache keys own borrowed text and distinguish every variant") {
 }
 
 TEST_CASE("shaping reuses borrowed text while keeping font features separate") {
-    text::Fonts fonts("sans-serif");
+    text::Fonts fonts;
     text::Shaper shaper(fonts);
     std::string input = "[0123456789]";
     const auto &normal = shaper.shape(std::string_view(input).substr(1, 10));
@@ -51,7 +51,7 @@ TEST_CASE("shaping reuses borrowed text while keeping font features separate") {
 }
 
 TEST_CASE("overlay frames preserve the window's last shaped text under cache pressure") {
-    text::Fonts fonts("sans-serif");
+    text::Fonts fonts;
     text::Shaper shaper(fonts);
     using Surface = text::Shaper::Surface;
     shaper.begin_frame(Surface::window);
@@ -88,7 +88,7 @@ TEST_CASE("overlay frames preserve the window's last shaped text under cache pre
 }
 
 TEST_CASE("weights shape as their own runs and never lose a glyph") {
-    text::Fonts fonts("sans-serif");
+    text::Fonts fonts;
     text::Shaper shaper(fonts);
     const std::string_view text = "Lyren 弦间 0123";
     const auto &regular = shaper.shape(text);
@@ -101,11 +101,6 @@ TEST_CASE("weights shape as their own runs and never lose a glyph") {
     CHECK(semibold.glyphs.size() == regular.glyphs.size());
     CHECK(medium.width >= regular.width - 1e-3f);
     CHECK(semibold.width >= medium.width - 1e-3f);
-    for (int weight = 0; weight < text::Fonts::weights; ++weight) {
-        CHECK(fonts.face(fonts.face_for(U'A', false, weight)).hb != nullptr);
-    }
-    // Out-of-range weights clamp instead of reading past the chains.
-    CHECK(fonts.face_for(U'A', false, 9) == fonts.face_for(U'A', false, text::Fonts::weights - 1));
     CHECK(&shaper.shape(text, text::semibold | text::tabular_nums) != &semibold);
 
     // Dedicated numeric/monospace feature shapes separately, gives uniform digit advances, and keeps CJK fallback intact.
@@ -118,6 +113,80 @@ TEST_CASE("weights shape as their own runs and never lose a glyph") {
     CHECK(shaper.shape("1", text::medium | text::mono).width == doctest::Approx(w0));
     CHECK(shaper.shape("8", text::medium | text::mono).width == doctest::Approx(w0));
     CHECK(shaper.shape("14:32 弦间", text::medium | text::mono).glyphs.size() == shaper.shape("14:32 弦间", text::medium).glyphs.size());
+}
+
+TEST_CASE("system font enumeration, per-role routing, and bounded preview faces") {
+    const auto installed = text::list_system_fonts();
+    REQUIRE_FALSE(installed.empty());
+    for (size_t i = 1; i < installed.size(); ++i) {
+        CHECK(installed[i - 1].family != installed[i].family);
+    }
+
+    auto pick = [&](auto pred) -> const text::FontInfo * {
+        const auto it = std::ranges::find_if(installed, pred);
+        return it == installed.end() ? nullptr : &*it;
+    };
+    const auto *latin = pick([](const auto &f) {
+        return !f.cjk && !f.mono;
+    });
+    const auto *cjk = pick([](const auto &f) {
+        return f.cjk && !f.mono;
+    });
+    const auto *mono = pick([&](const auto &f) {
+        return f.mono && (!latin || f.family != latin->family) && (!cjk || f.family != cjk->family);
+    });
+    const auto *lyrics = pick([&](const auto &f) {
+        return f.cjk && f.serif && (!cjk || f.family != cjk->family);
+    });
+
+    text::Fonts fonts({latin ? latin->family : "", cjk ? cjk->family : "", mono ? mono->family : "", lyrics ? lyrics->family : ""});
+    text::Shaper shaper(fonts);
+
+    if (latin && cjk) {
+        const uint16_t la = fonts.face_for(U'A'), zh = fonts.face_for(U'弦');
+        CHECK(la != zh);
+        CHECK(fonts.face(la).path == latin->path);
+        CHECK(fonts.face(la).index == latin->index);
+        const auto &mixed = shaper.shape("Lyren 弦间");
+        REQUIRE(mixed.glyphs.size() >= 8);
+        CHECK(mixed.glyphs.front().face == la);
+        CHECK(mixed.glyphs.back().face == zh);
+    }
+    if (const auto open_sans = std::ranges::find(installed, std::string_view("Open Sans"), &text::FontInfo::family); open_sans != installed.end()) {
+        text::Fonts os_fonts({.latin = "Open Sans"});
+        const auto &applied = os_fonts.face(os_fonts.face_for(U'A'));
+        CHECK(applied.path == open_sans->path);
+        CHECK(applied.index == open_sans->index);
+    }
+    if (mono && latin) {
+        const uint16_t digit = fonts.face_for(U'0', text::tabular_nums);
+        CHECK(digit != fonts.face_for(U'0'));
+        CHECK(fonts.face_for(U':', text::tabular_nums) == digit);
+        CHECK(fonts.face_for(U'k', text::tabular_nums) == fonts.face_for(U'k'));
+    }
+    if (lyrics && cjk) {
+        CHECK(fonts.face_for(U'弦', text::lyrics) != fonts.face_for(U'弦'));
+        CHECK(&shaper.shape("风吹过窗台", text::lyrics) != &shaper.shape("风吹过窗台"));
+    }
+    if (mono) {
+        const uint16_t pf = fonts.preview_face(mono->path, mono->index);
+        REQUIRE(pf != text::no_face);
+        CHECK(fonts.preview_face(mono->path, mono->index) == pf);
+        const auto &previewed = shaper.shape("Aa 123", 0, pf);
+        REQUIRE_FALSE(previewed.glyphs.empty());
+        CHECK(previewed.glyphs.front().face == pf);
+        const float expected_w = previewed.width;
+        for (size_t i = 0; i < std::min<size_t>(installed.size(), text::Fonts::max_open_previews + 8); ++i) {
+            if (const uint16_t id = fonts.preview_face(installed[i].path, installed[i].index); id != text::no_face) {
+                (void)fonts.face(id);
+            }
+        }
+        CHECK(fonts.open_preview_count() <= text::Fonts::max_open_previews);
+        fonts.trim();
+        CHECK(fonts.open_preview_count() == 0);
+        CHECK(fonts.face(pf).hb != nullptr);
+        CHECK(shaper.shape("Aa 123", 0, pf).width == doctest::Approx(expected_w));
+    }
 }
 
 TEST_CASE("every embedded icon rasterizes cleanly with supersampled antialiasing and dedicated fill variants") {

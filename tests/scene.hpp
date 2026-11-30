@@ -67,10 +67,7 @@ namespace lyren::test {
               }),
           config_(configure(options)),
           shell(deps(options), saved(options)) {
-            std::string errors;
-            theme_ = ui::Theme::from(config_, errors);
-            stage_ = theme_.stage(theme_.accent);
-            REQUIRE(errors.empty());
+            apply_theme();
             painter.record(true);
             if (options.signed_in) {
                 spawn(shell.library.load(Source::netease));
@@ -137,6 +134,13 @@ namespace lyren::test {
             draw(w, h, input);
             return draw(w, h);
         }
+        // Commits UTF-8 text into the focused input, followed by a frame for the resulting state to show.
+        std::span<const ui::Painter::Run> type(std::string_view text, float w = 1180, float h = 760) {
+            ui::FrameInput input = pointer_;
+            input.commit = std::string(text);
+            draw(w, h, input);
+            return draw(w, h);
+        }
         // Renders one frame of the desktop lyrics overlay and returns its input rect.
         ui::Rect draw_desktop(float w = 1280, float h = 720, ui::FrameInput input = {}, double dt = 1.0) {
             now += dt;
@@ -150,6 +154,13 @@ namespace lyren::test {
         Config &config() {
             return config_;
         }
+        void apply_theme() {
+            std::string errors;
+            theme_ = ui::Theme::from(config_, errors, shell.theme_env);
+            stage_ = theme_.stage(theme_.stage_accent);
+            REQUIRE(errors.empty());
+        }
+        std::vector<std::tuple<std::string, std::string, std::string>> setting_changes;
 
         // The first thing drawn last frame with this text, or this icon's name.
         const ui::Painter::Run *find(std::string_view text, bool icon = false) const {
@@ -192,7 +203,7 @@ namespace lyren::test {
         }
 
         Graphics g;
-        text::Fonts fonts{"sans-serif"};
+        text::Fonts fonts;
         text::Shaper shaper{fonts};
         text::Atlas atlas{g.renderer, fonts};
         ui::Painter painter{atlas, shaper, fonts};
@@ -222,7 +233,12 @@ namespace lyren::test {
                     .images = images_,
                     .store = &store_,
                     .config = config_,
-                    .set_settings = [](std::span<const SettingChange>) {},
+                    .set_settings =
+                        [this](std::span<const SettingChange> changes) {
+                            for (const auto &c : changes) {
+                                setting_changes.emplace_back(std::string(c.section), std::string(c.key), std::string(c.value));
+                            }
+                        },
                     .desktop_changed = [] {},
                     .open_config = [] {},
                     .redraw = [] {},

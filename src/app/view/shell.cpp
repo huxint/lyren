@@ -103,6 +103,10 @@ namespace lyren {
             window_ = std::pair{saved.width, saved.height};
         }
         playback.on_change = [this] {
+            if (!playback.current()) {
+                accent_hue_ = -2;
+                accent_to_ = {};
+            }
             changed();
         };
         playback.connect(library);
@@ -158,40 +162,34 @@ namespace lyren {
         playback.config_changed();
     }
 
-    ui::Color Shell::accent(double now, bool dark, bool &animating) {
-        // -2: not known yet (cover still loading), -1: a colourless cover.
-        float hue = 0.98f;
-        if (const Track *track = playback.current()) {
+    ui::Color Shell::accent(double now, bool dark, bool &animating, ui::Color fallback) {
+        const Track *track = playback.current();
+        float hue = -2; // unknown until the cover loads, -1 for a colourless cover
+        if (track) {
             const auto &art = images.get(track->cover, static_cast<uint32_t>(Images::tier(stage.cover_px())));
-            hue = art.ready ? art.hue : art.failed ? -1 : -2;
+            hue = art.ready ? art.hue : art.failed ? -1.f : -2.f;
         }
-        auto color = [](float h, bool on_dark) {
-            if (h == -1) {
-                return on_dark ? ui::Color{0.86f, 0.86f, 0.88f, 1} : ui::Color{0.29f, 0.33f, 0.40f, 1};
-            }
-            return ui::accent_for_hue(h, on_dark);
-        };
-        const double duration = 0.8 * env.config.theme.motion;
-        auto progress = [&] {
-            return duration > 0 ? ease::standard(std::clamp(static_cast<float>((now - accent_time_) / duration), 0.f, 1.f)) : 1.f;
-        };
         if (accent_hue_ == -2 && hue == -2) {
-            hue = 0.98f;
+            accent_to_[dark] = fallback;
+            return fallback;
         }
+
+        const double duration = 0.8 * env.config.theme.motion;
+        float k = duration > 0 ? ease::standard(std::clamp(static_cast<float>((now - accent_time_) / duration), 0.f, 1.f)) : 1.f;
         if (hue != -2 && hue != accent_hue_) {
-            const bool first = accent_hue_ == -2;
+            const bool fade = duration > 0 && (accent_to_[0] || accent_to_[1]);
             for (bool on_dark : {false, true}) {
-                auto &from = accent_from_[on_dark];
-                from = first ? color(hue, on_dark) : from.mix(color(accent_hue_, on_dark), progress());
+                auto &to = accent_to_[on_dark];
+                const auto next = hue >= 0 ? ui::accent_for_hue(hue, on_dark) : on_dark ? ui::Color{0.86f, 0.86f, 0.88f, 1} : ui::Color{0.29f, 0.33f, 0.40f, 1};
+                accent_from_[on_dark] = accent_hue_ == -2 ? to.value_or(next) : accent_from_[on_dark].mix(*to, k);
+                to = next;
             }
             accent_hue_ = hue;
-            accent_time_ = first ? -10 : now;
+            accent_time_ = fade ? now : now - duration;
+            k = fade ? 0.f : 1.f;
         }
-        const float t = progress();
-        if (t < 1) {
-            animating = true;
-        }
-        return accent_from_[dark].mix(color(accent_hue_, dark), t);
+        animating |= k < 1;
+        return k < 1 ? accent_from_[dark].mix(*accent_to_[dark], k) : *accent_to_[dark];
     }
 
     void Shell::back() {
@@ -417,12 +415,13 @@ namespace lyren {
         const auto &t = ui.theme();
         const Page on = browser.route().page;
         // The page is an architectural sheet with a whisper wash of its own colour at the top.
-        p.rect(area, t.surface, t.radius_l());
+        p.rect(area, t.surface, t.radius_l(), t.surface_edge(1.1f), 1);
         const float enter = ui.progress(browser.entered, ui::pace::glide);
         if (on != Page::search && on != Page::settings && on != Page::profile && on != Page::recommend && on != Page::stats) {
             const float hue = pages.hue(ui);
-            const ui::Color tint = hue >= 0 ? ui::hsl(hue, 0.5f, 0.5f) : t.accent;
-            p.gradient({area.x, area.y, area.w, 240}, tint.with_alpha((t.dark ? 0.10f : 0.055f) * enter), tint.with_alpha(0), t.radius_l());
+            const ui::Color tint = hue >= 0 ? ui::hsl(hue, 0.45f, 0.5f) : t.accent;
+            const float wash = (hue < 0 && t.neutral_accent) ? (t.dark ? 0.04f : 0.03f) : (t.dark ? 0.075f : 0.055f);
+            p.gradient({area.x, area.y, area.w, 240}, tint.with_alpha(wash * enter), tint.with_alpha(0), t.radius_l());
         }
         ui.push_clip(area);
         {

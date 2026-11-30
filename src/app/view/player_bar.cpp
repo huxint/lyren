@@ -89,8 +89,8 @@ namespace lyren {
         ui::Enabled reachable(ui, shown >= 0.9f, 1);
 
         if (track) {
-            const bool has_t = has_translation(playback_.lyrics());
-            const bool has_r = has_romanization(playback_.lyrics());
+            const bool has_t = playback_.has_translation();
+            const bool has_r = playback_.has_romanization();
             const bool has_aux = has_t || has_r;
             const ui::Id id = ui.id("translation"), present_id = ui::sub_id(id, 1);
             const float present = ui.spring(present_id, playback_.lyrics_loading() ? ui.spring_value(present_id, 0) : has_aux ? 1.f : 0.f, 260);

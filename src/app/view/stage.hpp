@@ -25,6 +25,9 @@ namespace lyren {
         LyricAux aux() const {
             return aux_;
         }
+        void invalidate_text_layout() {
+            layout_size_ = 0;
+        }
         void set_aux(LyricAux aux);
         void cycle_aux();
         void save(SavedStateView &to) const;
@@ -68,7 +71,6 @@ namespace lyren {
         std::vector<Block> layout_;
         std::vector<std::string_view> wrapped_; // all display lines, borrowing from the current lyrics
         float layout_w_ = 0, layout_size_ = 0;
-        std::string layout_font_;
         uint64_t layout_serial_ = 0; // the lyrics the layout was made from
         LyricAux layout_aux_ = LyricAux::translation;
         std::optional<ScrollTarget> settled_; // all springs rest at these offsets until the focus, layout or manual scroll changes

@@ -90,24 +90,12 @@ namespace lyren {
     }
 
     void Stage::cycle_aux() {
-        const bool has_t = has_translation(playback_.lyrics());
-        const bool has_r = has_romanization(playback_.lyrics());
+        const bool has_t = playback_.has_translation();
+        const bool has_r = playback_.has_romanization();
         LyricAux next = LyricAux::none;
         if (has_t && has_r) {
-            switch (aux_) {
-                case LyricAux::none:
-                    next = LyricAux::translation;
-                    break;
-                case LyricAux::translation:
-                    next = LyricAux::romanization;
-                    break;
-                case LyricAux::romanization:
-                    next = LyricAux::both;
-                    break;
-                case LyricAux::both:
-                    next = LyricAux::none;
-                    break;
-            }
+            constexpr std::array cycle{LyricAux::translation, LyricAux::romanization, LyricAux::both, LyricAux::none};
+            next = cycle[std::to_underlying(aux_)];
         } else if (has_t) {
             next = wants_translation(aux_) ? LyricAux::none : LyricAux::translation;
         } else if (has_r) {
@@ -483,7 +471,8 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &lines = playback_.lyrics();
-        const TextStyle main{.size = t.fs(lyric_size), .features = text::semibold}, roma{.size = t.fs(type::label)}, sub{.size = t.fs(type::lead)};
+        const TextStyle main{.size = t.fs(lyric_size), .features = text::semibold | text::lyrics}, roma{.size = t.fs(type::label), .features = text::lyrics},
+            sub{.size = t.fs(type::lead), .features = text::lyrics};
         const float main_lh = std::round(main.size * 1.45f), roma_lh = std::round(roma.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = 20, soft = main.size * 0.8f;
         const uint64_t serial = playback_.lyrics_serial();
         if (layout_serial_ != serial) {
@@ -504,7 +493,7 @@ namespace lyren {
             return ui.label({r.x + (r.w - w) / 2 * centered, r.y, w + 1, r.h}, lyren::tr("No lyrics available"), style);
         }
         const bool new_lines = layout_.size() != lines.size();
-        if (new_lines || layout_w_ != r.w || layout_size_ != main.size || layout_font_ != env_.config.theme.font || layout_aux_ != aux_) {
+        if (new_lines || layout_w_ != r.w || layout_size_ != main.size || layout_aux_ != aux_) {
             layout_.resize(lines.size());
             wrapped_.clear();
             float y = 0;
@@ -514,11 +503,11 @@ namespace lyren {
                 p.wrap_into(wrapped_, l.text, main.size, r.w, main.features);
                 block.main_end = wrapped_.size();
                 if (show_roma && !l.romanization.empty()) {
-                    p.wrap_into(wrapped_, l.romanization, roma.size, r.w);
+                    p.wrap_into(wrapped_, l.romanization, roma.size, r.w, roma.features);
                 }
                 block.roma_end = wrapped_.size();
                 if (show_trans && !l.translation.empty()) {
-                    p.wrap_into(wrapped_, l.translation, sub.size, r.w);
+                    p.wrap_into(wrapped_, l.translation, sub.size, r.w, sub.features);
                 }
                 block.end = wrapped_.size();
                 block.y = y;
@@ -526,7 +515,7 @@ namespace lyren {
                           static_cast<float>(block.end - block.roma_end) * sub_lh;
                 y += block.h + gap;
             }
-            layout_serial_ = serial, layout_w_ = r.w, layout_size_ = main.size, layout_font_ = env_.config.theme.font, layout_aux_ = aux_;
+            layout_w_ = r.w, layout_size_ = main.size, layout_aux_ = aux_;
         }
         const auto &blocks = layout_;
         const float total = blocks.back().y + blocks.back().h;

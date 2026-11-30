@@ -49,8 +49,8 @@ namespace lyren {
             text::Atlas atlas;
             ui::Painter painter;
 
-            TextStack(gfx::Renderer &renderer, const std::string &family)
-            : fonts(family),
+            TextStack(gfx::Renderer &renderer, const text::FontSpec &spec)
+            : fonts(spec),
               shaper(fonts),
               atlas(renderer, fonts),
               painter(atlas, shaper, fonts) {}
@@ -99,11 +99,12 @@ namespace lyren {
         void on_key(const wl::KeyEvent &e);
         void on_text_input(const wl::TextInputEvent &e);
         void note_input();
-        void reload_config();
+        void reload_config(bool themes_changed);
+        bool reload_custom_schemes();
         // Applies config_ after it replaced previous.
         void config_updated(const Config &previous);
-        void apply_config(bool initial);
-        void load_text(const std::string &family);
+        void apply_config();
+        void load_text();
         void toast(std::string message);
         // Replays synthetic input (development aid for visual checks); see main.cpp for the commands.
         void run_script(size_t line);

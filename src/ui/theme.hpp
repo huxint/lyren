@@ -1,9 +1,13 @@
 #pragma once
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
+#include <ranges>
+#include <span>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "sys/config.hpp"
 
@@ -18,25 +22,63 @@ namespace lyren::ui {
         constexpr Color mix(Color o, float t) const {
             return {r + (o.r - r) * t, g + (o.g - g) * t, b + (o.b - b) * t, a + (o.a - a) * t};
         }
-        float luminance() const {
-            return 0.2126f * r + 0.7152f * g + 0.0722f * b;
-        }
+        // WCAG relative luminance (linearized sRGB).
+        float luminance() const;
+        bool operator==(const Color &) const = default;
     };
 
     // "#rgb", "#rrggbb" or "#rrggbbaa".
     std::optional<Color> parse_color(std::string_view s);
-    // "#rrggbb", or "#rrggbbaa" when not opaque.
-    std::string format_color(Color c);
     Color hsl(float h, float s, float l);
-    // An accent for a cover's hue (0..1): the same perceived lightness whatever the hue, as vivid as sRGB allows;
-    // lighter on dark backgrounds.
+    // An accent for a cover's hue (0..1): calibrated OKLab lightness and chroma per hue band so dark mode stays calm
+    // without neon spikes and light mode preserves crisp contrast.
     Color accent_for_hue(float hue, bool dark);
+
+    // Complete surface & text palette for a built-in or user-supplied color scheme.
+    struct ColorScheme {
+        std::string id;
+        std::string name;
+        bool dark = true;
+        Color bg, surface, elevated, border, text, text_dim, danger;
+        Color accent;
+        bool custom = false;
+        bool operator==(const ColorScheme &) const = default;
+    };
+
+    // Named accent preset tuned separately for dark and light surfaces.
+    struct AccentPreset {
+        std::string_view id;
+        std::string_view name;
+        Color dark;
+        Color light;
+        constexpr Color for_mode(bool is_dark) const {
+            return is_dark ? dark : light;
+        }
+    };
+
+    std::span<const ColorScheme> builtin_schemes();
+    std::span<const AccentPreset> accent_presets();
+    const AccentPreset *find_accent_preset(std::string_view id);
+    struct ThemeEnv {
+        bool system_dark = true;
+        std::vector<ColorScheme> custom_schemes;
+
+        auto schemes(bool dark) const {
+            return std::views::concat(builtin_schemes(), std::span{custom_schemes}) | std::views::filter([dark](const ColorScheme &s) {
+                       return s.dark == dark;
+                   });
+        }
+        const ColorScheme &selected(const Config::Theme &config, bool dark) const;
+    };
+    // Loads valid ~/.config/lyren/themes/*.toml color schemes; invalid files are logged and skipped.
+    std::vector<ColorScheme> load_custom_schemes(const std::filesystem::path &dir);
 
     struct TextStyle {
         float size = 14;
         Color color;
         uint8_t features = 0;
-        bool silhouette = false; // colour glyphs (emoji) take the colour as a solid shape, for outlines
+        bool silhouette = false;       // colour glyphs (emoji) take the colour as a solid shape, for outlines
+        uint16_t face = text::no_face; // optional direct face override for live font-picker previews
     };
 
     // The type scale, in logical pixels at the default text size; Theme::fs and Theme::style scale it.
@@ -73,12 +115,14 @@ namespace lyren::ui {
 
     struct Theme {
         Color bg, surface, elevated, border, text, text_dim, accent, danger;
+        Color stage_accent; // accent calibrated for the dark cover-lit stage & desktop lyrics
         Color hover, press, shadow;
         float font_size = 14; // base size; the type scale follows it
         float radius = 10;    // medium; small and large follow it
         float motion = 1;
         bool dark = true;
         bool auto_accent = true; // accent follows the cover of the current track
+        bool neutral_accent = false;
         // Desktop lyrics: the sung part (unset follows the accent), the rest, and an outline that reads over anything.
         std::optional<Color> lyric_sung;
         Color lyric_text, lyric_outline;
@@ -117,9 +161,9 @@ namespace lyren::ui {
         Color surface_edge(float k = 1) const {
             return text.with_alpha((dark ? 0.05f : 0.045f) * k);
         }
-        // Readable on the accent, which follows the cover and can be light.
+        // Readable on the accent: picks whichever foreground gives higher WCAG contrast (equal at Y ≈ 0.1925).
         Color on_accent() const {
-            return accent.luminance() > 0.6f ? Color{0.07f, 0.07f, 0.08f, 1} : Color{1, 1, 1, 1};
+            return accent.luminance() > 0.1925f ? Color{0.07f, 0.07f, 0.08f, 1} : Color{1, 1, 1, 1};
         }
 
         // The colours k of the way to o; sizes stay. For things that move between the window and the stage.
@@ -128,7 +172,7 @@ namespace lyren::ui {
         Theme stage(Color accent) const;
 
         // Builds the theme from config; invalid values fall back to defaults and are described in errors.
-        static Theme from(const Config &config, std::string &errors);
+        static Theme from(const Config &config, std::string &errors, const ThemeEnv &env = {});
     };
 
 } // namespace lyren::ui

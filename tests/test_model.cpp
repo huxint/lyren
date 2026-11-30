@@ -1261,14 +1261,12 @@ TEST_CASE("Playback cross-platform lyrics fallback defers line-only reveal and u
     config.playback.lyric_fallback = true;
     double clock = 100.0;
 
-    test::Gate fallback_gate;
+    test::Gate first, second;
+    auto *fallback = &first;
     test::Service ncm, qq;
-    ncm.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
-        co_return Stream{.url = "http://127.0.0.1:1/track.mp3", .level = "standard"};
-    };
     // Primary returns line-only LRC without word timing.
     ncm.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
-        co_return parse_lyrics("[00:10.00]Night Train\n");
+        co_return parse_lyrics("[00:10.00]Night Train\n", "[00:10.00]夜行列车\n");
     };
     // QQ Music has a strict match with word-timed QRC + romanization.
     qq.on_search = [](std::string, SearchKind, int, int) -> Task<Result<Batch>> {
@@ -1276,8 +1274,8 @@ TEST_CASE("Playback cross-platform lyrics fallback defers line-only reveal and u
         co_return Batch{.tracks = {std::move(match)}, .total = 1};
     };
     qq.on_lyrics = [&](Track) -> Task<Result<std::vector<LyricLine>>> {
-        co_await fallback_gate;
-        co_return parse_qrc("[10000,2000]Night (10000,1000)Train(11000,1000)\n", "[00:10.00]夜行列车\n", "[10000,2000]nait (10000,1000)torein(11000,1000)\n");
+        co_await *fallback;
+        co_return parse_qrc("[10000,2000]Night (10000,1000)Train(11000,1000)\n", "", "[10000,2000]nait (10000,1000)torein(11000,1000)\n");
     };
 
     ProviderRegistry reg;
@@ -1298,25 +1296,53 @@ TEST_CASE("Playback cross-platform lyrics fallback defers line-only reveal and u
     Playback playback(env, player, true, saved);
 
     const Track song{.id = "n-1", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::netease};
-    playback.play({song}, 0);
+    playback.enqueue(song);
 
     // While the fallback upgrade is still within its brief grace window, primary line-only lyrics stay held so the UI doesn't flash and swap.
     CHECK(playback.lyrics().empty());
     CHECK(playback.lyrics_loading());
 
-    fallback_gate.release();
-    REQUIRE(playback.lyrics().size() == 1);
-    CHECK_FALSE(playback.lyrics_loading());
-    CHECK(has_word_timing(playback.lyrics()));
-    CHECK(has_translation(playback.lyrics()));
-    CHECK(has_romanization(playback.lyrics()));
+    SUBCASE("an old fallback cannot cancel the next song's pending reveal") {
+        playback.clear();
+        fallback = &second;
+        auto next = song;
+        next.id = "n-2";
+        playback.enqueue(next);
+        first.release();
+        CHECK(playback.lyrics_loading());
 
-    // With lyric_fallback disabled, primary line-only lyrics publish immediately.
-    config.playback.lyric_fallback = false;
-    const Track song2{.id = "n-2", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::netease};
-    playback.play({song2}, 0);
-    REQUIRE(playback.lyrics().size() == 1);
-    CHECK_FALSE(has_word_timing(playback.lyrics()));
+        env.redraw = [&] {
+            if (!playback.lyrics_loading()) {
+                loop.quit();
+            }
+        };
+        const auto timeout = loop.after(1s, [&] {
+            loop.quit();
+        });
+        loop.run();
+        loop.cancel(timeout);
+        CHECK_FALSE(playback.lyrics().empty());
+        CHECK_FALSE(has_word_timing(playback.lyrics()));
+        second.release();
+        CHECK(has_word_timing(playback.lyrics()));
+        CHECK(playback.has_translation());
+    }
+    SUBCASE("a fast upgrade publishes once with the available secondary tracks") {
+        first.release();
+        REQUIRE(playback.lyrics().size() == 1);
+        CHECK_FALSE(playback.lyrics_loading());
+        CHECK(has_word_timing(playback.lyrics()));
+        CHECK(playback.has_translation());
+        CHECK(playback.has_romanization());
+
+        config.playback.lyric_fallback = false;
+        playback.clear();
+        playback.enqueue(song);
+        REQUIRE(playback.lyrics().size() == 1);
+        CHECK_FALSE(has_word_timing(playback.lyrics()));
+        CHECK(playback.has_translation());
+        CHECK_FALSE(playback.has_romanization());
+    }
 }
 
 TEST_CASE("LocalPlaylists persist mixed-platform playlists and roundtrip M3U8, JSON, and plain text") {

@@ -213,9 +213,9 @@ namespace lyren::ui {
         float hot = anim(sub_id(id, 1), it.hovered ? 1 : 0, 150);
         float down = anim(sub_id(id, 0xd0), it.held ? 1 : 0, 90);
         p_->rect(r, t.text.with_alpha(0.16f + 0.06f * hot).mix(t.accent, k), t.round(r.h));
-        // The knob stretches while pressed.
+        // The knob stretches while pressed; flip ink cleanly on bright accents (e.g. dark neutral mode).
         float d = r.h - 6, stretch = 4 * down;
-        p_->rect({r.x + 3 + (r.w - 6 - d - stretch) * k, r.y + 3, d + stretch, d}, white, t.round(d));
+        p_->rect({r.x + 3 + (r.w - 6 - d - stretch) * k, r.y + 3, d + stretch, d}, white.mix(t.on_accent(), k), t.round(d));
         return it.clicked;
     }
 

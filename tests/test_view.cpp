@@ -1837,3 +1837,107 @@ TEST_CASE("desktop lyrics style switching, floating options, and island controls
         CHECK(scene.find("灵动岛翻译行") == nullptr);
     }
 }
+
+TEST_CASE("appearance settings switch schemes by polarity and open interactive font picker") {
+    gfx::select_driver(GpuChoice::integrated);
+    using Change = std::tuple<std::string, std::string, std::string>;
+
+    SUBCASE("theme mode and color scheme cards follow dark/light polarity") {
+        Scene scene({.dark = true});
+        scene.shell.browser.open(Page::settings);
+        const auto dark_runs = scene.draw(1180, 760);
+        CHECK(drew(dark_runs, "Obsidian"));
+        CHECK(drew(dark_runs, "Mocha"));
+        CHECK_FALSE(drew(dark_runs, "Ivory"));
+
+        const auto *mocha = scene.find("Mocha");
+        REQUIRE(mocha != nullptr);
+        scene.click(mocha->box.x + mocha->box.w / 2, mocha->box.y - 36.f, 1180, 760);
+        REQUIRE_FALSE(scene.setting_changes.empty());
+        CHECK(scene.setting_changes.back() == Change{"theme", "dark_scheme", "\"mocha\""});
+
+        const auto *light_btn = scene.find("Light");
+        REQUIRE(light_btn != nullptr);
+        scene.click(*light_btn, 1180, 760);
+        CHECK(scene.setting_changes.back() == Change{"theme", "mode", "\"light\""});
+
+        scene.config().theme.mode = ThemeMode::light;
+        scene.apply_theme();
+        const auto light_runs = scene.draw(1180, 760);
+        CHECK(drew(light_runs, "Ivory"));
+        CHECK_FALSE(drew(light_runs, "Mocha"));
+        const auto *ivory = scene.find("Ivory");
+        REQUIRE(ivory != nullptr);
+        scene.click(ivory->box.x + ivory->box.w / 2, ivory->box.y - 36.f, 1180, 760);
+        CHECK(scene.setting_changes.back() == Change{"theme", "light_scheme", "\"ivory\""});
+    }
+
+    SUBCASE("font picker focuses search, picks exact family, and resets scroll on filter switch") {
+        const auto installed = text::list_system_fonts();
+        const auto mono_it = std::ranges::find_if(installed, &text::FontInfo::mono);
+        REQUIRE(mono_it != installed.end());
+        const std::string target = mono_it->family;
+
+        Scene scene({.dark = true});
+        scene.shell.browser.open(Page::settings);
+        scene.draw(1180, 760);
+        for (int i = 0; i < 6; ++i) {
+            scene.wheel(760, 420, 140.f, 1180, 760, 0.05);
+        }
+        scene.draw(1180, 760);
+
+        const auto *numeric_lbl = scene.find("Numeric font");
+        REQUIRE(numeric_lbl != nullptr);
+        const auto pill = std::ranges::find_if(scene.painter.runs(), [&](const auto &run) {
+            return !run.icon && run.text == "Follow UI font" && std::abs(run.box.y - numeric_lbl->box.y) < 30.f;
+        });
+        REQUIRE(pill != scene.painter.runs().end());
+        scene.click(*pill, 1180, 760);
+        REQUIRE(scene.ui.modal_open());
+
+        const auto *done = scene.find("Done"), *all_chip = scene.find("All");
+        REQUIRE(done != nullptr);
+        REQUIRE(all_chip != nullptr);
+        const float list_top = all_chip->box.bottom(), footer_y = done->box.y;
+        const auto filtered = scene.type(target, 1180, 760);
+        const auto match = std::ranges::find_if(filtered, [&](const auto &run) {
+            return !run.icon && run.text == target && run.box.y > list_top && run.box.y < footer_y - 20.f;
+        });
+        REQUIRE(match != filtered.end());
+        scene.click(*match, 1180, 760);
+        REQUIRE_FALSE(scene.setting_changes.empty());
+        CHECK(scene.setting_changes.back() == Change{"theme.fonts", "numeric", toml_quote(target)});
+        CHECK(scene.ui.modal_open());
+
+        const auto *clear_btn = scene.find("circle-x", true);
+        REQUIRE(clear_btn != nullptr);
+        scene.click(*clear_btn, 1180, 760);
+        for (int i = 0; i < 6; ++i) {
+            scene.wheel(590.f, footer_y - 160.f, 200.f, 1180, 760, 0.05);
+        }
+        all_chip = scene.find("All");
+        REQUIRE(all_chip != nullptr);
+        const auto after_filter = scene.click(*all_chip, 1180, 760);
+        CHECK(std::ranges::any_of(after_filter, [&](const auto &run) {
+            return !run.icon && run.text == "Follow UI font" && run.box.y > list_top && run.box.y < footer_y - 180.f;
+        }));
+        done = scene.find("Done");
+        REQUIRE(done != nullptr);
+        scene.click(*done, 1180, 760);
+        CHECK_FALSE(scene.ui.modal_open());
+    }
+
+    SUBCASE("clearing queue resets cover accent instead of leaking previous track") {
+        Scene scene({.dark = true});
+        const ui::Color fallback{0.5f, 0.5f, 0.6f, 1.f};
+        bool moving = false;
+        CHECK(scene.shell.accent(1.0, true, moving, fallback) == fallback);
+
+        scene.shell.playback.play({Track{.id = "a", .title = "A", .artist = "X", .cover = "", .source = Source::netease}}, 0);
+        CHECK(scene.shell.accent(2.0, true, moving, fallback) != fallback);
+        scene.shell.playback.clear();
+        CHECK(scene.shell.accent(3.0, true, moving, fallback) == fallback);
+        scene.shell.playback.play({Track{.id = "b", .title = "B", .artist = "Y", .cover = "https://example.invalid/cover-b.jpg", .source = Source::netease}}, 0);
+        CHECK(scene.shell.accent(4.0, true, moving, fallback) == fallback);
+    }
+}

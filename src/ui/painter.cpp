@@ -251,7 +251,7 @@ namespace lyren::ui {
             return width;
         }
         // Keep whole clusters that fit before the ellipsis.
-        const auto &dots = shaper_.shape("…");
+        const auto &dots = shaper_.shape("…", style.features & (text::medium | text::semibold | text::lyrics), style.face);
         float limit = (max_width - dots.width * style.size) / style.size;
         size_t n = 0;
         while (n < shaped.glyphs.size()) {
@@ -275,11 +275,11 @@ namespace lyren::ui {
     }
 
     float Painter::text(float x, float baseline, std::string_view s, const TextStyle &style, float max_width) {
-        return text_shaped(x, baseline, s, shaper_.shape(s, style.features), style, max_width);
+        return text_shaped(x, baseline, s, shaper_.shape(s, style.features, style.face), style, max_width);
     }
 
     float Painter::text_in(Rect r, std::string_view s, const TextStyle &style, Align align) {
-        const auto &shaped = shaper_.shape(s, style.features);
+        const auto &shaped = shaper_.shape(s, style.features, style.face);
         float x = r.x;
         float max_w = r.w;
         if (align != Align::left) {
@@ -294,7 +294,7 @@ namespace lyren::ui {
     }
 
     float Painter::measure(std::string_view s, const TextStyle &style) {
-        return shaper_.shape(s, style.features).width * style.size;
+        return shaper_.shape(s, style.features, style.face).width * style.size;
     }
 
     void Painter::push_clip(Rect r) {

@@ -20,8 +20,7 @@ namespace lyren {
     namespace control = ui::control;
 
     namespace {
-        // Accents and lyric colours that read on both themes and over a wallpaper.
-        constexpr std::array<std::string_view, 8> accents{"#e5484d", "#f76b15", "#e2a336", "#30a46c", "#12a594", "#0090ff", "#6e56cf", "#d6409f"};
+        // Lyric colours that read over a wallpaper.
         constexpr std::array<std::string_view, 5> sung_colors{"#ffffff", "#ffd166", "#ff8fab", "#7ee0e6", "#9be9a8"};
         constexpr std::array<std::string_view, 4> rest_colors{"#ffffff", "#c9c9d2", "#ffe7ad", "#cdeaff"};
         constexpr std::string_view outline_on = "\"#000000a0\"", outline_off = "\"#00000000\"";
@@ -53,7 +52,7 @@ namespace lyren {
 
         bool same_color(std::string_view a, std::string_view b) {
             auto x = ui::parse_color(a), y = ui::parse_color(b);
-            return x && y && ui::format_color(*x) == ui::format_color(*y);
+            return x && y && *x == *y;
         }
     } // namespace
 
@@ -158,8 +157,30 @@ namespace lyren {
             return ui.button(ui.id(id), {rr.right() - 20 - bw, rr.y + (rr.h - control::medium) / 2, bw, control::medium}, label, ui::ButtonKind::secondary, icon);
         }
 
+        std::optional<Rect> picker(std::string_view id, std::string_view title, std::string_view hint, std::string_view value, bool first, bool last, float max_cw = 200.f,
+                                   uint8_t value_features = text::medium) {
+            auto &p = ui.painter();
+            const auto &t = ui.theme();
+            const float cw = std::min(max_cw, w * 0.42f);
+            const Rect rr = row(hint.empty() ? 58 : 68, first, last);
+            caption(rr, title, hint, cw);
+            const Rect pill{rr.right() - 20 - cw, rr.y + (rr.h - control::medium) / 2, cw, control::medium};
+            const ui::Id pid = ui.id(id);
+            const auto it = ui.interact(pid, pill);
+            if (it.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+            const auto [hot, down] = ui.feel(pid, it, pace::quick);
+            const Rect box = pill.inset(down);
+            p.rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
+            ui.label({box.x + 14, box.y, box.w - 38, box.h}, value, t.style(type::label, t.text, value_features));
+            p.icon("chevron-down", {box.right() - 24, box.y + (box.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
+            return it.clicked ? std::optional{pill} : std::nullopt;
+        }
+
         template <class Paint>
-        int swatches(std::string_view id, std::string_view title, std::string_view hint, size_t count, int chosen, bool first, bool last, Paint &&paint) {
+        int swatches(std::string_view id, std::string_view title, std::string_view hint, size_t count, int chosen, bool first, bool last, Paint &&paint,
+                     std::span<const std::string_view> tips = {}) {
             auto &p = ui.painter();
             const auto &t = ui.theme();
             const float n = static_cast<float>(count);
@@ -167,23 +188,13 @@ namespace lyren {
             const bool stacked = w - 40 - std::min(label_w, w * 0.4f) - 24 < n * 22 + (n - 1) * 6;
             const float head_h = hint.empty() ? 42.f : 56.f;
             const Rect rr = row(stacked ? head_h + 44 : (hint.empty() ? 60 : 68), first, last);
-            float d = 24, gap = 10, x0 = 0, cy = 0;
-            if (stacked) {
-                caption({rr.x, rr.y + 4, rr.w, head_h}, title, hint, 0);
-                const float avail = rr.w - 40;
-                d = std::clamp((avail - 6 * (n - 1)) / n, 18.f, 24.f);
-                gap = std::clamp((avail - d * n) / std::max(n - 1, 1.f), 6.f, 12.f);
-                x0 = rr.x + 20;
-                cy = rr.y + head_h + 18;
-            } else {
-                const float space = rr.w - 40 - std::min(label_w, rr.w * 0.42f) - 24;
-                d = std::clamp((space - 6 * (n - 1)) / n, 18.f, 24.f);
-                gap = std::clamp((space - d * n) / std::max(n - 1, 1.f), 6.f, 12.f);
-                const float span = d * n + gap * (n - 1);
-                x0 = rr.right() - 20 - span;
-                cy = rr.y + rr.h / 2;
-                caption(rr, title, hint, span);
-            }
+            const float avail = rr.w - 40 - (stacked ? 0 : std::min(label_w, rr.w * 0.42f) + 24);
+            const float d = std::clamp((avail - 6 * (n - 1)) / n, 18.f, 24.f);
+            const float gap = std::clamp((avail - d * n) / std::max(n - 1, 1.f), 6.f, 12.f);
+            const float span = d * n + gap * (n - 1);
+            const float x0 = stacked ? rr.x + 20 : rr.right() - 20 - span;
+            const float cy = rr.y + (stacked ? head_h + 18 : rr.h / 2);
+            caption(stacked ? Rect{rr.x, rr.y + 4, rr.w, head_h} : rr, title, hint, stacked ? 0 : span);
             int clicked = -1;
             ui.push_id(ui.id(id));
             const float ring_x = x0 + ui.spring(ui.id("ring-x"), static_cast<float>(std::max(chosen, 0)), pace::glide, 0.18f) * (d + gap);
@@ -194,6 +205,9 @@ namespace lyren {
                 const auto it = ui.interact(sid, s.inset(-3));
                 if (it.hovered) {
                     ui.cursor = wl::Cursor::pointer;
+                    if (!it.held && i < tips.size() && !tips[i].empty()) {
+                        ui.tooltip(sid, s, tips[i]);
+                    }
                 }
                 const auto [hot, down] = ui.feel(sid, it, pace::quick);
                 const Rect face = s.inset(-1.8f * hot + 1.2f * down);
@@ -210,38 +224,154 @@ namespace lyren {
             return clicked;
         }
 
-        void check_badge(ui::Id id, Rect tile, float lit) {
-            if (lit <= 0.01f) {
-                return;
-            }
+        bool preview(ui::Id id, Rect tile, bool selected, Rect label, std::string_view name, auto paint) {
             auto &p = ui.painter();
             const auto &t = ui.theme();
-            const float pop = ui.spring(ui::sub_id(id, 0xbb), lit > 0.5f ? 1.f : 0.4f, 240, 0.35f);
-            const float sz = 20 * std::clamp(pop, 0.4f, 1.15f);
-            const Rect badge = ui::center({tile.right() - 28, tile.y + 8, 20, 20}, sz, sz);
-            Fade fade(p, lit);
-            p.rect(badge, t.accent, sz / 2);
-            p.icon("check", ui::center(badge, sz * 0.56f, sz * 0.56f), t.on_accent());
+            const auto it = ui.interact(id, tile);
+            if (it.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+            const auto [hot, down] = ui.feel(id, it, pace::steady);
+            const float lit = ui.anim(ui::sub_id(id, 1), selected ? 1 : 0, pace::steady);
+            const Rect lifted = Rect{tile.x, tile.y - 2.5f * hot, tile.w, tile.h}.inset(down * 1.2f);
+            paint(lifted);
+            p.rect(lifted.inset(-3), {}, 14, t.accent.with_alpha(lit), 2);
+            if (lit > 0.01f) {
+                const float pop = ui.spring(ui::sub_id(id, 0xbb), lit > 0.5f ? 1.f : 0.4f, 240, 0.35f);
+                const float sz = 20 * std::clamp(pop, 0.4f, 1.15f);
+                const Rect badge = ui::center({lifted.right() - 28, lifted.y + 8, 20, 20}, sz, sz);
+                Fade fade(p, lit);
+                p.rect(badge, t.accent, sz / 2);
+                p.icon("check", ui::center(badge, sz * 0.56f, sz * 0.56f), t.on_accent());
+            }
+            ui.label(label, name, t.style(type::label, selected ? t.text : t.text_dim, selected ? text::medium : 0), Align::center);
+            return it.clicked;
         }
     };
 
-    void SettingsPage::ensure_preview_themes() {
-        const auto &cfg = env_.config.theme;
-        const auto &colors = cfg.colors;
-        if (previews_ready_ && preview_fs_ == cfg.font_size && preview_radius_ == cfg.radius && preview_accent_ == cfg.accent && preview_colors_ == colors) {
-            return;
+    struct SettingsPage::FontSlot {
+        std::string_view row_id, title, hint, key, fallback, sample;
+        std::string text::FontSpec::*member;
+        std::inplace_vector<std::string_view, 4> filters;
+    };
+
+    void SettingsPage::open_font_picker(ui::Ui &ui, const FontSlot &spec) {
+        if (!system_fonts_) {
+            system_fonts_ = text::list_system_fonts();
         }
-        Config variant = env_.config;
-        std::string errors;
-        variant.theme.mode = ThemeMode::dark;
-        dark_preview_ = ui::Theme::from(variant, errors);
-        variant.theme.mode = ThemeMode::light;
-        light_preview_ = ui::Theme::from(variant, errors);
-        preview_fs_ = cfg.font_size;
-        preview_radius_ = cfg.radius;
-        preview_accent_ = cfg.accent;
-        preview_colors_ = colors;
-        previews_ready_ = true;
+        struct State {
+            std::string query, cached_query;
+            std::vector<const text::FontInfo *> matches;
+            int filter = 0, cached_filter = -1;
+            bool focus_search = true;
+        };
+        ui.open_modal(480, 520, [this, &spec, st = State{}](ui::Ui &u, Rect r) mutable {
+            auto &p = u.painter();
+            const auto &t = u.theme();
+            const std::string &current = env_.config.theme.fonts.*(spec.member);
+            const std::string_view default_label = lyren::tr(spec.fallback);
+
+            u.resize_modal(std::min(480.f, u.width - 40), std::min(520.f, u.height - 64));
+            dialog_title(u, r, lyren::tr(spec.title), lyren::tr(spec.hint));
+
+            const ui::Id search_id = u.id("font-search"), list_id = u.id("font-list");
+            if (std::exchange(st.focus_search, false)) {
+                u.keep_focus(search_id);
+            }
+            u.text_box(search_id, {r.x, r.y + 62, r.w, 36}, st.query, lyren::tr("Search fonts"), "search");
+
+            float cx = r.x;
+            const float chip_y = r.y + 108;
+            u.push_id(u.id("font-filter"));
+            for (size_t i = 0; i < spec.filters.size(); ++i) {
+                const std::string_view label = lyren::tr(spec.filters[i]);
+                const float cw = u.chip_width(label);
+                if (u.chip(u.id(static_cast<uint64_t>(i)), {cx, chip_y, cw, 28}, label, st.filter == static_cast<int>(i))) {
+                    st.filter = static_cast<int>(i);
+                }
+                cx += cw + 8;
+            }
+            u.pop_id();
+
+            const std::string_view q = trim(st.query);
+            if (st.cached_filter != st.filter || st.cached_query != q) {
+                const std::string_view tag = spec.filters[static_cast<size_t>(st.filter)];
+                st.matches.clear();
+                if (q.empty()) {
+                    st.matches.push_back(nullptr); // use the default family
+                }
+                for (const auto &f : *system_fonts_) {
+                    if (contains_ci(f.family, q) &&
+                        (tag == "All" || (tag == "CJK" && f.cjk) || (tag == "Mono" && f.mono) || (tag == "Serif" && f.serif) || (tag == "Sans" && !f.serif && !f.mono))) {
+                        st.matches.push_back(&f);
+                    }
+                }
+                u.scroll_to(list_id, 0);
+                st.cached_filter = st.filter;
+                st.cached_query = q;
+            }
+
+            constexpr float row_h = 40.f, footer_h = 48.f;
+            const float list_top = chip_y + 38.f;
+            const Rect view{r.x - 4, list_top, r.w + 16, std::max(80.f, r.bottom() - footer_h - list_top)};
+            const size_t total_rows = st.matches.size();
+            const float off = u.begin_scroll(list_id, view, static_cast<float>(total_rows) * row_h);
+
+            std::optional<std::string_view> picked;
+            u.push_id(u.id("font-items"));
+            const size_t first_row = static_cast<size_t>(std::max(0.f, std::floor(off / row_h)));
+            const size_t last_row = std::min(total_rows, static_cast<size_t>(std::ceil((off + view.h) / row_h)) + 1);
+            for (size_t row_i = first_row; row_i < last_row; ++row_i) {
+                const auto *info = st.matches[row_i];
+                const std::string_view family = info ? std::string_view(info->family) : std::string_view{};
+                const bool selected = family == current;
+                const Rect row{view.x, view.y - off + static_cast<float>(row_i) * row_h, r.w + 8, row_h};
+                const ui::Id rid = u.id(family);
+                const auto it = u.interact(rid, row);
+                if (it.hovered) {
+                    u.cursor = wl::Cursor::pointer;
+                }
+                const float hot = u.anim(rid, it.hovered ? 1.f : 0.f, pace::quick);
+                if (selected) {
+                    p.rect(row.inset(1), t.accent.with_alpha(0.11f + 0.05f * hot), t.radius_s());
+                    p.icon("check", {row.x + 12, row.y + (row.h - 14) / 2, 14, 14}, t.accent);
+                } else if (hot > 0) {
+                    p.rect(row.inset(1), t.fill(hot), t.radius_s());
+                }
+                const uint16_t pf = info ? p.preview_face(info->path, info->index) : text::no_face;
+                float right = row.right() - 12;
+                if (info) {
+                    ui::TextStyle sample_st = t.style(type::label, t.text_dim);
+                    sample_st.face = pf;
+                    const float sw = std::min(110.f, std::ceil(p.measure(spec.sample, sample_st)) + 4);
+                    u.label({right - sw, row.y, sw, row.h}, spec.sample, sample_st, Align::right);
+                    right -= sw + 12;
+                }
+                ui::TextStyle name_st = t.style(type::lead, selected ? t.accent : t.text);
+                name_st.face = pf;
+                u.label({row.x + 34, row.y, std::max(0.f, right - row.x - 34), row.h}, info ? family : default_label, name_st);
+                if (it.clicked) {
+                    picked = family;
+                }
+            }
+            if (total_rows == 0) {
+                u.label({view.x, view.y + 36, r.w, 28}, lyren::tr("No matching fonts"), t.style(type::label, t.faint()), Align::center);
+            }
+            u.pop_id();
+            u.end_scroll();
+
+            p.rect({r.x, r.bottom() - footer_h + 4, r.w, 1}, t.line(0.7f));
+            const auto done_lbl = lyren::tr("Done");
+            const float bw = std::max(76.f, u.button_width(done_lbl));
+            const Rect done_r{r.right() - bw, r.bottom() - control::medium, bw, control::medium};
+            u.label({r.x, done_r.y, std::max(0.f, done_r.x - r.x - 12), done_r.h}, current.empty() ? default_label : std::string_view(current), t.style(type::caption, t.text_dim));
+            if (u.button(u.id("font-done"), done_r, done_lbl, ui::ButtonKind::primary)) {
+                u.close_modal();
+            }
+            if (picked && *picked != current) {
+                shell_.set_setting("theme.fonts", spec.key, toml_quote(*picked));
+            }
+        });
     }
 
     void SettingsPage::draw(ui::Ui &ui, Rect r) {
@@ -357,7 +487,7 @@ namespace lyren {
             .w = content_w,
             .radius = t.radius_l() * 0.8f,
             .entered_at = entered_at,
-            .card_fill = t.dark ? t.fill(0.92f) : t.bg.mix(t.surface, 0.35f),
+            .card_fill = t.dark ? t.surface.mix(t.elevated, 0.55f) : t.bg.mix(t.surface, 0.35f),
         };
         const float page_alpha = p.alpha();
         Fade tab_fade(p, enter);
@@ -405,67 +535,93 @@ namespace lyren {
     void SettingsPage::appearance_tab(ui::Ui &ui, Rows &rows, bool &moving) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
-        // Appearance: cached Dark / Light preview cards, style options, and reset.
-        ensure_preview_themes();
-        ui::Theme dark = dark_preview_, light = light_preview_;
-        if (t.auto_accent) {
-            dark.accent = shell_.accent(ui.now, true, moving), light.accent = shell_.accent(ui.now, false, moving);
-        }
-        const float tw = (rows.w - 40 - 16) / 2;
-        const float tile_h = std::round(std::clamp(tw * 0.56f, 114.f, 166.f));
-        const Rect rr = rows.row(tile_h + 68, true, true);
-        for (size_t i = 0; i < 2; ++i) {
-            const ui::Theme &look = i == 0 ? dark : light;
-            const Rect tile{rr.x + 20 + static_cast<float>(i) * (tw + 16), rr.y + 20, tw, tile_h};
-            const ui::Id id = ui.id(i == 0 ? "theme-dark" : "theme-light");
-            const auto it = ui.interact(id, tile);
-            if (it.hovered) {
-                ui.cursor = wl::Cursor::pointer;
-            }
-            const bool on = (env_.config.theme.mode == ThemeMode::dark) == (i == 0);
-            const auto [hot, down] = ui.feel(id, it, pace::steady);
-            const float lit = ui.anim(ui::sub_id(id, 1), on ? 1 : 0, pace::steady);
-            const Rect lifted = Rect{tile.x, tile.y - 2.5f * hot, tile.w, tile.h}.inset(down * 1.2f);
-            theme_mock(ui, lifted, look);
-            p.rect(lifted.inset(-3), {}, 14, t.accent.with_alpha(lit), 2);
-            rows.check_badge(id, lifted, lit);
-            const std::string_view name = i == 0 ? lyren::tr("Dark") : lyren::tr("Light");
-            ui.label({tile.x, tile.bottom() + 10, tile.w, 24}, name, t.style(type::label, on ? t.text : t.text_dim, on ? text::medium : 0), Align::center);
-            if (it.clicked && !on) {
-                shell_.set_setting("theme", "mode", i == 0 ? "\"dark\"" : "\"light\"");
+        const auto &theme_cfg = env_.config.theme;
+
+        // Card 1: Theme polarity (System / Dark / Light) and complete color scheme presets.
+        {
+            const std::array<std::string_view, 3> modes{lyren::tr("System"), lyren::tr("Dark"), lyren::tr("Light")};
+            int mode = theme_cfg.mode == ThemeMode::system ? 0 : theme_cfg.mode == ThemeMode::dark ? 1 : 2;
+            const std::string_view hint = theme_cfg.mode == ThemeMode::system ? lyren::tr(t.dark ? "Follows system (dark)" : "Follows system (light)") : std::string_view{};
+            if (rows.segmented("theme-mode", lyren::tr("Theme"), hint, modes, mode, true, false)) {
+                static constexpr std::array<std::string_view, 3> values{"\"system\"", "\"dark\"", "\"light\""};
+                shell_.set_setting("theme", "mode", values[static_cast<size_t>(mode)]);
             }
         }
+        const auto &active = shell_.theme_env.selected(theme_cfg, t.dark);
+        const ui::Color live_auto_accent = t.auto_accent ? t.accent : shell_.accent(ui.now, t.dark, moving, active.accent);
 
         {
-            const bool automatic = env_.config.theme.accent == "auto";
-            int chosen = automatic ? 0 : -1;
-            for (size_t i = 0; i < accents.size(); ++i) {
-                if (same_color(env_.config.theme.accent, accents[i])) {
-                    chosen = static_cast<int>(i + 1);
+            auto schemes = shell_.theme_env.schemes(t.dark);
+            const auto num_rows = (std::ranges::distance(schemes) + 1) / 2;
+            constexpr float pad = 20.f, gap = 16.f, label_h = 34.f;
+            const float tw = (rows.w - 2 * pad - gap) / 2;
+            const float tile_h = std::round(std::clamp(tw * 0.54f, 108.f, 154.f)), cell_h = tile_h + label_h;
+            const Rect rr = rows.row(pad + static_cast<float>(num_rows) * cell_h + static_cast<float>(num_rows - 1) * 12.f + 10.f, false, true);
+            ui.push_id(ui.id(t.dark ? "schemes-dark" : "schemes-light"));
+            for (const auto &[i, s] : std::views::enumerate(schemes)) {
+                const Rect tile{rr.x + pad + static_cast<float>(i % 2) * (tw + gap), rr.y + pad + static_cast<float>(i / 2) * (cell_h + 12.f), tw, tile_h};
+                if (tile.y - 6 > ui.clip().bottom()) {
+                    break;
+                }
+                if (tile.bottom() + label_h < ui.clip().y) {
+                    continue;
+                }
+                const bool on = &s == &active;
+                const std::string_view name = s.custom ? std::string_view(s.name) : lyren::tr(s.name);
+                if (rows.preview(ui.id(s.id), tile, on, {tile.x, tile.bottom() + 8, tile.w, 22}, name,
+                                 [&](Rect lifted) {
+                                     const ui::Color accent = t.neutral_accent ? (s.dark ? s.text.mix(s.bg, 0.08f) : s.text.mix(s.surface, 0.10f))
+                                                              : t.auto_accent  ? (playback_.current() ? live_auto_accent : s.accent)
+                                                                               : t.accent;
+                                     theme_mock(ui, lifted, s, accent, t.neutral_accent);
+                                     p.rect(lifted, {}, 12, s.border.with_alpha(0.75f), 1);
+                                 }) &&
+                    !on) {
+                    shell_.set_setting("theme", t.dark ? "dark_scheme" : "light_scheme", toml_quote(s.id));
                 }
             }
-            const std::string_view hint = automatic ? lyren::tr("Follows the album cover") : chosen > 0 ? lyren::tr("Fixed color") : std::string_view(env_.config.theme.accent);
-            const int picked = rows.swatches("accent", lyren::tr("Accent color"), hint, accents.size() + 1, chosen, true, false, [&](size_t i, Rect s) {
-                if (i > 0) {
-                    p.rect(s, *ui::parse_color(accents[i - 1]), s.w / 2);
-                    return;
+            ui.pop_id();
+        }
+
+        // Card 2: Accent color (auto / neutral / tuned presets), text size, motion, progress bar.
+        {
+            const auto presets = ui::accent_presets();
+            int chosen = theme_cfg.accent == "auto" ? 0 : theme_cfg.accent == "neutral" ? 1 : -1;
+            std::inplace_vector<std::string_view, 12> tips{lyren::tr("Follows the album cover"), lyren::tr("Monochrome highlights")};
+            for (size_t i = 0; i < presets.size(); ++i) {
+                tips.push_back(lyren::tr(presets[i].name));
+                if (theme_cfg.accent == presets[i].id) {
+                    chosen = static_cast<int>(i + 2);
                 }
-                p.rect(s, shell_.accent(ui.now, t.dark, moving), s.w / 2);
-                if (const Track *track = playback_.current()) {
-                    cover(ui, s, track->cover, s.w / 2, "");
-                } else {
-                    p.icon("image", ui::center(s, 12, 12), t.on_accent());
-                }
-            });
-            if (picked == 0 && !automatic) {
-                shell_.set_setting("theme", "accent", "\"auto\"");
-            } else if (picked > 0 && picked != chosen) {
-                shell_.set_setting("theme", "accent", '"' + std::string(accents[static_cast<size_t>(picked - 1)]) + '"');
+            }
+            const std::string_view hint = chosen >= 0 ? tips[static_cast<size_t>(chosen)] : std::string_view(theme_cfg.accent);
+            const int picked = rows.swatches(
+                "accent", lyren::tr("Accent color"), hint, presets.size() + 2, chosen, true, false,
+                [&](size_t i, Rect s) {
+                    if (i == 0) {
+                        p.rect(s, live_auto_accent, s.w / 2);
+                        if (const Track *track = playback_.current()) {
+                            cover(ui, s, track->cover, s.w / 2, "");
+                        } else {
+                            p.icon("image", ui::center(s, 12, 12), ui::Theme{.accent = live_auto_accent}.on_accent());
+                        }
+                        return;
+                    }
+                    if (i == 1) {
+                        p.rect(s, t.dark ? ui::Color{0.84f, 0.84f, 0.88f, 1} : ui::Color{0.20f, 0.20f, 0.24f, 1}, s.w / 2);
+                        p.rect(ui::center(s, s.w * 0.42f, s.w * 0.42f), t.dark ? ui::Color{0.18f, 0.18f, 0.22f, 1} : ui::Color{0.92f, 0.92f, 0.95f, 1}, s.w * 0.21f);
+                        return;
+                    }
+                    p.rect(s, presets[i - 2].for_mode(t.dark), s.w / 2);
+                },
+                tips);
+            if (picked >= 0 && picked != chosen) {
+                shell_.set_setting("theme", "accent", picked == 0 ? "\"auto\"" : picked == 1 ? "\"neutral\"" : toml_quote(presets[static_cast<size_t>(picked - 2)].id));
             }
         }
         {
             const std::array sizes{lyren::tr("Small"), lyren::tr("Default"), lyren::tr("Large"), lyren::tr("Larger")};
-            int size = static_cast<int>(std::ranges::find(text_sizes, env_.config.theme.font_size) - text_sizes.begin());
+            int size = static_cast<int>(std::ranges::find(text_sizes, theme_cfg.font_size) - text_sizes.begin());
             size = size < static_cast<int>(text_sizes.size()) ? size : -1;
             if (rows.segmented("text-size", lyren::tr("Text size"), {}, sizes, size, false, false)) {
                 shell_.set_setting("theme", "font_size", std::to_string(text_sizes[static_cast<size_t>(size)]));
@@ -473,7 +629,7 @@ namespace lyren {
         }
         {
             const std::array labels{lyren::tr("Standard"), lyren::tr("Relaxed")};
-            int motion = static_cast<int>(std::ranges::find(motions, env_.config.theme.motion) - motions.begin());
+            int motion = static_cast<int>(std::ranges::find(motions, theme_cfg.motion) - motions.begin());
             motion = motion < static_cast<int>(motions.size()) ? motion : -1;
             if (rows.segmented("motion", lyren::tr("Motion"), {}, labels, motion, false, false)) {
                 shell_.set_setting("theme", "motion", std::format("{:.1f}", motions[static_cast<size_t>(motion)]));
@@ -487,13 +643,34 @@ namespace lyren {
             }
         }
 
-        if (rows.button("reset", lyren::tr("Reset appearance"), lyren::tr("Theme colors, text size, accent and motion"), lyren::tr("Reset"), "rotate-ccw", true, true)) {
-            static constexpr std::array<SettingChange, 12> defaults{{
+        static const std::array<FontSlot, 4> font_slot_specs{{
+            {"font-latin", "Latin font", "English text and symbols", "latin", "System default", "Aa 123", &text::FontSpec::latin, {"All", "Sans", "Serif", "Mono"}},
+            {"font-cjk", "Chinese font", "Chinese text and punctuation", "cjk", "System default", "弦间", &text::FontSpec::cjk, {"CJK", "All"}},
+            {"font-numeric", "Numeric font", "Timers, counts and audio specs", "numeric", "Follow UI font", "03:42", &text::FontSpec::numeric, {"Mono", "All"}},
+            {"font-lyrics", "Lyrics font", "Now playing and desktop lyrics", "lyrics", "Follow UI font", "弦间旋律", &text::FontSpec::lyrics, {"All", "CJK", "Serif"}},
+        }};
+        for (size_t i = 0; i < font_slot_specs.size(); ++i) {
+            const auto &spec = font_slot_specs[i];
+            const std::string &val = theme_cfg.fonts.*(spec.member);
+            const std::string_view shown = val.empty() ? lyren::tr(spec.fallback) : std::string_view(val);
+            const uint8_t feats = (spec.member == &text::FontSpec::lyrics && !val.empty()) ? text::lyrics : text::medium;
+            if (rows.picker(spec.row_id, lyren::tr(spec.title), lyren::tr(spec.hint), shown, i == 0, i + 1 == font_slot_specs.size(), 200.f, feats)) {
+                open_font_picker(ui, spec);
+            }
+        }
+
+        if (rows.button("reset", lyren::tr("Reset appearance"), lyren::tr("Theme colors, fonts, text size, accent and motion"), lyren::tr("Reset"), "rotate-ccw", true, true)) {
+            static constexpr std::array<SettingChange, 17> defaults{{
+                {"theme", "dark_scheme", "\"obsidian\""},
+                {"theme", "light_scheme", "\"paper\""},
                 {"theme", "accent", "\"auto\""},
-                {"theme", "font", "\"sans-serif\""},
                 {"theme", "font_size", "14"},
                 {"theme", "radius", "10"},
                 {"theme", "motion", "1.0"},
+                {"theme.fonts", "latin", "\"\""},
+                {"theme.fonts", "cjk", "\"\""},
+                {"theme.fonts", "numeric", "\"\""},
+                {"theme.fonts", "lyrics", "\"\""},
                 {"theme.colors", "bg", {}},
                 {"theme.colors", "surface", {}},
                 {"theme.colors", "elevated", {}},
@@ -563,20 +740,10 @@ namespace lyren {
             const bool island = i == 1;
             const Rect tile{rr.x + 20 + static_cast<float>(i) * (tw + 16), rr.y + 16, tw, tile_h};
             const ui::Id id = ui.id(island ? "mode-island" : "mode-floating");
-            const auto it = ui.interact(id, tile);
-            if (it.hovered) {
-                ui.cursor = wl::Cursor::pointer;
-            }
-            const bool on = shell_.desktop.is_island() == island;
-            const auto [hot, down] = ui.feel(id, it, pace::steady);
-            const float lit = ui.anim(ui::sub_id(id, 1), on ? 1 : 0, pace::steady);
-            const Rect lifted = Rect{tile.x, tile.y - 2.5f * hot, tile.w, tile.h}.inset(down * 1.2f);
-            desktop_mock(ui, lifted, island);
-            p.rect(lifted.inset(-3), {}, 14, t.accent.with_alpha(lit), 2);
-            rows.check_badge(id, lifted, lit);
-            ui.label({tile.x, tile.bottom() + 10, tile.w, 24}, island ? lyren::tr("Dynamic Island") : lyren::tr("Floating lyrics"),
-                     t.style(type::label, on ? t.text : t.text_dim, on ? text::medium : 0), Align::center);
-            if (it.clicked) {
+            const auto name = island ? lyren::tr("Dynamic Island") : lyren::tr("Floating lyrics");
+            if (rows.preview(id, tile, shell_.desktop.is_island() == island, {tile.x, tile.bottom() + 10, tile.w, 24}, name, [&](Rect lifted) {
+                    desktop_mock(ui, lifted, island);
+                })) {
                 shell_.desktop.set_island(island);
             }
         }
@@ -596,8 +763,7 @@ namespace lyren {
             const auto &lyric_opts = env_.config.desktop_lyrics;
             const float size = t.lyric_size, sub = std::round(size * 0.58f);
             const auto aux = shell_.stage.aux();
-            const int aux_rows =
-                (wants_translation(aux) && has_translation(playback_.lyrics()) ? 1 : 0) + (wants_romanization(aux) && has_romanization(playback_.lyrics()) ? 1 : 0);
+            const int aux_rows = (wants_translation(aux) && playback_.has_translation() ? 1 : 0) + (wants_romanization(aux) && playback_.has_romanization() ? 1 : 0);
             const float row_height = std::round(size * 1.35f) + static_cast<float>(aux_rows) * std::round(sub * 1.35f) + 10;
             const float line_count = lyric_opts.lines == 1 ? 1.f : 2.f;
             const Rect stage_r = rows.row(line_count * row_height + 2 * std::round(size * 0.24f) + 28, true, false);
@@ -674,7 +840,7 @@ namespace lyren {
             ui.push_id(ui.id("island-preview"));
             const float open = std::clamp(ui.spring_value(ui.id("island-open"), 0), 0.f, 1.2f);
             const auto &island_options = env_.config.desktop_lyrics.island;
-            const float expanded_h = island_options.translation && has_translation(playback_.lyrics()) ? 296.f : 272.f;
+            const float expanded_h = island_options.translation && playback_.has_translation() ? 296.f : 272.f;
             const Rect stage_r = rows.row(std::lerp(100.f, expanded_h, open), true, false);
             const Rect wall = stage_r.inset(14);
             wallpaper(ui, wall, rows.radius - 4);
@@ -709,9 +875,6 @@ namespace lyren {
             },
             "desktop_lyrics", "opacity", true, false);
         {
-            const Rect rr = rows.row(68, false, true);
-            const float cw = 180;
-            rows.caption(rr, lyren::tr("Display"), lyren::tr("Monitor where desktop lyrics appear"), cw);
             const auto outputs = shell_.list_outputs();
             const std::string &current_out = env_.config.desktop_lyrics.output;
             auto output_label = [](const std::string &name, const std::string &desc) {
@@ -724,18 +887,7 @@ namespace lyren {
                     break;
                 }
             }
-            const Rect pill{rr.right() - 20 - cw, rr.y + (rr.h - control::medium) / 2, cw, control::medium};
-            const ui::Id id = ui.id("lyric-output");
-            const auto it = ui.interact(id, pill);
-            if (it.hovered) {
-                ui.cursor = wl::Cursor::pointer;
-            }
-            const auto [hot, down] = ui.feel(id, it, pace::quick);
-            const Rect box = pill.inset(down);
-            p.rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
-            ui.label({box.x + 14, box.y, box.w - 38, box.h}, display_label, t.style(type::label, t.text, text::medium));
-            p.icon("chevron-down", {box.right() - 24, box.y + (box.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
-            if (it.clicked) {
+            if (auto pill = rows.picker("lyric-output", lyren::tr("Display"), lyren::tr("Monitor where desktop lyrics appear"), display_label, false, true, 180.f)) {
                 std::vector<ui::MenuItem> menu;
                 menu.push_back({current_out.empty() ? "check" : "", std::string(lyren::tr("Auto")), [this] {
                                     shell_.set_setting("desktop_lyrics", "output", "\"\"");
@@ -745,7 +897,7 @@ namespace lyren {
                                         shell_.set_setting("desktop_lyrics", "output", toml_quote(name));
                                     }});
                 }
-                ui.open_menu(pill.x, pill.bottom() + 6, std::move(menu));
+                ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
             }
         }
     }
@@ -916,8 +1068,6 @@ namespace lyren {
     }
 
     void SettingsPage::general_tab(ui::Ui &ui, Rows &rows) {
-        auto &p = ui.painter();
-        const auto &t = ui.theme();
         // General: language, frame rate, graphics, and config file.
         const std::array<std::string_view, 2> language_labels{"中文", "English"};
         int language = env_.config.interface.language == Language::zh ? 0 : 1;
@@ -925,31 +1075,18 @@ namespace lyren {
             shell_.set_setting("interface", "language", language == 0 ? "\"zh\"" : "\"en\"");
         }
         {
-            const Rect rr = rows.row(68, false, false);
-            const float cw = 144;
-            rows.caption(rr, lyren::tr("Animation frame rate"), lyren::tr("Lower rates save power"), cw);
             auto name = [](int fps) {
                 return fps == 0 ? std::string(lyren::tr("Display rate")) : std::to_string(fps) + " fps";
             };
-            const Rect pill{rr.right() - 20 - cw, rr.y + (rr.h - control::medium) / 2, cw, control::medium};
-            const ui::Id id = ui.id("frame-rate");
-            const auto it = ui.interact(id, pill);
-            if (it.hovered) {
-                ui.cursor = wl::Cursor::pointer;
-            }
-            const auto [hot, down] = ui.feel(id, it, pace::quick);
-            const Rect box = pill.inset(down);
-            p.rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
-            ui.label({box.x + 14, box.y, box.w - 38, box.h}, name(env_.config.render.max_fps), t.style(type::label, t.text, text::medium));
-            p.icon("chevron-down", {box.right() - 24, box.y + (box.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
-            if (it.clicked) {
+            if (auto pill =
+                    rows.picker("frame-rate", lyren::tr("Animation frame rate"), lyren::tr("Lower rates save power"), name(env_.config.render.max_fps), false, false, 144.f)) {
                 std::vector<ui::MenuItem> menu;
                 for (int fps : frame_rates) {
                     menu.push_back({env_.config.render.max_fps == fps ? "check" : "", name(fps), [this, fps] {
                                         shell_.set_setting("render", "max_fps", std::to_string(fps));
                                     }});
                 }
-                ui.open_menu(pill.x, pill.bottom() + 6, std::move(menu));
+                ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
             }
         }
         const std::array gpus{lyren::tr("Integrated"), lyren::tr("Dedicated")};
@@ -984,7 +1121,7 @@ namespace lyren {
         if (rows.button("shortcuts", lyren::tr("Keyboard shortcuts"), lyren::tr("Press ? anywhere to view shortcuts"), lyren::tr("Open"), "keyboard", false, false)) {
             shell_.show_shortcuts(ui);
         }
-        if (rows.button("config-file", lyren::tr("Config file"), lyren::tr("Fonts, corner radius and individual colors live here"), lyren::tr("Open"), "file-cog", false, true)) {
+        if (rows.button("config-file", lyren::tr("Config file"), lyren::tr("Corner radius and custom color overrides live here"), lyren::tr("Open"), "file-cog", false, true)) {
             shell_.open_config();
         }
     }
@@ -1072,32 +1209,34 @@ namespace lyren {
     }
 
     // A window in miniature, in the colours of a theme: sidebar, page with covers, and a player bar.
-    void SettingsPage::theme_mock(ui::Ui &ui, Rect m, const ui::Theme &look) {
+    void SettingsPage::theme_mock(ui::Ui &ui, Rect m, const ui::ColorScheme &s, ui::Color accent, bool neutral) {
         auto &p = ui.painter();
-        p.rect(m, look.bg, 12);
+        p.rect(m, s.bg, 12);
         const Rect side{m.x + 10, m.y + 14, m.w * 0.22f, m.h - 44};
         for (int i = 0; i < 4; ++i) {
             const float bw = side.w - 6 - static_cast<float>(i % 2) * 8;
-            p.rect({side.x, side.y + static_cast<float>(i) * 12, bw, 6}, i == 0 ? look.accent.with_alpha(0.9f) : look.text.with_alpha(0.16f), 3);
+            p.rect({side.x, side.y + static_cast<float>(i) * 12, bw, 6}, i == 0 ? accent.with_alpha(0.9f) : s.text.with_alpha(0.16f), 3);
         }
         const Rect page{side.right() + 8, m.y + 8, m.right() - side.right() - 16, m.h - 38};
-        p.rect(page, look.surface, 7);
-        p.gradient({page.x, page.y, page.w, page.h * 0.45f}, look.accent.with_alpha(look.dark ? 0.12f : 0.07f), look.accent.with_alpha(0), 7);
-        p.rect({page.x + 10, page.y + 10, page.w * 0.34f, 7}, look.text.with_alpha(0.75f), 3.5f);
+        p.rect(page, s.surface, 7, s.border.with_alpha(0.55f), 1);
+        const float mock_wash = neutral ? (s.dark ? 0.05f : 0.03f) : (s.dark ? 0.14f : 0.07f);
+        p.gradient({page.x, page.y, page.w, page.h * 0.5f}, accent.with_alpha(mock_wash), accent.with_alpha(0), 7);
+        p.rect({page.x + 10, page.y + 10, page.w * 0.34f, 7}, s.text.with_alpha(0.78f), 3.5f);
         const float cw = (page.w - 20 - 16) / 3;
         for (int i = 0; i < 3; ++i) {
             const Rect c{page.x + 10 + static_cast<float>(i) * (cw + 8), page.y + 26, cw, std::min(cw, page.h - 34)};
             if (i == 0 && playback_.current()) {
                 cover(ui, c, playback_.current()->cover, 4, "");
             } else {
-                p.rect(c, ui::hsl(0.58f + 0.17f * static_cast<float>(i), 0.42f, look.dark ? 0.38f : 0.72f), 4);
+                const ui::Color tile_c = s.dark ? s.elevated.mix(accent, 0.24f - 0.07f * static_cast<float>(i)) : s.bg.mix(accent, 0.22f - 0.05f * static_cast<float>(i));
+                p.rect(c, tile_c, 4);
             }
         }
         const Rect console{m.x + 8, m.bottom() - 24, m.w - 16, 18};
-        p.rect(console, look.surface, 6);
+        p.rect(console, s.surface, 6, s.border.with_alpha(0.45f), 1);
         const float by = console.y + console.h / 2;
-        p.rect({console.x + 6, by - 5, 10, 10}, look.text.with_alpha(0.22f), 2.5f);
-        p.rect({console.x + 21, by - 2, m.w * 0.14f, 4}, look.text.with_alpha(0.3f), 2);
+        p.rect({console.x + 6, by - 5, 10, 10}, s.text.with_alpha(0.22f), 2.5f);
+        p.rect({console.x + 21, by - 2, m.w * 0.14f, 4}, s.text.with_alpha(0.3f), 2);
         const float rail_x = m.x + m.w * 0.42f, rail_w = m.w * 0.36f;
         const bool wave_on = env_.config.interface.progress == ProgressStyle::wave;
         constexpr float tau = 2 * std::numbers::pi_v<float>;
@@ -1108,8 +1247,8 @@ namespace lyren {
         if (live) {
             ui.keep_animating();
         }
-        p.wave({rail_x, by - 1, rail_w, 2}, rail_w * prog, wave_on ? 1.4f : 0.f, 14, phase, look.accent, look.text.with_alpha(0.16f));
-        p.rect({rail_x - 12, by - 4, 8, 8}, look.text.with_alpha(0.85f), 4);
+        p.wave({rail_x, by - 1, rail_w, 2}, rail_w * prog, wave_on ? 1.4f : 0.f, 14, phase, accent, s.text.with_alpha(0.16f));
+        p.rect({rail_x - 12, by - 4, 8, 8}, s.text.with_alpha(0.85f), 4);
     }
 
     // The current cover, blurred, standing in for a desktop wallpaper.

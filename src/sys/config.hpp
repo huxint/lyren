@@ -11,6 +11,7 @@
 #include "core/i18n.hpp"
 #include "core/result.hpp"
 #include "media/quality.hpp"
+#include "text/style.hpp"
 
 namespace lyren {
 
@@ -26,7 +27,8 @@ namespace lyren {
     };
     enum class ThemeMode : uint8_t {
         dark,
-        light
+        light,
+        system
     };
 
     enum class ProgressStyle : uint8_t {
@@ -61,11 +63,14 @@ namespace lyren {
         } playback;
         struct Theme {
             ThemeMode mode = ThemeMode::dark;
+            std::string dark_scheme = "obsidian";
+            std::string light_scheme = "paper";
             std::string accent = "auto";
-            std::string font = "sans-serif";
             double font_size = 14;
             double radius = 10;
             double motion = 1.0;
+            std::string font; // shared family in older config files
+            text::FontSpec fonts;
             struct Colors {
                 std::optional<std::string> bg, surface, elevated, border, text, text_dim, danger;
                 bool operator==(const Colors &) const = default;
@@ -120,17 +125,22 @@ namespace lyren {
     // The file is left alone when the result does not parse, e.g. because of a broken hand edit elsewhere.
     Result<void> save_settings(ConfigFile &f, std::span<const SettingChange> changes);
 
-    // Watches the config file and calls on_change after each save (debounced).
+    // Watches config.toml and its sibling themes/*.toml directory, calling on_change after saves (debounced).
     class ConfigWatcher {
     public:
-        ConfigWatcher(Loop &loop, std::filesystem::path path, std::move_only_function<void()> on_change);
+        ConfigWatcher(Loop &loop, std::filesystem::path path, std::move_only_function<void(bool themes_changed)> on_change);
         ~ConfigWatcher();
 
     private:
+        void rebind_themes();
+
         Loop &loop_;
         std::filesystem::path path_;
-        std::move_only_function<void()> on_change_;
+        std::move_only_function<void(bool themes_changed)> on_change_;
         int fd_;
+        bool themes_changed_ = false;
+        int dir_wd_ = -1;
+        int themes_wd_ = -1;
         uint64_t pending_ = 0;
     };
 

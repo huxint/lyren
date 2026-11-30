@@ -88,7 +88,10 @@ namespace lyren::ui {
         // Explicit line breaks and blank lines stay.
         std::vector<std::string_view> wrap_lines(std::string_view s, float size, float width, uint8_t features = 0);
         const text::Shaped &shape(std::string_view s, const TextStyle &style) {
-            return shaper_.shape(s, style.features);
+            return shaper_.shape(s, style.features, style.face);
+        }
+        uint16_t preview_face(const std::string &path, int index) {
+            return fonts_.preview_face(path, index);
         }
         float ascent(float size) {
             return fonts_.face(0).ascender * size;

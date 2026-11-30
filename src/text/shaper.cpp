@@ -20,8 +20,9 @@ namespace lyren::text {
         return cp == ' ' || cp == '\t' || cp == 0x200d || cp == 0x20e3 || (cp >= 0xfe00 && cp <= 0xfe0f) || (cp >= 0x300 && cp <= 0x36f) || (cp >= 0xe0020 && cp <= 0xe007f);
     }
 
-    const Shaped &Shaper::shape(std::string_view text, uint8_t features) {
-        const CacheKey::View key{text, features};
+    const Shaped &Shaper::shape(std::string_view text, uint8_t features, uint16_t override_face) {
+        const uint32_t variant = static_cast<uint32_t>(features) | (override_face == no_face ? 0u : (static_cast<uint32_t>(override_face) + 1u) << 8);
+        const CacheKey::View key{text, variant};
         if (auto it = cache_.find(key); it != cache_.end()) {
             it->second.used[surface_] = generation_;
             return it->second.shaped;
@@ -30,15 +31,10 @@ namespace lyren::text {
         entry.used[surface_] = generation_;
         Shaped &out = entry.shaped;
 
-        std::array<hb_feature_t, 1> feats;
-        unsigned nfeats = 0;
-        if (features & tabular_nums) {
-            hb_feature_from_string("tnum", -1, &feats[nfeats++]);
-        }
+        constexpr hb_feature_t tnum{HB_TAG('t', 'n', 'u', 'm'), 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END};
 
         // Split into runs by the face that covers each character, then shape each run with its face.
-        const int weight = features & semibold ? 2 : features & medium ? 1 : 0;
-        const bool want_mono = (features & mono) != 0;
+        hb_font_t *override_hb = override_face == no_face ? nullptr : fonts_.face(override_face).hb;
         float pen = 0;
         size_t i = 0;
         while (i < text.size()) {
@@ -52,7 +48,8 @@ namespace lyren::text {
                     // Shown as an emoji: anything from the emoji blocks of plane 1, or a character followed by VS16.
                     size_t after = k;
                     bool emoji = (cp >= 0x1f000 && cp < 0x20000) || (after < text.size() && utf8::decode(text, after) == 0xfe0f);
-                    uint16_t f = fonts_.face_for(cp, emoji, weight, want_mono);
+                    hb_codepoint_t gid = 0;
+                    const uint16_t f = !emoji && override_hb && hb_font_get_nominal_glyph(override_hb, cp, &gid) ? override_face : fonts_.face_for(cp, features, emoji);
                     if (chosen && f != face) {
                         break;
                     }
@@ -64,7 +61,7 @@ namespace lyren::text {
             hb_buffer_clear_contents(buf_);
             hb_buffer_add_utf8(buf_, text.data(), static_cast<int>(text.size()), static_cast<unsigned>(start), static_cast<int>(j - start));
             hb_buffer_guess_segment_properties(buf_);
-            hb_shape(fc.hb, buf_, feats.data(), nfeats);
+            hb_shape(fc.hb, buf_, &tnum, (features & tabular_nums) != 0);
             unsigned n;
             hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf_, &n);
             hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf_, &n);

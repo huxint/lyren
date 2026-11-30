@@ -904,10 +904,10 @@ namespace lyren {
     }
 
     void Playback::drop_lyrics() {
-        env_.loop.cancel(lyrics_reveal_timer_);
-        lyrics_reveal_timer_ = 0;
+        env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
         lyrics_id_ = current() ? key(*current()) : std::string();
         lyrics_.clear();
+        has_translation_ = has_romanization_ = false;
         lyrics_loading_ = current() != nullptr;
         ++lyrics_serial_;
     }
@@ -1173,12 +1173,13 @@ namespace lyren {
     }
 
     Task<void> Playback::load_lyrics(Track t) {
-        env_.loop.cancel(lyrics_reveal_timer_);
-        lyrics_reveal_timer_ = 0;
+        env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
         const uint64_t request = ++lyrics_serial_;
         lyrics_id_ = key(t);
         lyrics_loading_ = true;
         auto publish = [this](std::vector<LyricLine> lines, bool reset_since = true) {
+            has_translation_ = lyren::has_translation(lines);
+            has_romanization_ = lyren::has_romanization(lines);
             lyrics_ = std::move(lines);
             lyrics_loading_ = false;
             if (reset_since) {
@@ -1197,23 +1198,23 @@ namespace lyren {
             // matches display once instead of flashing one version of the lyrics and snapping to another.
             bool revealed = false;
             if (!primary.empty()) {
-                lyrics_reveal_timer_ = env_.loop.after(350ms, [this, request, &revealed, &publish, pending = primary]() mutable {
+                lyrics_reveal_timer_ = env_.loop.after(350ms, [this, request, &revealed, &publish, &primary] {
                     lyrics_reveal_timer_ = 0;
                     if (lyrics_serial_ == request) {
                         revealed = true;
-                        publish(std::move(pending));
+                        publish(std::move(primary));
                     }
                 });
             }
             auto fb = co_await find_fallback_lyrics(env_, t, !primary.empty());
-            env_.loop.cancel(lyrics_reveal_timer_);
-            lyrics_reveal_timer_ = 0;
             if (lyrics_serial_ != (revealed ? request + 1 : request)) {
                 co_return;
             }
-            if (fb && !fb->lines.empty() && (primary.empty() || has_word_timing(fb->lines))) {
-                if (!primary.empty()) {
-                    merge_lyric_aux(fb->lines, primary);
+            env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
+            const auto &original = revealed ? lyrics_ : primary;
+            if (fb && !fb->lines.empty() && (original.empty() || has_word_timing(fb->lines))) {
+                if (!original.empty()) {
+                    merge_lyric_aux(fb->lines, original);
                 }
                 publish(std::move(fb->lines), !revealed);
                 co_return;

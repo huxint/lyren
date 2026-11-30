@@ -33,18 +33,28 @@ auto_fallback = false
 lyric_fallback = true
 
 [theme]
-# dark | light
+# dark | light | system (follows the desktop color-scheme portal)
 mode = "dark"
-# "auto" follows the album cover, or use a color such as "#c33449".
+# Built-in dark schemes: obsidian | mocha | twilight | espresso (or a custom file in ~/.config/lyren/themes/*.toml)
+dark_scheme = "obsidian"
+# Built-in light schemes: paper | ivory (or a custom file in ~/.config/lyren/themes/*.toml)
+light_scheme = "paper"
+# "auto" follows the album cover, "neutral" keeps monochrome highlights, or use a preset
+# (crimson, coral, amber, emerald, teal, cobalt, indigo, rose) or hex color such as "#c33449".
 accent = "auto"
-# Fontconfig family name, such as "sans-serif" or "Noto Sans CJK SC".
-font = "sans-serif"
 # Base text size in logical pixels.
 font_size = 14
 # Corner radius in logical pixels.
 radius = 10
 # Animation duration multiplier. 0 disables transitions.
 motion = 1.0
+
+# Per-role font families. Empty uses system defaults (or follows the UI font for numeric/lyrics).
+[theme.fonts]
+latin = ""
+cjk = ""
+numeric = ""
+lyrics = ""
 
 # Optional overrides. Omitted keys follow the selected theme.
 # Colors accept "#rgb", "#rrggbb", or "#rrggbbaa".

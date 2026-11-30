@@ -77,8 +77,8 @@ namespace lyren {
       gpu_(display_.display),
       renderer_(gpu_),
       watcher_(loop, config_.path,
-               [this] {
-                   reload_config();
+               [this](bool themes_changed) {
+                   reload_config(themes_changed);
                }),
       store_(paths::state_dir() / "lyren.db"),
       player_(loop, http_),
@@ -113,7 +113,7 @@ namespace lyren {
                                    log::info("config: {}.{} = {}", c.section, c.key, c.value);
                                }
                                // Theme and font resources can only change after the current frame finishes.
-                               loop_.defer([this, previous] {
+                               loop_.defer([this, previous = std::move(previous)] {
                                    config_updated(previous);
                                });
                            },
@@ -222,16 +222,20 @@ namespace lyren {
                 update_tray();
             };
             update_tray();
+            bus.watch_color_scheme([this](bool dark) {
+                if (std::exchange(shell_.theme_env.system_dark, dark) != dark && config_.config.theme.mode == ThemeMode::system) {
+                    loop_.defer([this] {
+                        apply_config();
+                    });
+                }
+            });
         }
-        std::string errors;
-        theme_ = ui::Theme::from(config_.config, errors);
-        load_text(config_.config.theme.font);
+        reload_custom_schemes();
+        load_text();
         create_window();
-        apply_config(true);
+        apply_config();
         if (!config_.error.empty()) {
             toast(describe_config_error(config_.error));
-        } else if (!errors.empty()) {
-            toast(errors.substr(0, errors.find('\n')));
         }
         note_input();
         request_redraw();
@@ -370,39 +374,53 @@ namespace lyren {
         loop_.cancel(idle_timer_);
     }
 
-    void App::load_text(const std::string &family) {
-        text_.emplace(renderer_, family);
+    void App::load_text() {
+        text_.emplace(renderer_, config_.config.theme.fonts);
+        shell_.stage.invalidate_text_layout();
         main_.ui.invalidate_text_layout();
         overlay_.ui.invalidate_text_layout();
     }
 
-    void App::apply_config(bool initial) {
+    bool App::reload_custom_schemes() {
+        auto loaded = ui::load_custom_schemes(paths::config_dir() / "themes");
+        if (loaded == shell_.theme_env.custom_schemes) {
+            return false;
+        }
+        shell_.theme_env.custom_schemes = std::move(loaded);
+        return true;
+    }
+
+    void App::apply_config() {
         set_language(config_.config.interface.language);
         std::string errors;
-        theme_ = ui::Theme::from(config_.config, errors);
-        if (!initial && !errors.empty()) {
+        theme_ = ui::Theme::from(config_.config, errors, shell_.theme_env);
+        if (!errors.empty()) {
             toast(errors.substr(0, errors.find('\n')));
-        }
-        if (window_) {
-            window_->set_shadow(shadow_margin, resize_border);
         }
         sync_desktop_lyrics();
         request_redraw();
     }
 
-    void App::reload_config() {
+    void App::reload_config(bool themes_changed) {
+        themes_changed = themes_changed && reload_custom_schemes();
         std::ifstream in(config_.path);
         std::string text{std::istreambuf_iterator<char>(in), {}};
         if (text == config_.text) {
+            if (themes_changed) {
+                apply_config();
+            }
             return;
         }
-        config_.text = text;
-        auto parsed = parse_config(text);
+        config_.text = std::move(text);
+        auto parsed = parse_config(config_.text);
         if (!parsed) {
+            if (themes_changed) {
+                apply_config();
+            }
             toast(describe_config_error(parsed.error()));
             return;
         }
-        Config previous = std::exchange(config_.config, *parsed);
+        Config previous = std::exchange(config_.config, std::move(*parsed));
         log::info("config reloaded");
         config_updated(previous);
     }
@@ -412,10 +430,10 @@ namespace lyren {
         if (previous.local.folders != config_.config.local.folders) {
             local_.set_folders(config_.config.local.folders);
         }
-        if (previous.theme.font != config_.config.theme.font) {
-            load_text(config_.config.theme.font);
+        if (previous.theme.fonts != config_.config.theme.fonts) {
+            load_text();
         }
-        apply_config(false);
+        apply_config();
         if (previous.gpu.device != config_.config.gpu.device) {
             toast(std::string(tr("GPU changes take effect after restarting")));
         }
@@ -512,9 +530,10 @@ namespace lyren {
         frame_theme_ = theme_;
         bool accent_moving = false;
         if (theme_.auto_accent) {
-            frame_theme_.accent = shell_.accent(now, theme_.dark, accent_moving);
+            frame_theme_.stage_accent = shell_.accent(now, true, accent_moving, theme_.stage_accent);
+            frame_theme_.accent = theme_.dark ? frame_theme_.stage_accent : shell_.accent(now, false, accent_moving, theme_.accent);
         }
-        stage_theme_ = frame_theme_.stage(theme_.auto_accent ? shell_.accent(now, true, accent_moving) : theme_.accent);
+        stage_theme_ = frame_theme_.stage(frame_theme_.stage_accent);
 
         bool floating = window_->client_side() && m > 0;
         float radius = floating ? theme_.radius_l() : 0;
@@ -724,7 +743,7 @@ namespace lyren {
             text_->painter.begin(static_cast<float>(lyrics_->scale()), 0, 0);
             // Desktop lyrics sit over any wallpaper: light on dark, like the stage.
             bool accent_moving = false;
-            lyrics_theme_ = theme_.stage(theme_.auto_accent ? shell_.accent(t, true, accent_moving) : theme_.accent);
+            lyrics_theme_ = theme_.stage(theme_.auto_accent ? shell_.accent(t, true, accent_moving, theme_.stage_accent) : theme_.stage_accent);
             overlay_.ui.begin(text_->painter, lyrics_theme_, w, h, t, overlay_.input);
             if (accent_moving) {
                 overlay_.ui.keep_animating();

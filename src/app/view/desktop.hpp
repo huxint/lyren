@@ -74,6 +74,7 @@ namespace lyren {
             bool seeking = false;
             float seek_v = 0; // normalized song position, [0, 1]
             LineChange line;
+            std::vector<std::string_view> wrapped;
         };
 
         // Notes the line on show; returns how far the change to it has gone, 0..1.

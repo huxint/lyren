@@ -72,8 +72,8 @@ namespace lyren {
 
         // area: below the title bar. The now-playing stage covers the whole window in the stage theme.
         void draw(ui::Ui &ui, ui::Rect area, const ui::Theme &stage_theme);
-        // Accent taken from the current cover, cross-faded after a change.
-        ui::Color accent(double now, bool dark, bool &animating);
+        // Accent taken from the current cover, cross-faded after a change; returns fallback while idle or before the first cover loads.
+        ui::Color accent(double now, bool dark, bool &animating, ui::Color fallback);
         // window: the size to remember, unless the window is maximized. flush_accounts: block to flush credentials on exit.
         void save(std::optional<std::pair<int, int>> window = {}, bool flush_accounts = false);
         void config_changed();
@@ -120,6 +120,7 @@ namespace lyren {
         std::optional<ui::Ui::CopyData> pending_copy_data;
 
         Env env;
+        ui::ThemeEnv theme_env;
         Images &images;
         Pins pins;
         Playback playback;
@@ -171,6 +172,7 @@ namespace lyren {
         // The accent: the hue it follows, and where a change set off from, on light and on dark backgrounds.
         float accent_hue_ = -2;
         std::array<ui::Color, 2> accent_from_{};
+        std::array<std::optional<ui::Color>, 2> accent_to_;
         double accent_time_ = -10;
     };
 

@@ -152,7 +152,7 @@ add_library(
     src/ui/widgets.cpp
     src/ui/text_box.cpp
     src/ui/frames.cpp)
-target_link_libraries(lyren_ui PUBLIC lyren_base PkgConfig::SYSLIBS vulkan_headers PRIVATE PkgConfig::UILIBS GIF::GIF nanosvg)
+target_link_libraries(lyren_ui PUBLIC lyren_base PkgConfig::SYSLIBS vulkan_headers PRIVATE glaze PkgConfig::UILIBS GIF::GIF nanosvg)
 
 # Headless application models (no Wayland, Vulkan, image or UI dependencies).
 add_library(

@@ -197,6 +197,12 @@ namespace lyren {
         const std::vector<LyricLine> &lyrics() const {
             return lyrics_;
         }
+        bool has_translation() const {
+            return has_translation_;
+        }
+        bool has_romanization() const {
+            return has_romanization_;
+        }
         bool lyrics_loading() const {
             return lyrics_loading_;
         }
@@ -312,7 +318,7 @@ namespace lyren {
 
         std::vector<LyricLine> lyrics_;
         std::string lyrics_id_;
-        bool lyrics_loading_ = false;
+        bool lyrics_loading_ = false, has_translation_ = false, has_romanization_ = false;
         double lyrics_since_ = -10;
         uint64_t lyrics_serial_ = 0;
         Loop::TimerId lyrics_reveal_timer_ = 0;

@@ -17,7 +17,9 @@ TEST_CASE("embedded default config parses to the built-in defaults") {
     CHECK(c->render.max_fps == d.render.max_fps);
     CHECK(c->playback.quality == d.playback.quality);
     CHECK(c->playback.lyric_fallback == d.playback.lyric_fallback);
-    CHECK(c->theme.font == d.theme.font);
+    CHECK(c->theme.dark_scheme == d.theme.dark_scheme);
+    CHECK(c->theme.light_scheme == d.theme.light_scheme);
+    CHECK(c->theme.fonts == d.theme.fonts);
     CHECK(c->theme.colors.bg == d.theme.colors.bg);
     CHECK(c->desktop_lyrics.outline == d.desktop_lyrics.outline);
     CHECK(c->desktop_lyrics.opacity == doctest::Approx(d.desktop_lyrics.opacity));
@@ -31,6 +33,19 @@ TEST_CASE("config errors carry the line number and reject unknown keys") {
     auto unknown = parse_config("[theme]\nfont_size = 14\nradus = 3\n");
     REQUIRE_FALSE(unknown.has_value());
     CHECK(unknown.error().starts_with("3:"));
+}
+
+TEST_CASE("role settings override the shared font in an existing config") {
+    const std::string old = "[theme]\nfont = \"Source Sans 3\"\n[playback]\nnormalize = true\n";
+    const auto shared = parse_config(old);
+    REQUIRE(shared);
+    CHECK(shared->playback.normalize);
+    CHECK(shared->theme.fonts.latin == "Source Sans 3");
+    CHECK(shared->theme.fonts.cjk == "Source Sans 3");
+    const auto reset = parse_config(set_config_value(old, "theme.fonts", "latin", "\"\""));
+    REQUIRE(reset);
+    CHECK(reset->theme.fonts.latin.empty());
+    CHECK(reset->theme.fonts.cjk == "Source Sans 3");
 }
 
 TEST_CASE("theme colours") {
@@ -58,10 +73,21 @@ TEST_CASE("settings are written into the config text in place") {
           "# top\n[playback]\n# quality\nquality = \"lossless\"\ntrial = \"skip\"\nnormalize = true\n\n[theme]\nfont_size = 14\n");
     CHECK(set_config_value(text, "theme", "font", "\"x\"") == text + "font = \"x\"\n");
     CHECK(set_config_value(text, "desktop_lyrics", "font_size", "36") == text + "\n[desktop_lyrics]\nfont_size = 36\n");
+    const auto repaired = parse_config(set_config_value("[theme]\nfont_size =   \n", "theme", "font_size", "16"));
+    REQUIRE(repaired);
+    CHECK(repaired->theme.font_size == 16);
 
     std::string d(default_config_text());
     d = set_config_value(d, "playback", "quality", "\"exhigh\"");
     d = set_config_value(d, "playback", "normalize", "true");
+    d = set_config_value(d, "theme", "mode", "\"system\"");
+    d = set_config_value(d, "theme", "dark_scheme", "\"mocha\"");
+    d = set_config_value(d, "theme", "light_scheme", "\"ivory\"");
+    d = set_config_value(d, "theme", "accent", "\"neutral\"");
+    d = set_config_value(d, "theme.fonts", "latin", "\"Inter\"");
+    d = set_config_value(d, "theme.fonts", "cjk", "\"Noto Sans CJK SC\"");
+    d = set_config_value(d, "theme.fonts", "numeric", "\"JetBrains Mono\"");
+    d = set_config_value(d, "theme.fonts", "lyrics", "\"Noto Serif CJK SC\"");
     d = set_config_value(d, "desktop_lyrics", "font_size", "36");
     d = set_config_value(d, "desktop_lyrics", "lines", "1");
     d = set_config_value(d, "desktop_lyrics", "align", "\"left\"");
@@ -72,6 +98,14 @@ TEST_CASE("settings are written into the config text in place") {
     REQUIRE(c.has_value());
     CHECK(c->playback.quality == Quality::exhigh);
     CHECK(c->playback.normalize);
+    CHECK(c->theme.mode == ThemeMode::system);
+    CHECK(c->theme.dark_scheme == "mocha");
+    CHECK(c->theme.light_scheme == "ivory");
+    CHECK(c->theme.accent == "neutral");
+    CHECK(c->theme.fonts.latin == "Inter");
+    CHECK(c->theme.fonts.cjk == "Noto Sans CJK SC");
+    CHECK(c->theme.fonts.numeric == "JetBrains Mono");
+    CHECK(c->theme.fonts.lyrics == "Noto Serif CJK SC");
     CHECK(c->desktop_lyrics.font_size == 36);
     CHECK(c->desktop_lyrics.lines == 1);
     CHECK(c->desktop_lyrics.align == LyricAlign::left);
@@ -122,24 +156,91 @@ TEST_CASE("save_settings applies a batch of changes in a single write") {
     CHECK(saved->playback.normalize);
 }
 
-TEST_CASE("light theme separates surfaces and keeps text readable") {
-    Config config;
-    config.theme.mode = ThemeMode::light;
+TEST_CASE("color schemes, system polarity, neutral mode, and dual-mode accents maintain contrast") {
+    auto contrast = [](ui::Color a, ui::Color b) {
+        const float la = a.luminance(), lb = b.luminance();
+        return (std::max(la, lb) + 0.05f) / (std::min(la, lb) + 0.05f);
+    };
+
+    // System mode picks dark_scheme or light_scheme according to desktop polarity and adapts named & neutral accents.
+    Config cfg;
+    cfg.theme.mode = ThemeMode::system;
+    cfg.theme.dark_scheme = "mocha";
+    cfg.theme.light_scheme = "ivory";
+    cfg.theme.accent = "amber";
     std::string errors;
-    const auto theme = ui::Theme::from(config, errors);
-    auto luminance = [](ui::Color color) {
-        auto linear = [](float value) {
-            return value <= 0.04045f ? value / 12.92f : std::pow((value + 0.055f) / 1.055f, 2.4f);
-        };
-        return 0.2126f * linear(color.r) + 0.7152f * linear(color.g) + 0.0722f * linear(color.b);
-    };
-    auto contrast = [&](ui::Color background, ui::Color foreground) {
-        return (luminance(background) + 0.05f) / (luminance(foreground) + 0.05f);
-    };
-    CHECK(luminance(theme.bg) < luminance(theme.surface));
-    CHECK(luminance(theme.surface) <= luminance(theme.elevated));
-    CHECK(contrast(theme.bg, theme.text) >= 7);
-    CHECK(contrast(theme.surface, theme.text_dim) >= 4.5);
-    CHECK(contrast(theme.surface, theme.accent) >= 4.5);
+    const auto dark_th = ui::Theme::from(cfg, errors, {.system_dark = true});
+    const auto light_th = ui::Theme::from(cfg, errors, {.system_dark = false});
     CHECK(errors.empty());
+    CHECK(dark_th.dark);
+    CHECK(dark_th.bg == ui::parse_color("#13111c"));
+    CHECK_FALSE(light_th.dark);
+    CHECK(light_th.bg == ui::parse_color("#efeae1"));
+    CHECK(light_th.bg.luminance() < light_th.surface.luminance());
+    CHECK(light_th.surface.luminance() <= light_th.elevated.luminance());
+    CHECK(dark_th.accent != light_th.accent);
+    CHECK(light_th.stage_accent == dark_th.accent);
+
+    cfg.theme.accent = "neutral";
+    for (bool dark : {true, false}) {
+        const auto th = ui::Theme::from(cfg, errors, {.system_dark = dark});
+        CHECK(th.neutral_accent);
+        CHECK(contrast(th.surface, th.accent) >= 7.0f);
+        CHECK(contrast(th.accent, th.on_accent()) >= 7.0f);
+        CHECK(contrast(th.stage(th.stage_accent).bg, th.stage_accent) >= 7.0f);
+    }
+
+    // Every built-in scheme pairs cleanly with all named accent presets and sampled cover hues, including primary button ink.
+    for (const auto &scheme : ui::builtin_schemes()) {
+        CAPTURE(scheme.id);
+        CHECK(contrast(scheme.bg, scheme.text) >= 7.0f);
+        CHECK(contrast(scheme.surface, scheme.text_dim) >= 4.5f);
+        Config c;
+        c.theme.mode = scheme.dark ? ThemeMode::dark : ThemeMode::light;
+        (scheme.dark ? c.theme.dark_scheme : c.theme.light_scheme) = scheme.id;
+        for (const auto &preset : ui::accent_presets()) {
+            CAPTURE(preset.id);
+            c.theme.accent = std::string(preset.id);
+            errors.clear();
+            const auto th = ui::Theme::from(c, errors);
+            CHECK(errors.empty());
+            CHECK(contrast(th.surface, th.accent) >= 4.5f);
+            CHECK(contrast(th.accent, th.on_accent()) >= 4.5f);
+        }
+        for (int i = 0; i < 36; ++i) {
+            const auto accent = ui::accent_for_hue(static_cast<float>(i) / 36.f, scheme.dark);
+            CHECK(contrast(scheme.surface, accent) >= 4.2f);
+            CHECK(contrast(accent, ui::Theme{.accent = accent}.on_accent()) >= 4.5f);
+        }
+    }
+}
+
+TEST_CASE("custom theme files load from themes directory while skipping invalid, dangling, and conflicting ones") {
+    test::TempDir dir;
+    std::ofstream(dir.path / "nord.toml") << "name = \"Nord\"\nmode = \"dark\"\n[colors]\nbg = \"#242933\"\nsurface = \"#2e3440\"\ntext = \"#eceff4\"\n";
+    std::ofstream(dir.path / "warm-sand.toml") << "mode = \"light\"\n[colors]\nbg = \"#efe8dc\"\nsurface = \"#faf5ec\"\n";
+    std::ofstream(dir.path / "obsidian.toml") << "name = \"Shadow\"\nmode = \"dark\"\n[colors]\nbg = \"#000000\"\n";
+    std::ofstream(dir.path / ".hidden.toml") << "name = \"Hidden\"\nmode = \"dark\"\n";
+    std::ofstream(dir.path / "broken.toml") << "mode = [unterminated\n";
+    std::filesystem::create_symlink(dir.path / "missing-target.toml", dir.path / "a-dangling.toml");
+
+    const auto custom = ui::load_custom_schemes(dir.path);
+    REQUIRE(custom.size() == 2);
+    CHECK(custom[0].id == "nord");
+    CHECK(custom[0].name == "Nord");
+    CHECK(custom[0].dark);
+    CHECK(custom[1].id == "warm-sand");
+    CHECK(custom[1].name == "warm-sand");
+    CHECK_FALSE(custom[1].dark);
+
+    Config c;
+    c.theme.mode = ThemeMode::dark;
+    c.theme.dark_scheme = "nord";
+    c.theme.colors.border = "#4c566a";
+    std::string errors;
+    const auto theme = ui::Theme::from(c, errors, {.custom_schemes = custom});
+    CHECK(errors.empty());
+    CHECK(theme.bg == ui::parse_color("#242933"));
+    CHECK(theme.border == ui::parse_color("#4c566a"));
+    CHECK(theme.danger == ui::parse_color("#ef5b60"));
 }
