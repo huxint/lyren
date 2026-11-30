@@ -122,8 +122,12 @@ namespace lyren::audio {
                 d->format = {m->data.stream_info.sample_rate, m->data.stream_info.channels};
                 d->length = m->data.stream_info.total_samples;
             }
-            static void error_cb(const FLAC__StreamDecoder *, FLAC__StreamDecoderErrorStatus, void *ud) {
-                self(ud)->bad_ = true;
+            static void error_cb(const FLAC__StreamDecoder *, FLAC__StreamDecoderErrorStatus status, void *ud) {
+                auto *d = self(ud);
+                // Some streams carry non-audio bytes after the last declared sample.
+                if (status != FLAC__STREAM_DECODER_ERROR_STATUS_LOST_SYNC || !d->length || d->end_sample_ != d->length) {
+                    d->bad_ = true;
+                }
             }
 
             SpoolCursor cursor_;

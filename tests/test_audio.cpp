@@ -316,6 +316,29 @@ TEST_CASE("meter followers use their whole range at any loudness and settle at r
     CHECK(late.all() >= 0);
 }
 
+TEST_CASE("FLAC tolerates trailing data but remembers earlier sync loss") {
+    lyren::test::TempDir dir;
+    const auto path = dir.path / "trailer.flac";
+    const std::string junk(30, 'Z');
+    for (bool early_sync_loss : {false, true}) {
+        CAPTURE(early_sync_loss);
+        std::ifstream input(LYREN_TEST_DATA "/tone.flac", std::ios::binary);
+        std::string bytes{std::istreambuf_iterator<char>(input), {}};
+        if (early_sync_loss) {
+            const auto first_frame = bytes.find("\xff\xf8");
+            REQUIRE(first_frame != bytes.npos);
+            bytes.insert(first_frame, junk);
+        }
+        std::ofstream(path, std::ios::binary) << bytes << junk;
+        auto spool = Spool::file(path.string());
+        std::string error;
+        auto decoder = open_decoder(*spool, error);
+        REQUIRE_MESSAGE(decoder, error);
+        CHECK(decode_all(*decoder).size() == decoder->length * decoder->format.channels);
+        CHECK(decoder->error.empty() == !early_sync_loss);
+    }
+}
+
 TEST_CASE("truncated FLAC streams surface a decode error and chained Ogg streams decode across sections") {
     auto close_file = [](FILE *stream) {
         std::fclose(stream);
