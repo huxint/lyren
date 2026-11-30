@@ -26,6 +26,7 @@
 #include "app/view/desktop.hpp"
 #include "app/view/dialogs.hpp"
 #include "app/view/feed.hpp"
+#include "app/view/mini_player.hpp"
 #include "app/view/pages.hpp"
 #include "app/view/player_bar.hpp"
 #include "app/view/profile.hpp"
@@ -36,12 +37,17 @@
 #include "audio/player.hpp"
 #include "local/local.hpp"
 #include "sys/bus.hpp"
+#include "sys/portal_shortcuts.hpp"
+#include "ui/shortcuts.hpp"
 #include "ui/ui.hpp"
 
 namespace lyren {
 
     struct WindowActions {
         std::move_only_function<void(bool)> set_fullscreen;
+        std::move_only_function<void(bool)> set_mini;
+        std::move_only_function<void()> close;
+        std::move_only_function<void()> quit;
         std::move_only_function<uint32_t() const> input_serial;
         std::move_only_function<bool(std::string bytes, uint32_t serial)> copy_png;
         std::move_only_function<gfx::Image(uint32_t width, uint32_t height, float scale, std::function_ref<void(ui::Painter &)>)> render_offscreen;
@@ -80,6 +86,12 @@ namespace lyren {
 
         // area: below the title bar. The now-playing stage covers the whole window in the stage theme.
         void draw(ui::Ui &ui, ui::Rect area, const ui::Theme &stage_theme);
+        // Compact mini-player layout filling the window when mini() is true.
+        void draw_mini(ui::Ui &ui, ui::Rect area);
+        bool mini() const {
+            return mini_;
+        }
+        void set_mini(bool on);
         // Accent taken from the current cover, cross-faded after a change; returns fallback while idle or before the first cover loads.
         ui::Color accent(double now, bool dark, bool &animating, ui::Color fallback);
         // window: the size to remember, unless the window is maximized. flush_accounts: block to flush credentials on exit.
@@ -123,6 +135,8 @@ namespace lyren {
         bool open_uris(std::span<const std::string> uris);
         // Opens the keyboard shortcut reference sheet modal.
         void show_shortcuts(ui::Ui &ui);
+        // Cached parsed shortcut bindings for key dispatch, recorder conflict checks, and search-box hints.
+        const ShortcutMap &shortcut_map();
 
         WindowActions window;
         Env env;
@@ -137,6 +151,7 @@ namespace lyren {
         Accounts accounts;
         LocalPlaylists local_playlists;
         local::LocalProvider *local = nullptr;
+        GlobalShortcuts *global_shortcuts = nullptr;
 
         Chrome chrome;
         Pages pages;
@@ -149,10 +164,12 @@ namespace lyren {
         SidePanel panel;
         CommentsView comments_view;
         PlayerBar bar;
+        MiniPlayer mini_player;
         Stage stage;
         DesktopLyrics desktop;
 
     private:
+        void sync_frame(ui::Ui &ui);
         void sync_stage_comments();
         Task<void> open_song_link(uint64_t gen, Source source, std::string id);
         void page(ui::Ui &ui, ui::Rect area);
@@ -171,6 +188,12 @@ namespace lyren {
         std::optional<PendingImport> pending_import_;
         const ui::Theme *stage_theme_ = nullptr;
         bool compact_ = false;
+        bool mini_ = false;
+        bool reset_mini_ui_ = false;
+        bool recording_shortcut_ = false;
+        bool shortcuts_valid_ = false;
+        Config::Shortcuts shortcuts_cfg_{};
+        ShortcutMap shortcuts_{};
         uint64_t visit_ = 0; // the page visit on show last frame
         Loop::TimerId save_timer_ = 0;
         std::optional<std::pair<int, int>> window_;

@@ -1321,8 +1321,13 @@ namespace lyren {
             shell_.set_setting("gpu", "device", gpu == 0 ? "\"integrated\"" : "\"discrete\"");
         }
         bool close_bg = env_.config.interface.close_to_background;
-        if (rows.toggle("close-to-background", lyren::tr("Close to background"), lyren::tr("Keep playing in the background when the window closes"), close_bg, false, true)) {
+        if (rows.toggle("close-to-background", lyren::tr("Close to background"), lyren::tr("Keep playing in the background when the window closes"), close_bg, false, false)) {
             shell_.set_setting("interface", "close_to_background", close_bg ? "true" : "false");
+        }
+        bool track_notif = env_.config.interface.track_notifications;
+        if (rows.toggle("track-notifications", lyren::tr("Track notifications"), lyren::tr("Silent desktop notification on track change when in the background"), track_notif,
+                        false, true)) {
+            shell_.set_setting("interface", "track_notifications", track_notif ? "true" : "false");
         }
 
         if (cache_checked_ < 0 || ui.now - cache_checked_ >= 5.0) {
@@ -1344,7 +1349,8 @@ namespace lyren {
             ui.toast(std::string(lyren::tr(kept > 0 ? "Cache cleared (pinned songs kept)" : "Cache cleared")), "trash");
             ui.redraw();
         }
-        if (rows.button("shortcuts", lyren::tr("Keyboard shortcuts"), lyren::tr("Press ? anywhere to view shortcuts"), lyren::tr("Open"), "keyboard", false, false)) {
+        if (rows.button("shortcuts", lyren::tr("Keyboard shortcuts"), lyren::tr("Customize bindings, single-key toggle, and CLI commands"), lyren::tr("Open"), "keyboard", false,
+                        false)) {
             shell_.show_shortcuts(ui);
         }
         if (rows.button("config-file", lyren::tr("Config file"), lyren::tr("Corner radius and custom color overrides live here"), lyren::tr("Open"), "file-cog", false, true)) {

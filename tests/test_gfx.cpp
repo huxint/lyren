@@ -1236,3 +1236,145 @@ TEST_CASE("wayland window toggles xdg_toplevel fullscreen state and drops CSD sh
     }
     g.renderer.destroy_target(target);
 }
+
+TEST_CASE("wayland window enters and exits mini player mode while preserving normal window size") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    auto run_until = [&](auto &&pred, auto &&step) {
+        bool expired = false;
+        auto timeout = g.loop.after(2s, [&] {
+            expired = true;
+            g.loop.quit();
+        });
+        while (!expired && !pred()) {
+            step();
+            if (!pred()) {
+                g.loop.run();
+            }
+        }
+        g.loop.cancel(timeout);
+        return pred();
+    };
+
+    int configures = 0;
+    wl::Window window(g.display,
+                      {.configure =
+                           [&](std::optional<bool>) {
+                               ++configures;
+                               g.loop.quit();
+                           },
+                       .pointer = [](const wl::PointerEvent &) {},
+                       .key = [](const wl::KeyEvent &) {},
+                       .focus = [](bool) {},
+                       .text_input = [](const wl::TextInputEvent &) {}},
+                      900, 600);
+    window.set_shadow(28, 8);
+    auto *target = g.renderer.create_target(g.display.display, window.surface());
+    auto present_once = [&] {
+        g.renderer.resize(*target, window.buffer_width(), window.buffer_height());
+        g.renderer.draw(*target, {}, {0.05f, 0.05f, 0.06f, 1.f}, [&] {
+            window.prepare_present();
+        });
+    };
+    auto settle = [&] {
+        present_once();
+        wl_display_roundtrip(g.display.display);
+        auto t = g.loop.after(60ms, [&] {
+            g.loop.quit();
+        });
+        g.loop.run();
+        g.loop.cancel(t);
+        present_once();
+        wl_display_roundtrip(g.display.display);
+    };
+
+    settle();
+    REQUIRE(window.width() == 900);
+    REQUIRE(window.height() == 600);
+    REQUIRE(window.normal_size() == std::pair{900, 600});
+
+    // 1. Enter and exit mini mode from normal state.
+    const int before_mini = configures;
+    window.set_mini(true, 360, 136);
+    CHECK(window.mini());
+    settle();
+    CHECK(configures >= before_mini);
+    CHECK(window.width() == 360);
+    CHECK(window.height() == 136);
+    CHECK(window.normal_size() == std::pair{900, 600});
+
+    window.set_mini(false);
+    CHECK_FALSE(window.mini());
+    settle();
+    CHECK(window.width() == 900);
+    CHECK(window.height() == 600);
+
+    // 2. Enter mini mode from maximized state: compositor's unmaximize configure must not stretch mini back to 900x600.
+    window.toggle_maximize();
+    REQUIRE(run_until(
+        [&] {
+            return window.maximized();
+        },
+        present_once));
+    const int before_max_mini = configures;
+    window.set_mini(true, 360, 136);
+    REQUIRE(run_until(
+        [&] {
+            return !window.maximized() && configures > before_max_mini;
+        },
+        present_once));
+    settle();
+    CHECK(window.mini());
+    CHECK_FALSE(window.maximized());
+    CHECK(window.width() == 360);
+    CHECK(window.height() == 136);
+    CHECK(window.normal_size() == std::pair{900, 600});
+    window.set_mini(false);
+    settle();
+    CHECK(window.width() == 900);
+    CHECK(window.height() == 600);
+
+    // 3. Enter mini mode from fullscreen state: compositor's unfullscreen configure must not stretch mini back to 900x600.
+    window.set_fullscreen(true);
+    REQUIRE(run_until(
+        [&] {
+            return window.fullscreen();
+        },
+        present_once));
+    const int before_fs_mini = configures;
+    window.set_mini(true, 360, 136);
+    REQUIRE(run_until(
+        [&] {
+            return !window.fullscreen() && configures > before_fs_mini;
+        },
+        present_once));
+    settle();
+    CHECK(window.mini());
+    CHECK_FALSE(window.fullscreen());
+    CHECK(window.width() == 360);
+    CHECK(window.height() == 136);
+    CHECK(window.normal_size() == std::pair{900, 600});
+    window.set_mini(false);
+    settle();
+    CHECK(window.width() == 900);
+    CHECK(window.height() == 600);
+
+    g.renderer.destroy_target(target);
+
+    // 4. Destroying a Window while an async xdg_activation_token_v1 request is in flight must not trigger a dangling callback.
+    {
+        wl::Window ephemeral(g.display,
+                             {.configure = [](std::optional<bool>) {},
+                              .pointer = [](const wl::PointerEvent &) {},
+                              .key = [](const wl::KeyEvent &) {},
+                              .focus = [](bool) {},
+                              .text_input = [](const wl::TextInputEvent &) {}},
+                             360, 136, 960, 640, true);
+        CHECK(ephemeral.mini());
+        CHECK(ephemeral.width() == 360);
+        CHECK(ephemeral.height() == 136);
+        CHECK(ephemeral.normal_size() == std::pair{960, 640});
+        ephemeral.activate("");
+    }
+    wl_display_roundtrip(g.display.display);
+}

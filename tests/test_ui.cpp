@@ -3,6 +3,7 @@
 
 #include "app/view/draw.hpp"
 #include "ui/motion.hpp"
+#include "ui/shortcuts.hpp"
 #include "ui/text_edit.hpp"
 #include "ui/ui.hpp"
 
@@ -192,4 +193,85 @@ TEST_CASE("multiline comments preserve pasted lines and Enter variants never sub
     TextEdit single_edit;
     single_edit.insert(single_line, "a\tb\nc", false);
     CHECK(single_line == "a b c");
+}
+
+TEST_CASE("shortcut parsing, capture, symbol shift normalization, and single-key gating") {
+    const auto plus = parse_shortcut("+");
+    REQUIRE(plus.has_value());
+    CHECK(plus->keysym == XKB_KEY_plus);
+    CHECK(plus->mods == 0);
+    CHECK(format_shortcut(*plus, false) == "+");
+
+    const auto ctrl_plus = parse_shortcut("Ctrl++");
+    REQUIRE(ctrl_plus.has_value());
+    CHECK(ctrl_plus->keysym == XKB_KEY_plus);
+    CHECK(ctrl_plus->mods == wl::mod_ctrl);
+    CHECK(format_shortcut(*ctrl_plus, false) == "Ctrl++");
+
+    const auto prev = parse_shortcut("ctrl+left");
+    REQUIRE(prev.has_value());
+    CHECK(format_shortcut(*prev, false) == "Ctrl+Left");
+    CHECK(format_shortcut(*prev, true) == "Ctrl+←");
+    CHECK_FALSE(is_single_key(*prev));
+
+    // Shifted punctuation like '?' normalizes away Shift during capture and matching, while Shift+M stays distinct from M.
+    const auto q_cap = capture_shortcut({.keysym = XKB_KEY_question, .mods = wl::mod_shift, .pressed = true});
+    REQUIRE(q_cap.has_value());
+    CHECK(format_shortcut(*q_cap, false) == "?");
+    CHECK(matches_shortcut(*q_cap, {.keysym = XKB_KEY_question, .mods = wl::mod_shift, .pressed = true}, true));
+    CHECK_FALSE(matches_shortcut(*q_cap, {.keysym = XKB_KEY_question, .mods = wl::mod_shift, .pressed = true}, false));
+
+    const auto mute = parse_shortcut("M");
+    REQUIRE(mute.has_value());
+    CHECK(is_single_key(*mute));
+    // CapsLock uppercase letter without Shift still matches "M", whereas Shift+M does not.
+    CHECK(matches_shortcut(*mute, {.keysym = XKB_KEY_M, .mods = 0, .pressed = true}, true));
+    CHECK_FALSE(matches_shortcut(*mute, {.keysym = XKB_KEY_M, .mods = wl::mod_shift, .pressed = true}, true));
+    CHECK_FALSE(matches_shortcut(*mute, {.keysym = XKB_KEY_m, .mods = 0, .pressed = true}, false));
+
+    // Function keys stay active even when single-key shortcuts are disabled; keypad arrows normalize cleanly.
+    const auto f11 = parse_shortcut("F11");
+    REQUIRE(f11.has_value());
+    CHECK_FALSE(is_single_key(*f11));
+    CHECK(matches_shortcut(*f11, {.keysym = XKB_KEY_F11, .mods = 0, .pressed = true}, false));
+    CHECK(matches_shortcut(*prev, {.keysym = XKB_KEY_KP_Left, .mods = wl::mod_ctrl, .pressed = true}, false));
+
+    // Non-ASCII uppercase letters (e.g. German Shift+Ä) normalize identically across capture, format, parse, and matching.
+    const auto a_umlaut = capture_shortcut({.keysym = XKB_KEY_Adiaeresis, .mods = wl::mod_shift, .pressed = true});
+    REQUIRE(a_umlaut.has_value());
+    const std::string saved_umlaut = format_shortcut(*a_umlaut, false);
+    const auto reparsed_umlaut = parse_shortcut(saved_umlaut);
+    REQUIRE(reparsed_umlaut.has_value());
+    CHECK(*reparsed_umlaut == *a_umlaut);
+    CHECK(matches_shortcut(*reparsed_umlaut, {.keysym = XKB_KEY_Adiaeresis, .mods = wl::mod_shift, .pressed = true}, true));
+    const auto upper_umlaut = parse_shortcut("Shift+Adiaeresis");
+    REQUIRE(upper_umlaut.has_value());
+    CHECK(*upper_umlaut == *a_umlaut);
+
+    // Structural navigation/selection keys are reserved; combinations with extra modifiers remain assignable.
+    CHECK(is_reserved_shortcut(*parse_shortcut("Alt+Left")));
+    CHECK(is_reserved_shortcut(*parse_shortcut("Alt+Right")));
+    CHECK(is_reserved_shortcut(*parse_shortcut("Ctrl+A")));
+    CHECK(is_reserved_shortcut(*parse_shortcut("Enter")));
+    CHECK_FALSE(is_reserved_shortcut(*parse_shortcut("Ctrl+Alt+Left")));
+    CHECK_FALSE(is_reserved_shortcut(*parse_shortcut("Ctrl+Shift+A")));
+    CHECK_FALSE(is_reserved_shortcut(*parse_shortcut("Ctrl+F")));
+
+    // Bare modifiers and Escape cannot be captured as bindings.
+    CHECK_FALSE(capture_shortcut({.keysym = XKB_KEY_Control_L, .mods = wl::mod_ctrl, .pressed = true}).has_value());
+    CHECK_FALSE(capture_shortcut({.keysym = XKB_KEY_Escape, .mods = 0, .pressed = true}).has_value());
+    CHECK_FALSE(parse_shortcut("NotAMod+A").has_value());
+
+    Config::Shortcuts sc;
+    CHECK(ShortcutMap::from(sc).search_hint() == "/");
+    sc.single_key = false;
+    CHECK(ShortcutMap::from(sc).search_hint() == "Ctrl+F");
+    sc.mute = "Ctrl+F";
+    CHECK(ShortcutMap::from(sc).search_hint() == "Ctrl+K");
+    sc.stage = "Ctrl+K";
+    CHECK(ShortcutMap::from(sc).search_hint().empty());
+    sc.search = "Ctrl+K";
+    CHECK(ShortcutMap::from(sc).search_hint() == "Ctrl+K");
+    sc.search.clear();
+    CHECK(ShortcutMap::from(sc).search_hint().empty());
 }

@@ -130,9 +130,15 @@ namespace lyren::test {
         }
         // A key press delivered to the window, followed by a frame for the resulting state to show.
         std::span<const ui::Painter::Run> key(uint32_t keysym, uint32_t mods = 0, float w = 1180, float h = 760) {
+            return keys({{.keysym = keysym, .mods = mods, .pressed = true, .repeat = false}}, w, h);
+        }
+        // Multiple key presses delivered within the same frame, followed by a settle frame.
+        std::span<const ui::Painter::Run> keys(std::initializer_list<wl::KeyEvent> list, float w = 1180, float h = 760) {
             ui::FrameInput input = pointer_;
-            input.mods = mods;
-            input.keys.push_back({.keysym = keysym, .mods = mods, .pressed = true, .repeat = false});
+            for (const auto &k : list) {
+                input.mods = k.mods;
+                input.keys.push_back(k);
+            }
             draw(w, h, input);
             return draw(w, h);
         }
@@ -191,6 +197,9 @@ namespace lyren::test {
         };
         bool fullscreen = false;
         bool reject_fullscreen = false;
+        bool mini = false;
+        int close_calls = 0;
+        int quit_calls = 0;
         uint32_t input_serial = 42;
         std::optional<CopiedData> copied_data;
         std::vector<ui::Painter::Run> last_offscreen_runs;
@@ -293,6 +302,18 @@ namespace lyren::test {
                                        fullscreen = on && !reject_fullscreen;
                                        shell.stage.on_window_configure(fullscreen);
                                    },
+                               .set_mini =
+                                   [this](bool on) {
+                                       mini = on;
+                                   },
+                               .close =
+                                   [this] {
+                                       ++close_calls;
+                                   },
+                               .quit =
+                                   [this] {
+                                       ++quit_calls;
+                                   },
                                .input_serial =
                                    [this] {
                                        return input_serial;
@@ -319,17 +340,25 @@ namespace lyren::test {
         }
         std::span<const ui::Painter::Run> draw(float w, float h, ui::FrameInput &input, double dt = 1.0) {
             now += dt;
+            if (shell.mini() && w == 1180 && h == 760) {
+                w = static_cast<float>(MiniPlayer::width);
+                h = static_cast<float>(MiniPlayer::height);
+            }
             painter.begin(1, 0, 0);
             ui.begin(painter, theme_, w, h, now, input);
-            ui::Rect area{0, 0, w, h};
-            ui::Rect bar = ui::cut_top(area, titlebar);
-            // As the app does: the title bar takes input first and is drawn over the page.
-            painter.defer(true);
-            ui::cut_left(bar, 8);
-            shell.chrome.top_bar(ui, bar, w / 2);
-            painter.defer(false);
-            shell.draw(ui, area, stage_);
-            painter.draw_deferred();
+            if (shell.mini()) {
+                shell.draw_mini(ui, {0, 0, w, h});
+            } else {
+                ui::Rect area{0, 0, w, h};
+                ui::Rect bar = ui::cut_top(area, titlebar);
+                // As the app does: the title bar takes input first and is drawn over the page.
+                painter.defer(true);
+                ui::cut_left(bar, 8);
+                shell.chrome.top_bar(ui, bar, w / 2);
+                painter.defer(false);
+                shell.draw(ui, area, stage_);
+                painter.draw_deferred();
+            }
             ui.end();
             input.consumed();
             return painter.runs();

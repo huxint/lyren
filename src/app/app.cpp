@@ -8,11 +8,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
 #include <fstream>
 #include <utility>
 
 #include "core/i18n.hpp"
 #include "core/log.hpp"
+#include "gfx/image.hpp"
 #include "sys/paths.hpp"
 #include "text/icons.hpp"
 #include "wl/clipboard.hpp"
@@ -165,6 +167,18 @@ namespace lyren {
                                               window_->set_fullscreen(on);
                                           }
                                       },
+                                  .set_mini =
+                                      [this](bool on) {
+                                          apply_mini(on);
+                                      },
+                                  .close =
+                                      [this] {
+                                          handle_close();
+                                      },
+                                  .quit =
+                                      [this] {
+                                          loop_.quit();
+                                      },
                                   .input_serial =
                                       [this] {
                                           return display_.input->serial();
@@ -229,6 +243,34 @@ namespace lyren {
                                          [this] {
                                              shell_.playback.toggle();
                                          },
+                                     .previous =
+                                         [this] {
+                                             shell_.playback.skip(-1);
+                                         },
+                                     .next =
+                                         [this] {
+                                             shell_.playback.skip(1);
+                                         },
+                                     .toggle_lyrics =
+                                         [this] {
+                                             shell_.desktop.set_enabled(!shell_.desktop.enabled());
+                                         },
+                                     .toggle_mini =
+                                         [this] {
+                                             const bool next = !shell_.mini();
+                                             shell_.set_mini(next);
+                                             if (next && !window_) {
+                                                 show_window("");
+                                             }
+                                         },
+                                     .show_window =
+                                         [this] {
+                                             show_window("");
+                                         },
+                                     .quit =
+                                         [this] {
+                                             loop_.quit();
+                                         },
                                      .scroll =
                                          [this](int delta, bool) {
                                              if (delta != 0) {
@@ -237,8 +279,34 @@ namespace lyren {
                                          },
                                  },
                                  std::move(icon));
+            global_shortcuts_ = GlobalShortcuts::create(bus, {
+                                                                 .toggle =
+                                                                     [this] {
+                                                                         shell_.playback.toggle();
+                                                                     },
+                                                                 .next =
+                                                                     [this] {
+                                                                         shell_.playback.skip(1);
+                                                                     },
+                                                                 .previous =
+                                                                     [this] {
+                                                                         shell_.playback.skip(-1);
+                                                                     },
+                                                                 .toggle_lyrics =
+                                                                     [this] {
+                                                                         shell_.desktop.set_enabled(!shell_.desktop.enabled());
+                                                                     },
+                                                                 .on_change =
+                                                                     [this] {
+                                                                         request_redraw();
+                                                                     },
+                                                             });
+            shell_.global_shortcuts = global_shortcuts_.get();
+            notifier_ = std::make_unique<Notifier>(bus, [this](std::string_view token) {
+                show_window(token);
+            });
             shell_.playback.on_publish = [this] {
-                update_tray();
+                on_playback_publish();
             };
             update_tray();
             bus.watch_color_scheme([this](bool dark) {
@@ -280,6 +348,9 @@ namespace lyren {
                     if (!window_) {
                         return;
                     }
+                    if (window_->activated()) {
+                        cancel_pending_notification();
+                    }
                     note_input();
                     main_.frames.request();
                 },
@@ -300,7 +371,10 @@ namespace lyren {
                     on_key(e);
                 },
             .focus =
-                [this](bool) {
+                [this](bool focused) {
+                    if (focused) {
+                        cancel_pending_notification();
+                    }
                     request_redraw();
                 },
             .text_input =
@@ -309,7 +383,11 @@ namespace lyren {
                 },
         };
         const int w = saved_w_ > 0 ? std::max(saved_w_, 720) : 1180, h = saved_h_ > 0 ? std::max(saved_h_, 480) : 760;
-        window_ = std::make_unique<wl::Window>(display_, std::move(cb), w, h);
+        if (shell_.mini()) {
+            window_ = std::make_unique<wl::Window>(display_, std::move(cb), MiniPlayer::width, MiniPlayer::height, w, h, true);
+        } else {
+            window_ = std::make_unique<wl::Window>(display_, std::move(cb), w, h);
+        }
         window_->set_title("Lyren");
         window_->set_shadow(shadow_margin, resize_border);
         main_.target = renderer_.create_target(display_.display, window_->surface());
@@ -366,18 +444,126 @@ namespace lyren {
         }
     }
 
+    void App::apply_mini(bool on) {
+        if (window_) {
+            window_->set_mini(on, MiniPlayer::width, MiniPlayer::height);
+            main_.hash = 0;
+            resize_edges_ = 0;
+            request_redraw();
+        }
+        update_tray();
+    }
+
     void App::update_tray() {
         if (!tray_) {
             return;
         }
-        if (const Track *t = shell_.playback.current()) {
-            tray_->update_tooltip(t->title, t->artist);
-        } else {
-            tray_->update_tooltip("Lyren", "");
+        const auto &pb = shell_.playback;
+        const Track *t = pb.current();
+        const size_t qn = pb.queue().size();
+        tray_->update({
+            .title = t ? t->title : "Lyren",
+            .subtitle = t ? t->artist : "",
+            .has_track = t != nullptr,
+            .playing = pb.playing(),
+            .can_prev = qn > 1,
+            .can_next = qn > 1 || (t && pb.radio(t->source)),
+            .lyrics_visible = shell_.desktop.enabled(),
+            .mini_mode = shell_.mini(),
+            .language = config_.config.interface.language,
+        });
+    }
+
+    bool App::can_notify_track(std::string_view expected_key) const {
+        if (!notifier_ || !config_.config.interface.track_notifications || shell_.desktop.visible()) {
+            return false;
+        }
+        if (window_ && window_->activated()) {
+            return false;
+        }
+        if (shell_.playback.player().state() != audio::Player::State::playing) {
+            return false;
+        }
+        const Track *t = shell_.playback.current();
+        return t && key(*t) == expected_key;
+    }
+
+    void App::cancel_pending_notification() {
+        ++notify_gen_;
+        if (notify_cover_req_) {
+            images_.cancel_rgba(std::exchange(notify_cover_req_, 0));
+        }
+        loop_.cancel(std::exchange(notify_timer_, 0));
+        if (notifier_) {
+            notifier_->cancel_pending();
         }
     }
 
+    void App::on_playback_publish() {
+        update_tray();
+        maybe_notify_track();
+    }
+
+    void App::maybe_notify_track() {
+        const Track *t = shell_.playback.current();
+        if (!t) {
+            last_notified_track_.clear();
+            cancel_pending_notification();
+            return;
+        }
+        if (shell_.playback.player().state() != audio::Player::State::playing) {
+            cancel_pending_notification();
+            return;
+        }
+        const std::string tk = key(*t);
+        if (tk == last_notified_track_) {
+            return;
+        }
+        last_notified_track_ = tk;
+
+        cancel_pending_notification();
+        if (!can_notify_track(tk)) {
+            return;
+        }
+
+        const std::string title = t->title;
+        const std::string body = t->album.empty() ? t->artist : std::format("{} · {}", t->artist, t->album);
+        if (t->cover.empty()) {
+            notifier_->notify(title, body);
+            return;
+        }
+
+        const uint64_t gen = ++notify_gen_;
+        notify_timer_ = loop_.after(1500ms, [this, gen, tk, title, body] {
+            notify_timer_ = 0;
+            if (gen != notify_gen_) {
+                return;
+            }
+            // Claim exclusive send ownership so any late cover decode callback cannot also notify.
+            ++notify_gen_;
+            if (notify_cover_req_) {
+                images_.cancel_rgba(std::exchange(notify_cover_req_, 0));
+            }
+            if (can_notify_track(tk)) {
+                notifier_->notify(title, body);
+            }
+        });
+        notify_cover_req_ = images_.fetch_rgba(t->cover, 128, [this, gen, tk, title, body](gfx::Image img) {
+            if (gen != notify_gen_) {
+                return;
+            }
+            ++notify_gen_;
+            notify_cover_req_ = 0;
+            loop_.cancel(std::exchange(notify_timer_, 0));
+            if (can_notify_track(tk)) {
+                notifier_->notify(title, body, {.width = static_cast<int>(img.w), .height = static_cast<int>(img.h), .rgba = img.px});
+            }
+        });
+    }
+
     App::~App() {
+        cancel_pending_notification();
+        shell_.global_shortcuts = nullptr;
         shell_.save(window_ ? std::optional{window_->normal_size()} : std::nullopt, true);
         if (lyrics_) {
             close_desktop_lyrics();
@@ -412,6 +598,10 @@ namespace lyren {
             toast(errors.substr(0, errors.find('\n')));
         }
         sync_desktop_lyrics();
+        if (!config_.config.interface.track_notifications) {
+            cancel_pending_notification();
+        }
+        update_tray();
         request_redraw();
     }
 
@@ -557,6 +747,21 @@ namespace lyren {
         p.rect({0, 0, w, h}, theme_.bg, radius, floating ? theme_.surface_edge(1.1f) : ui::Color{}, floating ? 1 : 0);
 
         ui.window_radius = radius;
+        if (shell_.mini()) {
+            ui.toast_bottom = 10;
+            ui.begin(p, frame_theme_, w, h, now, main_.input);
+            if (accent_moving) {
+                ui.keep_animating();
+            }
+            shell_.draw_mini(ui, {0, 0, w, h});
+            ui.end();
+            for (auto &a : main_.input.actions) {
+                if (a.press && !a.consumed) {
+                    caption_press(a);
+                }
+            }
+            return;
+        }
         ui.toast_bottom = PlayerBar::height + 12;
         ui.begin(p, frame_theme_, w, h, now, main_.input);
         if (accent_moving) {
@@ -631,8 +836,21 @@ namespace lyren {
         return it.clicked;
     }
 
-    // Presses no widget took: empty title bar space moves, maximizes or opens the window menu.
+    // Presses no widget took: empty title bar (or anywhere on the mini player) moves, maximizes or opens the window menu.
     void App::caption_press(const ui::PointerAction &a) {
+        if (shell_.mini()) {
+            if (a.button == BTN_LEFT) {
+                if (a.double_click) {
+                    shell_.set_mini(false);
+                } else {
+                    window_->move();
+                }
+            } else if (a.button == BTN_RIGHT) {
+                int m = window_->margin();
+                window_->show_menu(static_cast<int>(a.x) + m, static_cast<int>(a.y) + m);
+            }
+            return;
+        }
         if (!window_->client_side() || window_->fullscreen() || a.y >= titlebar_h) {
             return;
         }
@@ -677,8 +895,12 @@ namespace lyren {
 
     void App::sync_desktop_lyrics() {
         bool want = shell_.desktop.enabled();
+        if (shell_.desktop.visible()) {
+            cancel_pending_notification();
+        }
         if (want && !display_.layer_shell) {
             shell_.desktop.set_enabled(false);
+            update_tray();
             return toast(std::string(tr("Desktop lyrics require a compositor with layer-shell support")));
         }
         const std::string &wanted_name = config_.config.desktop_lyrics.output;
@@ -717,6 +939,7 @@ namespace lyren {
         } else if (!want && lyrics_) {
             close_desktop_lyrics();
         }
+        update_tray();
         overlay_.frames.request();
     }
 
@@ -827,7 +1050,7 @@ namespace lyren {
             case wl::PointerEvent::motion:
                 in.x = x, in.y = y;
                 in.inside = x >= 0 && y >= 0 && x < w && y < h;
-                resize_edges_ = in.inside || in.left_down ? 0 : edges_at(x, y, w, h);
+                resize_edges_ = (in.inside || in.left_down || shell_.mini()) ? 0 : edges_at(x, y, w, h);
                 display_.input->set_cursor(resize_edges_ ? cursor_for(resize_edges_) : main_.ui.cursor);
                 break;
             case wl::PointerEvent::leave:
@@ -870,12 +1093,7 @@ namespace lyren {
             return;
         }
         note_input();
-        if ((e.mods & wl::mod_ctrl) && (e.keysym == XKB_KEY_q || e.keysym == XKB_KEY_Q)) {
-            loop_.quit();
-            return;
-        } else {
-            main_.input.keys.push_back(e);
-        }
+        main_.input.keys.push_back(e);
         request_redraw();
     }
 

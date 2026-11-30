@@ -14,6 +14,8 @@ TEST_CASE("embedded default config parses to the built-in defaults") {
     Config d;
     CHECK(c->interface.language == d.interface.language);
     CHECK(c->interface.close_to_background == d.interface.close_to_background);
+    CHECK(c->interface.track_notifications == d.interface.track_notifications);
+    CHECK(c->shortcuts == d.shortcuts);
     CHECK(c->render.max_fps == d.render.max_fps);
     CHECK(c->playback.quality == d.playback.quality);
     CHECK(c->playback.lyric_fallback == d.playback.lyric_fallback);
@@ -107,8 +109,16 @@ TEST_CASE("settings are written into the config text in place") {
     d = set_config_value(d, "desktop_lyrics", "auto_hide", "true");
     d = set_config_value(d, "desktop_lyrics.island", "translation", "true");
     d = set_config_value(d, "local", "folders", "[\"/music/a\", \"/music/b\"]");
+    d = set_config_value(d, "interface", "track_notifications", "true");
+    d = set_config_value(d, "shortcuts", "single_key", "false");
+    d = set_config_value(d, "shortcuts", "mute", "\"Ctrl+Shift+M\"");
+    d = set_config_value(d, "shortcuts", "queue", "\"\"");
     auto c = parse_config(d);
     REQUIRE(c.has_value());
+    CHECK(c->interface.track_notifications);
+    CHECK_FALSE(c->shortcuts.single_key);
+    CHECK(c->shortcuts.mute == "Ctrl+Shift+M");
+    CHECK(c->shortcuts.queue.empty());
     CHECK(c->playback.quality == Quality::exhigh);
     CHECK(c->playback.normalize);
     CHECK(c->playback.output_device == "alsa_output.usb-dac");

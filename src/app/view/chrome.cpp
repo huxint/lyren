@@ -12,6 +12,7 @@
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
+#include "ui/shortcuts.hpp"
 
 namespace lyren {
 
@@ -96,6 +97,10 @@ namespace lyren {
                 browser_.open(Page::settings);
             }
         }
+        const Rect mini_btn = ui::cut_right(r, 38);
+        if (ui.icon_button(ui.id("mini-player"), ui::center(mini_btn, 30, 30), "mini-player", 17, false, lyren::tr("Mini player"))) {
+            shell_.set_mini(true);
+        }
         if (any_accounts) {
             const Rect account = ui::cut_right(r, 38);
             if (const auto &mine = shelf().account; mine && env_.has_account(browser_.active(), browser_.active_key().instance)) {
@@ -158,7 +163,8 @@ namespace lyren {
                     }
                 }
             }
-            if (ui.text_box(search_id, search_box, browser_.query, lyren::tr("Search music"), "search", "/")) {
+            const std::string search_hint = shell_.shortcut_map().search_hint();
+            if (ui.text_box(search_id, search_box, browser_.query, lyren::tr("Search music"), "search", search_hint)) {
                 const auto &suggestions = browser_.suggestions();
                 if (search_sel_ >= 0 && search_sel_ < static_cast<int>(suggestions.size())) {
                     browser_.query = suggestions[static_cast<size_t>(search_sel_)].text;

@@ -5,11 +5,14 @@
 #include <algorithm>
 #include <array>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <ranges>
+#include <utility>
 
 #include "core/log.hpp"
 #include "media/types.hpp"
+#include "sys/paths.hpp"
 
 namespace lyren {
 
@@ -66,6 +69,12 @@ namespace lyren {
     Images::~Images() {
         loader_->owner = nullptr;
         loop_.cancel(evict_timer_);
+        for (auto &r : rgba_reqs_) {
+            if (r.http) {
+                http_.cancel(r.http);
+            }
+        }
+        rgba_reqs_.clear();
         for (auto &[key, e] : entries_) {
             if (e.request) {
                 http_.cancel(e.request);
@@ -272,6 +281,91 @@ namespace lyren {
         renderer_.upload(e.tex, 0, 0, img.w, img.h, img.px.data(), img.w * 4);
         bytes_ += e.bytes;
         schedule_evict();
+    }
+
+    uint64_t Images::fetch_rgba(std::string_view url, uint32_t px, std::move_only_function<void(gfx::Image)> done) {
+        if (url.empty() || !done) {
+            return 0;
+        }
+        const uint64_t id = ++rgba_seq_;
+        rgba_reqs_.push_back(RgbaReq{.id = id, .done = std::move(done)});
+        if (url.starts_with("file://") || url.starts_with('/') || url.starts_with("~/")) {
+            auto path = paths::expand_user_path(url);
+            using namespace huxint::nexus;
+            auto submitted = loader_->pool.execute(task_priority::low, [loader = loader_, id, path = std::move(path), px]() mutable noexcept {
+                gfx::Image img;
+                std::ifstream in(path, std::ios::binary | std::ios::ate);
+                if (in) {
+                    const auto sz = in.tellg();
+                    if (sz > 0 && static_cast<size_t>(sz) <= (16u << 20)) {
+                        std::vector<uint8_t> bytes(static_cast<size_t>(sz));
+                        in.seekg(0);
+                        if (in.read(reinterpret_cast<char *>(bytes.data()), sz)) {
+                            std::string err;
+                            img = gfx::decode_square(bytes, px, err);
+                        }
+                    }
+                }
+                loader->loop.post([loader, id, img = std::move(img)]() mutable {
+                    if (loader->owner) {
+                        loader->owner->complete_rgba(id, std::move(img));
+                    }
+                });
+            });
+            if (!submitted && submitted.error() != submit_error::stopped) {
+                std::terminate();
+            }
+            return id;
+        }
+        std::string req_url = cover_url(url, static_cast<int>(px));
+        if (url.starts_with("http://") && req_url.starts_with("https://") && contains_authority(http_only_hosts_, req_url)) {
+            req_url.erase(4, 1);
+        }
+        rgba_reqs_.back().http = http_.request({.url = std::move(req_url), .max_bytes = 4u << 20}, [loader = loader_, id, px](net::Response r) mutable {
+            using namespace huxint::nexus;
+            auto submitted = loader->pool.execute(task_priority::low, [loader, id, px, r = std::move(r)]() mutable noexcept {
+                gfx::Image img;
+                if (r.error.empty() && r.status == 200) {
+                    std::string err;
+                    const std::span<const uint8_t> body{reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size()};
+                    img = gfx::decode_square(body, px, err);
+                }
+                loader->loop.post([loader, id, img = std::move(img)]() mutable {
+                    if (loader->owner) {
+                        loader->owner->complete_rgba(id, std::move(img));
+                    }
+                });
+            });
+            if (!submitted && submitted.error() != submit_error::stopped) {
+                std::terminate();
+            }
+        });
+        return id;
+    }
+
+    void Images::cancel_rgba(uint64_t id) {
+        if (!id) {
+            return;
+        }
+        auto it = std::ranges::find(rgba_reqs_, id, &RgbaReq::id);
+        if (it != rgba_reqs_.end()) {
+            if (it->http) {
+                http_.cancel(it->http);
+            }
+            rgba_reqs_.erase(it);
+        }
+    }
+
+    void Images::complete_rgba(uint64_t id, gfx::Image img) {
+        auto it = std::ranges::find(rgba_reqs_, id, &RgbaReq::id);
+        if (it == rgba_reqs_.end()) {
+            return;
+        }
+        auto done = std::move(it->done);
+        rgba_reqs_.erase(it);
+        if (done) {
+            done(std::move(img));
+        }
     }
 
     void Images::pump() {

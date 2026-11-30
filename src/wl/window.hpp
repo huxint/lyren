@@ -23,7 +23,7 @@ namespace lyren::wl {
             std::move_only_function<void(const TextInputEvent &)> text_input;
         };
 
-        Window(Display &display, Callbacks cb, int width, int height);
+        Window(Display &display, Callbacks cb, int width, int height, int normal_w = 0, int normal_h = 0, bool mini = false);
         ~Window() override;
 
         int width() const {
@@ -59,6 +59,9 @@ namespace lyren::wl {
         bool fullscreen() const {
             return fullscreen_;
         }
+        bool mini() const {
+            return mini_;
+        }
         bool activated() const {
             return activated_;
         }
@@ -75,12 +78,16 @@ namespace lyren::wl {
         void resize(uint32_t xdg_edges);
         // Takes another size, as a floating window may; the compositor follows the next commit (scripted runs).
         void set_size(int width, int height) {
-            width_ = normal_w_ = width, height_ = normal_h_ = height, geometry_dirty_ = true;
+            width_ = width, height_ = height, geometry_dirty_ = true;
+            if (!mini_) {
+                normal_w_ = width, normal_h_ = height;
+            }
         }
         void show_menu(int x, int y);
         void minimize();
         void toggle_maximize();
         void set_fullscreen(bool on);
+        void set_mini(bool on, int mini_w = 360, int mini_h = 136);
         // Asks to be focused. A launcher's token is honoured; without one the compositor decides, and KWin then only
         // marks the window as wanting attention unless it is already active.
         void activate(const std::string &token);
@@ -119,12 +126,15 @@ namespace lyren::wl {
         xdg_surface *xdg_surface_ = nullptr;
         xdg_toplevel *toplevel_ = nullptr;
         zxdg_toplevel_decoration_v1 *decoration_ = nullptr;
+        xdg_activation_token_v1 *activation_token_ = nullptr;
 
         int width_, height_;
         int normal_w_, normal_h_;
+        int mini_w_ = 360, mini_h_ = 136;
         int pending_w_ = 0, pending_h_ = 0;
         bool pending_max_ = false, pending_full_ = false, pending_act_ = false, pending_tiled_ = false;
-        bool maximized_ = false, fullscreen_ = false, activated_ = false, tiled_ = false;
+        bool maximized_ = false, fullscreen_ = false, activated_ = false, tiled_ = false, mini_ = false;
+        bool leaving_mini_ = false;
         bool csd_ = true;
         int shadow_ = 0, resize_border_ = 0, margin_ = 0;
         uint32_t ack_serial_ = 0;

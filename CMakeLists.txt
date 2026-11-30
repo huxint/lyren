@@ -157,7 +157,8 @@ add_library(
     src/ui/ui.cpp
     src/ui/widgets.cpp
     src/ui/text_box.cpp
-    src/ui/frames.cpp)
+    src/ui/frames.cpp
+    src/ui/shortcuts.cpp)
 target_link_libraries(lyren_ui PUBLIC lyren_base PkgConfig::SYSLIBS vulkan_headers PRIVATE glaze PkgConfig::UILIBS GIF::GIF nanosvg)
 
 # Headless application models (no Wayland, Vulkan, image or UI dependencies).
@@ -166,6 +167,8 @@ add_library(
     src/sys/bus.cpp
     src/sys/mpris.cpp
     src/sys/tray.cpp
+    src/sys/portal_shortcuts.cpp
+    src/sys/notifications.cpp
     src/local/local.cpp
     src/app/state.cpp
     src/app/store.cpp
@@ -199,6 +202,7 @@ add_library(
     src/app/view/side_panel.cpp
     src/app/view/comments_view.cpp
     src/app/view/player_bar.cpp
+    src/app/view/mini_player.cpp
     src/app/view/lyric_card.cpp
     src/app/view/stage.cpp
     src/app/view/desktop.cpp)
@@ -252,6 +256,14 @@ if(BUILD_TESTING)
     add_test(NAME unit COMMAND lyren_tests)
     set_tests_properties(unit PROPERTIES ENVIRONMENT "XDG_CACHE_HOME=${CMAKE_BINARY_DIR}/test-cache;NO_PROXY=127.0.0.1;no_proxy=127.0.0.1")
     add_test(NAME no_alsa COMMAND ${CMAKE_COMMAND} "-DEXECUTABLES=$<TARGET_FILE:lyren>;$<TARGET_FILE:lyren-probe>" -P ${CMAKE_SOURCE_DIR}/tests/no_alsa.cmake)
+
+    find_program(LYREN_DBUS_RUN_SESSION dbus-run-session)
+    if(LYREN_DBUS_RUN_SESSION)
+        add_executable(lyren_dbus_tests tests/main.cpp tests/test_dbus.cpp)
+        target_link_libraries(lyren_dbus_tests PRIVATE lyren_model doctest)
+        add_test(NAME dbus COMMAND ${LYREN_DBUS_RUN_SESSION} -- $<TARGET_FILE:lyren_dbus_tests>)
+        set_tests_properties(dbus PROPERTIES TIMEOUT 15)
+    endif()
 
     if(LYREN_TEST_GRAPHICS)
         add_executable(lyren_gfx_tests tests/main.cpp tests/test_gfx.cpp tests/test_view.cpp)

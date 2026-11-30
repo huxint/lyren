@@ -22,6 +22,8 @@ namespace lyren {
         bool is_island() const {
             return is_island_;
         }
+        // True when desktop lyrics are actually visible on screen (accounting for floating auto-hide).
+        bool visible() const;
         void set_enabled(bool enabled);
         void set_island(bool island);
         void save(SavedStateView &to) const;
