@@ -49,7 +49,7 @@ namespace lyren {
         void connect(Bus &bus, std::move_only_function<void(std::string_view token)> raise, std::move_only_function<void(std::span<const std::string> uris)> open_uris = {},
                      std::move_only_function<void()> toggle_lyrics = {});
         void save(SavedStateView &to);
-        void config_changed();
+        void config_changed(const Config::Playback *previous);
         // An account left: its radio and the listen being counted for it end.
         void forget(Source source);
 
@@ -141,6 +141,20 @@ namespace lyren {
         }
         void set_volume(float v); // unmutes
         void toggle_mute();
+        float speed() const {
+            return player_.speed();
+        }
+        double wall_seconds(double media_seconds) const {
+            return media_seconds / static_cast<double>(std::max(audio::min_speed, speed()));
+        }
+        void set_speed(float speed);
+        void preview_eq(const audio::EqSettings &eq);
+        const std::vector<audio::AudioDevice> &audio_devices() const {
+            return audio_devices_;
+        }
+        uint32_t graph_rate() {
+            return player_.graph_rate();
+        }
         uint64_t random();
 
         // Sleep timer: pauses after a duration or once the current song finishes.
@@ -261,6 +275,7 @@ namespace lyren {
         void on_player();
         void apply_volume();
         void apply_gain();
+        float crossfade_for(int next_i) const;
         float gain_for(float track_gain, float track_peak) const;
         std::shared_ptr<audio::Spool> make_spool(const Track &t, const Stream &s, std::move_only_function<void(bool)> on_cached = {});
         void sort_history();
@@ -325,6 +340,8 @@ namespace lyren {
 
         std::vector<Track> recent_; // newest first, at most 200 across all platforms
         StringMap<std::vector<Track>> history_;
+        std::vector<audio::AudioDevice> audio_devices_;
+        uint64_t prefetch_request_ = 0;
         Pins *pins_ = nullptr;
         std::unique_ptr<Mpris> mpris_;
     };

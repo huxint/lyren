@@ -426,7 +426,7 @@ namespace lyren {
     }
 
     void App::config_updated(const Config &previous) {
-        shell_.config_changed();
+        shell_.playback.config_changed(&previous.playback);
         if (previous.local.folders != config_.config.local.folders) {
             local_.set_folders(config_.config.local.folders);
         }

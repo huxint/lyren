@@ -167,7 +167,7 @@ namespace lyren {
         if (timed) {
             ui.keep_animating();
         } else if (const auto next = static_cast<size_t>(line + 1); next < playback_.lyrics().size()) {
-            ui.wake(ui.now + playback_.lyrics()[next].time - lyric_lead - playback_.song_time());
+            ui.wake(ui.now + playback_.wall_seconds(playback_.lyrics()[next].time - lyric_lead - playback_.song_time()));
         }
     }
 
@@ -736,7 +736,7 @@ namespace lyren {
             if ((timed && finished < 1) || (two_lines && following && now >= following->time - prepare)) {
                 ui.keep_animating();
             } else if (following) {
-                ui.wake(ui.now + following->time - (two_lines ? prepare : 0.0) - now);
+                ui.wake(ui.now + playback_.wall_seconds(following->time - (two_lines ? prepare : 0.0) - now));
             }
         }
 

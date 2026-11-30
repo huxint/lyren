@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <format>
@@ -160,6 +161,23 @@ namespace lyren {
             out += '\n';
         }
         std::format_to(std::back_inserter(out), "\n[{}]\n{}\n", section, line);
+        return out;
+    }
+
+    audio::EqSettings Config::Playback::Eq::to_settings() const {
+        audio::EqSettings out;
+        out.enabled = enabled;
+        out.preamp = static_cast<float>(preamp);
+        bool all_zero = true;
+        for (size_t i = 0; i < audio::eq_band_count; ++i) {
+            out.bands[i] = static_cast<float>(bands[i]);
+            all_zero &= std::abs(out.bands[i]) < 0.01f;
+        }
+        if (all_zero && !preset.empty() && preset != "flat" && preset != "custom") {
+            if (const auto *p = audio::find_eq_preset(preset)) {
+                out.bands = p->bands;
+            }
+        }
         return out;
     }
 

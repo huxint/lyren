@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 #include <taglib/fileref.h>
 #include <taglib/tag.h>
+#include <taglib/tpropertymap.h>
 
 #include <fstream>
 #include <memory>
@@ -1532,6 +1533,180 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     REQUIRE(restored.all_tracks().size() == 1);
     CHECK(restored.all_tracks().front().title == "Demo Take B");
     CHECK(restored.all_tracks().front().cover.empty());
+}
+
+TEST_CASE("LocalProvider reads ReplayGain/R128 tags into Stream and auto-rescans subdirectories via inotify") {
+    test::TempDir dir;
+    const auto album_dir = dir.path / "Album";
+    std::filesystem::create_directory(album_dir);
+    const auto flac_track = album_dir / "track_rg.flac";
+    const auto flac_album = dir.path / "album_rg.flac";
+    const auto opus_r128 = dir.path / "r128.opus";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", flac_track);
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", flac_album);
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.opus", opus_r128);
+
+    {
+        TagLib::FileRef f(flac_track.c_str());
+        TagLib::PropertyMap p = f.file()->properties();
+        p.replace("REPLAYGAIN_TRACK_GAIN", TagLib::StringList("-6.50 dB"));
+        p.replace("REPLAYGAIN_TRACK_PEAK", TagLib::StringList("0.85"));
+        p.replace("REPLAYGAIN_ALBUM_GAIN", TagLib::StringList("-2.00 dB"));
+        f.file()->setProperties(p);
+        REQUIRE(f.save());
+    }
+    {
+        TagLib::FileRef f(flac_album.c_str());
+        TagLib::PropertyMap p = f.file()->properties();
+        p.replace("REPLAYGAIN_ALBUM_GAIN", TagLib::StringList("+2.25 dB"));
+        p.replace("REPLAYGAIN_ALBUM_PEAK", TagLib::StringList("0.91"));
+        f.file()->setProperties(p);
+        REQUIRE(f.save());
+    }
+    {
+        TagLib::FileRef f(opus_r128.c_str());
+        TagLib::PropertyMap p = f.file()->properties();
+        p.replace("R128_TRACK_GAIN", TagLib::StringList("-2560")); // -10 dB at -23 LUFS => -5 dB at -18 LUFS
+        f.file()->setProperties(p);
+        REQUIRE(f.save());
+    }
+
+    const auto rg1 = local::read_local_replaygain(flac_track);
+    REQUIRE(rg1.valid);
+    CHECK(rg1.gain == doctest::Approx(-6.5f));
+    CHECK(rg1.peak == doctest::Approx(0.85f));
+
+    const auto rg2 = local::read_local_replaygain(flac_album);
+    REQUIRE(rg2.valid);
+    CHECK(rg2.gain == doctest::Approx(2.25f));
+    CHECK(rg2.peak == doctest::Approx(0.91f));
+
+    const auto rg3 = local::read_local_replaygain(opus_r128);
+    REQUIRE(rg3.valid);
+    CHECK(rg3.gain == doctest::Approx(-5.0f));
+    CHECK(rg3.peak == 0.f);
+
+    Loop loop;
+    Store store(":memory:");
+    local::LocalProvider provider(loop, &store, dir.path / "covers");
+    auto wait_change = [&] {
+        bool fired = false;
+        provider.on_change = [&] {
+            fired = true;
+            loop.quit();
+        };
+        const auto guard = loop.after(3s, [&] {
+            loop.quit();
+        });
+        loop.run();
+        loop.cancel(guard);
+        return fired;
+    };
+
+    // This subdirectory serves both as a library directory and as the ancestor of a missing root.
+    provider.set_folders({dir.path.string(), (album_dir / "Disc 2").string()});
+    REQUIRE(wait_change());
+    REQUIRE(provider.all_tracks().size() == 3);
+
+    const auto st = test::run(loop, provider.stream({.id = flac_track.string(), .source = Source::local}, Quality::lossless));
+    REQUIRE(st);
+    CHECK(st->gain == doctest::Approx(-6.5f));
+    CHECK(st->peak == doctest::Approx(0.85f));
+
+    // Create a new subdirectory and drop an Opus file into it without calling rescan(): inotify updates automatically.
+    const auto sub = dir.path / "New Album";
+    std::filesystem::create_directory(sub);
+    const auto added = sub / "Fresh.opus";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.opus", added);
+    REQUIRE(wait_change());
+    CHECK(provider.all_tracks().size() == 4);
+
+    // Deleting the newly added file also triggers an automatic incremental update.
+    std::filesystem::remove(added);
+    REQUIRE(wait_change());
+    CHECK(provider.all_tracks().size() == 3);
+
+    // Modifying a single file in place updates its metadata incrementally.
+    {
+        TagLib::FileRef ref(flac_track.c_str(), false);
+        REQUIRE_FALSE(ref.isNull());
+        ref.tag()->setTitle("Updated Track Title");
+        REQUIRE(ref.save());
+    }
+    REQUIRE(wait_change());
+    const auto updated = std::ranges::find(provider.all_tracks(), flac_track.string(), &Track::id);
+    REQUIRE(updated != provider.all_tracks().end());
+    CHECK(updated->title == "Updated Track Title");
+
+    // Removing and later recreating a watched root folder automatically recovers inotify via ancestor watch.
+    const auto root_dir = dir.path / "removable_root";
+    std::filesystem::create_directory(root_dir);
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.opus", root_dir / "one.opus");
+    provider.set_folders({root_dir.string()});
+    REQUIRE(wait_change());
+    REQUIRE(provider.all_tracks().size() == 1);
+
+    std::filesystem::remove_all(root_dir);
+    REQUIRE(wait_change());
+    CHECK(provider.all_tracks().empty());
+
+    std::filesystem::create_directory(root_dir);
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.opus", root_dir / "two.opus");
+    REQUIRE(wait_change());
+    REQUIRE(provider.all_tracks().size() == 1);
+    CHECK(provider.all_tracks().front().id == (root_dir / "two.opus").string());
+}
+
+TEST_CASE("Playback applies positive ReplayGain without peak and preserves runtime speed across unrelated config reloads") {
+    ModelRig<> rig;
+    rig.config.playback.normalize = true;
+    rig.config.playback.speed = 1.0;
+
+    lyren::test::TempDir dir;
+    const auto opus_pos = dir.path / "quiet.opus";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.opus", opus_pos);
+    {
+        TagLib::FileRef ref(opus_pos.c_str(), false);
+        REQUIRE_FALSE(ref.isNull());
+        TagLib::PropertyMap pm = ref.file()->properties();
+        pm.replace("R128_TRACK_GAIN", TagLib::StringList("0")); // 0 Q7.8 -> +5 dB vs -18 LUFS, peak == 0
+        ref.file()->setProperties(pm);
+        REQUIRE(ref.save());
+    }
+    const auto rg = local::read_local_replaygain(opus_pos);
+    REQUIRE(rg.valid);
+    CHECK(rg.gain == doctest::Approx(5.0f));
+    CHECK(rg.peak == 0.f);
+
+    rig.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "file://" + opus_pos.string(), .gain = rg.gain, .peak = rg.peak};
+    };
+    SavedState saved;
+    audio::Player player(rig.env.loop, rig.env.http);
+    Playback playback(rig.env, player, true, saved);
+    playback.play({make_track("s1")}, 0);
+    rig.env.loop.post([&] {
+        rig.env.loop.quit();
+    });
+    rig.env.loop.run();
+
+    // Positive gain without peak must actually boost (~1.778x for +5 dB), not clamp back to 1.0x.
+    CHECK(playback.applied_gain() == doctest::Approx(std::pow(10.f, 5.f / 20.f)).epsilon(0.01));
+
+    // Runtime speed (e.g. from MPRIS) survives unrelated config reloads and updates when config.playback.speed changes.
+    playback.set_speed(1.5f);
+    CHECK(playback.speed() == doctest::Approx(1.5f));
+    CHECK(playback.wall_seconds(6.0) == doctest::Approx(4.0));
+    auto previous = rig.config.playback;
+    rig.config.playback.crossfade = 4;
+    playback.config_changed(&previous);
+    CHECK(playback.speed() == doctest::Approx(1.5f));
+
+    previous = rig.config.playback;
+    rig.config.playback.speed = 1.25;
+    playback.config_changed(&previous);
+    CHECK(playback.speed() == doctest::Approx(1.25f));
+    player.stop();
 }
 
 TEST_CASE("Browser playlist load backfills share-link cards on fetch and cache hit, updates on refresh, and reconciles collected state") {

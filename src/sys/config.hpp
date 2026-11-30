@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -8,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "audio/eq.hpp"
 #include "core/i18n.hpp"
 #include "core/result.hpp"
 #include "media/quality.hpp"
@@ -56,10 +58,22 @@ namespace lyren {
         struct Playback {
             Quality quality = Quality::lossless;
             TrialMode trial = TrialMode::skip;
-            bool normalize = false;     // apply the loudness gain the service reports for each track
-            int cache_size = 512;       // persistent audio cache limit in MiB; 0 disables keeping tracks on disk
-            bool auto_fallback = false; // match and play from another platform when unavailable
-            bool lyric_fallback = true; // match and load lyrics from another platform when missing or lacking word timing
+            bool normalize = false;        // apply the loudness gain the service reports for each track
+            int cache_size = 512;          // persistent audio cache limit in MiB; 0 disables keeping tracks on disk
+            bool auto_fallback = false;    // match and play from another platform when unavailable
+            bool lyric_fallback = true;    // match and load lyrics from another platform when missing or lacking word timing
+            std::string output_device;     // PipeWire Audio/Sink node.name; empty follows the system default
+            bool rate_passthrough = false; // request PipeWire to match the track sample rate
+            int crossfade = 0;             // crossfade duration in seconds (0 = gapless, 1..12)
+            double speed = 1.0;            // pitch-preserving playback speed (0.5..2.0)
+            struct Eq {
+                bool enabled = false;
+                std::string preset = "flat";
+                double preamp = 0.0;
+                std::array<double, audio::eq_band_count> bands{};
+                bool operator==(const Eq &) const = default;
+                audio::EqSettings to_settings() const;
+            } eq;
         } playback;
         struct Theme {
             ThemeMode mode = ThemeMode::dark;

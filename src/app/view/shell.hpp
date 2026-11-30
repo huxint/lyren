@@ -76,7 +76,6 @@ namespace lyren {
         ui::Color accent(double now, bool dark, bool &animating, ui::Color fallback);
         // window: the size to remember, unless the window is maximized. flush_accounts: block to flush credentials on exit.
         void save(std::optional<std::pair<int, int>> window = {}, bool flush_accounts = false);
-        void config_changed();
 
         // What the parts ask of the window and of each other.
         void changed(); // something worth saving changed

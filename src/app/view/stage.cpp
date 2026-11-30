@@ -284,6 +284,12 @@ namespace lyren {
                     const std::string_view fb_name = entry ? lyren::tr(entry->short_name) : lyren::tr(platform(fb->source).short_name);
                     format += lyren::trf("via {}", fb_name);
                 }
+                if (const float spd = playback_.speed(); std::abs(spd - 1.f) > 1e-3f) {
+                    if (!format.empty()) {
+                        format += ", ";
+                    }
+                    format += std::format("{:g}x", spd);
+                }
                 const float format_y = y + cap.gap + 24 * k;
                 const float fs = t.fs(type::caption) * k;
                 const float est_w = std::min(p.measure(format, {.size = fs}), cap.w);
@@ -780,7 +786,7 @@ namespace lyren {
         if (pause >= 0 || (current >= 0 && !lines[static_cast<size_t>(current)].words.empty())) {
             ui.keep_animating();
         } else if (const auto next = static_cast<size_t>(current + 1); next < lines.size()) {
-            ui.wake(ui.now + (lines[next].time - lyric_lead - now));
+            ui.wake(ui.now + playback_.wall_seconds(lines[next].time - lyric_lead - now));
         }
     }
 
@@ -807,7 +813,17 @@ namespace lyren {
             }
             const int kbps = player.bitrate_kbps();
             const std::string bitrate = kbps > 0 ? std::format("{} kbps", kbps) : "—";
-            const std::string sample_rate = fmt.rate > 0 ? std::format("{:.1f} kHz, {} ch", fmt.rate / 1000.0, fmt.channels) : "—";
+            std::string sample_rate = "—";
+            if (fmt.rate > 0) {
+                const uint32_t gr = playback_.graph_rate();
+                if (gr > 0 && gr != fmt.rate) {
+                    sample_rate = std::format("{:.1f} -> {:.1f} kHz, {} ch", fmt.rate / 1000.0, gr / 1000.0, fmt.channels);
+                } else if (gr > 0 && gr == fmt.rate && env_.config.playback.rate_passthrough) {
+                    sample_rate = std::format("{:.1f} kHz, {} ch ({})", fmt.rate / 1000.0, fmt.channels, lyren::tr("Direct"));
+                } else {
+                    sample_rate = std::format("{:.1f} kHz, {} ch", fmt.rate / 1000.0, fmt.channels);
+                }
+            }
             const double lat = playback_.latency_ms();
             const std::string latency = lat >= 0 ? std::format("{:.1f} ms", lat) : "—";
             std::string loudness = "—";
@@ -816,11 +832,12 @@ namespace lyren {
                 if (playback_.track_peak() > 0) {
                     loudness += std::format(", peak {:.3f}", playback_.track_peak());
                 }
+                const float applied_db = playback_.applied_gain() > 0 ? 20.f * std::log10(playback_.applied_gain()) : 0.f;
                 if (!env_.config.playback.normalize) {
                     loudness += ", ";
                     loudness += lyren::tr("Off");
-                } else if (std::abs(playback_.applied_gain() - playback_.track_gain()) > 0.05f) {
-                    loudness += std::format(" ({:+.2f} dB)", playback_.applied_gain());
+                } else if (std::abs(applied_db - playback_.track_gain()) > 0.05f) {
+                    loudness += std::format(" ({:+.2f} dB)", applied_db);
                 }
             }
             std::string cache = "—";

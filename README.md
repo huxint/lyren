@@ -8,7 +8,7 @@ Lyren（弦间）是面向 Wayland 桌面的 C++26 音乐播放器，使用 Vulk
 
 推荐、搜索、资料库和账号状态按平台管理。界面根据平台能力显示歌单、收藏、评论、听众主页、动态和账号操作；播放队列按歌曲所属平台获取资源。具体范围见[平台接口](docs/integrations.md)。
 
-支持 MP3、FLAC、AAC 和 Vorbis 解码、渐进下载、进度跳转及音量控制。播放地址与可用音质由平台响应决定。
+支持 MP3、FLAC、AAC、Vorbis、Opus 和 WAV 解码、渐进下载、进度跳转、音量控制、10 段均衡器、PipeWire 输出设备切换与采样率直通、切歌淡入淡出和倍速播放，以及基于 TagLib 与 `inotify` 的本地音乐库自动扫描与 ReplayGain 响度均衡。播放地址与可用音质由平台响应决定。
 
 歌词按歌曲时间轴同步显示，支持翻译、音译和逐字高亮。
 
@@ -18,7 +18,7 @@ Lyren（弦间）是面向 Wayland 桌面的 C++26 音乐播放器，使用 Vulk
 
 需要支持 C++26 的 GCC 16 工具链、CMake 4.0 或更新版本、Ninja 和 `glslc`。运行环境需提供 Wayland 会话和 Vulkan 驱动。播放需要 PipeWire 服务。
 
-构建需要 Wayland 客户端库与 `wayland-scanner`、Vulkan、xkbcommon、FreeType、HarfBuzz、Fontconfig、libpng、libjpeg-turbo、WebP（含 demux）、giflib、libcurl、OpenSSL libcrypto、zlib、mpg123、FLAC、FDK-AAC、Vorbisfile、PipeWire、libqrencode 和 libsystemd 的开发文件。CMake 通过 `find_package(GIF)` 查找 giflib，其余系统库由 `pkg-config` 检测。构建时下载的依赖版本见 [cmake/Deps.cmake](cmake/Deps.cmake)。
+构建需要 Wayland 客户端库与 `wayland-scanner`、Vulkan、xkbcommon、FreeType、HarfBuzz、Fontconfig、libpng、libjpeg-turbo、WebP（含 demux）、giflib、libcurl、OpenSSL libcrypto、zlib、mpg123、FLAC、FDK-AAC、Ogg、Opus、Vorbisfile、PipeWire、SQLite3、TagLib、libqrencode 和 libsystemd 的开发文件。CMake 通过 `find_package(GIF)` 查找 giflib，其余系统库由 `pkg-config` 检测。构建时下载的依赖版本见 [cmake/Deps.cmake](cmake/Deps.cmake)。
 
 ## 构建和运行
 

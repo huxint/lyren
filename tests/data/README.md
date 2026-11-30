@@ -27,3 +27,9 @@ ffmpeg -f lavfi -i "aevalsrc=exprs='0.3*sin(2*PI*(210+mod(t,7)*90)*t)*(0.5+0.5*s
 ```sh
 magick -size 2x2 xc:'#ff0000' -size 2x2 xc:none +append wide.gif
 ```
+
+`tone.opus` encodes `tone.flac` (1-second stereo: 440 Hz at 0.5 left, 660 Hz at 0.25 right) into Ogg Opus at 64 kbps (`libopus`, always decoded at 48000 Hz) to verify Opus header/pre-skip handling, end trimming, and sample-accurate seeking:
+
+```sh
+ffmpeg -y -i tone.flac -c:a libopus -b:a 64k tone.opus
+```

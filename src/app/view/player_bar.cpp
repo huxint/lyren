@@ -456,7 +456,7 @@ namespace lyren {
         ui.label(total, whole, numbers, Align::right);
         // The next frame is due when the string has moved a pixel or the clock a second.
         if (playback_.playing() && duration > 0) {
-            ui.wake(ui.now + std::max(std::min(duration / std::max(r.w, 1.f), 1 - std::fmod(song, 1.0)), 0.02));
+            ui.wake(ui.now + std::max(playback_.wall_seconds(std::min(duration / std::max(r.w, 1.f), 1 - std::fmod(song, 1.0))), 0.02));
         }
 
         // The time under the pointer (with chorus cue when over the chorus) and the line sung then stand over the console.

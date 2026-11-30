@@ -31,6 +31,20 @@ cache_size = 512
 auto_fallback = false
 # Fetch lyrics from another platform when missing or lacking word-by-word timing.
 lyric_fallback = true
+# Preferred PipeWire audio output node.name; empty follows the system default.
+output_device = ""
+# Request PipeWire to switch graph sample rate to match the playing track (for external DACs).
+rate_passthrough = false
+# Crossfade duration in seconds between non-album tracks (0 = off / gapless, up to 12).
+crossfade = 0
+# Pitch-preserving playback speed (0.5 to 2.0).
+speed = 1.0
+
+[playback.eq]
+enabled = false
+preset = "flat"
+preamp = 0.0
+bands = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
 
 [theme]
 # dark | light | system (follows the desktop color-scheme portal)

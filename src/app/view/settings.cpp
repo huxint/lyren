@@ -27,6 +27,8 @@ namespace lyren {
         constexpr std::array<double, 4> text_sizes{13, 14, 15, 16};
         constexpr std::array<double, 2> motions{1, 1.5};
         constexpr std::array<int, 6> frame_rates{0, 30, 60, 90, 120, 144};
+        constexpr std::array<int, 5> crossfade_seconds{0, 2, 4, 6, 8};
+        constexpr std::array<double, 6> playback_speeds{0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
 
         struct Category {
             std::string_view icon, title;
@@ -685,7 +687,7 @@ namespace lyren {
     }
 
     void SettingsPage::playback_tab(ui::Ui &ui, Rows &rows) {
-        // Playback: audio quality summary + selector, followed by listening behavior.
+        // Playback: audio quality summary + selector, output & timing controls, equalizer, and listening behavior.
         const std::array<std::string_view, 5> names{lyren::tr("Standard"), lyren::tr("High"), lyren::tr("Very high"), lyren::tr("Lossless"), "Hi-Res"};
         const std::array<std::string_view, 5> values{"standard", "higher", "exhigh", "lossless", "hires"};
         int quality = static_cast<int>(env_.config.playback.quality);
@@ -698,6 +700,66 @@ namespace lyren {
         if (rows.segmented("quality", lyren::tr("Audio quality"), {}, names, quality, false, true)) {
             shell_.set_setting("playback", "quality", std::format("\"{}\"", values[static_cast<size_t>(quality)]));
         }
+
+        // Output device, sample-rate passthrough, crossfade, and playback speed.
+        {
+            const auto &devices = playback_.audio_devices();
+            const std::string &current_dev = env_.config.playback.output_device;
+            const auto device = std::ranges::find(devices, current_dev, &audio::AudioDevice::name);
+            std::string unavailable;
+            std::string_view display_dev = lyren::tr("System default");
+            if (device != devices.end()) {
+                display_dev = device->description;
+            } else if (!current_dev.empty()) {
+                unavailable = lyren::trf("{} (unavailable)", current_dev);
+                display_dev = unavailable;
+            }
+            if (auto pill = rows.picker("audio-output", lyren::tr("Output device"), lyren::tr("PipeWire audio playback sink"), display_dev, true, false, 220.f)) {
+                std::vector<ui::MenuItem> menu;
+                menu.push_back({current_dev.empty() ? "check" : "", std::string(lyren::tr("System default")), [this] {
+                                    shell_.set_setting("playback", "output_device", "\"\"");
+                                }});
+                for (const auto &d : devices) {
+                    menu.push_back({current_dev == d.name ? "check" : "", d.description, [this, name = d.name] {
+                                        shell_.set_setting("playback", "output_device", toml_quote(name));
+                                    }});
+                }
+                ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
+            }
+        }
+        {
+            bool passthrough = env_.config.playback.rate_passthrough;
+            if (rows.toggle("rate-passthrough", lyren::tr("Match track sample rate"), lyren::tr("Request PipeWire to follow each track's sample rate"), passthrough, false,
+                            false)) {
+                shell_.set_setting("playback", "rate_passthrough", passthrough ? "true" : "false");
+            }
+        }
+        {
+            const std::array<std::string_view, 5> cf_labels{lyren::tr("Off"), "2s", "4s", "6s", "8s"};
+            int cf_idx = static_cast<int>(std::ranges::find(crossfade_seconds, env_.config.playback.crossfade) - crossfade_seconds.begin());
+            cf_idx = cf_idx < static_cast<int>(crossfade_seconds.size()) ? cf_idx : -1;
+            if (rows.segmented("crossfade", lyren::tr("Crossfade"), lyren::tr("Blend between tracks; keeps consecutive album tracks gapless"), cf_labels, cf_idx, false, false)) {
+                shell_.set_setting("playback", "crossfade", std::to_string(crossfade_seconds[static_cast<size_t>(cf_idx)]));
+            }
+        }
+        {
+            static constexpr std::array<std::string_view, 6> spd_labels{"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"};
+            int spd_idx = -1;
+            const double cur_speed = playback_.speed();
+            for (size_t i = 0; i < playback_speeds.size(); ++i) {
+                if (std::abs(playback_speeds[i] - cur_speed) < 0.01) {
+                    spd_idx = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (rows.segmented("playback-speed", lyren::tr("Playback speed"), {}, spd_labels, spd_idx, false, true)) {
+                const double spd = playback_speeds[static_cast<size_t>(spd_idx)];
+                playback_.set_speed(static_cast<float>(spd));
+                shell_.set_setting("playback", "speed", std::format("{:.2f}", spd));
+            }
+        }
+
+        eq_card(ui, rows);
 
         bool skip = skip_now;
         if (rows.toggle("trial", lyren::tr("Skip previews"), lyren::tr("Pass over songs that only play a short clip"), skip, true, false)) {
@@ -721,6 +783,170 @@ namespace lyren {
         if (has_dislikes &&
             rows.button("open-dislikes", lyren::tr("Disliked"), lyren::tr("Manage what you hear in recommendations"), lyren::tr("Open"), "thumbs-down", false, true)) {
             browser_.open(Page::dislikes);
+        }
+    }
+
+    void SettingsPage::eq_card(ui::Ui &ui, Rows &rows) {
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        const auto &eq_cfg = env_.config.playback.eq;
+        audio::EqSettings active_eq = eq_draft_ ? *eq_draft_ : eq_cfg.to_settings();
+
+        bool enabled = eq_cfg.enabled;
+        if (rows.toggle("eq-enabled", lyren::tr("Equalizer"), lyren::tr("10-band biquad equalizer"), enabled, true, false)) {
+            eq_draft_.reset();
+            eq_drag_band_ = -1;
+            eq_reset_band_ = -1;
+            shell_.set_setting("playback.eq", "enabled", enabled ? "true" : "false");
+        }
+
+        const float body_a = ui.anim(ui.id("eq-body-a"), eq_cfg.enabled ? 1.f : 0.42f, pace::steady);
+        const auto *matched = audio::match_eq_preset(active_eq.bands);
+        const std::string_view preset_label = matched ? lyren::tr(matched->name) : lyren::tr("Custom");
+
+        {
+            Fade dim(p, body_a);
+            ui::Enabled live(ui, eq_cfg.enabled, 1);
+            if (auto pill = rows.picker("eq-preset", lyren::tr("Preset"), {}, preset_label, false, false, 180.f)) {
+                std::vector<ui::MenuItem> menu;
+                for (const auto &preset : audio::eq_presets()) {
+                    const bool on = matched && matched->id == preset.id;
+                    menu.push_back({on ? "check" : "", std::string(lyren::tr(preset.name)), [this, id = preset.id, bands = preset.bands] {
+                                        eq_draft_.reset();
+                                        eq_drag_band_ = -1;
+                                        eq_reset_band_ = -1;
+                                        const std::string qid = toml_quote(id);
+                                        const std::string arr = std::format("{::.1f}", bands);
+                                        std::inplace_vector<SettingChange, 3> changes{{"playback.eq", "preset", qid}, {"playback.eq", "bands", arr}};
+                                        if (id == "flat") {
+                                            changes.push_back({"playback.eq", "preamp", "0.0"});
+                                        }
+                                        shell_.set_settings(changes);
+                                    }});
+                }
+                ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
+            }
+        }
+
+        // 10-band vertical fader bank.
+        {
+            const Rect rr = rows.row(172, false, false);
+            Fade dim(p, body_a);
+            ui::Enabled live(ui, eq_cfg.enabled, 1);
+
+            constexpr float pad_x = 20.f, scale_w = 28.f, top_y = 26.f, bottom_h = 26.f;
+            const float rail_top = rr.y + top_y;
+            const float rail_h = rr.h - top_y - bottom_h;
+            const float mid_y = rail_top + rail_h * 0.5f;
+            const float plot_x = rr.x + pad_x + scale_w;
+            const float plot_w = std::max(100.f, rr.w - 2 * pad_x - scale_w);
+            const float col_w = plot_w / static_cast<float>(audio::eq_band_count);
+
+            const auto scale_st = t.style(type::micro, t.faint(), text::tabular_nums);
+            ui.label({rr.x + pad_x, rail_top - 7, scale_w - 4, 14}, "+12", scale_st, Align::right);
+            ui.label({rr.x + pad_x, mid_y - 7, scale_w - 4, 14}, "0", scale_st, Align::right);
+            ui.label({rr.x + pad_x, rail_top + rail_h - 7, scale_w - 4, 14}, "-12", scale_st, Align::right);
+            p.rect({plot_x + 4, std::round(mid_y), plot_w - 8, 1}, t.line(0.55f));
+
+            bool commit_bands = false;
+            ui.push_id(ui.id("eq-bands"));
+            for (size_t i = 0; i < audio::eq_band_count; ++i) {
+                const float cx = plot_x + (static_cast<float>(i) + 0.5f) * col_w;
+                const Rect hit{plot_x + static_cast<float>(i) * col_w, rail_top - 8, col_w, rail_h + 16};
+                const ui::Id bid = ui.id(static_cast<uint64_t>(i));
+                const auto it = ui.interact(bid, hit);
+                if (it.hovered || it.held) {
+                    ui.cursor = wl::Cursor::pointer;
+                }
+                if (it.double_clicked) {
+                    active_eq.bands[i] = 0.f;
+                    eq_draft_ = active_eq;
+                    eq_drag_band_ = -1;
+                    eq_reset_band_ = static_cast<int>(i);
+                    playback_.preview_eq(active_eq);
+                    commit_bands = true;
+                } else if (eq_reset_band_ == static_cast<int>(i)) {
+                    if (!it.held && !ui.is_active(bid)) {
+                        eq_reset_band_ = -1;
+                    }
+                } else if (it.pressed || it.held) {
+                    const float norm = std::clamp(1.f - (ui.input().y - rail_top) / rail_h, 0.f, 1.f);
+                    const float db = std::round((audio::eq_min_db + norm * (audio::eq_max_db - audio::eq_min_db)) * 2.f) * 0.5f;
+                    if (active_eq.bands[i] != db) {
+                        active_eq.bands[i] = db;
+                        eq_draft_ = active_eq;
+                        playback_.preview_eq(active_eq);
+                    }
+                    eq_drag_band_ = static_cast<int>(i);
+                } else if (eq_drag_band_ == static_cast<int>(i) && !ui.is_active(bid)) {
+                    eq_drag_band_ = -1;
+                    commit_bands = true;
+                }
+
+                const float hot = ui.anim(bid, (it.hovered || it.held) ? 1.f : 0.f, pace::quick);
+                const float val = active_eq.bands[i];
+                const float norm = (val - audio::eq_min_db) / (audio::eq_max_db - audio::eq_min_db);
+                const float knob_y = rail_top + (1.f - norm) * rail_h;
+
+                p.rect({cx - 2.f, rail_top, 4.f, rail_h}, t.text.with_alpha(0.14f), 2.f);
+                const float fill_top = std::min(mid_y, knob_y);
+                const float fill_h = std::abs(knob_y - mid_y);
+                if (fill_h > 0.5f) {
+                    p.rect({cx - 2.f, fill_top, 4.f, fill_h}, t.accent.with_alpha(0.72f + 0.28f * hot), 2.f);
+                }
+                const float r_knob = 4.8f + 1.4f * hot;
+                p.rect({cx - r_knob, knob_y - r_knob, r_knob * 2.f, r_knob * 2.f}, t.accent.mix(white, 0.25f * hot), r_knob);
+
+                if (it.hovered || it.held || std::abs(val) >= 0.05f) {
+                    const auto db_txt = small_format<12>("{:+.1f}", val);
+                    ui.label({hit.x, rr.y + 4, hit.w, 16}, db_txt, t.style(type::micro, (it.hovered || it.held) ? t.text : t.text_dim, text::tabular_nums), Align::center);
+                }
+                ui.label({hit.x, rail_top + rail_h + 6, hit.w, 16}, audio::eq_band_labels[i],
+                         t.style(type::micro, (it.hovered || it.held) ? t.text : t.faint(), text::tabular_nums), Align::center);
+            }
+            ui.pop_id();
+
+            if (commit_bands) {
+                const auto *preset = audio::match_eq_preset(active_eq.bands);
+                const std::string qid = toml_quote(preset ? preset->id : std::string_view("custom"));
+                const std::string arr = std::format("{::.1f}", active_eq.bands);
+                const std::array<SettingChange, 2> changes{{
+                    {"playback.eq", "preset", qid},
+                    {"playback.eq", "bands", arr},
+                }};
+                shell_.set_settings(changes);
+                eq_draft_.reset();
+                // Re-apply committed config so audio reverts immediately if writing the config file failed.
+                playback_.preview_eq(env_.config.playback.eq.to_settings());
+            }
+        }
+
+        // Preamp slider (live preview while dragging, commits on release).
+        {
+            const Rect rr = rows.row(64, false, true);
+            const float cw = std::min(260.f, rows.w * 0.48f);
+            rows.caption(rr, lyren::tr("Preamp"), lyren::tr("Adjust overall level before equalization"), cw, body_a);
+            Fade dim(p, body_a);
+            ui::Enabled live(ui, eq_cfg.enabled, 1);
+
+            constexpr double low = audio::eq_min_db, high = audio::eq_max_db, step = 0.5;
+            const std::string_view key = "eq-preamp";
+            auto draft = sliders_.find(key);
+            float value = draft == sliders_.end() ? static_cast<float>((active_eq.preamp - low) / (high - low)) : draft->second;
+            const ui::Id slider_id = ui.id(key);
+            const bool changed = ui.slider(slider_id, {rr.right() - 20 - cw, rr.y + (rr.h - 18) / 2, cw - 60, 18}, value);
+            const double result = std::round((low + static_cast<double>(value) * (high - low)) / step) * step;
+            if (changed) {
+                sliders_[key] = value;
+                active_eq.preamp = static_cast<float>(result);
+                playback_.preview_eq(active_eq);
+            }
+            ui.label({rr.right() - 20 - 54, rr.y, 54, rr.h}, small_format<24>("{:+.1f} dB", result), t.style(type::label, t.text_dim, text::tabular_nums), Align::right);
+            if (!ui.is_active(slider_id) && sliders_.contains(key)) {
+                shell_.set_setting("playback.eq", "preamp", std::format("{:.1f}", result));
+                sliders_.erase(key);
+                playback_.preview_eq(env_.config.playback.eq.to_settings());
+            }
         }
     }
 

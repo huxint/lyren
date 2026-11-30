@@ -27,6 +27,7 @@ namespace lyren {
 
         void appearance_tab(ui::Ui &ui, Rows &rows, bool &moving);
         void playback_tab(ui::Ui &ui, Rows &rows);
+        void eq_card(ui::Ui &ui, Rows &rows);
         void lyrics_tab(ui::Ui &ui, Rows &rows);
         void services_tab(ui::Ui &ui, Rows &rows);
         void general_tab(ui::Ui &ui, Rows &rows);
@@ -44,6 +45,9 @@ namespace lyren {
         double lyrics_mode_since_ = -10;
         std::array<float, 5> heights_{};
         StringMap<float> sliders_; // values being dragged, written on release
+        std::optional<audio::EqSettings> eq_draft_;
+        int eq_drag_band_ = -1;
+        int eq_reset_band_ = -1;
         std::optional<std::vector<text::FontInfo>> system_fonts_;
 
         audio::Follower meter_{};

@@ -158,10 +158,6 @@ namespace lyren {
         }
     }
 
-    void Shell::config_changed() {
-        playback.config_changed();
-    }
-
     ui::Color Shell::accent(double now, bool dark, bool &animating, ui::Color fallback) {
         const Track *track = playback.current();
         float hue = -2; // unknown until the cover loads, -1 for a colourless cover

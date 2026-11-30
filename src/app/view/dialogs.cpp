@@ -835,7 +835,7 @@ namespace lyren {
     void Dialogs::folders_modal(ui::Ui &ui, Rect r) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
-        dialog_title(ui, r, lyren::tr("Local music folders"), lyren::tr("Scanned for MP3, FLAC, OGG, and M4A files"));
+        dialog_title(ui, r, lyren::tr("Local music folders"), lyren::tr("Scanned for MP3, FLAC, OGG, Opus, M4A, and WAV files"));
 
         const float input_y = r.y + 66;
         const auto add_lbl = lyren::tr("Add");

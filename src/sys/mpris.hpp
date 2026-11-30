@@ -26,6 +26,7 @@ namespace lyren {
         std::vector<std::string> artists;           // multi-artist array for xesam:artist
         double length = 0;                          // s
         double volume = 0;                          // the volume slider, 0..1
+        double rate = 1.0;                          // playback speed, 0.5..2.0
         bool loop_one = false, shuffle = false;
         bool can_play = false, can_next = false, can_prev = false, can_seek = false;
     };
@@ -41,6 +42,7 @@ namespace lyren {
             std::move_only_function<void()> quit, play, pause, toggle, stop, next, previous;
             std::move_only_function<void(double)> seek; // absolute, s
             std::move_only_function<void(double)> volume;
+            std::move_only_function<void(double)> rate;
             std::move_only_function<void(bool)> loop_one, shuffle;
             std::move_only_function<double()> position;
         };

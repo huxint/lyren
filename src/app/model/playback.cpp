@@ -34,9 +34,6 @@ namespace lyren {
       muted_(saved.muted),
       recent_(std::move(saved.recent)) {
         rng_ ^= static_cast<uint64_t>(unix_timestamp());
-        if (!silent_) {
-            audio::Spool::set_cache_limit(static_cast<uint64_t>(std::max(0, env_.config.playback.cache_size)) << 20);
-        }
         sort_history();
         env_.prefetch(queue_);
         player_.on_change = [this] {
@@ -51,6 +48,12 @@ namespace lyren {
         player_.on_gapless_advance = [this] {
             on_gapless_advance();
         };
+        audio_devices_ = player_.devices();
+        player_.on_devices_changed = [this] {
+            audio_devices_ = player_.devices();
+            env_.redraw();
+        };
+        config_changed(nullptr);
         apply_volume();
         if (current()) {
             spawn(load_lyrics(*current()));
@@ -64,6 +67,7 @@ namespace lyren {
         player_.on_change = nullptr;
         player_.on_seeked = nullptr;
         player_.on_gapless_advance = nullptr;
+        player_.on_devices_changed = nullptr;
     }
 
     void Playback::connect(Library &library) {
@@ -147,6 +151,10 @@ namespace lyren {
                 [this](double v) {
                     set_volume(static_cast<float>(v));
                 },
+            .rate =
+                [this](double r) {
+                    set_speed(static_cast<float>(r));
+                },
             .loop_one =
                 [this](bool on) {
                     if (on) {
@@ -183,12 +191,57 @@ namespace lyren {
         to.position = state == State::playing || state == State::paused ? player_.position() : resume_at_ > 0 ? resume_at_ : last_pos_;
     }
 
-    void Playback::config_changed() {
-        if (!silent_) {
-            audio::Spool::set_cache_limit(static_cast<uint64_t>(std::max(0, env_.config.playback.cache_size)) << 20);
+    void Playback::config_changed(const Config::Playback *previous) {
+        const auto &pb = env_.config.playback;
+        if (!silent_ && (!previous || pb.cache_size != previous->cache_size)) {
+            audio::Spool::set_cache_limit(static_cast<uint64_t>(std::max(0, pb.cache_size)) << 20);
         }
-        apply_gain();
+        if (!previous || pb.output_device != previous->output_device || pb.rate_passthrough != previous->rate_passthrough) {
+            player_.set_output(pb.output_device, pb.rate_passthrough);
+        }
+        if (!previous || pb.eq != previous->eq) {
+            player_.set_eq(pb.eq.to_settings());
+        }
+        if (!previous || pb.speed != previous->speed) {
+            player_.set_speed(static_cast<float>(pb.speed));
+        }
+        if (previous && pb.normalize != previous->normalize) {
+            apply_gain();
+        }
+        if (previous && (pb.speed != previous->speed || pb.crossfade != previous->crossfade || pb.normalize != previous->normalize || pb.quality != previous->quality ||
+                         pb.trial != previous->trial)) {
+            invalidate_gapless();
+            schedule_prefetch();
+            publish();
+        }
+    }
+
+    void Playback::set_speed(float speed) {
+        if (std::abs(audio::clamp_speed(speed) - player_.speed()) < 1e-4f) {
+            return;
+        }
+        player_.set_speed(speed);
         invalidate_gapless();
+        schedule_prefetch();
+        publish();
+        env_.redraw();
+    }
+
+    void Playback::preview_eq(const audio::EqSettings &eq) {
+        player_.set_eq(eq);
+    }
+
+    float Playback::crossfade_for(int next_i) const {
+        const int cf = std::clamp(env_.config.playback.crossfade, 0, 12);
+        if (cf <= 0 || !current() || next_i < 0 || next_i >= static_cast<int>(queue_.size())) {
+            return 0.f;
+        }
+        const Track &cur = *current();
+        const Track &next = queue_[static_cast<size_t>(next_i)];
+        // Preserve true gapless transitions for consecutive tracks of the same album.
+        const bool same_album = mode_ != Mode::shuffle && next_i == current_ + 1 && !cur.album_id.empty() && cur.source == next.source && cur.instance == next.instance &&
+                                cur.album_id == next.album_id;
+        return same_album ? 0.f : static_cast<float>(cf);
     }
 
     void Playback::forget(Source source) {
@@ -235,7 +288,8 @@ namespace lyren {
         if (!env_.config.playback.normalize) {
             return 1.f;
         }
-        return std::min(std::pow(10.f, track_gain / 20), track_peak > 0 ? 1 / track_peak : 1.f);
+        const float linear = std::pow(10.f, track_gain / 20.f);
+        return track_peak > 0.f ? std::min(linear, 1.f / track_peak) : linear;
     }
 
     float Playback::applied_gain() const {
@@ -313,7 +367,7 @@ namespace lyren {
     }
 
     void Playback::apply_gain() {
-        // The track gain is in dB; the peak caps it so nothing clips, and without a peak it only ever lowers.
+        // The track gain is in dB; peak caps it when present, and Output clamps samples above 0 dBFS.
         const float g = applied_gain();
         log::debug("loudness: {:+.2f} dB, peak {:.3f}: x{:.3f}", track_gain_, track_peak_, g);
         player_.set_gain(g);
@@ -769,7 +823,7 @@ namespace lyren {
         if (!mpris_) {
             return;
         }
-        MprisState s{.volume = volume(), .loop_one = mode_ == Mode::one, .shuffle = mode_ == Mode::shuffle};
+        MprisState s{.volume = volume(), .rate = player_.speed(), .loop_one = mode_ == Mode::one, .shuffle = mode_ == Mode::shuffle};
         if (const Track *t = current()) {
             using S = MprisState::Status;
             const auto state = player_.state();
@@ -1036,6 +1090,7 @@ namespace lyren {
     }
 
     void Playback::invalidate_gapless() {
+        ++prefetch_request_;
         if (prefetch_.gapless_queued) {
             prefetch_.gapless_queued = false;
             player_.clear_next();
@@ -1110,13 +1165,15 @@ namespace lyren {
     }
 
     Task<void> Playback::prefetch(Track t) {
+        const auto request = ++prefetch_request_;
         const uint64_t gen = play_gen_;
         const std::string sid = source_id(t.source, t.instance);
         const uint64_t sgen = source_gen_[sid];
         const bool signed_in = env_.signed_in(t.source, t.instance);
         const Quality quality = env_.config.playback.quality;
         auto p = co_await env_.provider(t).stream(t, quality);
-        if (gen != play_gen_ || sgen != source_gen_[sid] || signed_in != env_.signed_in(t.source, t.instance) || !p || (p->trial && skip_trials())) {
+        if (request != prefetch_request_ || gen != play_gen_ || sgen != source_gen_[sid] || signed_in != env_.signed_in(t.source, t.instance) || !p ||
+            (p->trial && skip_trials())) {
             co_return;
         }
         log::debug("prefetch: {}", t.title);
@@ -1143,6 +1200,7 @@ namespace lyren {
                     .spool = prefetch_.spool,
                     .key = prefetch_.stream.decrypt_key,
                     .gain = gain_for(prefetch_.stream.gain, prefetch_.stream.peak),
+                    .crossfade_seconds = crossfade_for(i),
                 });
                 prefetch_.gapless_queued = true;
             }
@@ -1158,7 +1216,9 @@ namespace lyren {
         if (player_.state() != State::playing || duration <= 0 || prefetch_.gen == play_gen_ || sleep_mode_ == SleepMode::after_track) {
             return;
         }
-        const auto wait = std::chrono::duration<double>(std::max(0.0, duration - 15 - player_.position()));
+        const double lead = std::max(15.0, static_cast<double>(std::clamp(env_.config.playback.crossfade, 0, 12)) + 8.0);
+        const double spd = static_cast<double>(std::max(audio::min_speed, player_.speed()));
+        const auto wait = std::chrono::duration<double>(std::max(0.0, (duration - lead - player_.position()) / spd));
         prefetch_timer_ = env_.loop.after(std::chrono::duration_cast<Clock::duration>(wait), [this] {
             prefetch_timer_ = 0;
             if (mode_ == Mode::one || radio_ || sleep_mode_ == SleepMode::after_track) {

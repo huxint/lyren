@@ -64,6 +64,8 @@ pkg_check_modules(
     libmpg123
     flac
     fdk-aac
+    ogg
+    opus
     vorbisfile
     libpipewire-0.3)
 add_library(
@@ -84,7 +86,11 @@ add_library(
     src/audio/dec_mp3.cpp
     src/audio/dec_flac.cpp
     src/audio/dec_vorbis.cpp
+    src/audio/dec_opus.cpp
+    src/audio/dec_wav.cpp
     src/audio/dec_mp4.cpp
+    src/audio/eq.cpp
+    src/audio/tempo.cpp
     src/audio/output.cpp
     src/audio/player.cpp
     src/ncm/crypto.cpp

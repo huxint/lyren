@@ -7,19 +7,30 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
 #include "audio/decoder.hpp"
+#include "audio/eq.hpp"
 #include "audio/meter.hpp"
 #include "core/result.hpp"
 
 struct pw_thread_loop;
 struct pw_context;
 struct pw_core;
+struct pw_registry;
 struct pw_stream;
 
 namespace lyren::audio {
+
+    struct AudioDevice {
+        uint32_t id = 0;
+        std::string name;        // PipeWire node.name (persisted in config)
+        std::string description; // Human-readable label (node.description)
+
+        bool operator==(const AudioDevice &) const = default;
+    };
 
     // Short linear micro-ramp for pop-free pause, resume, and seek transitions.
     struct MicroRamp {
@@ -86,6 +97,7 @@ namespace lyren::audio {
             std::move_only_function<void(uint64_t)> transitioned;       // gapless boundary into generation was reached
             std::move_only_function<void(float)> volume;                // linear volume changed elsewhere (desktop mixer)
             std::move_only_function<void(uint64_t, std::string)> error; // PipeWire stream entered error state
+            std::move_only_function<void()> devices_changed;            // PipeWire Audio/Sink list changed
         };
 
         // wake is bumped and notified when space frees up while set_waiting(true).
@@ -101,11 +113,20 @@ namespace lyren::audio {
         size_t capacity() const {
             return cap_;
         }
-        size_t decode(Decoder &decoder, size_t frames); // 0 < frames <= space()
-        void finish(uint64_t sequence);                 // end of stream after the last write
+        // Read directly into the next contiguous ring segment, up to space() frames.
+        size_t fill(auto &source, size_t frames) {
+            const uint64_t w = w_.load(std::memory_order_relaxed);
+            const size_t at = static_cast<size_t>(w % cap_);
+            const size_t n = source.read(ring_.get() + at * fmt_.channels, std::min(frames, cap_ - at));
+            w_.store(w + n, std::memory_order_release);
+            return n;
+        }
+
+        void write(const float *samples, size_t frames); // writes pre-processed interleaved frames into the ring
+        void finish(uint64_t sequence);                  // end of stream after the last write
         bool can_mark_boundary() const;
         // Marks the current write position as a gapless track transition into generation with its loudness gain.
-        bool mark_boundary(uint64_t generation, float next_gain);
+        void mark_boundary(uint64_t generation, float next_gain);
         // Cancels an unconsumed boundary for generation so playback drains cleanly at that track's end instead.
         void cancel_boundary(uint64_t generation, uint64_t drain_sequence);
         void set_waiting(bool w) {
@@ -118,6 +139,11 @@ namespace lyren::audio {
         void set_gain(float linear) {
             gain_.store(linear, std::memory_order_relaxed);
         } // loudness, from the next cycle
+        void set_speed(float speed); // timeline rate multiplier (0.5..2.0)
+        void set_eq(const EqSettings &eq);
+        void set_output(std::string_view node_name, bool rate_passthrough); // empty name follows the default sink
+        std::vector<AudioDevice> devices() const;
+        uint32_t graph_rate();           // negotiated PipeWire graph rate in Hz, 0 when unavailable
         void set_name(std::string name); // media.name, what mixers show for the stream
         uint64_t position();             // frames played out of the speaker, also used by the decoder for seek recovery
         double latency_ms();             // current PipeWire output latency in ms, negative when unavailable
@@ -142,6 +168,12 @@ namespace lyren::audio {
         static constexpr size_t boundary_slots = 4;
 
         friend struct StreamEvents;
+        friend struct RegistryEvents;
+        bool ensure_core_locked();
+        void disconnect_core_locked();
+        Result<void> create_stream_locked();
+        void reconnect_stream_locked();
+        void sync_eq();
         void process();
         void apply_volume();
         void publish(Levels l);
@@ -149,19 +181,37 @@ namespace lyren::audio {
         std::atomic<uint32_t> &wake_;
         Events ev_;
         uint64_t generation_ = 0; // protected by the PipeWire loop lock
-        uint64_t stream_id_ = 0;  // incremented on stream create/reuse/destroy under the PipeWire loop lock
+        uint64_t stream_id_ = 0;  // incremented on stream create/reconnect/destroy under the PipeWire loop lock
+        uint64_t session_id_ = 0; // incremented on start/flush/destroy; preserved across device/rate reconnect
         std::atomic<uint64_t> active_stream_id_{0};
+        std::atomic<uint64_t> active_session_id_{0};
         pw_thread_loop *loop_ = nullptr;
         pw_context *context_ = nullptr;
         pw_core *core_ = nullptr;
+        pw_registry *registry_ = nullptr;
         pw_stream *stream_ = nullptr;
         spa_hook listener_{};
+        spa_hook registry_listener_{};
         Format fmt_;
-        std::atomic<bool> active_{false}, stream_active_{false}, pause_ramp_{false}, drained_state_{false}, waiting_{false}, volume_ready_{false}, stream_error_{false};
+        std::atomic<bool> active_{false}, stream_active_{false}, pause_ramp_{false}, drained_state_{false}, drain_delivered_{false}, waiting_{false}, volume_ready_{false},
+            stream_error_{false};
         float volume_ = 1;
         std::atomic<float> gain_{1};
+        std::atomic<float> speed_{1.f};
         std::string name_ = "Lyren";
+        std::string target_device_;
+        bool rate_passthrough_ = false;
+        mutable std::mutex devices_mutex_;
+        std::vector<AudioDevice> devices_;
         std::chrono::steady_clock::time_point volume_set_;
+
+        // Lock-free EQ configuration snapshot (written on main thread, read on realtime thread).
+        std::atomic<bool> eq_enabled_{false};
+        std::atomic<float> eq_preamp_{0.f};
+        std::array<std::atomic<float>, eq_band_count> eq_bands_{};
+        std::atomic<uint32_t> eq_ver_{0};
+        uint32_t eq_seen_ = 0; // realtime thread
+        EqProcessor eq_;       // realtime thread
 
         std::unique_ptr<float[]> ring_;
         size_t cap_ = 0; // frames; equals fmt_.rate once a stream exists
@@ -183,11 +233,14 @@ namespace lyren::audio {
         std::atomic<uint64_t> cancel_boundary_seq_{0};
 
         alignas(cache_line_bytes) std::atomic<uint64_t> r_{0};
-        std::atomic<uint64_t> played_{0};
+        static constexpr uint64_t played_scale = 256;
+        std::atomic<uint64_t> played_fp_{0}; // source frames * played_scale
         std::atomic<uint64_t> played_ns_{0};
         std::atomic<uint32_t> flush_applied_{0};
-        uint32_t flush_seen_ = 0; // realtime thread
-        bool draining_ = false;   // realtime thread
+        uint32_t flush_seen_ = 0;             // realtime thread
+        bool draining_ = false;               // realtime thread
+        bool pending_boundary_drain_ = false; // realtime thread (preserved across reconnect until delivered)
+        uint64_t pending_boundary_drain_seq_ = 0;
         bool flush_fading_ = false;
         MicroRamp ramp_;                // realtime thread
         std::vector<float> last_frame_; // realtime thread: last output frame for smooth fade-out on underrun/seek

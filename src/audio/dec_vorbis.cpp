@@ -5,6 +5,7 @@
 
 #include "audio/decoder.hpp"
 #include "audio/spool.hpp"
+#include "audio/ogg.hpp"
 
 namespace lyren::audio {
 
@@ -66,10 +67,11 @@ namespace lyren::audio {
                         error = "vorbis stream sample rate changed";
                         break;
                     }
-                    size_t src = static_cast<size_t>(vi->channels);
-                    for (long i = 0; i < n; ++i) {
-                        for (size_t c = 0; c < ch; ++c) {
-                            out[(done + static_cast<size_t>(i)) * ch + c] = pcm[std::min(c, src - 1)][i];
+                    const size_t src = static_cast<size_t>(vi->channels);
+                    for (size_t c = 0; c < ch; ++c) {
+                        const float *samples = pcm[vorbis_channel(src, std::min(c, src - 1))];
+                        for (long i = 0; i < n; ++i) {
+                            out[(done + static_cast<size_t>(i)) * ch + c] = samples[i];
                         }
                     }
                     done += static_cast<size_t>(n);

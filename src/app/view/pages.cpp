@@ -1892,7 +1892,7 @@ namespace lyren {
         const double since = std::max(browser_.entered, browser_.tab_since);
         if (local_tab_ == 0) {
             if (tracks.empty()) {
-                return empty(ui, content, "music", lyren::tr("No audio files found"), lyren::tr("Supported formats: MP3, FLAC, OGG, M4A"));
+                return empty(ui, content, "music", lyren::tr("No audio files found"), lyren::tr("Supported formats: MP3, FLAC, OGG, Opus, M4A, WAV"));
             }
             const Rect bar = ui::cut_top(content, control::medium + 10);
             play_buttons(ui, bar.x + 12, bar.y + 2, tracks, control::medium, compact);

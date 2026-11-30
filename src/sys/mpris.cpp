@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <inplace_vector>
@@ -204,8 +205,14 @@ namespace lyren {
             if (p == "Position") {
                 return sd_bus_message_append(m, "x", static_cast<int64_t>(self(u).h_.position() * 1e6));
             }
-            if (p == "Rate" || p == "MinimumRate" || p == "MaximumRate") {
-                return sd_bus_message_append(m, "d", 1.0);
+            if (p == "Rate") {
+                return sd_bus_message_append(m, "d", s.rate);
+            }
+            if (p == "MinimumRate") {
+                return sd_bus_message_append(m, "d", 0.5);
+            }
+            if (p == "MaximumRate") {
+                return sd_bus_message_append(m, "d", 2.0);
             }
             if (p == "CanGoNext") {
                 return flag(s.can_next);
@@ -231,7 +238,8 @@ namespace lyren {
             if (p == "SupportedUriSchemes") {
                 return sd_bus_message_append(m, "as", 3, "http", "https", "file");
             }
-            return sd_bus_message_append(m, "as", 6, "audio/flac", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/x-flac", "audio/aac"); // SupportedMimeTypes
+            return sd_bus_message_append(m, "as", 9, "audio/flac", "audio/mpeg", "audio/mp4", "audio/ogg", "audio/opus", "audio/wav", "audio/x-wav", "audio/x-flac",
+                                         "audio/aac"); // SupportedMimeTypes
         }
 
         static int set(sd_bus *, const char *, const char *, const char *property, sd_bus_message *m, void *u, sd_bus_error *) {
@@ -244,6 +252,21 @@ namespace lyren {
                     return r;
                 }
                 s.h_.volume(std::clamp(v, 0.0, 1.0));
+            } else if (p == "Rate") {
+                double v;
+                if ((r = sd_bus_message_read(m, "d", &v)) < 0) {
+                    return r;
+                }
+                if (!std::isfinite(v)) {
+                    return 0;
+                }
+                if (v <= 0.0) {
+                    if (s.h_.pause) {
+                        s.h_.pause();
+                    }
+                } else if (s.h_.rate) {
+                    s.h_.rate(std::clamp(v, 0.5, 2.0));
+                }
             } else if (p == "LoopStatus") {
                 const char *v;
                 if ((r = sd_bus_message_read(m, "s", &v)) < 0) {
@@ -294,7 +317,7 @@ namespace lyren {
         SD_BUS_SIGNAL_WITH_NAMES("Seeked", "x", SD_BUS_PARAM(Position), 0),
         SD_BUS_PROPERTY("PlaybackStatus", "s", C::get, 0, emits),
         SD_BUS_WRITABLE_PROPERTY("LoopStatus", "s", C::get, C::set, 0, emits),
-        SD_BUS_PROPERTY("Rate", "d", C::get, 0, fixed),
+        SD_BUS_WRITABLE_PROPERTY("Rate", "d", C::get, C::set, 0, emits),
         SD_BUS_WRITABLE_PROPERTY("Shuffle", "b", C::get, C::set, 0, emits),
         SD_BUS_PROPERTY("Metadata", "a{sv}", C::get, 0, emits),
         SD_BUS_WRITABLE_PROPERTY("Volume", "d", C::get, C::set, 0, emits),
@@ -340,7 +363,7 @@ namespace lyren {
     }
 
     void Mpris::update(const MprisState &s) {
-        std::inplace_vector<const char *, 12> changed;
+        std::inplace_vector<const char *, 13> changed;
         auto check = [&](bool differs, const char *property) {
             if (differs) {
                 changed.push_back(property);
@@ -352,6 +375,7 @@ namespace lyren {
                   s.length != o.length,
               "Metadata");
         check(s.volume != o.volume, "Volume");
+        check(s.rate != o.rate, "Rate");
         check(s.loop_one != o.loop_one, "LoopStatus");
         check(s.shuffle != o.shuffle, "Shuffle");
         check(s.can_play != o.can_play, "CanPlay");

@@ -26,11 +26,22 @@ namespace lyren::audio {
                 return nullptr;
             }
         }
+        auto is_ogg_opus = [&](uint64_t base) {
+            std::array<uint8_t, 28> page{};
+            if (!spool.read_exact(base, page.data(), 27)) {
+                return false;
+            }
+            const uint64_t payload = base + 27 + page[26];
+            std::array<char, 8> magic{};
+            return spool.read_exact(payload, magic.data(), magic.size()) && std::string_view(magic.data(), magic.size()) == "OpusHead";
+        };
         std::unique_ptr<Decoder> d;
         if (header.starts_with("fLaC")) {
             d = open_flac(spool);
         } else if (header.starts_with("OggS")) {
-            d = open_vorbis(spool);
+            d = is_ogg_opus(at) ? open_opus(spool) : open_vorbis(spool);
+        } else if ((header.starts_with("RIFF") || header.starts_with("RF64")) && header.substr(8, 4) == "WAVE") {
+            d = open_wav(spool);
         } else if (header.substr(4).starts_with("ftyp")) {
             d = open_mp4(spool, error, key);
         } else if (at || (static_cast<uint8_t>(h[0]) == 0xff && (h[1] & 0xe0) == 0xe0 && (h[1] & 0x06))) {
