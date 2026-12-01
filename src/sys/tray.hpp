@@ -11,12 +11,13 @@ struct sd_bus_slot;
 
 namespace lyren {
 
-    // Lightweight StatusNotifierItem tray icon without DBusMenu:
-    // left-click toggles the window, middle-click toggles playback, scroll adjusts volume.
+    // StatusNotifierItem tray icon: left-click toggles the window, middle-click toggles playback,
+    // scroll adjusts volume, and right-click triggers ContextMenu(x, y) for Lyren's native popup.
     class Tray {
     public:
         struct Handlers {
             std::move_only_function<void()> activate;
+            std::move_only_function<void(int x, int y)> context_menu;
             std::move_only_function<void()> toggle;
             std::move_only_function<void(int delta, bool horizontal)> scroll;
         };
@@ -32,7 +33,7 @@ namespace lyren {
         Tray(const Tray &) = delete;
         Tray &operator=(const Tray &) = delete;
 
-        void update_tooltip(std::string title, std::string subtitle);
+        void set_tooltip(std::string title, std::string subtitle = {});
 
     private:
         friend struct TrayCalls;
@@ -48,7 +49,7 @@ namespace lyren {
         Pixmap icon_;
         std::string title_ = "Lyren";
         std::string subtitle_;
-        sd_bus_slot *vtable_slot_ = nullptr;
+        sd_bus_slot *sni_slot_ = nullptr;
         sd_bus_slot *watcher_slot_ = nullptr;
         sd_bus_slot *register_slot_ = nullptr;
     };

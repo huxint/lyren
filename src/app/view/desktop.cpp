@@ -90,6 +90,19 @@ namespace lyren {
         to.lyrics_enabled = enabled_, to.lyrics_island = is_island_;
     }
 
+    bool DesktopLyrics::visible() const {
+        if (!enabled_) {
+            return false;
+        }
+        if (is_island_ || !env_.config.desktop_lyrics.auto_hide) {
+            return true;
+        }
+        if (floating_.visible) {
+            return true;
+        }
+        return playback_.playing() && !playback_.lyrics().empty();
+    }
+
     void DesktopLyrics::set_enabled(bool enabled) {
         enabled_ = enabled;
         if (!enabled_) {

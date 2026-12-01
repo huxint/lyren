@@ -97,7 +97,9 @@ namespace lyren::text {
         const auto index = static_cast<size_t>(surface);
         for (auto it = cache_.begin(); it != cache_.end();) {
             it->second.used[index] = 0;
-            if (it->second.used[1 - index]) {
+            if (std::ranges::any_of(it->second.used, [](uint32_t g) {
+                    return g != 0;
+                })) {
                 ++it;
             } else {
                 glyphs_ -= it->second.shaped.glyphs.size();

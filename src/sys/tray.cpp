@@ -2,8 +2,8 @@
 
 #include <systemd/sd-bus.h>
 
-#include <cstring>
 #include <string_view>
+#include <utility>
 
 #include "core/log.hpp"
 
@@ -12,6 +12,7 @@ namespace lyren {
     namespace {
         constexpr const char *sni_path = "/StatusNotifierItem";
         constexpr const char *sni_iface = "org.kde.StatusNotifierItem";
+        constexpr const char *no_menu_path = "/NO_DBUSMENU";
         constexpr const char *watcher_bus = "org.kde.StatusNotifierWatcher";
         constexpr const char *watcher_path = "/StatusNotifierWatcher";
         constexpr const char *watcher_iface = "org.kde.StatusNotifierWatcher";
@@ -44,10 +45,13 @@ namespace lyren {
             return sd_bus_reply_method_return(m, "");
         }
 
-        static int context_menu(sd_bus_message *m, void *, sd_bus_error *) {
+        static int context_menu(sd_bus_message *m, void *u, sd_bus_error *) {
             int32_t x = 0, y = 0;
             if (int r = sd_bus_message_read(m, "ii", &x, &y); r < 0) {
                 return r;
+            }
+            if (self(u).h_.context_menu) {
+                self(u).h_.context_menu(x, y);
             }
             return sd_bus_reply_method_return(m, "");
         }
@@ -59,26 +63,16 @@ namespace lyren {
                 return r;
             }
             if (self(u).h_.scroll) {
-                const bool horiz = orientation && std::string_view(orientation) == "horizontal";
-                self(u).h_.scroll(delta, horiz);
+                self(u).h_.scroll(delta, orientation && std::string_view(orientation) == "horizontal");
             }
             return sd_bus_reply_method_return(m, "");
         }
 
         static int append_pixmap(sd_bus_message *m, const Tray::Pixmap &px) {
             int r = sd_bus_message_open_container(m, 'a', "(iiay)");
-            if (r < 0) {
-                return r;
-            }
-            if (px.width > 0 && px.height > 0 && px.argb.size() == static_cast<size_t>(px.width) * static_cast<size_t>(px.height) * 4) {
-                r = sd_bus_message_open_container(m, 'r', "iiay");
-                if (r >= 0) {
-                    r = sd_bus_message_append(m, "ii", static_cast<int32_t>(px.width), static_cast<int32_t>(px.height));
-                }
-                if (r >= 0) {
-                    r = sd_bus_message_append_array(m, 'y', px.argb.data(), px.argb.size());
-                }
-                if (r >= 0) {
+            if (r >= 0 && px.width > 0 && px.height > 0 && px.argb.size() == static_cast<size_t>(px.width) * static_cast<size_t>(px.height) * 4) {
+                if ((r = sd_bus_message_open_container(m, 'r', "iiay")) >= 0 && (r = sd_bus_message_append(m, "ii", int32_t{px.width}, int32_t{px.height})) >= 0 &&
+                    (r = sd_bus_message_append_array(m, 'y', px.argb.data(), px.argb.size())) >= 0) {
                     r = sd_bus_message_close_container(m);
                 }
             }
@@ -91,7 +85,7 @@ namespace lyren {
             if (p == "Category") {
                 return sd_bus_message_append(m, "s", "ApplicationStatus");
             }
-            if (p == "Id") {
+            if (p == "Id" || p == "IconName") {
                 return sd_bus_message_append(m, "s", "lyren");
             }
             if (p == "Title") {
@@ -106,27 +100,18 @@ namespace lyren {
             if (p == "ItemIsMenu") {
                 return sd_bus_message_append(m, "b", 0);
             }
-            if (p == "IconName") {
-                return sd_bus_message_append(m, "s", "lyren");
+            if (p == "Menu") {
+                return sd_bus_message_append(m, "o", no_menu_path);
             }
             if (p == "IconPixmap") {
                 return append_pixmap(m, t.icon_);
-            }
-            if (p == "OverlayIconName" || p == "AttentionIconName" || p == "AttentionMovieName" || p == "IconThemePath") {
-                return sd_bus_message_append(m, "s", "");
             }
             if (p == "OverlayIconPixmap" || p == "AttentionIconPixmap") {
                 return append_pixmap(m, {});
             }
             if (p == "ToolTip") {
                 int r = sd_bus_message_open_container(m, 'r', "sa(iiay)ss");
-                if (r >= 0) {
-                    r = sd_bus_message_append(m, "s", "lyren");
-                }
-                if (r >= 0) {
-                    r = append_pixmap(m, {});
-                }
-                if (r >= 0) {
+                if (r >= 0 && (r = sd_bus_message_append(m, "s", "lyren")) >= 0 && (r = append_pixmap(m, {})) >= 0) {
                     r = sd_bus_message_append(m, "ss", t.title_.c_str(), t.subtitle_.c_str());
                 }
                 return r < 0 ? r : sd_bus_message_close_container(m);
@@ -136,10 +121,7 @@ namespace lyren {
 
         static int on_register_reply(sd_bus_message *m, void *u, sd_bus_error *) {
             Tray &t = self(u);
-            if (t.register_slot_) {
-                sd_bus_slot_unref(t.register_slot_);
-                t.register_slot_ = nullptr;
-            }
+            t.register_slot_ = sd_bus_slot_unref(t.register_slot_);
             if (sd_bus_message_is_method_error(m, nullptr)) {
                 const sd_bus_error *e = sd_bus_message_get_error(m);
                 log::debug("tray: StatusNotifierWatcher unavailable ({})", e && e->message ? e->message : "error");
@@ -178,6 +160,7 @@ namespace lyren {
         SD_BUS_PROPERTY("Status", "s", TC::get, 0, 0),
         SD_BUS_PROPERTY("WindowId", "u", TC::get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("ItemIsMenu", "b", TC::get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
+        SD_BUS_PROPERTY("Menu", "o", TC::get, 0, SD_BUS_VTABLE_PROPERTY_CONST),
         SD_BUS_PROPERTY("IconName", "s", TC::get, 0, 0),
         SD_BUS_PROPERTY("IconPixmap", "a(iiay)", TC::get, 0, 0),
         SD_BUS_PROPERTY("OverlayIconName", "s", TC::get, 0, 0),
@@ -195,7 +178,7 @@ namespace lyren {
             return nullptr;
         }
         std::unique_ptr<Tray> tray(new Tray(bus, std::move(h), std::move(icon)));
-        if (sd_bus_add_object_vtable(bus.get(), &tray->vtable_slot_, sni_path, sni_iface, sni_vtable, tray.get()) < 0) {
+        if (sd_bus_add_object_vtable(bus.get(), &tray->sni_slot_, sni_path, sni_iface, sni_vtable, tray.get()) < 0) {
             return nullptr;
         }
         sd_bus_add_match(bus.get(), &tray->watcher_slot_,
@@ -208,15 +191,9 @@ namespace lyren {
     }
 
     Tray::~Tray() {
-        if (register_slot_) {
-            sd_bus_slot_unref(register_slot_);
-        }
-        if (watcher_slot_) {
-            sd_bus_slot_unref(watcher_slot_);
-        }
-        if (vtable_slot_) {
-            sd_bus_slot_unref(vtable_slot_);
-        }
+        register_slot_ = sd_bus_slot_unref(register_slot_);
+        watcher_slot_ = sd_bus_slot_unref(watcher_slot_);
+        sni_slot_ = sd_bus_slot_unref(sni_slot_);
     }
 
     void Tray::register_with_watcher() {
@@ -227,15 +204,12 @@ namespace lyren {
         if (sd_bus_get_unique_name(bus_.get(), &unique) < 0 || !unique || !*unique) {
             return;
         }
-        if (register_slot_) {
-            sd_bus_slot_unref(register_slot_);
-            register_slot_ = nullptr;
-        }
+        register_slot_ = sd_bus_slot_unref(register_slot_);
         sd_bus_call_method_async(bus_.get(), &register_slot_, watcher_bus, watcher_path, watcher_iface, "RegisterStatusNotifierItem", TC::on_register_reply, this, "s", unique);
         bus_.arm();
     }
 
-    void Tray::update_tooltip(std::string title, std::string subtitle) {
+    void Tray::set_tooltip(std::string title, std::string subtitle) {
         if (title.empty()) {
             title = "Lyren";
         }
@@ -244,11 +218,12 @@ namespace lyren {
         }
         title_ = std::move(title);
         subtitle_ = std::move(subtitle);
-        if (bus_.get()) {
-            sd_bus_emit_signal(bus_.get(), sni_path, sni_iface, "NewTitle", "");
-            sd_bus_emit_signal(bus_.get(), sni_path, sni_iface, "NewToolTip", "");
-            bus_.arm();
+        if (!bus_.get()) {
+            return;
         }
+        sd_bus_emit_signal(bus_.get(), sni_path, sni_iface, "NewTitle", "");
+        sd_bus_emit_signal(bus_.get(), sni_path, sni_iface, "NewToolTip", "");
+        bus_.arm();
     }
 
 } // namespace lyren

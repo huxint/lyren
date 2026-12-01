@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 
+#include "app/view/tray_menu.hpp"
 #include "gfx/image.hpp"
 #include "scene.hpp"
 #include "temp_dir.hpp"
@@ -2205,4 +2206,300 @@ TEST_CASE("stage lyric card selection previews and exports PNG to clipboard and 
     scene.shell.playback.play({test::Service::song(1)}, 0);
     scene.draw();
     CHECK_FALSE(scene.shell.stage.selecting());
+}
+
+TEST_CASE("mini player mode, customizable shortcuts, single-key toggle, CLI copy, and track notifications setting") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(0), test::Service::song(1)}, .current = 0});
+    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "", .level = "lossless"};
+    };
+    scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return std::vector<LyricLine>{{0.0, "Mini lyric line", "", ""}};
+    };
+    scene.shell.playback.jump(0);
+    scene.draw();
+
+    // 1. Enter Mini Player from top bar button, verify compact content, exit via Esc, then re-enter via P and exit via Expand button.
+    const auto *mini_btn = scene.find("mini-player", true);
+    REQUIRE(mini_btn != nullptr);
+    const auto mini_runs = scene.click(*mini_btn);
+    CHECK(scene.shell.mini());
+    CHECK(scene.mini);
+    CHECK(drew(mini_runs, "Night Train"));
+    CHECK(drew(mini_runs, "Mini lyric line"));
+    CHECK(scene.find("maximize", true) != nullptr);
+
+    const auto *mini_close = scene.find("x", true);
+    REQUIRE(mini_close != nullptr);
+    scene.click(*mini_close, MiniPlayer::width, MiniPlayer::height);
+    CHECK(scene.close_calls == 1);
+
+    scene.key(XKB_KEY_Escape, 0, MiniPlayer::width, MiniPlayer::height);
+    CHECK_FALSE(scene.shell.mini());
+    CHECK_FALSE(scene.mini);
+
+    scene.key(XKB_KEY_p);
+    CHECK(scene.shell.mini());
+    const auto *expand_btn = scene.find("maximize", true);
+    REQUIRE(expand_btn != nullptr);
+    scene.click(*expand_btn, MiniPlayer::width, MiniPlayer::height);
+    CHECK_FALSE(scene.shell.mini());
+
+    // 2. Shortcuts modal shows CLI remote commands with one-click copy and supports interactive keybinding & conflict resolution.
+    const auto sc_modal = scene.key(XKB_KEY_question);
+    REQUIRE(scene.ui.modal_open());
+    CHECK(drew(sc_modal, "Single-key shortcuts"));
+    CHECK(drew(sc_modal, "lyren --toggle"));
+    CHECK(drew(sc_modal, "lyren --lyrics"));
+
+    const auto *cli_toggle = scene.find("lyren --toggle");
+    REQUIRE(cli_toggle != nullptr);
+    scene.click(*cli_toggle);
+    REQUIRE(scene.ui.copy.has_value());
+    CHECK(*scene.ui.copy == "lyren --toggle");
+    scene.ui.copy.reset();
+
+    // Click Mute keycap ("M") -> enters "Press keys..." -> same-frame [Control_L, Esc] cancels recording WITHOUT closing the modal.
+    const auto *mute_cap = scene.find("M");
+    REQUIRE(mute_cap != nullptr);
+    const auto rec_runs = scene.click(*mute_cap);
+    CHECK(drew(rec_runs, "Press keys..."));
+    scene.keys({
+        {.keysym = XKB_KEY_Control_L, .mods = wl::mod_ctrl, .pressed = true},
+        {.keysym = XKB_KEY_Escape, .mods = 0, .pressed = true},
+    });
+    CHECK(scene.ui.modal_open());
+    CHECK_FALSE(drew(scene.draw(), "Press keys..."));
+
+    // Pressing Ctrl+Q while the shortcuts modal is open (but NOT recording) still triggers application quit.
+    scene.key(XKB_KEY_q, wl::mod_ctrl);
+    CHECK(scene.quit_calls == 1);
+
+    // Reserved structural shortcuts (e.g. Alt+Left) are rejected with a toast and leave the binding unchanged.
+    scene.setting_changes.clear();
+    mute_cap = scene.find("M");
+    REQUIRE(mute_cap != nullptr);
+    scene.click(*mute_cap);
+    const auto reserved_runs = scene.key(XKB_KEY_Left, wl::mod_alt);
+    CHECK(drew(reserved_runs, "This shortcut is reserved"));
+    CHECK(scene.setting_changes.empty());
+
+    // Pressing Ctrl+Q WHILE recording captures Ctrl+Q instead of quitting the app.
+    mute_cap = scene.find("M");
+    REQUIRE(mute_cap != nullptr);
+    scene.click(*mute_cap);
+    scene.key(XKB_KEY_q, wl::mod_ctrl);
+    CHECK(scene.quit_calls == 1);
+    REQUIRE(scene.setting_changes.size() == 2);
+    CHECK(scene.setting_changes[0] == std::tuple<std::string, std::string, std::string>{"shortcuts", "mute", "\"Ctrl+Q\""});
+    CHECK(scene.setting_changes[1] == std::tuple<std::string, std::string, std::string>{"shortcuts", "quit", "\"\""});
+
+    // Rebind Mute using same-frame [Control_L, Shift_L, Ctrl+Shift+M], then rebind Queue to the same chord (conflict clears Mute).
+    scene.setting_changes.clear();
+    mute_cap = scene.find("M");
+    REQUIRE(mute_cap != nullptr);
+    scene.click(*mute_cap);
+    scene.keys({
+        {.keysym = XKB_KEY_Control_L, .mods = wl::mod_ctrl, .pressed = true},
+        {.keysym = XKB_KEY_Shift_L, .mods = wl::mod_ctrl | wl::mod_shift, .pressed = true},
+        {.keysym = XKB_KEY_m, .mods = wl::mod_ctrl | wl::mod_shift, .pressed = true},
+    });
+    REQUIRE(scene.setting_changes.size() == 1);
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"shortcuts", "mute", "\"Ctrl+Shift+M\""});
+    scene.config().shortcuts.mute = "Ctrl+Shift+M";
+    scene.shell.reload_shortcuts();
+    scene.draw();
+
+    scene.setting_changes.clear();
+    const auto *queue_cap = scene.find("Q");
+    REQUIRE(queue_cap != nullptr);
+    scene.click(*queue_cap);
+    scene.key(XKB_KEY_m, wl::mod_ctrl | wl::mod_shift);
+    REQUIRE(scene.setting_changes.size() == 2);
+    CHECK(scene.setting_changes[0] == std::tuple<std::string, std::string, std::string>{"shortcuts", "queue", "\"Ctrl+Shift+M\""});
+    CHECK(scene.setting_changes[1] == std::tuple<std::string, std::string, std::string>{"shortcuts", "mute", "\"\""});
+    scene.config().shortcuts.queue = "Ctrl+Shift+M";
+    scene.config().shortcuts.mute.clear();
+
+    scene.ui.close_modal();
+    scene.draw();
+
+    // 3. Rebinding Mute to Ctrl+F while search stays "/" dispatches Mute instead of focusing search.
+    scene.config().shortcuts.mute = "Ctrl+F";
+    scene.shell.reload_shortcuts();
+    const bool muted_before = scene.shell.playback.muted();
+    scene.key(XKB_KEY_f, wl::mod_ctrl);
+    CHECK(scene.shell.playback.muted() != muted_before);
+    CHECK(scene.ui.focus != scene.ui.id("search"));
+    scene.config().shortcuts.mute.clear();
+
+    // 4. Disabling single-key shortcuts suppresses single keys (P, D, L, /, ?) while keeping F11, Ctrl+F, Ctrl+Q, and rebound Ctrl+Shift+M.
+    scene.config().shortcuts.single_key = false;
+    scene.shell.reload_shortcuts();
+    const auto no_single_runs = scene.draw();
+    CHECK(drew(no_single_runs, "Ctrl+F"));
+    CHECK_FALSE(drew(no_single_runs, "/"));
+
+    scene.key(XKB_KEY_p);
+    CHECK_FALSE(scene.shell.mini());
+    scene.key(XKB_KEY_d);
+    CHECK_FALSE(scene.shell.desktop.enabled());
+    scene.key(XKB_KEY_question);
+    CHECK_FALSE(scene.ui.modal_open());
+
+    scene.key(XKB_KEY_m, wl::mod_ctrl | wl::mod_shift);
+    CHECK(scene.shell.panel.kind() == SidePanel::Kind::queue);
+    scene.key(XKB_KEY_F11);
+    CHECK(scene.fullscreen);
+    scene.key(XKB_KEY_F11);
+    CHECK_FALSE(scene.fullscreen);
+    scene.key(XKB_KEY_q, wl::mod_ctrl);
+    CHECK(scene.quit_calls == 2);
+
+    // 5. Entering mini mode from outside (e.g. tray) clears hidden search focus and dismisses any open modal so mini shortcuts work immediately.
+    scene.config().shortcuts.single_key = true;
+    scene.shell.reload_shortcuts();
+    scene.shell.panel.show(SidePanel::Kind::none);
+    scene.ui.focus = scene.ui.id("search");
+    scene.shell.show_shortcuts(scene.ui);
+    scene.draw();
+    REQUIRE(scene.ui.modal_open());
+    scene.shell.set_mini(true);
+    scene.draw(MiniPlayer::width, MiniPlayer::height);
+    CHECK(scene.ui.focus == 0);
+    CHECK_FALSE(scene.ui.modal_open());
+    scene.key(XKB_KEY_p, 0, MiniPlayer::width, MiniPlayer::height);
+    CHECK_FALSE(scene.shell.mini());
+
+    // 6. DesktopLyrics::visible() reflects floating auto-hide when no lyrics are active.
+    scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return std::vector<LyricLine>{};
+    };
+    scene.shell.playback.jump(1);
+    scene.shell.desktop.set_island(false);
+    scene.shell.desktop.set_enabled(true);
+    scene.config().desktop_lyrics.auto_hide = true;
+    CHECK_FALSE(scene.shell.desktop.visible());
+    scene.config().desktop_lyrics.auto_hide = false;
+    CHECK(scene.shell.desktop.visible());
+    scene.config().desktop_lyrics.auto_hide = true;
+    scene.shell.desktop.set_island(true);
+    CHECK(scene.shell.desktop.visible());
+    scene.shell.desktop.set_enabled(false);
+
+    // 7. Settings -> General exposes Track notifications toggle and persists interface.track_notifications.
+    scene.shell.panel.show(SidePanel::Kind::none);
+    scene.shell.browser.open(Page::settings);
+    scene.draw();
+    const auto *gen = scene.find("General");
+    REQUIRE(gen != nullptr);
+    const auto gen_runs = scene.click(*gen);
+    CHECK(drew(gen_runs, "Track notifications"));
+    const auto *notif_lbl = scene.find("Track notifications");
+    const auto *clear_btn = scene.find("Clear");
+    REQUIRE(notif_lbl != nullptr);
+    REQUIRE(clear_btn != nullptr);
+    scene.setting_changes.clear();
+    // Toggle sits right-aligned to the same card right edge as the Clear button below it.
+    scene.click(clear_btn->box.right() - 12.f, notif_lbl->box.y + 12.f);
+    REQUIRE_FALSE(scene.setting_changes.empty());
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"interface", "track_notifications", "true"});
+}
+
+TEST_CASE("tray popup anchors cleanly around screen edges, controls playback, and dismisses on Esc or outside press") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(0), test::Service::song(1)}, .current = 0});
+    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "http://127.0.0.1:1/track.mp3"};
+    };
+    scene.draw();
+    TrayMenu menu(scene.shell);
+    ui::Ui tray_ui;
+    double now = 1.0;
+
+    auto frame = [&](float w, float h, ui::FrameInput input = {}) {
+        now += 1.0;
+        scene.painter.begin(1, 0, 0);
+        tray_ui.begin(scene.painter, scene.theme(), w, h, now, input);
+        const auto action = menu.draw(tray_ui, w, h);
+        tray_ui.end();
+        input.consumed();
+        return action;
+    };
+    auto click_at = [&](float x, float y, uint32_t button = BTN_LEFT) {
+        ui::FrameInput in{.x = x, .y = y, .inside = true};
+        in.actions = {{.x = x, .y = y, .button = button, .press = true}, {.x = x, .y = y, .button = button, .press = false}};
+        return frame(1920, 1080, std::move(in));
+    };
+    auto click_run = [&](const ui::Painter::Run &run) {
+        return click_at(run.box.x + run.box.w * 0.5f, run.box.y + run.box.h * 0.5f);
+    };
+
+    // 1. Smart positioning: bottom-right opens above and clamps inside right margin; top opens below; left dock opens right.
+    menu.open(1860, 1060, true, now);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+    CHECK(menu.card_rect().bottom() < 1060);
+    CHECK(menu.card_rect().right() <= 1920 - 12);
+    CHECK(menu.card_rect().x >= 12);
+
+    menu.open(1860, 20, true, now);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+    CHECK(menu.card_rect().y > 20);
+    CHECK(menu.card_rect().right() <= 1920 - 12);
+
+    menu.open(24, 540, true, now);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+    CHECK(menu.card_rect().x > 24);
+
+    // 2. Live controls keep the popup open while mutating playback and icon-only toggle state.
+    menu.open(1860, 1060, true, now);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+    CHECK(drew(scene.painter.runs(), test::Service::song(0).title));
+
+    const auto *mode_btn = scene.find("repeat", true);
+    REQUIRE(mode_btn != nullptr);
+    CHECK(click_run(*mode_btn) == TrayMenu::Action::none);
+    CHECK(scene.shell.playback.mode() == PlayMode::one);
+
+    const auto *next_btn = scene.find("skip-forward-fill", true);
+    REQUIRE(next_btn != nullptr);
+    CHECK(click_run(*next_btn) == TrayMenu::Action::none);
+    CHECK(scene.shell.playback.index() == 1);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+
+    const auto *lyrics_btn = scene.find("captions", true);
+    REQUIRE(lyrics_btn != nullptr);
+    CHECK(click_run(*lyrics_btn) == TrayMenu::Action::none);
+    CHECK(scene.shell.desktop.enabled());
+
+    // 3. Closing actions return the expected action.
+    const auto *title_lbl = scene.find(test::Service::song(1).title);
+    REQUIRE(title_lbl != nullptr);
+    CHECK(click_run(*title_lbl) == TrayMenu::Action::show_window);
+
+    const auto *mini_btn = scene.find("mini-player", true);
+    REQUIRE(mini_btn != nullptr);
+    CHECK(click_run(*mini_btn) == TrayMenu::Action::toggle_mini);
+
+    const auto *quit_btn = scene.find("log-out", true);
+    REQUIRE(quit_btn != nullptr);
+    CHECK(click_run(*quit_btn) == TrayMenu::Action::quit);
+
+    // 4. Dismissal: Esc and outside press dismiss, while stray release outside (e.g. from the right-click that opened the menu) does not.
+    {
+        ui::FrameInput esc;
+        esc.keys.push_back({.keysym = XKB_KEY_Escape, .pressed = true});
+        CHECK(frame(1920, 1080, std::move(esc)) == TrayMenu::Action::dismiss);
+    }
+    {
+        ui::FrameInput stray_release{.x = 20, .y = 20, .inside = true};
+        stray_release.actions.push_back({.x = 20, .y = 20, .button = BTN_RIGHT, .press = false});
+        CHECK(frame(1920, 1080, std::move(stray_release)) == TrayMenu::Action::none);
+    }
+    {
+        ui::FrameInput outside_press{.x = 20, .y = 20, .inside = true};
+        outside_press.actions.push_back({.x = 20, .y = 20, .button = BTN_LEFT, .press = true});
+        CHECK(frame(1920, 1080, std::move(outside_press)) == TrayMenu::Action::dismiss);
+    }
 }

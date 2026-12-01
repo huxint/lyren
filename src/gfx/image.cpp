@@ -831,13 +831,7 @@ namespace lyren::gfx {
             return {};
         }
         std::vector<uint8_t> rgba(img.px.begin(), img.px.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(img.w) * img.h * 4));
-        for (size_t i = 0; i < rgba.size(); i += 4) {
-            if (const uint32_t a = rgba[i + 3]; a > 0 && a < 255) {
-                for (int c = 0; c < 3; ++c) {
-                    rgba[i + c] = static_cast<uint8_t>(std::min<uint32_t>(255, (rgba[i + c] * 255 + a / 2) / a));
-                }
-            }
-        }
+        unpremultiply_rgba(rgba);
         png_image out{};
         out.version = PNG_IMAGE_VERSION;
         out.width = img.w;

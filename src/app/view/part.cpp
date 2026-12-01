@@ -260,4 +260,68 @@ namespace lyren {
         return clicked;
     }
 
+    double Part::seek_bar(ui::Ui &ui, ui::Id id, Rect row, SeekState &state) {
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        const auto clock = playback_.timeline();
+        const double duration = clock.duration(), position = playback_.position(), song_time = clock.to_song(position);
+        const bool seekable = playback_.current() != nullptr && duration > 0;
+        if (!seekable) {
+            state.dragging = false;
+        }
+        const auto whole = mmss(duration);
+        const auto time_st = t.style(type::micro, t.faint(), text::tabular_nums);
+        const float clock_w = std::ceil(std::max(p.measure(whole, time_st), p.measure("0:00", time_st))) + 2.f;
+        Rect bar = row;
+        const Rect elapsed_r = ui::cut_left(bar, clock_w);
+        const Rect total_r = ui::cut_right(bar, clock_w);
+        bar = bar.inset(8.f, 0.f);
+
+        const auto [from, to] = clock.playable_span();
+        ui::Interaction pit;
+        {
+            ui::Enabled possible(ui, seekable, 1);
+            pit = ui.interact(id, bar);
+        }
+        const float pointer = bar.w > 0 ? (ui.input().x - bar.x) / bar.w : 0.f;
+        if (pit.pressed && pointer >= from && pointer <= to) {
+            state.dragging = true;
+        }
+        if (state.dragging && (pit.pressed || pit.held)) {
+            state.value = std::clamp(pointer, from, to);
+        }
+        const bool released = state.dragging && !ui.is_active(id);
+        if (released) {
+            state.dragging = false;
+            playback_.seek(state.value * duration);
+        }
+        const bool reaching = pit.hovered || pit.held;
+        if (reaching) {
+            ui.cursor = wl::Cursor::pointer;
+        }
+        const float hot = ui.anim(ui::sub_id(id, 1), reaching ? 1.f : 0.f, ui::pace::quick);
+        const bool held = state.dragging || released;
+        const float value = held ? state.value : clock.progress(position);
+        const float track_h = 2.5f + 1.f * hot;
+        const float cy = bar.y + bar.h * 0.5f;
+        p.rect({bar.x, cy - track_h * 0.5f, bar.w, track_h}, t.text.with_alpha(0.14f), track_h * 0.5f);
+        const float fill_x = bar.x + bar.w * from;
+        const float fill_w = std::clamp(bar.w * (value - from), 0.f, bar.w * (to - from));
+        if (fill_w > 0) {
+            p.rect({fill_x, cy - track_h * 0.5f, fill_w, track_h}, t.accent, track_h * 0.5f);
+        }
+        if (seekable && hot > 0.01f) {
+            const float dot = 6.f + 2.f * hot;
+            p.rect({fill_x + fill_w - dot * 0.5f, cy - dot * 0.5f, dot, dot}, t.accent.mix(white, 0.5f * hot), dot * 0.5f);
+        }
+        const double song = held ? state.value * duration : song_time;
+        ui.label(elapsed_r, mmss(song), time_st);
+        ui.label(total_r, whole, time_st, Align::right);
+        if (playback_.playing() && duration > 0) {
+            const double next_wake = std::min(duration / std::max(bar.w, 1.f), 1.0 - std::fmod(song, 1.0));
+            ui.wake(ui.now + std::max(playback_.wall_seconds(next_wake), 0.05));
+        }
+        return song;
+    }
+
 } // namespace lyren

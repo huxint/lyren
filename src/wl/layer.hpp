@@ -7,20 +7,36 @@
 
 namespace lyren::wl {
 
-    // A wlr-layer-shell surface covering the available output that never
-    // takes the keyboard. Only its input region receives the pointer; elsewhere clicks fall through.
+    enum class Layer : uint8_t {
+        bottom,
+        top,
+        overlay,
+    };
+
+    struct LayerOptions {
+        Layer layer = Layer::top;
+        const char *name = "lyren-layer";
+        wl_output *output = nullptr;
+        bool cover_panels = false; // exclusive_zone = -1 (extends over panels and docks)
+        bool keyboard = false;     // request exclusive keyboard focus (e.g. Esc to dismiss)
+    };
+
+    // A wlr-layer-shell surface covering an output (for desktop lyrics or overlay popups).
+    // Only its input region receives the pointer; elsewhere clicks fall through.
     class LayerSurface : public Surface {
     public:
+        using Options = LayerOptions;
+
         struct Callbacks {
             std::move_only_function<void()> configure; // size or scale changed
             std::move_only_function<void()> closed;    // the compositor took it away; destroy it
             std::move_only_function<void()> frame;
             std::move_only_function<void(const PointerEvent &)> pointer;
+            std::move_only_function<void(const KeyEvent &)> key;
+            std::move_only_function<void(bool)> focus;
         };
 
-        // above_windows: the top layer; otherwise the bottom one, under normal windows.
-        // output: optional wl_output to pin the overlay to; nullptr lets the compositor pick.
-        LayerSurface(Display &display, Callbacks cb, bool above_windows, wl_output *output = nullptr);
+        LayerSurface(Display &display, Callbacks cb, Options options = {});
         ~LayerSurface() override;
 
         int width() const {
@@ -47,13 +63,27 @@ namespace lyren::wl {
         void prepare_present();
 
         void on_pointer(const PointerEvent &e) override {
-            cb_.pointer(e);
+            if (cb_.pointer) {
+                cb_.pointer(e);
+            }
+        }
+        void on_key(const KeyEvent &e) override {
+            if (cb_.key) {
+                cb_.key(e);
+            }
+        }
+        void on_keyboard_focus(bool focused) override {
+            if (cb_.focus) {
+                cb_.focus(focused);
+            }
         }
 
         // Listener plumbing.
         void configure(uint32_t serial, int w, int h);
         void closed() {
-            cb_.closed();
+            if (cb_.closed) {
+                cb_.closed();
+            }
         }
 
     private:

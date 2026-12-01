@@ -23,16 +23,31 @@ namespace lyren::wl {
             },
     };
 
-    LayerSurface::LayerSurface(Display &display, Callbacks cb, bool above_windows, wl_output *output)
+    static uint32_t wl_layer(Layer layer) {
+        switch (layer) {
+            case Layer::bottom:
+                return ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM;
+            case Layer::top:
+                return ZWLR_LAYER_SHELL_V1_LAYER_TOP;
+            case Layer::overlay:
+                return ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY;
+        }
+        return ZWLR_LAYER_SHELL_V1_LAYER_TOP;
+    }
+
+    LayerSurface::LayerSurface(Display &display, Callbacks cb, Options options)
     : Surface(display),
       cb_(std::move(cb)) {
-        layer_ = zwlr_layer_shell_v1_get_layer_surface(display_.layer_shell, surface_, output, above_windows ? ZWLR_LAYER_SHELL_V1_LAYER_TOP : ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM,
-                                                       "lyren-lyrics");
+        layer_ = zwlr_layer_shell_v1_get_layer_surface(display_.layer_shell, surface_, options.output, wl_layer(options.layer), options.name);
         zwlr_layer_surface_v1_add_listener(layer_, &layer_listener, this);
         zwlr_layer_surface_v1_set_anchor(layer_, ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
                                                      ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
         zwlr_layer_surface_v1_set_size(layer_, 0, 0);
-        zwlr_layer_surface_v1_set_keyboard_interactivity(layer_, ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+        if (options.cover_panels) {
+            zwlr_layer_surface_v1_set_exclusive_zone(layer_, -1);
+        }
+        zwlr_layer_surface_v1_set_keyboard_interactivity(layer_, options.keyboard ? ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
+                                                                                  : ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
         wl_surface_commit(surface_);
         while (!needs_ack_) {
             if (wl_display_dispatch(display_.display) < 0) {

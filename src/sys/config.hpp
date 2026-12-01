@@ -48,6 +48,7 @@ namespace lyren {
             Language language = Language::zh;
             ProgressStyle progress = ProgressStyle::wave;
             bool close_to_background = false;
+            bool track_notifications = false;
         } interface;
         struct Gpu {
             GpuChoice device = GpuChoice::integrated;
@@ -108,6 +109,27 @@ namespace lyren {
         struct Local {
             std::vector<std::string> folders; // local music library folders to scan
         } local;
+        struct Shortcuts {
+            bool single_key = true; // allow single-key shortcuts without Ctrl/Alt/Super
+            std::string play_pause = "Space";
+            std::string seek_back = "Left";
+            std::string seek_forward = "Right";
+            std::string previous = "Ctrl+Left";
+            std::string next = "Ctrl+Right";
+            std::string volume_up = "Up";
+            std::string volume_down = "Down";
+            std::string mute = "M";
+            std::string stage = "L";
+            std::string fullscreen = "F11";
+            std::string mini_player = "P";
+            std::string queue = "Q";
+            std::string comments = "C";
+            std::string desktop_lyrics = "D";
+            std::string search = "/";
+            std::string shortcuts = "?";
+            std::string quit = "Ctrl+Q";
+            bool operator==(const Shortcuts &) const = default;
+        } shortcuts;
     };
 
     // Parses TOML; the error string includes the line and column.

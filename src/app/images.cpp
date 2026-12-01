@@ -5,11 +5,14 @@
 #include <algorithm>
 #include <array>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <ranges>
+#include <utility>
 
 #include "core/log.hpp"
 #include "media/types.hpp"
+#include "sys/paths.hpp"
 
 namespace lyren {
 
@@ -46,6 +49,40 @@ namespace lyren {
             });
             return has_upper ? hosts.contains(ascii_lower(raw)) : hosts.contains(raw);
         }
+
+        std::vector<uint8_t> read_image_file(const std::filesystem::path &path, std::string &error) {
+            std::ifstream in(path, std::ios::binary | std::ios::ate);
+            if (!in) {
+                error = "Could not open local image";
+                return {};
+            }
+            const auto size = in.tellg();
+            if (size <= 0 || size > (16u << 20)) {
+                error = "Local image is empty or too large";
+                return {};
+            }
+            std::vector<uint8_t> bytes(static_cast<size_t>(size));
+            in.seekg(0);
+            if (!in.read(reinterpret_cast<char *>(bytes.data()), size)) {
+                error = "Could not read local image";
+                return {};
+            }
+            return bytes;
+        }
+
+        gfx::Image decode_cached_image(std::span<const uint8_t> bytes, uint32_t variant, float &hue, std::string &error) {
+            if (variant & whole) {
+                return gfx::decode_fit(bytes, variant & ~whole, error);
+            }
+            auto img = gfx::decode_square(bytes, variant ? variant : 96, error);
+            if (img.w && !variant) {
+                img = gfx::downscale(img, blur_px, blur_px);
+                gfx::blur(img, 5);
+            } else if (img.w) {
+                hue = img.w > 64 ? gfx::dominant_hue(gfx::downscale(img, blur_px, blur_px)) : gfx::dominant_hue(img);
+            }
+            return img;
+        }
     } // namespace
 
     struct Images::Loader {
@@ -66,6 +103,12 @@ namespace lyren {
     Images::~Images() {
         loader_->owner = nullptr;
         loop_.cancel(evict_timer_);
+        for (auto &r : rgba_reqs_) {
+            if (r.http) {
+                http_.cancel(r.http);
+            }
+        }
+        rgba_reqs_.clear();
         for (auto &[key, e] : entries_) {
             if (e.request) {
                 http_.cancel(e.request);
@@ -274,6 +317,115 @@ namespace lyren {
         schedule_evict();
     }
 
+    uint64_t Images::fetch_rgba(std::string_view url, uint32_t px, std::move_only_function<void(gfx::Image)> done) {
+        if (url.empty() || !done) {
+            return 0;
+        }
+        const uint64_t id = ++rgba_seq_;
+        rgba_reqs_.push_back(RgbaReq{.id = id, .done = std::move(done)});
+        if (url.starts_with("file://") || url.starts_with('/') || url.starts_with("~/")) {
+            auto path = paths::expand_user_path(url);
+            using namespace huxint::nexus;
+            auto submitted = loader_->pool.execute(task_priority::low, [loader = loader_, id, path = std::move(path), px]() mutable noexcept {
+                gfx::Image img;
+                std::string error;
+                if (auto bytes = read_image_file(path, error); !bytes.empty()) {
+                    img = gfx::decode_square(bytes, px, error);
+                }
+                loader->loop.post([loader, id, img = std::move(img)]() mutable {
+                    if (loader->owner) {
+                        loader->owner->complete_rgba(id, std::move(img));
+                    }
+                });
+            });
+            if (!submitted && submitted.error() != submit_error::stopped) {
+                std::terminate();
+            }
+            return id;
+        }
+        std::string req_url = cover_url(url, static_cast<int>(px));
+        bool upgraded = url.starts_with("http://") && req_url.starts_with("https://");
+        if (upgraded && contains_authority(http_only_hosts_, req_url)) {
+            req_url.erase(4, 1);
+            upgraded = false;
+        }
+        start_rgba_http(id, std::move(req_url), px, upgraded);
+        return id;
+    }
+
+    void Images::start_rgba_http(uint64_t id, std::string req_url, uint32_t px, bool upgraded) {
+        auto it = std::ranges::find(rgba_reqs_, id, &RgbaReq::id);
+        if (it == rgba_reqs_.end()) {
+            return;
+        }
+        std::string fallback;
+        if (upgraded) {
+            fallback = req_url;
+            fallback.erase(4, 1);
+        }
+        it->http = http_.request({.url = std::move(req_url), .max_bytes = 4u << 20}, [loader = loader_, id, px, upgraded, fallback = std::move(fallback)](net::Response r) mutable {
+            if (upgraded && r.tls_error) {
+                loader->loop.post([loader, id, px, fallback = std::move(fallback)]() mutable {
+                    if (!loader->owner) {
+                        return;
+                    }
+                    if (auto host = ascii_lower(url_authority_view(fallback)); !host.empty() && loader->owner->http_only_hosts_.size() < max_http_only_hosts) {
+                        loader->owner->http_only_hosts_.insert(std::move(host));
+                    }
+                    loader->owner->start_rgba_http(id, std::move(fallback), px, false);
+                });
+                return;
+            }
+            if (!r.error.empty() || r.status != 200) {
+                loader->loop.post([loader, id] {
+                    if (loader->owner) {
+                        loader->owner->complete_rgba(id, {});
+                    }
+                });
+                return;
+            }
+            using namespace huxint::nexus;
+            auto submitted = loader->pool.execute(task_priority::low, [loader, id, px, body = std::move(r.body)]() mutable noexcept {
+                std::string err;
+                const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(body.data()), body.size()};
+                gfx::Image img = gfx::decode_square(bytes, px, err);
+                loader->loop.post([loader, id, img = std::move(img)]() mutable {
+                    if (loader->owner) {
+                        loader->owner->complete_rgba(id, std::move(img));
+                    }
+                });
+            });
+            if (!submitted && submitted.error() != submit_error::stopped) {
+                std::terminate();
+            }
+        });
+    }
+
+    void Images::cancel_rgba(uint64_t id) {
+        if (!id) {
+            return;
+        }
+        auto it = std::ranges::find(rgba_reqs_, id, &RgbaReq::id);
+        if (it != rgba_reqs_.end()) {
+            if (it->http) {
+                http_.cancel(it->http);
+            }
+            rgba_reqs_.erase(it);
+        }
+    }
+
+    void Images::complete_rgba(uint64_t id, gfx::Image img) {
+        auto it = std::ranges::find(rgba_reqs_, id, &RgbaReq::id);
+        if (it == rgba_reqs_.end()) {
+            return;
+        }
+        auto done = std::move(it->done);
+        rgba_reqs_.erase(it);
+        if (done) {
+            done(std::move(img));
+        }
+    }
+
     void Images::pump() {
         pump_scheduled_ = false;
         while (in_flight_ < max_in_flight) {
@@ -305,32 +457,8 @@ namespace lyren {
                         gfx::Image img;
                         std::string error;
                         float hue = -1;
-                        const bool blurred = key.variant == 0;
-                        std::ifstream in(path, std::ios::binary | std::ios::ate);
-                        if (!in) {
-                            error = "Could not open local image";
-                        } else {
-                            const auto sz = in.tellg();
-                            if (sz <= 0 || static_cast<size_t>(sz) > (16u << 20)) {
-                                error = "Local image is empty or too large";
-                            } else {
-                                std::vector<uint8_t> bytes(static_cast<size_t>(sz));
-                                in.seekg(0);
-                                if (!in.read(reinterpret_cast<char *>(bytes.data()), sz)) {
-                                    error = "Could not read local image";
-                                } else {
-                                    const std::span<const uint8_t> body{bytes.data(), bytes.size()};
-                                    img = key.variant & whole ? gfx::decode_fit(body, key.variant & ~whole, error) : gfx::decode_square(body, blurred ? 96 : key.variant, error);
-                                    if (img.w) {
-                                        if (blurred) {
-                                            img = gfx::downscale(img, blur_px, blur_px);
-                                            gfx::blur(img, 5);
-                                        } else if (!(key.variant & whole)) {
-                                            hue = img.w > 64 ? gfx::dominant_hue(gfx::downscale(img, blur_px, blur_px)) : gfx::dominant_hue(img);
-                                        }
-                                    }
-                                }
-                            }
+                        if (auto bytes = read_image_file(path, error); !bytes.empty()) {
+                            img = decode_cached_image(bytes, key.variant, hue, error);
                         }
                         loader->loop.post([loader, key = std::move(key), ticket, background, img = std::move(img), hue, error = std::move(error)] {
                             if (loader->owner) {
@@ -360,18 +488,9 @@ namespace lyren {
                         const bool tls_error = r.tls_error;
                         const bool transient = !error.empty() || r.status >= 500;
                         float hue = -1;
-                        const bool blurred = key.variant == 0;
                         if (error.empty() && r.status == 200) {
                             const std::span<const uint8_t> body{reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size()};
-                            img = key.variant & whole ? gfx::decode_fit(body, key.variant & ~whole, error) : gfx::decode_square(body, blurred ? 96 : key.variant, error);
-                            if (img.w) {
-                                if (blurred) {
-                                    img = gfx::downscale(img, blur_px, blur_px);
-                                    gfx::blur(img, 5);
-                                } else if (!(key.variant & whole)) {
-                                    hue = img.w > 64 ? gfx::dominant_hue(gfx::downscale(img, blur_px, blur_px)) : gfx::dominant_hue(img);
-                                }
-                            }
+                            img = decode_cached_image(body, key.variant, hue, error);
                         } else if (error.empty()) {
                             error = "HTTP " + std::to_string(r.status);
                         }

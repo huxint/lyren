@@ -5,11 +5,14 @@
 
 #include <algorithm>
 #include <fstream>
+#include <inplace_vector>
+#include <ranges>
 #include <sstream>
 
 #include "app/view/draw.hpp"
 #include "sys/paths.hpp"
 #include "core/i18n.hpp"
+#include "ui/shortcuts.hpp"
 
 namespace lyren {
 
@@ -73,6 +76,7 @@ namespace lyren {
       panel(*this),
       comments_view(*this),
       bar(*this),
+      mini_player(*this),
       stage(*this, saved),
       desktop(*this, saved),
       set_settings_(std::move(d.set_settings)),
@@ -319,22 +323,57 @@ namespace lyren {
         }
     }
 
-    void Shell::draw(ui::Ui &ui, Rect area, const ui::Theme &stage_theme) {
-        stage_theme_ = &stage_theme;
-        const auto &t = ui.theme();
+    void Shell::sync_frame(ui::Ui &ui) {
         for (auto &notice : env.notices) {
             ui.toast(std::move(notice.text), std::move(notice.icon), notice.error);
         }
         env.notices.clear();
+        if (std::exchange(reset_mini_ui_, false)) {
+            ui.dismiss_overlays();
+            recording_shortcut_ = false;
+        }
+        if (!ui.modal_open()) {
+            recording_shortcut_ = false;
+        }
+        // A closed account dialog cannot install a late sign-in (whether in normal or mini view).
+        if (accounts.sign_in().source && !ui.modal_open()) {
+            accounts.cancel();
+            images.erase("qr");
+        }
+    }
+
+    void Shell::set_mini(bool on) {
+        if (mini_ == on) {
+            return;
+        }
+        if (on) {
+            stage.show(false);
+            panel.show(SidePanel::Kind::none);
+            reset_mini_ui_ = true;
+            recording_shortcut_ = false;
+        }
+        mini_ = on;
+        if (window.set_mini) {
+            window.set_mini(on);
+        }
+        env.redraw();
+    }
+
+    void Shell::draw_mini(ui::Ui &ui, Rect area) {
+        sync_frame(ui);
+        mini_player.draw(ui, area);
+        keys(ui);
+        images.end_frame();
+    }
+
+    void Shell::draw(ui::Ui &ui, Rect area, const ui::Theme &stage_theme) {
+        stage_theme_ = &stage_theme;
+        const auto &t = ui.theme();
+        sync_frame(ui);
         if (pending_import_ && !ui.modal_open()) {
             auto req = std::move(*pending_import_);
             pending_import_.reset();
             dialogs.import_playlist(ui, std::move(req.content), std::move(req.name), std::move(req.base_dir));
-        }
-        // A closed account dialog cannot install a late sign-in.
-        if (accounts.sign_in().source && !ui.modal_open()) {
-            accounts.cancel();
-            images.erase("qr");
         }
         // Going anywhere leaves the stage.
         if (const uint64_t visit = browser.navigations(); visit != visit_) {
@@ -413,152 +452,325 @@ namespace lyren {
     }
 
     void Shell::show_shortcuts(ui::Ui &ui) {
-        ui.open_modal(640, 360, [](ui::Ui &u, Rect r) {
+        if (mini_) {
+            set_mini(false);
+        }
+        struct State {
+            std::optional<ShortcutAction> recording;
+        };
+        ui.open_modal(680, 500, [this, st = State{}](ui::Ui &u, Rect r) mutable {
             auto &p = u.painter();
             const auto &t = u.theme();
-            struct Entry {
-                std::string_view key, label;
-            };
-            struct Group {
-                std::string_view title;
-                std::span<const Entry> items;
-            };
-            static constexpr std::array playback_keys{
-                Entry{"Space", "Play / Pause"}, Entry{"← / →", "Seek ±5s"}, Entry{"Ctrl+← / →", "Previous / Next"}, Entry{"↑ / ↓", "Volume (or move list row)"},
-                Entry{"M", "Mute / Unmute"},
-            };
-            static constexpr std::array view_keys{
-                Entry{"L", "Now playing"}, Entry{"F11", "Fullscreen"}, Entry{"Q", "Queue"}, Entry{"C", "Comments"}, Entry{"D", "Desktop lyrics"}, Entry{"Esc", "Close / Cancel"},
-            };
-            static constexpr std::array nav_keys{
-                Entry{"/, Ctrl+F", "Search music"},  Entry{"Alt+← / →", "Back / Forward"}, Entry{"Enter", "Play selected song"},
-                Entry{"Ctrl+A", "Select all songs"}, Entry{"?", "Keyboard shortcuts"},     Entry{"Ctrl+Q", "Quit"},
-            };
-            static constexpr std::array<Group, 3> groups{{
-                {"Playback", playback_keys},
-                {"View", view_keys},
-                {"Navigation", nav_keys},
-            }};
-            dialog_title(u, r, lyren::tr("Keyboard shortcuts"));
+            const auto &sc = env.config.shortcuts;
+            const auto all_specs = shortcut_specs();
+
+            // Capture key press before Ui::end() handles Escape so Escape cancels recording instead of closing the modal.
+            if (!u.modal_open()) {
+                st.recording.reset();
+            } else if (st.recording && !u.input().keys.empty()) {
+                auto &pressed = u.input().keys;
+                while (!pressed.empty() && st.recording) {
+                    const wl::KeyEvent k = pressed.front();
+                    pressed.erase(pressed.begin());
+                    if (is_modifier_keysym(k.keysym)) {
+                        continue;
+                    }
+                    const auto &spec = shortcut_spec(*st.recording);
+                    const uint32_t mods = k.mods & (wl::mod_ctrl | wl::mod_alt | wl::mod_shift | wl::mod_super);
+                    if (k.keysym == XKB_KEY_Escape && mods == 0) {
+                        st.recording.reset();
+                    } else if ((k.keysym == XKB_KEY_BackSpace || k.keysym == XKB_KEY_Delete) && mods == 0) {
+                        set_setting("shortcuts", spec.key, "\"\"");
+                        st.recording.reset();
+                    } else if (auto captured = capture_shortcut(k)) {
+                        if (is_reserved_shortcut(*captured)) {
+                            u.toast(std::string(lyren::tr("This shortcut is reserved")), "keyboard");
+                            st.recording.reset();
+                        } else {
+                            const std::string canonical = format_shortcut(*captured, false);
+                            const std::string quoted = toml_quote(canonical);
+                            std::inplace_vector<SettingChange, 2> batch;
+                            batch.push_back({"shortcuts", spec.key, quoted});
+                            std::string_view replaced_label;
+                            if (auto conflict = shortcuts.find(*captured, spec.action)) {
+                                const auto &other = shortcut_spec(*conflict);
+                                batch.push_back({"shortcuts", other.key, "\"\""});
+                                replaced_label = other.label;
+                            }
+                            set_settings(batch);
+                            if (!replaced_label.empty()) {
+                                u.toast(lyren::trf("Cleared conflicting shortcut for {}", lyren::tr(replaced_label)), "keyboard");
+                            }
+                            st.recording.reset();
+                        }
+                    }
+                    u.redraw();
+                    break;
+                }
+            }
+
+            static const Config::Shortcuts default_bindings;
+            const bool modified = sc != default_bindings;
+            const auto reset_lbl = lyren::tr("Reset");
+            const float reset_w = modified ? u.button_width(reset_lbl, true) : 0.f;
+            if (modified) {
+                const Rect reset_r{r.right() - 40 - reset_w, r.y + 1, reset_w, 28};
+                if (u.button(u.id("sc-reset"), reset_r, reset_lbl, ui::ButtonKind::ghost, "rotate-ccw")) {
+                    st.recording.reset();
+                    std::inplace_vector<SettingChange, 20> defaults;
+                    defaults.push_back({"shortcuts", "single_key", "true"});
+                    std::array<std::string, std::to_underlying(ShortcutAction::count)> quoted;
+                    for (size_t i = 0; i < all_specs.size(); ++i) {
+                        quoted[i] = toml_quote(default_bindings.*all_specs[i].member);
+                        defaults.push_back({"shortcuts", all_specs[i].key, quoted[i]});
+                    }
+                    set_settings(defaults);
+                    u.toast(std::string(lyren::tr("Shortcuts reset")), "rotate-ccw");
+                }
+            }
+            dialog_title(u, {r.x, r.y, r.w - (modified ? reset_w + 12 : 0.f), r.h}, lyren::tr("Keyboard shortcuts"));
             p.rect({r.x, r.y + 40, r.w, 1}, t.line(0.8f));
-            const Rect view{r.x, r.y + 52, r.w, std::max(0.f, r.h - 52)};
-            constexpr float group_h = 24, row_h = 29, gap = 16, cap_h = 22, col_gap = 32;
-            const bool two_col = u.width >= 600;
-            const float left_h = group_h + static_cast<float>(playback_keys.size()) * row_h + gap + group_h + static_cast<float>(view_keys.size()) * row_h;
-            const float right_h = group_h + static_cast<float>(nav_keys.size()) * row_h;
+
+            // Single-key shortcut switch directly under the header.
+            {
+                const Rect bar{r.x, r.y + 46, r.w, 40};
+                p.text(bar.x, bar.y + 15, lyren::tr("Single-key shortcuts"), t.style(ui::type::body, t.text), bar.w - 60);
+                p.text(bar.x, bar.y + 32, lyren::tr("Click a shortcut to rebind, Backspace to clear"), t.style(ui::type::micro, t.faint()), bar.w - 60);
+                bool single = sc.single_key;
+                if (u.toggle(u.id("sc-single-key"), {bar.right() - 44, bar.y + (bar.h - 24) / 2, 44, 24}, single)) {
+                    set_setting("shortcuts", "single_key", single ? "true" : "false");
+                }
+            }
+            p.rect({r.x, r.y + 92, r.w, 1}, t.line(0.6f));
+
+            struct FixedEntry {
+                std::array<std::string_view, 5> keys;
+                std::string_view label;
+            };
+            static constexpr std::array<FixedEntry, 4> fixed_nav{{
+                {{"Alt", "+", "←", "/", "→"}, "Back / Forward"},
+                {{"Enter"}, "Play selected song"},
+                {{"Ctrl", "+", "A"}, "Select all songs"},
+                {{"Esc"}, "Close / Cancel"},
+            }};
+            struct CliCmd {
+                std::string_view cmd, label;
+            };
+            static constexpr std::array<CliCmd, 4> cli_cmds{{
+                {"lyren --toggle", "Play / Pause"},
+                {"lyren --next", "Next"},
+                {"lyren --prev", "Previous"},
+                {"lyren --lyrics", "Desktop lyrics"},
+            }};
+
+            constexpr float group_h = 24, row_h = 30, gap = 14, cap_h = 22, col_gap = 28, cli_row_h = 32;
+            const bool two_col = u.width >= 660;
+            const auto count_group = [&](std::string_view g) {
+                return static_cast<float>(std::ranges::count(all_specs, g, &ShortcutSpec::group));
+            };
+            const float playback_h = group_h + count_group("Playback") * row_h;
+            const float view_h = group_h + count_group("View") * row_h;
+            const float nav_h = group_h + (count_group("Navigation") + static_cast<float>(fixed_nav.size())) * row_h;
+            const bool has_portal = global_shortcuts != nullptr;
+            const float portal_h = has_portal ? 42.f : 0.f;
+            const float cli_h = static_cast<float>(cli_cmds.size()) * (cli_row_h + 6.f) - 6.f;
+            const float global_h = group_h + portal_h + 22.f + cli_h;
+            const float left_h = playback_h + gap + view_h;
+            const float right_h = nav_h + gap + global_h;
             const float total_h = two_col ? std::max(left_h, right_h) : left_h + gap + right_h;
-            u.resize_modal(std::min(two_col ? 640.f : 480.f, u.width - 40), std::min(u.height - 64, total_h + 108));
+
+            u.resize_modal(std::min(two_col ? 700.f : 480.f, u.width - 40), std::min(u.height - 56, total_h + 150));
+            const Rect view{r.x, r.y + 100, r.w, std::max(0.f, r.h - 100)};
             const bool scrolls = total_h + 4 > view.h;
             const float content_w = view.w - (scrolls ? 10.f : 0.f);
             const float off = u.begin_scroll(u.id("shortcuts-scroll"), view, total_h + 4);
+
             const auto head_st = t.style(ui::type::caption, t.faint(), text::semibold);
             const auto desc_st = t.style(ui::type::label, t.text);
             const auto key_st = t.style(ui::type::micro, t.text.with_alpha(0.86f), text::medium);
             const auto sep_st = t.style(ui::type::micro, t.faint());
             const float cap_r = std::min(5.f, t.radius_s());
-            constexpr std::string_view sep_slash = " / ", sep_comma = ", ";
-            auto for_each_token = [&](std::string_view spec, auto &&fn) {
-                size_t pos = 0;
-                while (pos < spec.size()) {
-                    if (spec.substr(pos).starts_with(sep_slash)) {
-                        fn(std::string_view{"/"}, true);
-                        pos += sep_slash.size();
-                    } else if (spec.substr(pos).starts_with(sep_comma)) {
-                        fn(std::string_view{","}, true);
-                        pos += sep_comma.size();
-                    } else if (spec[pos] == '+') {
-                        fn(std::string_view{"+"}, true);
-                        ++pos;
-                    } else {
-                        size_t end = pos;
-                        while (end < spec.size() && spec[end] != '+' && !spec.substr(end).starts_with(sep_slash) && !spec.substr(end).starts_with(sep_comma)) {
-                            ++end;
-                        }
-                        fn(spec.substr(pos, end - pos), false);
-                        pos = end;
-                    }
-                }
-            };
-            auto token_w = [&](std::string_view tok, bool sep) {
-                if (sep) {
-                    return std::ceil(p.measure(tok, sep_st)) + (tok == "+" ? 6.f : 10.f);
-                }
-                return std::max(24.f, std::ceil(p.measure(tok, key_st)) + 12.f);
-            };
-            auto draw_group = [&](const Group &g, float gx, float &gy, float gw) {
-                u.label({gx, gy, gw, group_h}, lyren::tr(g.title), head_st);
+
+            auto draw_group = [&](std::string_view group, float gx, float &gy, float gw, bool include_fixed) {
+                u.label({gx, gy, gw, group_h}, lyren::tr(group), head_st);
                 gy += group_h;
-                for (const auto &item : g.items) {
-                    float keys_w = 0;
-                    for_each_token(item.key, [&](std::string_view tok, bool sep) {
-                        keys_w += token_w(tok, sep);
-                    });
-                    u.label({gx, gy, std::max(0.f, gw - keys_w - 12), row_h}, lyren::tr(item.label), desc_st);
-                    float kx = gx + gw - keys_w;
-                    for_each_token(item.key, [&](std::string_view tok, bool sep) {
-                        const float w = token_w(tok, sep);
-                        if (sep) {
-                            u.label({kx, gy, w, row_h}, tok, sep_st, ui::Align::center);
-                        } else {
-                            const Rect cap{kx, gy + (row_h - cap_h) / 2, w, cap_h};
-                            p.rect(cap, t.fill(1.1f), cap_r, t.surface_edge(1.5f), 1);
-                            u.label(cap, tok, key_st, ui::Align::center);
-                        }
-                        kx += w;
-                    });
+                for (const auto &spec : all_specs) {
+                    if (spec.group != group) {
+                        continue;
+                    }
+                    const bool rec = st.recording == spec.action;
+                    const auto &[parsed, key_label] = shortcuts.binding(spec.action);
+                    const bool muted_single = parsed && !sc.single_key && is_single_key(*parsed);
+                    const std::string_view display = rec ? lyren::tr("Press keys...") : parsed ? std::string_view(key_label) : lyren::tr("Unbound");
+                    const auto pill_st = t.style(ui::type::micro, rec ? t.accent : (!parsed || muted_single) ? t.faint() : t.text.with_alpha(0.88f), text::medium);
+                    const float pill_w = std::clamp(std::ceil(p.measure(display, pill_st)) + 16.f, 44.f, gw * 0.48f);
+                    const Rect pill{gx + gw - pill_w, gy + (row_h - cap_h) / 2, pill_w, cap_h};
+                    const ui::Id bid = u.id(spec.key);
+                    const auto it = u.interact(bid, pill);
+                    if (it.hovered) {
+                        u.cursor = wl::Cursor::pointer;
+                    }
+                    const float hot = u.anim(bid, it.hovered ? 1.f : 0.f, ui::pace::quick);
+                    const ui::Color bg = rec ? t.accent.with_alpha(0.14f) : t.fill(1.05f + 0.55f * hot);
+                    const ui::Color edge = rec ? t.accent.with_alpha(0.85f) : t.surface_edge(1.4f + 0.4f * hot);
+                    p.rect(pill, bg, cap_r, edge, 1);
+                    u.label(pill, display, pill_st, ui::Align::center);
+                    u.label({gx, gy, std::max(0.f, pill.x - gx - 10), row_h}, lyren::tr(spec.label), muted_single ? t.style(ui::type::label, t.text_dim) : desc_st);
+                    if (it.clicked) {
+                        st.recording = rec ? std::nullopt : std::optional{spec.action};
+                    }
                     gy += row_h;
                 }
+                if (include_fixed) {
+                    for (const auto &item : fixed_nav) {
+                        float right = gx + gw;
+                        for (const auto key : item.keys | std::views::reverse) {
+                            if (key.empty()) {
+                                continue;
+                            }
+                            const bool separator = key == "+" || key == "/";
+                            const auto &style = separator ? sep_st : key_st;
+                            const float text_w = std::ceil(p.measure(key, style));
+                            const float width = separator ? text_w + (key == "+" ? 6.f : 10.f) : std::max(24.f, text_w + 12.f);
+                            right -= width;
+                            Rect rect{right, gy, width, row_h};
+                            if (!separator) {
+                                rect = {right, gy + (row_h - cap_h) / 2, width, cap_h};
+                                p.rect(rect, t.fill(0.95f), cap_r, t.surface_edge(1.3f), 1);
+                            }
+                            u.label(rect, key, style, ui::Align::center);
+                        }
+                        u.label({gx, gy, std::max(0.f, right - gx - 10), row_h}, lyren::tr(item.label), t.style(ui::type::label, t.text_dim));
+                        gy += row_h;
+                    }
+                }
             };
+
+            auto draw_global = [&](float gx, float &gy, float gw) {
+                u.label({gx, gy, gw, group_h}, lyren::tr("Global control"), head_st);
+                gy += group_h;
+                if (has_portal) {
+                    const bool avail = global_shortcuts->available();
+                    const size_t bound_n = static_cast<size_t>(std::ranges::count_if(global_shortcuts->shortcuts(), [](const GlobalShortcutInfo &i) {
+                        return !i.trigger.empty();
+                    }));
+                    const std::string status = !avail        ? std::string(lyren::tr("Portal unavailable on this desktop"))
+                                               : bound_n > 0 ? lyren::trf("{} global shortcuts active", bound_n)
+                                                             : std::string(lyren::tr("Ready to bind via desktop portal"));
+                    const auto cfg_lbl = lyren::tr("Configure");
+                    const float bw = avail ? u.button_width(cfg_lbl) : 0.f;
+                    const Rect prow{gx, gy, gw, 36};
+                    p.text(prow.x, prow.y + 13, lyren::tr("Desktop global shortcuts"), desc_st, prow.w - bw - 10);
+                    p.text(prow.x, prow.y + 30, status, t.style(ui::type::micro, t.faint()), prow.w - bw - 10);
+                    if (avail && u.button(u.id("gs-configure"), {prow.right() - bw, prow.y + 4, bw, 28}, cfg_lbl, ui::ButtonKind::secondary)) {
+                        global_shortcuts->configure();
+                    }
+                    gy += portal_h;
+                }
+                u.label({gx, gy, gw, 20}, lyren::tr("CLI commands (for Sway, Niri, or custom keybinds)"), t.style(ui::type::micro, t.faint()));
+                gy += 22;
+
+                const auto cmd_st = t.style(ui::type::micro, t.text, text::mono);
+                const auto lbl_st = t.style(ui::type::micro, t.text_dim);
+                u.push_id(u.id("cli-cmds"));
+                for (size_t i = 0; i < cli_cmds.size(); ++i) {
+                    const Rect cell{gx, gy, gw, cli_row_h};
+                    const ui::Id cid = u.id(static_cast<uint64_t>(i));
+                    const auto it = u.interact(cid, cell);
+                    if (it.hovered) {
+                        u.cursor = wl::Cursor::pointer;
+                    }
+                    const float hot = u.anim(cid, it.hovered ? 1.f : 0.f, ui::pace::quick);
+                    p.rect(cell, t.fill(0.85f + 0.65f * hot), t.radius_s(), t.surface_edge(1.1f + 0.4f * hot), 1);
+                    const float cmd_w = std::min(cell.w - 60.f, std::ceil(p.measure(cli_cmds[i].cmd, cmd_st)) + 4.f);
+                    u.label({cell.x + 10, cell.y, cmd_w, cell.h}, cli_cmds[i].cmd, cmd_st);
+                    const float lbl_x = cell.x + 14 + cmd_w;
+                    if (cell.right() - 30 - lbl_x > 24) {
+                        u.label({lbl_x, cell.y, cell.right() - 30 - lbl_x, cell.h}, lyren::tr(cli_cmds[i].label), lbl_st, ui::Align::right);
+                    }
+                    p.icon("copy", {cell.right() - 24, cell.y + (cell.h - 13) / 2, 13, 13}, t.text_dim.mix(t.text, hot));
+                    if (it.clicked) {
+                        u.copy = std::string(cli_cmds[i].cmd);
+                        u.toast(lyren::trf("Copied: {}", cli_cmds[i].cmd), "copy");
+                    }
+                    gy += cli_row_h + 6.f;
+                }
+                u.pop_id();
+            };
+
+            const float top_y = view.y - off;
             if (two_col) {
                 const float col_w = (content_w - col_gap) / 2;
-                float ly = view.y - off, ry = view.y - off;
-                draw_group(groups[0], view.x, ly, col_w);
+                float ly = top_y, ry = top_y;
+                draw_group("Playback", view.x, ly, col_w, false);
                 ly += gap;
-                draw_group(groups[1], view.x, ly, col_w);
-                p.rect({view.x + col_w + col_gap / 2, view.y - off + 4, 1, total_h - 8}, t.line(0.45f));
-                draw_group(groups[2], view.x + col_w + col_gap, ry, col_w);
+                draw_group("View", view.x, ly, col_w, false);
+                p.rect({view.x + col_w + col_gap / 2, top_y + 4, 1, total_h - 8}, t.line(0.45f));
+                draw_group("Navigation", view.x + col_w + col_gap, ry, col_w, true);
+                ry += gap;
+                draw_global(view.x + col_w + col_gap, ry, col_w);
             } else {
-                float y = view.y - off;
-                for (size_t gi = 0; gi < groups.size(); ++gi) {
-                    if (gi > 0) {
-                        y += gap;
-                    }
-                    draw_group(groups[gi], view.x, y, content_w);
-                }
+                float y = top_y;
+                draw_group("Playback", view.x, y, content_w, false);
+                y += gap;
+                draw_group("View", view.x, y, content_w, false);
+                y += gap;
+                draw_group("Navigation", view.x, y, content_w, true);
+                y += gap;
+                draw_global(view.x, y, content_w);
             }
             u.end_scroll();
+            recording_shortcut_ = st.recording.has_value() && u.modal_open();
         });
     }
 
     void Shell::keys(ui::Ui &ui) {
+        auto &pressed = ui.input().keys;
+
+        // Application quit stays reachable from normal modals and menus, yielding only to the shortcut recorder.
+        if (!recording_shortcut_) {
+            for (auto key = pressed.begin(); key != pressed.end();) {
+                if (shortcuts.matches(ShortcutAction::quit, *key, ui.focus != 0)) {
+                    if (window.quit) {
+                        window.quit();
+                    }
+                    key = pressed.erase(key);
+                    ui.redraw();
+                    return;
+                }
+                ++key;
+            }
+        }
+
         if (ui.modal_open()) {
             return;
         }
-        for (auto &action : ui.input().actions) {
-            if (action.press && !action.consumed && (action.button == BTN_SIDE || action.button == BTN_EXTRA)) {
-                action.consumed = true;
-                if (action.button == BTN_SIDE) {
-                    back();
-                } else {
-                    forward();
+        if (!mini_) {
+            for (auto &action : ui.input().actions) {
+                if (action.press && !action.consumed && (action.button == BTN_SIDE || action.button == BTN_EXTRA)) {
+                    action.consumed = true;
+                    if (action.button == BTN_SIDE) {
+                        back();
+                    } else {
+                        forward();
+                    }
+                    ui.redraw();
                 }
-                ui.redraw();
             }
         }
-        auto &pressed = ui.input().keys;
         for (auto key = pressed.begin(); key != pressed.end();) {
-            const bool ctrl = key->mods & wl::mod_ctrl, alt = key->mods & wl::mod_alt, plain = !(key->mods & (wl::mod_ctrl | wl::mod_alt));
+            const uint32_t mods = key->mods & (wl::mod_ctrl | wl::mod_alt | wl::mod_shift | wl::mod_super);
+            const bool plain = !(mods & (wl::mod_ctrl | wl::mod_alt | wl::mod_super));
             const bool no_input = !ui.focus && !ui.menu_open();
-            const bool escape = key->keysym == XKB_KEY_Escape && !ui.menu_open();
+            const bool escape = key->keysym == XKB_KEY_Escape && mods == 0 && !ui.menu_open();
             const bool up_key = key->keysym == XKB_KEY_Up || key->keysym == XKB_KEY_KP_Up;
             const bool down_key = key->keysym == XKB_KEY_Down || key->keysym == XKB_KEY_KP_Down;
             const bool enter_key = key->keysym == XKB_KEY_Return || key->keysym == XKB_KEY_KP_Enter;
+            auto match = [&](ShortcutAction a) -> bool {
+                return !ui.menu_open() && shortcuts.matches(a, *key, ui.focus != 0);
+            };
             bool used = true;
-            if (plain && key->keysym == XKB_KEY_space && !key->repeat && no_input) {
-                playback.toggle();
-            } else if (plain && !key->repeat && !ui.menu_open() && key->keysym == XKB_KEY_F11) {
-                stage.toggle_fullscreen();
-            } else if (escape && panel.kind() == SidePanel::Kind::comments) {
+            if (escape && panel.kind() == SidePanel::Kind::comments) {
                 panel.show(SidePanel::Kind::none);
             } else if (escape && stage.selecting()) {
                 stage.cancel_selection();
@@ -566,49 +778,62 @@ namespace lyren {
                 if (!stage.exit_fullscreen()) {
                     stage.show(false);
                 }
+            } else if (escape && mini_) {
+                set_mini(false);
             } else if (escape && browser.selection().choosing) {
                 browser.reset_selection();
             } else if (escape && tracks.filtering()) {
                 tracks.clear_filter();
             } else if (escape && browser.selection().selected >= 0) {
                 browser.selection().selected = -1;
-            } else if (ctrl && (key->keysym == XKB_KEY_a || key->keysym == XKB_KEY_A) && tracks.has_list() && no_input && !stage.open()) {
+            } else if (!mini_ && mods == wl::mod_ctrl && (key->keysym == XKB_KEY_a || key->keysym == XKB_KEY_A) && tracks.has_list() && no_input && !stage.open()) {
                 tracks.select_all();
-            } else if ((ctrl && (key->keysym == XKB_KEY_f || key->keysym == XKB_KEY_F || key->keysym == XKB_KEY_k || key->keysym == XKB_KEY_K)) ||
-                       (plain && key->keysym == XKB_KEY_slash && no_input && !stage.open())) {
-                ui.focus = ui.id("search");
-            } else if (ctrl && key->keysym == XKB_KEY_Right) {
-                playback.skip(1);
-            } else if (ctrl && key->keysym == XKB_KEY_Left) {
-                playback.skip(-1);
-            } else if (alt && key->keysym == XKB_KEY_Left) {
+            } else if (!mini_ && mods == wl::mod_alt && key->keysym == XKB_KEY_Left) {
                 back();
-            } else if (alt && key->keysym == XKB_KEY_Right) {
+            } else if (!mini_ && mods == wl::mod_alt && key->keysym == XKB_KEY_Right) {
                 forward();
-            } else if (plain && no_input && (key->keysym == XKB_KEY_Left || key->keysym == XKB_KEY_Right)) {
+            } else if (!mini_ && mods == 0 && no_input && enter_key && !key->repeat && !stage.open() && tracks.has_selected()) {
+                tracks.play_selected();
+            } else if (!mini_ && plain && no_input && (up_key || down_key) && !stage.open() && tracks.has_selected()) {
+                tracks.move_selection(ui, up_key ? -1 : 1);
+            } else if (match(ShortcutAction::fullscreen)) {
+                if (mini_) {
+                    set_mini(false);
+                }
+                stage.toggle_fullscreen();
+            } else if (match(ShortcutAction::mini_player)) {
+                set_mini(!mini_);
+            } else if (!mini_ && !stage.open() && match(ShortcutAction::search)) {
+                ui.focus = ui.id("search");
+            } else if (match(ShortcutAction::play_pause)) {
+                playback.toggle();
+            } else if (match(ShortcutAction::next)) {
+                playback.skip(1);
+            } else if (match(ShortcutAction::previous)) {
+                playback.skip(-1);
+            } else if (match(ShortcutAction::seek_back) || match(ShortcutAction::seek_forward)) {
                 if (playback.current()) {
                     const auto tl = playback.timeline();
                     if (const double dur = tl.duration(); dur > 0) {
                         const auto [lo, hi] = tl.playable_span();
-                        const double delta = key->keysym == XKB_KEY_Right ? 5.0 : -5.0;
+                        const double delta = match(ShortcutAction::seek_forward) ? 5.0 : -5.0;
                         playback.seek(std::clamp(playback.song_time() + delta, lo * dur, hi * dur));
                     }
                 }
-            } else if (plain && no_input && (up_key || down_key)) {
-                if (!stage.open() && tracks.has_selected()) {
-                    tracks.move_selection(ui, up_key ? -1 : 1);
-                } else {
-                    playback.set_volume(playback.volume() + (up_key ? 0.05f : -0.05f));
-                }
-            } else if (plain && no_input && enter_key && !key->repeat && !stage.open() && tracks.has_selected()) {
-                tracks.play_selected();
-            } else if (plain && no_input && !key->repeat && (key->keysym == XKB_KEY_m || key->keysym == XKB_KEY_M)) {
+            } else if (match(ShortcutAction::volume_up)) {
+                playback.set_volume(playback.volume() + 0.05f);
+            } else if (match(ShortcutAction::volume_down)) {
+                playback.set_volume(playback.volume() - 0.05f);
+            } else if (match(ShortcutAction::mute)) {
                 playback.toggle_mute();
-            } else if (plain && no_input && !key->repeat && (key->keysym == XKB_KEY_l || key->keysym == XKB_KEY_L)) {
+            } else if (match(ShortcutAction::stage)) {
+                if (mini_) {
+                    set_mini(false);
+                }
                 stage.show(!stage.open());
-            } else if (plain && no_input && !key->repeat && (key->keysym == XKB_KEY_q || key->keysym == XKB_KEY_Q)) {
+            } else if (!mini_ && match(ShortcutAction::queue)) {
                 panel.toggle(SidePanel::Kind::queue);
-            } else if (plain && no_input && !key->repeat && (key->keysym == XKB_KEY_c || key->keysym == XKB_KEY_C)) {
+            } else if (!mini_ && match(ShortcutAction::comments)) {
                 if (panel.kind() == SidePanel::Kind::comments) {
                     panel.show(SidePanel::Kind::none);
                 } else if (const Track *track = playback.current(); track && env.provider(*track).capabilities.comments[0]) {
@@ -622,10 +847,12 @@ namespace lyren {
                     const auto &card = browser.route().card;
                     open_comments(card.source, Subject::playlist, card.thread.empty() ? card.id : card.thread, card.title, card.cover, false);
                 }
-            } else if (plain && no_input && !key->repeat && (key->keysym == XKB_KEY_d || key->keysym == XKB_KEY_D)) {
+            } else if (match(ShortcutAction::desktop_lyrics)) {
                 desktop.set_enabled(!desktop.enabled());
-            } else if (plain && no_input && !key->repeat && key->keysym == XKB_KEY_question) {
+            } else if (match(ShortcutAction::shortcuts)) {
                 show_shortcuts(ui);
+            } else if (!mini_ && !stage.open() && !ui.menu_open() && shortcuts.search_alias(*key)) {
+                ui.focus = ui.id("search");
             } else {
                 used = false;
             }

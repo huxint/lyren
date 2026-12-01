@@ -320,6 +320,21 @@ namespace lyren::ui {
                 modal_closed_ = now, focus = 0, redraw_ = true;
             }
         }
+        // Immediately clears keyboard focus and dismisses any open modal, context menu, or popover (e.g. entering mini mode).
+        void dismiss_overlays() {
+            focus = 0;
+            if (!modal_running_) {
+                modal_ = nullptr;
+                modal_closed_ = -1;
+            } else {
+                close_modal();
+            }
+            menu_.clear();
+            popover_ = nullptr;
+            prev_layer_rects_.clear();
+            pointer_layer_ = Layer::base;
+            redraw_ = true;
+        }
         // A question before something that cannot be undone: a title, what it is about (up to three lines), and the
         // button that goes ahead; on_confirm runs once it is pressed.
         void confirm(std::string title, std::string detail, std::string action, std::string icon, std::move_only_function<void()> on_confirm);

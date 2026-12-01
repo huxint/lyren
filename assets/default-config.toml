@@ -8,6 +8,8 @@ language = "zh"
 progress = "wave"
 # Keep playing in the background when the window is closed; relaunching brings it back.
 close_to_background = false
+# Show silent desktop notifications on track change while in the background and desktop lyrics are off.
+track_notifications = false
 
 [gpu]
 # integrated: lower power use; discrete: dedicated GPU. Requires a restart.
@@ -109,3 +111,25 @@ translation = false
 [local]
 # Folders scanned for the local music library.
 folders = []
+
+[shortcuts]
+# Allow single-key shortcuts without Ctrl/Alt/Super (disable to avoid accidental triggers).
+single_key = true
+# Set any binding to "" to unbind it.
+play_pause = "Space"
+seek_back = "Left"
+seek_forward = "Right"
+previous = "Ctrl+Left"
+next = "Ctrl+Right"
+volume_up = "Up"
+volume_down = "Down"
+mute = "M"
+stage = "L"
+fullscreen = "F11"
+mini_player = "P"
+queue = "Q"
+comments = "C"
+desktop_lyrics = "D"
+search = "/"
+shortcuts = "?"
+quit = "Ctrl+Q"
