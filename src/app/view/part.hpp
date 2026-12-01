@@ -69,6 +69,12 @@ namespace lyren {
         // The heart of a song, where its platform keeps likes. When deferred is given, clicks record the track there
         // instead of toggling immediately (safe while iterating a list that may erase the row). True when drawn.
         bool heart(ui::Ui &ui, ui::Id id, ui::Rect r, const Track &track, float size = 18, std::optional<Track> *deferred = nullptr);
+        struct SeekState {
+            bool dragging = false;
+            float value = 0;
+        };
+        // Compact timestamped seek bar shared by MiniPlayer and TrayMenu; returns displayed song time.
+        double seek_bar(ui::Ui &ui, ui::Id id, ui::Rect row, SeekState &state);
         // Draws cards in responsive columns from r's top-left; returns the clicked index or -1.
         int card_grid(ui::Ui &ui, ui::Rect r, ui::Id id, std::span<const Card> cards, bool round, double since);
         bool card(ui::Ui &ui, ui::Id id, ui::Rect r, const Card &c, bool round);

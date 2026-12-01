@@ -5,44 +5,21 @@
 #include <string>
 #include <vector>
 
-#include "core/i18n.hpp"
 #include "sys/bus.hpp"
 
 struct sd_bus_slot;
 
 namespace lyren {
 
-    // StatusNotifierItem tray icon with com.canonical.dbusmenu context menu:
-    // left-click toggles the window, middle-click toggles playback, scroll adjusts volume, right-click opens the menu.
+    // StatusNotifierItem tray icon: left-click toggles the window, middle-click toggles playback,
+    // scroll adjusts volume, and right-click triggers ContextMenu(x, y) for Lyren's native popup.
     class Tray {
     public:
         struct Handlers {
             std::move_only_function<void()> activate;
+            std::move_only_function<void(int x, int y)> context_menu;
             std::move_only_function<void()> toggle;
-            std::move_only_function<void()> previous;
-            std::move_only_function<void()> next;
-            std::move_only_function<void()> toggle_lyrics;
-            std::move_only_function<void()> toggle_mini;
-            std::move_only_function<void()> show_window;
-            std::move_only_function<void()> quit;
             std::move_only_function<void(int delta, bool horizontal)> scroll;
-        };
-
-        struct State {
-            std::string title = "Lyren";
-            std::string subtitle;
-            bool has_track = false;
-            bool playing = false;
-            bool can_prev = false;
-            bool can_next = false;
-            bool lyrics_visible = false;
-            bool mini_mode = false;
-            Language language = Language::zh;
-
-            bool menu_equal(const State &o) const {
-                return has_track == o.has_track && playing == o.playing && can_prev == o.can_prev && can_next == o.can_next && lyrics_visible == o.lyrics_visible &&
-                       mini_mode == o.mini_mode && language == o.language;
-            }
         };
 
         struct Pixmap {
@@ -56,7 +33,7 @@ namespace lyren {
         Tray(const Tray &) = delete;
         Tray &operator=(const Tray &) = delete;
 
-        void update(State state);
+        void set_tooltip(std::string title, std::string subtitle = {});
 
     private:
         friend struct TrayCalls;
@@ -70,10 +47,9 @@ namespace lyren {
         Bus &bus_;
         Handlers h_;
         Pixmap icon_;
-        State state_;
-        uint32_t revision_ = 1;
+        std::string title_ = "Lyren";
+        std::string subtitle_;
         sd_bus_slot *sni_slot_ = nullptr;
-        sd_bus_slot *menu_slot_ = nullptr;
         sd_bus_slot *watcher_slot_ = nullptr;
         sd_bus_slot *register_slot_ = nullptr;
     };

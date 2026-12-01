@@ -345,7 +345,7 @@ namespace lyren::wl {
             return;
         }
         emit_key(key, pressed, false);
-        if (pressed && xkb_keymap_key_repeats(keymap_, key + 8) && repeat_rate_ > 0) {
+        if (pressed && key_focus_ && xkb_keymap_key_repeats(keymap_, key + 8) && repeat_rate_ > 0) {
             stop_repeat();
             repeat_key_ = key;
             repeat_timer_ = display_.loop.after(std::chrono::milliseconds(repeat_delay_), [this] {

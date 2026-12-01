@@ -9,6 +9,7 @@
 #include "app/state.hpp"
 #include "app/store.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/tray_menu.hpp"
 #include "audio/player.hpp"
 #include "ncm/netease.hpp"
 #include "qq/qq.hpp"
@@ -78,10 +79,11 @@ namespace lyren {
         void create_window();
         void handle_close();
         void hide_window();
-        void show_window(std::string_view token);
+        void show_window(std::string_view token, wl_surface *source = nullptr);
         void toggle_window();
         void apply_mini(bool on);
         void update_tray();
+        ui::Theme resolve_theme(double now, bool &accent_moving);
         void on_playback_publish();
         bool can_notify_track(std::string_view expected_key) const;
         void maybe_notify_track();
@@ -102,6 +104,12 @@ namespace lyren {
         void close_desktop_lyrics();
         void render_lyrics();
         void on_lyrics_pointer(const wl::PointerEvent &e);
+        // Custom tray right-click popup on compositors supporting wlr-layer-shell.
+        void toggle_tray_menu(int x, int y);
+        void close_tray_menu();
+        void render_tray_menu();
+        void on_tray_pointer(const wl::PointerEvent &e);
+        void on_tray_key(const wl::KeyEvent &e);
         void on_pointer(const wl::PointerEvent &e);
         void on_key(const wl::KeyEvent &e);
         void on_text_input(const wl::TextInputEvent &e);
@@ -119,13 +127,14 @@ namespace lyren {
         Loop &loop_;
         ConfigFile config_;
         Clock::time_point start_ = Clock::now(), last_input_ = start_;
-        ui::Theme theme_, frame_theme_, stage_theme_, lyrics_theme_;
+        ui::Theme theme_, frame_theme_, stage_theme_, lyrics_theme_, tray_theme_;
         wl::Display display_;
         gfx::Context gpu_;
         gfx::Renderer renderer_;
         std::optional<TextStack> text_;
         std::unique_ptr<wl::Window> window_;
         std::unique_ptr<wl::LayerSurface> lyrics_;
+        std::unique_ptr<wl::LayerSurface> tray_menu_;
         ConfigWatcher watcher_;
         Store store_;
         SavedState saved_ = load_state();
@@ -140,7 +149,12 @@ namespace lyren {
         local::LocalProvider local_;
         Images images_;
         Shell shell_;
+        TrayMenu tray_view_;
         std::unique_ptr<Tray> tray_;
+        Loop::TimerId tray_anchor_timer_ = 0;
+        uint64_t tray_gen_ = 0;
+        bool tray_anchored_ = false;
+        bool tray_focused_ = false;
         std::unique_ptr<GlobalShortcuts> global_shortcuts_;
         std::unique_ptr<Notifier> notifier_;
         std::string last_notified_track_;
@@ -157,6 +171,7 @@ namespace lyren {
         std::vector<std::string> script_;
         Surface main_;
         Surface overlay_;
+        Surface tray_surface_;
     };
 
 } // namespace lyren

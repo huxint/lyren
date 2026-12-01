@@ -29,7 +29,8 @@ namespace lyren::text {
     public:
         enum class Surface : uint8_t {
             window,
-            overlay
+            overlay,
+            popup,
         };
 
         explicit Shaper(Fonts &fonts);
@@ -42,7 +43,7 @@ namespace lyren::text {
     private:
         struct Entry {
             Shaped shaped;
-            std::array<uint32_t, 2> used{};
+            std::array<uint32_t, 3> used{};
         };
         Fonts &fonts_;
         hb_buffer_t *buf_;

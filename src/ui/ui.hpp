@@ -331,6 +331,8 @@ namespace lyren::ui {
             }
             menu_.clear();
             popover_ = nullptr;
+            prev_layer_rects_.clear();
+            pointer_layer_ = Layer::base;
             redraw_ = true;
         }
         // A question before something that cannot be undone: a title, what it is about (up to three lines), and the

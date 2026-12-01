@@ -88,9 +88,9 @@ namespace lyren::wl {
         void toggle_maximize();
         void set_fullscreen(bool on);
         void set_mini(bool on, int mini_w = 360, int mini_h = 136);
-        // Asks to be focused. A launcher's token is honoured; without one the compositor decides, and KWin then only
-        // marks the window as wanting attention unless it is already active.
-        void activate(const std::string &token);
+        // Asks to be focused. A launcher's token is honoured; without one, requests a token from source (default: this
+        // window's surface) using the latest input serial.
+        void activate(const std::string &token, wl_surface *source = nullptr);
 
         // Must run right before the frame is presented (the present commits the surface).
         void prepare_present();

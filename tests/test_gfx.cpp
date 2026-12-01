@@ -20,6 +20,7 @@
 #include "ui/ui.hpp"
 #include "wl/clipboard.hpp"
 #include "wl/display.hpp"
+#include "wl/layer.hpp"
 #include "wl/window.hpp"
 #include "http_server.hpp"
 #include "temp_dir.hpp"
@@ -1377,4 +1378,106 @@ TEST_CASE("wayland window enters and exits mini player mode while preserving nor
         ephemeral.activate("");
     }
     wl_display_roundtrip(g.display.display);
+}
+
+TEST_CASE("overlay layer surface for tray popup maps and presents under kwin_wayland") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    REQUIRE(g.display.layer_shell != nullptr);
+
+    wl::LayerSurface layer(
+        g.display, {.configure = [] {}, .closed = [] {}, .frame = [] {}, .pointer = [](const wl::PointerEvent &) {}, .key = [](const wl::KeyEvent &) {}, .focus = [](bool) {}},
+        {.layer = wl::Layer::overlay, .name = "lyren-tray-menu", .cover_panels = true, .keyboard = true});
+    CHECK(layer.width() > 0);
+    CHECK(layer.height() > 0);
+
+    gfx::Target *target = g.renderer.create_target(g.display.display, layer.surface());
+    REQUIRE(target != nullptr);
+    g.renderer.resize(*target, layer.buffer_width(), layer.buffer_height());
+    layer.set_input(0, 0, layer.width(), layer.height());
+    g.renderer.draw(*target, {}, {}, [&] {
+        layer.prepare_present();
+    });
+    wl_display_roundtrip(g.display.display);
+    g.renderer.destroy_target(target);
+}
+
+TEST_CASE("Images::fetch_rgba delivers 200 and HTTP error completions on the loop thread and honors cancel/destroy") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    net::Http http;
+    const auto main_tid = std::this_thread::get_id();
+    test::Server server([](std::string_view req) -> std::string {
+        if (req.starts_with("GET /ok.webp")) {
+            return test::ok(cover_body());
+        }
+        return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    });
+
+    auto pump_until = [&](auto &&pred) {
+        bool expired = false;
+        auto timeout = g.loop.after(std::chrono::seconds(3), [&] {
+            expired = true;
+            g.loop.quit();
+        });
+        while (!expired && !pred()) {
+            g.loop.run();
+        }
+        g.loop.cancel(timeout);
+        return pred();
+    };
+
+    bool destroyed_called = false;
+    {
+        Images images(
+            g.loop, http, g.renderer, [] {},
+            [] {
+                return 1.;
+            });
+
+        int done_count = 0;
+        bool ok_on_main = false, err_on_main = false, cancelled_called = false;
+        gfx::Image ok_img, err_img;
+
+        images.fetch_rgba(server.url() + "/ok.webp", 64, [&](gfx::Image img) {
+            ok_on_main = std::this_thread::get_id() == main_tid;
+            ok_img = std::move(img);
+            if (++done_count == 2) {
+                g.loop.quit();
+            }
+        });
+        images.fetch_rgba(server.url() + "/missing.webp", 64, [&](gfx::Image img) {
+            err_on_main = std::this_thread::get_id() == main_tid;
+            err_img = std::move(img);
+            if (++done_count == 2) {
+                g.loop.quit();
+            }
+        });
+        const uint64_t cancelled = images.fetch_rgba(server.url() + "/ok.webp", 64, [&](gfx::Image) {
+            cancelled_called = true;
+        });
+        images.cancel_rgba(cancelled);
+
+        REQUIRE(pump_until([&] {
+            return done_count == 2;
+        }));
+        CHECK(ok_on_main);
+        CHECK(ok_img.w == 2);
+        CHECK(ok_img.h == 2);
+        CHECK(ok_img.px.size() == 16);
+        CHECK(err_on_main);
+        CHECK(err_img.w == 0);
+        CHECK_FALSE(cancelled_called);
+
+        // Start one more request right before Images is destroyed to verify safe in-flight teardown.
+        images.fetch_rgba(server.url() + "/missing.webp", 64, [&](gfx::Image) {
+            destroyed_called = true;
+        });
+    }
+    auto drain = g.loop.after(std::chrono::milliseconds(80), [&] {
+        g.loop.quit();
+    });
+    g.loop.run();
+    g.loop.cancel(drain);
+    CHECK_FALSE(destroyed_called);
 }

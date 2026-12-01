@@ -38,9 +38,9 @@ namespace lyren {
             return out;
         }
 
-        int append_cover(sd_bus_message *m, gfx::Image &cover) {
+        int append_cover(sd_bus_message *m, const Notifier::Icon &cover) {
             constexpr auto max_int = std::numeric_limits<int32_t>::max();
-            if (!cover.w || !cover.h || cover.w > max_int / 4 || cover.h > max_int || cover.px.size() != uint64_t{cover.w} * cover.h * 4) {
+            if (!cover.width || !cover.height || cover.width > max_int / 4 || cover.height > max_int || cover.rgba.size() != uint64_t{cover.width} * cover.height * 4) {
                 return 0;
             }
             int r = sd_bus_message_open_container(m, 'e', "sv");
@@ -50,10 +50,9 @@ namespace lyren {
             if ((r = sd_bus_message_open_container(m, 'v', "(iiibiiay)")) < 0 || (r = sd_bus_message_open_container(m, 'r', "iiibiiay")) < 0) {
                 return r;
             }
-            r = sd_bus_message_append(m, "iiibii", static_cast<int32_t>(cover.w), static_cast<int32_t>(cover.h), static_cast<int32_t>(cover.w * 4), 1, 8, 4);
+            r = sd_bus_message_append(m, "iiibii", static_cast<int32_t>(cover.width), static_cast<int32_t>(cover.height), static_cast<int32_t>(cover.width * 4), 1, 8, 4);
             if (r >= 0) {
-                gfx::unpremultiply_rgba(cover.px);
-                r = sd_bus_message_append_array(m, 'y', cover.px.data(), cover.px.size());
+                r = sd_bus_message_append_array(m, 'y', cover.rgba.data(), cover.rgba.size());
             }
             // Finish the image tuple, variant and dictionary entry.
             for (int depth = 3; depth > 0 && r >= 0; --depth) {
@@ -183,7 +182,7 @@ namespace lyren {
         action_slot_ = sd_bus_slot_unref(action_slot_);
     }
 
-    void Notifier::notify(std::string title, std::string body, gfx::Image cover) {
+    void Notifier::notify(std::string title, std::string body, Icon cover) {
         if (!bus_.get()) {
             return;
         }

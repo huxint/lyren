@@ -49,14 +49,14 @@ namespace lyren {
 
         float right = inner.right();
         if (shell_.window.close) {
-            const Rect close_r{right - 26, inner.y - 2, 26, 26};
+            const Rect close_r{right - 24, inner.y - 2, 24, 24};
             if (ui.icon_button(ui.id("mini-close"), close_r, "x", 15, false, lyren::tr("Close"))) {
                 shell_.window.close();
             }
             right = close_r.x - 4;
         }
         {
-            const Rect exp_r{right - 26, inner.y - 2, 26, 26};
+            const Rect exp_r{right - 24, inner.y - 2, 24, 24};
             if (ui.icon_button(ui.id("mini-expand"), exp_r, "maximize", 14, false, lyren::tr("Exit mini player"))) {
                 shell_.set_mini(false);
             }
@@ -69,7 +69,7 @@ namespace lyren {
             ui.label({tx, art.y + 1, tw, 21}, track->title, t.style(type::lead, t.text, text::semibold));
             const float sub_w = std::max(0.f, inner.right() - tx);
             ui.label({tx, art.y + 22, sub_w, 17}, track->artist, t.style(type::caption, t.text_dim));
-            if (const LyricLine *line = playback_.line_at(*track, song_time); line && !line->text.empty()) {
+            if (const LyricLine *line = playback_.line_at(*track, song_time + lyric_lead); line && !line->text.empty()) {
                 ui.label({tx, art.y + 39, sub_w, 16}, line->text, t.style(type::micro, t.faint()));
             }
         } else {
@@ -78,64 +78,13 @@ namespace lyren {
 
         // Middle progress strip with inline elapsed/total timestamps and drag-to-seek.
         const Rect prog_row{inner.x, art.bottom() + 8, inner.w, 16};
-        const bool seekable = track != nullptr && duration > 0;
-        const auto whole = mmss(duration);
-        const auto time_st = t.style(type::micro, t.faint(), text::tabular_nums);
-        const float clock_w = std::ceil(std::max(p.measure(whole, time_st), p.measure("0:00", time_st))) + 2;
-        Rect bar = prog_row;
-        const Rect elapsed_r = ui::cut_left(bar, clock_w);
-        const Rect total_r = ui::cut_right(bar, clock_w);
-        bar = bar.inset(8, 0);
-
-        const auto [from, to] = clock.playable_span();
-        const ui::Id prog_id = ui.id("mini-progress");
-        ui::Interaction pit;
-        {
-            ui::Enabled possible(ui, seekable, 1);
-            pit = ui.interact(prog_id, bar);
-        }
-        const float pointer = bar.w > 0 ? (ui.input().x - bar.x) / bar.w : 0.f;
-        if (pit.pressed && pointer >= from && pointer <= to) {
-            dragging_ = true;
-        }
-        if (dragging_ && (pit.pressed || pit.held)) {
-            drag_v_ = std::clamp(pointer, from, to);
-        }
-        const bool released = dragging_ && !ui.is_active(prog_id);
-        if (released) {
-            dragging_ = false;
-            playback_.seek(drag_v_ * duration);
-        }
-        const bool reaching = pit.hovered || pit.held;
-        if (reaching) {
-            ui.cursor = wl::Cursor::pointer;
-        }
-        const float hot = ui.anim(ui.id("mini-prog-hot"), reaching ? 1.f : 0.f, pace::quick);
-        const bool held = dragging_ || released;
-        const float value = held ? drag_v_ : clock.progress(position);
-        const float track_h = 2.5f + 1.f * hot;
-        const float cy = bar.y + bar.h / 2;
-        p.rect({bar.x, cy - track_h / 2, bar.w, track_h}, t.text.with_alpha(0.15f), track_h / 2);
-        const float fill_x = bar.x + bar.w * from;
-        const float fill_w = std::clamp(bar.w * (value - from), 0.f, bar.w * (to - from));
-        if (fill_w > 0) {
-            p.rect({fill_x, cy - track_h / 2, fill_w, track_h}, t.accent, track_h / 2);
-        }
-        if (seekable && hot > 0.01f) {
-            const float dot = 6.f + 2.f * hot;
-            p.rect({fill_x + fill_w - dot / 2, cy - dot / 2, dot, dot}, t.accent.mix(white, 0.5f * hot), dot / 2);
-        }
-        const double song = held ? drag_v_ * duration : song_time;
-        ui.label(elapsed_r, mmss(song), time_st);
-        ui.label(total_r, whole, time_st, Align::right);
+        const double song = seek_bar(ui, ui.id("mini-progress"), prog_row, seek_);
         if (playback_.playing() && duration > 0) {
-            double next_wake = std::min(duration / std::max(bar.w, 1.f), 1 - std::fmod(song, 1.0));
             const auto &lines = playback_.lyrics();
-            const auto next = static_cast<size_t>(lyric_at(lines, song) + 1);
+            const auto next = static_cast<size_t>(lyric_at(lines, song + lyric_lead) + 1);
             if (next < lines.size()) {
-                next_wake = std::min(next_wake, lines[next].time - song);
+                ui.wake(ui.now + std::max(playback_.wall_seconds(lines[next].time - lyric_lead - song), 0.05));
             }
-            ui.wake(ui.now + std::max(playback_.wall_seconds(next_wake), 0.05));
         }
 
         // Bottom control row: mode & like on left, transport centered, desktop lyrics & volume on right.

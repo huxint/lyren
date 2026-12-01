@@ -4,23 +4,31 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
-#include "gfx/image.hpp"
 #include "sys/bus.hpp"
 
 struct sd_bus_slot;
 
 namespace lyren {
 
+    struct NotificationIcon {
+        uint32_t width = 0;
+        uint32_t height = 0;
+        std::vector<uint8_t> rgba; // straight RGBA8
+    };
+
     // Silent desktop notifications via org.freedesktop.Notifications, replacing the previous track popup in place.
     class Notifier {
     public:
+        using Icon = NotificationIcon;
+
         explicit Notifier(Bus &bus, std::move_only_function<void(std::string_view)> on_activate = {});
         ~Notifier();
         Notifier(const Notifier &) = delete;
         Notifier &operator=(const Notifier &) = delete;
 
-        void notify(std::string title, std::string body, gfx::Image cover = {});
+        void notify(std::string title, std::string body, Icon cover = {});
         // Drops any queued notification waiting behind an in-flight Notify reply.
         void cancel_pending();
 
@@ -29,7 +37,7 @@ namespace lyren {
         struct Pending {
             std::string title;
             std::string body;
-            gfx::Image cover;
+            Icon cover;
         };
 
         void send_now(Pending notification);

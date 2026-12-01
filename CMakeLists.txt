@@ -205,7 +205,8 @@ add_library(
     src/app/view/mini_player.cpp
     src/app/view/lyric_card.cpp
     src/app/view/stage.cpp
-    src/app/view/desktop.cpp)
+    src/app/view/desktop.cpp
+    src/app/view/tray_menu.cpp)
 target_link_libraries(lyren_lib PUBLIC lyren_model lyren_ui PRIVATE nexus)
 add_wayland_protocols(
     lyren_ui

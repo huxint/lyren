@@ -162,6 +162,9 @@ namespace lyren::test {
         Config &config() {
             return config_;
         }
+        const ui::Theme &theme() const {
+            return theme_;
+        }
         void apply_theme() {
             std::string errors;
             theme_ = ui::Theme::from(config_, errors, shell.theme_env);

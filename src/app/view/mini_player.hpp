@@ -15,8 +15,7 @@ namespace lyren {
         void draw(ui::Ui &ui, ui::Rect area);
 
     private:
-        bool dragging_ = false;
-        float drag_v_ = 0;
+        SeekState seek_;
     };
 
 } // namespace lyren

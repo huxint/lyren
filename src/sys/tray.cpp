@@ -2,12 +2,6 @@
 
 #include <systemd/sd-bus.h>
 
-#include <algorithm>
-#include <array>
-#include <cstring>
-#include <inplace_vector>
-#include <optional>
-#include <span>
 #include <string_view>
 #include <utility>
 
@@ -18,123 +12,10 @@ namespace lyren {
     namespace {
         constexpr const char *sni_path = "/StatusNotifierItem";
         constexpr const char *sni_iface = "org.kde.StatusNotifierItem";
-        constexpr const char *menu_path = "/MenuBar";
-        constexpr const char *menu_iface = "com.canonical.dbusmenu";
+        constexpr const char *no_menu_path = "/NO_DBUSMENU";
         constexpr const char *watcher_bus = "org.kde.StatusNotifierWatcher";
         constexpr const char *watcher_path = "/StatusNotifierWatcher";
         constexpr const char *watcher_iface = "org.kde.StatusNotifierWatcher";
-
-        enum MenuId : int32_t {
-            menu_root = 0,
-            menu_play_pause = 1,
-            menu_previous = 2,
-            menu_next = 3,
-            menu_sep_controls = 4,
-            menu_desktop_lyrics = 5,
-            menu_mini_player = 6,
-            menu_sep_window = 7,
-            menu_show_window = 8,
-            menu_quit = 9,
-        };
-
-        constexpr std::array<int32_t, 9> menu_items{
-            menu_play_pause, menu_previous, menu_next, menu_sep_controls, menu_desktop_lyrics, menu_mini_player, menu_sep_window, menu_show_window, menu_quit,
-        };
-
-        bool valid_menu_id(int32_t id) {
-            return id == menu_root || std::ranges::contains(menu_items, id);
-        }
-
-        // DBusMenu treats '_' as a mnemonic prefix; double literal underscores.
-        std::string escape_label(std::string_view text) {
-            std::string out;
-            out.reserve(text.size());
-            for (char ch : text) {
-                if (ch == '_') {
-                    out.push_back('_');
-                }
-                out.push_back(ch);
-            }
-            return out;
-        }
-
-        struct MenuItemProps {
-            std::string_view label;
-            std::string_view icon;
-            bool enabled = true;
-            std::optional<bool> checked;
-            std::move_only_function<void()> Tray::Handlers::*click = nullptr;
-        };
-
-        MenuItemProps item_props(const Tray::State &s, int32_t id) {
-            using H = Tray::Handlers;
-            switch (id) {
-                case menu_play_pause:
-                    return {
-                        .label = s.playing ? "Pause" : "Play", .icon = s.playing ? "media-playback-pause" : "media-playback-start", .enabled = s.has_track, .click = &H::toggle};
-                case menu_previous:
-                    return {.label = "Previous", .icon = "media-skip-backward", .enabled = s.can_prev, .click = &H::previous};
-                case menu_next:
-                    return {.label = "Next", .icon = "media-skip-forward", .enabled = s.can_next, .click = &H::next};
-                case menu_desktop_lyrics:
-                    return {.label = "Desktop lyrics", .checked = s.lyrics_visible, .click = &H::toggle_lyrics};
-                case menu_mini_player:
-                    return {.label = "Mini player", .checked = s.mini_mode, .click = &H::toggle_mini};
-                case menu_show_window:
-                    return {.label = "Show window", .click = &H::show_window};
-                case menu_quit:
-                    return {.label = "Quit", .icon = "application-exit", .click = &H::quit};
-                default:
-                    return {};
-            }
-        }
-
-        void visit_props(int32_t id, const MenuItemProps &p, auto put) {
-            if (id == menu_root) {
-                put("children-display", "s", "submenu");
-                return;
-            }
-            if (p.label.empty()) {
-                put("type", "s", "separator");
-            } else {
-                put("label", "s", escape_label(tr(p.label)).c_str());
-                if (!p.icon.empty()) {
-                    put("icon-name", "s", p.icon.data());
-                }
-                if (p.checked) {
-                    put("toggle-type", "s", "checkmark");
-                    put("toggle-state", "i", static_cast<int32_t>(*p.checked));
-                }
-                put("enabled", "b", static_cast<int>(p.enabled));
-            }
-            put("visible", "b", 1);
-        }
-
-        int read_string_array(sd_bus_message *m, std::vector<std::string_view> &out) {
-            int r = sd_bus_message_enter_container(m, 'a', "s");
-            if (r < 0) {
-                return r;
-            }
-            const char *s = nullptr;
-            while ((r = sd_bus_message_read_basic(m, 's', &s)) > 0) {
-                if (s) {
-                    out.emplace_back(s);
-                }
-            }
-            return r < 0 ? r : sd_bus_message_exit_container(m);
-        }
-
-        int read_int_array(sd_bus_message *m, std::vector<int32_t> &out) {
-            int r = sd_bus_message_enter_container(m, 'a', "i");
-            if (r < 0) {
-                return r;
-            }
-            int32_t id = 0;
-            while ((r = sd_bus_message_read_basic(m, 'i', &id)) > 0) {
-                out.push_back(id);
-            }
-            return r < 0 ? r : sd_bus_message_exit_container(m);
-        }
     } // namespace
 
     struct TrayCalls {
@@ -164,10 +45,13 @@ namespace lyren {
             return sd_bus_reply_method_return(m, "");
         }
 
-        static int context_menu(sd_bus_message *m, void *, sd_bus_error *) {
+        static int context_menu(sd_bus_message *m, void *u, sd_bus_error *) {
             int32_t x = 0, y = 0;
             if (int r = sd_bus_message_read(m, "ii", &x, &y); r < 0) {
                 return r;
+            }
+            if (self(u).h_.context_menu) {
+                self(u).h_.context_menu(x, y);
             }
             return sd_bus_reply_method_return(m, "");
         }
@@ -179,26 +63,16 @@ namespace lyren {
                 return r;
             }
             if (self(u).h_.scroll) {
-                const bool horiz = orientation && std::string_view(orientation) == "horizontal";
-                self(u).h_.scroll(delta, horiz);
+                self(u).h_.scroll(delta, orientation && std::string_view(orientation) == "horizontal");
             }
             return sd_bus_reply_method_return(m, "");
         }
 
         static int append_pixmap(sd_bus_message *m, const Tray::Pixmap &px) {
             int r = sd_bus_message_open_container(m, 'a', "(iiay)");
-            if (r < 0) {
-                return r;
-            }
-            if (px.width > 0 && px.height > 0 && px.argb.size() == static_cast<size_t>(px.width) * static_cast<size_t>(px.height) * 4) {
-                r = sd_bus_message_open_container(m, 'r', "iiay");
-                if (r >= 0) {
-                    r = sd_bus_message_append(m, "ii", static_cast<int32_t>(px.width), static_cast<int32_t>(px.height));
-                }
-                if (r >= 0) {
-                    r = sd_bus_message_append_array(m, 'y', px.argb.data(), px.argb.size());
-                }
-                if (r >= 0) {
+            if (r >= 0 && px.width > 0 && px.height > 0 && px.argb.size() == static_cast<size_t>(px.width) * static_cast<size_t>(px.height) * 4) {
+                if ((r = sd_bus_message_open_container(m, 'r', "iiay")) >= 0 && (r = sd_bus_message_append(m, "ii", int32_t{px.width}, int32_t{px.height})) >= 0 &&
+                    (r = sd_bus_message_append_array(m, 'y', px.argb.data(), px.argb.size())) >= 0) {
                     r = sd_bus_message_close_container(m);
                 }
             }
@@ -211,11 +85,11 @@ namespace lyren {
             if (p == "Category") {
                 return sd_bus_message_append(m, "s", "ApplicationStatus");
             }
-            if (p == "Id") {
+            if (p == "Id" || p == "IconName") {
                 return sd_bus_message_append(m, "s", "lyren");
             }
             if (p == "Title") {
-                return sd_bus_message_append(m, "s", t.state_.title.c_str());
+                return sd_bus_message_append(m, "s", t.title_.c_str());
             }
             if (p == "Status") {
                 return sd_bus_message_append(m, "s", "Active");
@@ -227,280 +101,22 @@ namespace lyren {
                 return sd_bus_message_append(m, "b", 0);
             }
             if (p == "Menu") {
-                return sd_bus_message_append(m, "o", menu_path);
-            }
-            if (p == "IconName") {
-                return sd_bus_message_append(m, "s", "lyren");
+                return sd_bus_message_append(m, "o", no_menu_path);
             }
             if (p == "IconPixmap") {
                 return append_pixmap(m, t.icon_);
-            }
-            if (p == "OverlayIconName" || p == "AttentionIconName" || p == "AttentionMovieName" || p == "IconThemePath") {
-                return sd_bus_message_append(m, "s", "");
             }
             if (p == "OverlayIconPixmap" || p == "AttentionIconPixmap") {
                 return append_pixmap(m, {});
             }
             if (p == "ToolTip") {
                 int r = sd_bus_message_open_container(m, 'r', "sa(iiay)ss");
-                if (r >= 0) {
-                    r = sd_bus_message_append(m, "s", "lyren");
-                }
-                if (r >= 0) {
-                    r = append_pixmap(m, {});
-                }
-                if (r >= 0) {
-                    r = sd_bus_message_append(m, "ss", t.state_.title.c_str(), t.state_.subtitle.c_str());
+                if (r >= 0 && (r = sd_bus_message_append(m, "s", "lyren")) >= 0 && (r = append_pixmap(m, {})) >= 0) {
+                    r = sd_bus_message_append(m, "ss", t.title_.c_str(), t.subtitle_.c_str());
                 }
                 return r < 0 ? r : sd_bus_message_close_container(m);
             }
             return sd_bus_message_append(m, "s", "");
-        }
-
-        static int append_menu_props(sd_bus_message *m, int32_t id, const MenuItemProps &p, std::span<const std::string_view> filter) {
-            int r = sd_bus_message_open_container(m, 'a', "{sv}");
-            visit_props(id, p, [&](const char *name, const char *type, auto value) {
-                if (r >= 0 && (filter.empty() || std::ranges::contains(filter, name))) {
-                    r = sd_bus_message_append(m, "{sv}", name, type, value);
-                }
-            });
-            return r < 0 ? r : sd_bus_message_close_container(m);
-        }
-
-        static int append_group_item(sd_bus_message *m, int32_t id, const MenuItemProps &p, std::span<const std::string_view> filter) {
-            int r = sd_bus_message_open_container(m, 'r', "ia{sv}");
-            if (r >= 0 && (r = sd_bus_message_append(m, "i", id)) >= 0) {
-                r = append_menu_props(m, id, p, filter);
-            }
-            return r < 0 ? r : sd_bus_message_close_container(m);
-        }
-
-        static int append_layout_item(sd_bus_message *m, const Tray::State &s, int32_t id, int32_t depth, std::span<const std::string_view> filter) {
-            int r = sd_bus_message_open_container(m, 'r', "ia{sv}av");
-            if (r >= 0) {
-                r = sd_bus_message_append(m, "i", id);
-            }
-            if (r >= 0) {
-                r = append_menu_props(m, id, item_props(s, id), filter);
-            }
-            if (r >= 0) {
-                r = sd_bus_message_open_container(m, 'a', "v");
-            }
-            if (r >= 0 && id == menu_root && depth != 0) {
-                const int32_t child_depth = depth > 0 ? depth - 1 : -1;
-                for (int32_t child : menu_items) {
-                    if (r >= 0) {
-                        r = sd_bus_message_open_container(m, 'v', "(ia{sv}av)");
-                    }
-                    if (r >= 0) {
-                        r = append_layout_item(m, s, child, child_depth, filter);
-                    }
-                    if (r >= 0) {
-                        r = sd_bus_message_close_container(m);
-                    }
-                }
-            }
-            if (r >= 0) {
-                r = sd_bus_message_close_container(m);
-            }
-            return r < 0 ? r : sd_bus_message_close_container(m);
-        }
-
-        static int get_layout(sd_bus_message *m, void *u, sd_bus_error *err) {
-            int32_t parent_id = 0, depth = -1;
-            if (int r = sd_bus_message_read(m, "ii", &parent_id, &depth); r < 0) {
-                return r;
-            }
-            std::vector<std::string_view> filter;
-            if (int r = read_string_array(m, filter); r < 0) {
-                return r;
-            }
-            if (!valid_menu_id(parent_id)) {
-                return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "Unknown menu item id");
-            }
-            const Tray &t = self(u);
-            sd_bus_message *reply = nullptr;
-            int r = sd_bus_message_new_method_return(m, &reply);
-            if (r < 0) {
-                return r;
-            }
-            r = sd_bus_message_append(reply, "u", t.revision_);
-            if (r >= 0) {
-                r = append_layout_item(reply, t.state_, parent_id, depth, filter);
-            }
-            if (r >= 0) {
-                r = sd_bus_send(nullptr, reply, nullptr);
-            }
-            sd_bus_message_unref(reply);
-            return r < 0 ? r : 1;
-        }
-
-        static int get_group_properties(sd_bus_message *m, void *u, sd_bus_error *) {
-            std::vector<int32_t> ids;
-            int r = read_int_array(m, ids);
-            if (r < 0) {
-                return r;
-            }
-            std::vector<std::string_view> filter;
-            if ((r = read_string_array(m, filter)) < 0) {
-                return r;
-            }
-            if (ids.empty()) {
-                ids.push_back(menu_root);
-                ids.insert(ids.end(), menu_items.begin(), menu_items.end());
-            }
-            const Tray &t = self(u);
-            sd_bus_message *reply = nullptr;
-            if ((r = sd_bus_message_new_method_return(m, &reply)) < 0) {
-                return r;
-            }
-            r = sd_bus_message_open_container(reply, 'a', "(ia{sv})");
-            for (int32_t id : ids) {
-                if (r >= 0 && valid_menu_id(id)) {
-                    r = append_group_item(reply, id, item_props(t.state_, id), filter);
-                }
-            }
-            if (r >= 0) {
-                r = sd_bus_message_close_container(reply);
-            }
-            if (r >= 0) {
-                r = sd_bus_send(nullptr, reply, nullptr);
-            }
-            sd_bus_message_unref(reply);
-            return r < 0 ? r : 1;
-        }
-
-        static int get_property(sd_bus_message *m, void *u, sd_bus_error *err) {
-            int32_t id = 0;
-            const char *name = nullptr;
-            if (int r = sd_bus_message_read(m, "is", &id, &name); r < 0) {
-                return r;
-            }
-            if (!valid_menu_id(id) || !name) {
-                return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "Unknown menu property");
-            }
-            std::optional<int> result;
-            visit_props(id, item_props(self(u).state_, id), [&](std::string_view key, const char *type, auto value) {
-                if (key == name) {
-                    result = sd_bus_reply_method_return(m, "v", type, value);
-                }
-            });
-            return result ? *result : sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "Property not set on menu item");
-        }
-
-        static bool dispatch_click(Tray &t, int32_t id) {
-            const auto item = item_props(t.state_, id);
-            if (item.click && item.enabled) {
-                if (auto &callback = t.h_.*item.click) {
-                    callback();
-                }
-            }
-            return valid_menu_id(id);
-        }
-
-        static int event(sd_bus_message *m, void *u, sd_bus_error *) {
-            int32_t id = 0;
-            const char *event_id = nullptr;
-            uint32_t timestamp = 0;
-            int r = sd_bus_message_read(m, "is", &id, &event_id);
-            if (r < 0 || (r = sd_bus_message_skip(m, "v")) < 0 || (r = sd_bus_message_read(m, "u", &timestamp)) < 0) {
-                return r;
-            }
-            if (event_id && std::string_view(event_id) == "clicked") {
-                dispatch_click(self(u), id);
-            }
-            return sd_bus_reply_method_return(m, "");
-        }
-
-        static int event_group(sd_bus_message *m, void *u, sd_bus_error *err) {
-            int r = sd_bus_message_enter_container(m, 'a', "(isvu)");
-            if (r < 0) {
-                return r;
-            }
-            size_t total = 0;
-            std::vector<int32_t> errors;
-            while ((r = sd_bus_message_enter_container(m, 'r', "isvu")) > 0) {
-                ++total;
-                int32_t id = 0;
-                const char *event_id = nullptr;
-                uint32_t timestamp = 0;
-                if ((r = sd_bus_message_read(m, "is", &id, &event_id)) < 0 || (r = sd_bus_message_skip(m, "v")) < 0 || (r = sd_bus_message_read(m, "u", &timestamp)) < 0 ||
-                    (r = sd_bus_message_exit_container(m)) < 0) {
-                    return r;
-                }
-                if (event_id && std::string_view(event_id) == "clicked") {
-                    if (!dispatch_click(self(u), id)) {
-                        errors.push_back(id);
-                    }
-                } else if (!valid_menu_id(id)) {
-                    errors.push_back(id);
-                }
-            }
-            if (r < 0 || (r = sd_bus_message_exit_container(m)) < 0) {
-                return r;
-            }
-            if (total > 0 && errors.size() == total) {
-                return sd_bus_error_set(err, SD_BUS_ERROR_INVALID_ARGS, "None of the event IDs were found");
-            }
-            sd_bus_message *reply = nullptr;
-            if ((r = sd_bus_message_new_method_return(m, &reply)) < 0) {
-                return r;
-            }
-            r = sd_bus_message_append_array(reply, 'i', errors.data(), errors.size() * sizeof(int32_t));
-            if (r >= 0) {
-                r = sd_bus_send(nullptr, reply, nullptr);
-            }
-            sd_bus_message_unref(reply);
-            return r < 0 ? r : 1;
-        }
-
-        static int about_to_show(sd_bus_message *m, void *, sd_bus_error *) {
-            int32_t id = 0;
-            if (int r = sd_bus_message_read(m, "i", &id); r < 0) {
-                return r;
-            }
-            return sd_bus_reply_method_return(m, "b", 0);
-        }
-
-        static int about_to_show_group(sd_bus_message *m, void *, sd_bus_error *) {
-            std::vector<int32_t> ids;
-            int r = read_int_array(m, ids);
-            if (r < 0) {
-                return r;
-            }
-            std::vector<int32_t> errors;
-            for (int32_t id : ids) {
-                if (!valid_menu_id(id)) {
-                    errors.push_back(id);
-                }
-            }
-            sd_bus_message *reply = nullptr;
-            if ((r = sd_bus_message_new_method_return(m, &reply)) < 0) {
-                return r;
-            }
-            r = sd_bus_message_append_array(reply, 'i', nullptr, 0);
-            if (r >= 0) {
-                r = sd_bus_message_append_array(reply, 'i', errors.data(), errors.size() * sizeof(int32_t));
-            }
-            if (r >= 0) {
-                r = sd_bus_send(nullptr, reply, nullptr);
-            }
-            sd_bus_message_unref(reply);
-            return r < 0 ? r : 1;
-        }
-
-        static int get_menu_prop(sd_bus *, const char *, const char *, const char *property, sd_bus_message *m, void *, sd_bus_error *) {
-            const std::string_view p = property;
-            if (p == "Version") {
-                return sd_bus_message_append(m, "u", uint32_t{3});
-            }
-            if (p == "TextDirection") {
-                return sd_bus_message_append(m, "s", "ltr");
-            }
-            if (p == "Status") {
-                return sd_bus_message_append(m, "s", "normal");
-            }
-            return sd_bus_message_append(m, "as", 0); // IconThemePath
         }
 
         static int on_register_reply(sd_bus_message *m, void *u, sd_bus_error *) {
@@ -557,35 +173,12 @@ namespace lyren {
         SD_BUS_VTABLE_END,
     };
 
-    static const sd_bus_vtable menu_vtable[] = {
-        SD_BUS_VTABLE_START(0),
-        SD_BUS_METHOD_WITH_NAMES("GetLayout", "iias", SD_BUS_PARAM(parentId) SD_BUS_PARAM(recursionDepth) SD_BUS_PARAM(propertyNames), "u(ia{sv}av)",
-                                 SD_BUS_PARAM(revision) SD_BUS_PARAM(layout), TC::get_layout, 0),
-        SD_BUS_METHOD_WITH_NAMES("GetGroupProperties", "aias", SD_BUS_PARAM(ids) SD_BUS_PARAM(propertyNames), "a(ia{sv})", SD_BUS_PARAM(properties), TC::get_group_properties, 0),
-        SD_BUS_METHOD_WITH_NAMES("GetProperty", "is", SD_BUS_PARAM(id) SD_BUS_PARAM(name), "v", SD_BUS_PARAM(value), TC::get_property, 0),
-        SD_BUS_METHOD_WITH_NAMES("Event", "isvu", SD_BUS_PARAM(id) SD_BUS_PARAM(eventId) SD_BUS_PARAM(data) SD_BUS_PARAM(timestamp), "", , TC::event, 0),
-        SD_BUS_METHOD_WITH_NAMES("EventGroup", "a(isvu)", SD_BUS_PARAM(events), "ai", SD_BUS_PARAM(idErrors), TC::event_group, 0),
-        SD_BUS_METHOD_WITH_NAMES("AboutToShow", "i", SD_BUS_PARAM(id), "b", SD_BUS_PARAM(needUpdate), TC::about_to_show, 0),
-        SD_BUS_METHOD_WITH_NAMES("AboutToShowGroup", "ai", SD_BUS_PARAM(ids), "aiai", SD_BUS_PARAM(updatesNeeded) SD_BUS_PARAM(idErrors), TC::about_to_show_group, 0),
-        SD_BUS_SIGNAL_WITH_NAMES("ItemsPropertiesUpdated", "a(ia{sv})a(ias)", SD_BUS_PARAM(updatedProps) SD_BUS_PARAM(removedProps), 0),
-        SD_BUS_SIGNAL_WITH_NAMES("LayoutUpdated", "ui", SD_BUS_PARAM(revision) SD_BUS_PARAM(parent), 0),
-        SD_BUS_SIGNAL_WITH_NAMES("ItemActivationRequested", "iu", SD_BUS_PARAM(id) SD_BUS_PARAM(timestamp), 0),
-        SD_BUS_PROPERTY("Version", "u", TC::get_menu_prop, 0, SD_BUS_VTABLE_PROPERTY_CONST),
-        SD_BUS_PROPERTY("TextDirection", "s", TC::get_menu_prop, 0, SD_BUS_VTABLE_PROPERTY_CONST),
-        SD_BUS_PROPERTY("Status", "s", TC::get_menu_prop, 0, SD_BUS_VTABLE_PROPERTY_CONST),
-        SD_BUS_PROPERTY("IconThemePath", "as", TC::get_menu_prop, 0, SD_BUS_VTABLE_PROPERTY_CONST),
-        SD_BUS_VTABLE_END,
-    };
-
     std::unique_ptr<Tray> Tray::create(Bus &bus, Handlers h, Pixmap icon) {
         if (!bus.get()) {
             return nullptr;
         }
         std::unique_ptr<Tray> tray(new Tray(bus, std::move(h), std::move(icon)));
         if (sd_bus_add_object_vtable(bus.get(), &tray->sni_slot_, sni_path, sni_iface, sni_vtable, tray.get()) < 0) {
-            return nullptr;
-        }
-        if (sd_bus_add_object_vtable(bus.get(), &tray->menu_slot_, menu_path, menu_iface, menu_vtable, tray.get()) < 0) {
             return nullptr;
         }
         sd_bus_add_match(bus.get(), &tray->watcher_slot_,
@@ -600,7 +193,6 @@ namespace lyren {
     Tray::~Tray() {
         register_slot_ = sd_bus_slot_unref(register_slot_);
         watcher_slot_ = sd_bus_slot_unref(watcher_slot_);
-        menu_slot_ = sd_bus_slot_unref(menu_slot_);
         sni_slot_ = sd_bus_slot_unref(sni_slot_);
     }
 
@@ -617,58 +209,20 @@ namespace lyren {
         bus_.arm();
     }
 
-    void Tray::update(State next) {
-        if (next.title.empty()) {
-            next.title = "Lyren";
+    void Tray::set_tooltip(std::string title, std::string subtitle) {
+        if (title.empty()) {
+            title = "Lyren";
         }
-        const bool tooltip_changed = next.title != state_.title || next.subtitle != state_.subtitle;
-        const bool menu_changed = !next.menu_equal(state_);
-        if (!tooltip_changed && !menu_changed) {
+        if (title == title_ && subtitle == subtitle_) {
             return;
         }
-        const State prev = std::exchange(state_, std::move(next));
+        title_ = std::move(title);
+        subtitle_ = std::move(subtitle);
         if (!bus_.get()) {
             return;
         }
-        if (tooltip_changed) {
-            sd_bus_emit_signal(bus_.get(), sni_path, sni_iface, "NewTitle", "");
-            sd_bus_emit_signal(bus_.get(), sni_path, sni_iface, "NewToolTip", "");
-        }
-        if (menu_changed) {
-            // Emit ItemsPropertiesUpdated so hosts like GNOME AppIndicator refresh existing items in place.
-            sd_bus_message *sig = nullptr;
-            if (sd_bus_message_new_signal(bus_.get(), &sig, menu_path, menu_iface, "ItemsPropertiesUpdated") >= 0) {
-                int r = sd_bus_message_open_container(sig, 'a', "(ia{sv})");
-                for (int32_t id : menu_items) {
-                    const auto before = item_props(prev, id), after = item_props(state_, id);
-                    if (after.label.empty()) {
-                        continue;
-                    }
-                    std::inplace_vector<std::string_view, 4> changed;
-                    if (before.label != after.label || prev.language != state_.language) {
-                        changed.push_back("label");
-                    }
-                    if (before.icon != after.icon) {
-                        changed.push_back("icon-name");
-                    }
-                    if (before.enabled != after.enabled) {
-                        changed.push_back("enabled");
-                    }
-                    if (before.checked != after.checked) {
-                        changed.push_back("toggle-state");
-                    }
-                    if (r >= 0 && !changed.empty()) {
-                        r = TC::append_group_item(sig, id, after, changed);
-                    }
-                }
-                if (r >= 0 && sd_bus_message_close_container(sig) >= 0 && sd_bus_message_append(sig, "a(ias)", 0) >= 0) {
-                    sd_bus_send(bus_.get(), sig, nullptr);
-                }
-                sd_bus_message_unref(sig);
-            }
-            ++revision_;
-            sd_bus_emit_signal(bus_.get(), menu_path, menu_iface, "LayoutUpdated", "ui", revision_, int32_t{menu_root});
-        }
+        sd_bus_emit_signal(bus_.get(), sni_path, sni_iface, "NewTitle", "");
+        sd_bus_emit_signal(bus_.get(), sni_path, sni_iface, "NewToolTip", "");
         bus_.arm();
     }
 

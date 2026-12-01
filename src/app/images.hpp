@@ -97,6 +97,7 @@ namespace lyren {
         // transient: the download failed in the network or on the server, not in the image itself.
         void complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const std::string &error,
                       bool transient);
+        void start_rgba_http(uint64_t id, std::string req_url, uint32_t px, bool upgraded);
         void complete_rgba(uint64_t id, gfx::Image image);
 
         Loop &loop_;

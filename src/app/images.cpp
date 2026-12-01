@@ -344,18 +344,51 @@ namespace lyren {
             return id;
         }
         std::string req_url = cover_url(url, static_cast<int>(px));
-        if (url.starts_with("http://") && req_url.starts_with("https://") && contains_authority(http_only_hosts_, req_url)) {
+        bool upgraded = url.starts_with("http://") && req_url.starts_with("https://");
+        if (upgraded && contains_authority(http_only_hosts_, req_url)) {
             req_url.erase(4, 1);
+            upgraded = false;
         }
-        rgba_reqs_.back().http = http_.request({.url = std::move(req_url), .max_bytes = 4u << 20}, [loader = loader_, id, px](net::Response r) mutable {
+        start_rgba_http(id, std::move(req_url), px, upgraded);
+        return id;
+    }
+
+    void Images::start_rgba_http(uint64_t id, std::string req_url, uint32_t px, bool upgraded) {
+        auto it = std::ranges::find(rgba_reqs_, id, &RgbaReq::id);
+        if (it == rgba_reqs_.end()) {
+            return;
+        }
+        std::string fallback;
+        if (upgraded) {
+            fallback = req_url;
+            fallback.erase(4, 1);
+        }
+        it->http = http_.request({.url = std::move(req_url), .max_bytes = 4u << 20}, [loader = loader_, id, px, upgraded, fallback = std::move(fallback)](net::Response r) mutable {
+            if (upgraded && r.tls_error) {
+                loader->loop.post([loader, id, px, fallback = std::move(fallback)]() mutable {
+                    if (!loader->owner) {
+                        return;
+                    }
+                    if (auto host = ascii_lower(url_authority_view(fallback)); !host.empty() && loader->owner->http_only_hosts_.size() < max_http_only_hosts) {
+                        loader->owner->http_only_hosts_.insert(std::move(host));
+                    }
+                    loader->owner->start_rgba_http(id, std::move(fallback), px, false);
+                });
+                return;
+            }
+            if (!r.error.empty() || r.status != 200) {
+                loader->loop.post([loader, id] {
+                    if (loader->owner) {
+                        loader->owner->complete_rgba(id, {});
+                    }
+                });
+                return;
+            }
             using namespace huxint::nexus;
-            auto submitted = loader->pool.execute(task_priority::low, [loader, id, px, r = std::move(r)]() mutable noexcept {
-                gfx::Image img;
-                if (r.error.empty() && r.status == 200) {
-                    std::string err;
-                    const std::span<const uint8_t> body{reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size()};
-                    img = gfx::decode_square(body, px, err);
-                }
+            auto submitted = loader->pool.execute(task_priority::low, [loader, id, px, body = std::move(r.body)]() mutable noexcept {
+                std::string err;
+                const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(body.data()), body.size()};
+                gfx::Image img = gfx::decode_square(bytes, px, err);
                 loader->loop.post([loader, id, img = std::move(img)]() mutable {
                     if (loader->owner) {
                         loader->owner->complete_rgba(id, std::move(img));
@@ -366,7 +399,6 @@ namespace lyren {
                 std::terminate();
             }
         });
-        return id;
     }
 
     void Images::cancel_rgba(uint64_t id) {

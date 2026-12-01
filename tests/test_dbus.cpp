@@ -5,13 +5,11 @@
 #include <chrono>
 #include <cstdint>
 #include <format>
-#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "core/i18n.hpp"
 #include "core/loop.hpp"
 #include "sys/bus.hpp"
 #include "sys/notifications.hpp"
@@ -47,8 +45,7 @@ namespace {
 
 } // namespace
 
-TEST_CASE("tray exposes com.canonical.dbusmenu layout, property updates, and batch error handling over D-Bus") {
-    set_language(Language::en);
+TEST_CASE("tray exposes StatusNotifierItem with /NO_DBUSMENU, forwards click/scroll/ContextMenu, and updates tooltip") {
     Loop loop;
     Bus server_bus(loop);
     Bus client_bus(loop);
@@ -57,310 +54,106 @@ TEST_CASE("tray exposes com.canonical.dbusmenu layout, property updates, and bat
 
     const char *unique = nullptr;
     REQUIRE(sd_bus_get_unique_name(server_bus.get(), &unique) >= 0);
-    REQUIRE(unique != nullptr);
     const std::string dest(unique);
 
-    int toggle_n = 0, prev_n = 0, next_n = 0, lyrics_n = 0, mini_n = 0, show_n = 0, quit_n = 0;
+    int activate_n = 0, toggle_n = 0, menu_calls = 0, menu_x = 0, menu_y = 0, scroll_delta = 0;
+    bool scroll_horiz = false;
     auto tray = Tray::create(server_bus,
-                             {
-                                 .toggle =
-                                     [&] {
-                                         ++toggle_n;
-                                     },
-                                 .previous =
-                                     [&] {
-                                         ++prev_n;
-                                     },
-                                 .next =
-                                     [&] {
-                                         ++next_n;
-                                     },
-                                 .toggle_lyrics =
-                                     [&] {
-                                         ++lyrics_n;
-                                     },
-                                 .toggle_mini =
-                                     [&] {
-                                         ++mini_n;
-                                     },
-                                 .show_window =
-                                     [&] {
-                                         ++show_n;
-                                     },
-                                 .quit =
-                                     [&] {
-                                         ++quit_n;
-                                     },
-                             },
+                             {.activate =
+                                  [&] {
+                                      ++activate_n;
+                                  },
+                              .context_menu =
+                                  [&](int x, int y) {
+                                      ++menu_calls;
+                                      menu_x = x;
+                                      menu_y = y;
+                                  },
+                              .toggle =
+                                  [&] {
+                                      ++toggle_n;
+                                  },
+                              .scroll =
+                                  [&](int delta, bool horiz) {
+                                      scroll_delta = delta;
+                                      scroll_horiz = horiz;
+                                  }},
                              {});
     REQUIRE(tray != nullptr);
 
-    // 1. SNI Menu property points to /MenuBar.
-    struct PropCtx {
-        const char *type;
+    struct Reply {
         Loop &loop;
         std::string value;
-        bool done = false;
-    };
-    auto read_property = [](sd_bus_message *m, void *data, sd_bus_error *) -> int {
-        auto &ctx = *static_cast<PropCtx *>(data);
-        const char *value = nullptr;
-        if (sd_bus_message_read(m, "v", ctx.type, &value) > 0) {
-            ctx.value = value;
-        }
-        ctx.done = true;
-        ctx.loop.quit();
-        return 0;
-    };
-    PropCtx menu_path{.type = "o", .loop = loop};
-    sd_bus_slot *slot = nullptr;
-    REQUIRE(sd_bus_call_method_async(client_bus.get(), &slot, dest.c_str(), "/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", read_property, &menu_path, "ss",
-                                     "org.kde.StatusNotifierItem", "Menu") >= 0);
-    client_bus.arm();
-    REQUIRE(run_until(loop, [&] {
-        return menu_path.done;
-    }));
-    sd_bus_slot_unref(slot);
-    CHECK(menu_path.value == "/MenuBar");
-
-    // 2. Tray::update emits both LayoutUpdated and ItemsPropertiesUpdated with changed enabled/label/toggle-state.
-    struct SigCtx {
-        uint32_t layout_rev = 0;
-        std::map<int32_t, std::map<std::string, std::string>> prop_updates;
-        Loop *loop = nullptr;
-    } sig_ctx{.loop = &loop};
-    sd_bus_slot *layout_slot = nullptr;
-    sd_bus_slot *props_slot = nullptr;
-    REQUIRE(sd_bus_add_match(
-                client_bus.get(), &layout_slot, "type='signal',path='/MenuBar',interface='com.canonical.dbusmenu',member='LayoutUpdated'",
-                [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
-                    uint32_t rev = 0;
-                    int32_t parent = -1;
-                    if (sd_bus_message_read(m, "ui", &rev, &parent) >= 0 && parent == 0) {
-                        auto *c = static_cast<SigCtx *>(u);
-                        c->layout_rev = rev;
-                        if (!c->prop_updates.empty()) {
-                            c->loop->quit();
-                        }
-                    }
-                    return 0;
-                },
-                &sig_ctx) >= 0);
-    REQUIRE(sd_bus_add_match(
-                client_bus.get(), &props_slot, "type='signal',path='/MenuBar',interface='com.canonical.dbusmenu',member='ItemsPropertiesUpdated'",
-                [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
-                    auto *c = static_cast<SigCtx *>(u);
-                    if (sd_bus_message_enter_container(m, 'a', "(ia{sv})") >= 0) {
-                        while (sd_bus_message_enter_container(m, 'r', "ia{sv}") > 0) {
-                            int32_t id = 0;
-                            sd_bus_message_read_basic(m, 'i', &id);
-                            if (sd_bus_message_enter_container(m, 'a', "{sv}") >= 0) {
-                                while (sd_bus_message_enter_container(m, 'e', "sv") > 0) {
-                                    const char *k = nullptr;
-                                    sd_bus_message_read_basic(m, 's', &k);
-                                    const std::string key = k ? k : "";
-                                    if (sd_bus_message_verify_type(m, 'v', "s") > 0) {
-                                        const char *v = nullptr;
-                                        sd_bus_message_read(m, "v", "s", &v);
-                                        c->prop_updates[id][key] = v ? v : "";
-                                    } else if (sd_bus_message_verify_type(m, 'v', "b") > 0) {
-                                        int v = 0;
-                                        sd_bus_message_read(m, "v", "b", &v);
-                                        c->prop_updates[id][key] = v ? "true" : "false";
-                                    } else if (sd_bus_message_verify_type(m, 'v', "i") > 0) {
-                                        int32_t v = 0;
-                                        sd_bus_message_read(m, "v", "i", &v);
-                                        c->prop_updates[id][key] = std::to_string(v);
-                                    } else {
-                                        sd_bus_message_skip(m, "v");
-                                    }
-                                    sd_bus_message_exit_container(m);
-                                }
-                                sd_bus_message_exit_container(m);
-                            }
-                            sd_bus_message_exit_container(m);
-                        }
-                        sd_bus_message_exit_container(m);
-                    }
-                    if (c->layout_rev >= 2 && !c->prop_updates.empty()) {
-                        c->loop->quit();
-                    }
-                    return 0;
-                },
-                &sig_ctx) >= 0);
-    client_bus.arm();
-    auto arm_timer = loop.after(30ms, [&] {
-        tray->update({.title = "Night Train",
-                      .subtitle = "Mira Chen",
-                      .has_track = true,
-                      .playing = true,
-                      .can_prev = false,
-                      .can_next = true,
-                      .lyrics_visible = true,
-                      .mini_mode = true,
-                      .language = Language::en});
-    });
-    REQUIRE(run_until(loop, [&] {
-        return sig_ctx.layout_rev >= 2 && !sig_ctx.prop_updates.empty();
-    }));
-    loop.cancel(arm_timer);
-    sd_bus_slot_unref(layout_slot);
-    sd_bus_slot_unref(props_slot);
-    CHECK(sig_ctx.layout_rev == 2);
-    CHECK(sig_ctx.prop_updates[1]["label"] == "Pause");
-    CHECK(sig_ctx.prop_updates[1]["enabled"] == "true");
-    CHECK(sig_ctx.prop_updates[1]["icon-name"] == "media-playback-pause");
-    CHECK(sig_ctx.prop_updates[3]["enabled"] == "true");
-    CHECK(sig_ctx.prop_updates[5]["toggle-state"] == "1");
-    CHECK(sig_ctx.prop_updates[6]["toggle-state"] == "1");
-
-    // A host querying a single property sees the same value it received in the update signal.
-    PropCtx menu_label{.type = "s", .loop = loop};
-    REQUIRE(sd_bus_call_method_async(client_bus.get(), &slot, dest.c_str(), "/MenuBar", "com.canonical.dbusmenu", "GetProperty", read_property, &menu_label, "is", 1, "label") >=
-            0);
-    client_bus.arm();
-    REQUIRE(run_until(loop, [&] {
-        return menu_label.done;
-    }));
-    sd_bus_slot_unref(slot);
-    CHECK(menu_label.value == sig_ctx.prop_updates[1]["label"]);
-
-    // 3. GetLayout returns revision 2 and 9 child entries.
-    struct LayoutResult {
-        uint32_t rev = 0;
-        int children = 0;
-        bool done = false;
-        Loop *loop = nullptr;
-    } lr{.loop = &loop};
-    REQUIRE(sd_bus_call_method_async(
-                client_bus.get(), &slot, dest.c_str(), "/MenuBar", "com.canonical.dbusmenu", "GetLayout",
-                [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
-                    auto *r = static_cast<LayoutResult *>(u);
-                    if (sd_bus_message_read(m, "u", &r->rev) >= 0 && sd_bus_message_enter_container(m, 'r', "ia{sv}av") >= 0) {
-                        int32_t root_id = -1;
-                        sd_bus_message_read_basic(m, 'i', &root_id);
-                        sd_bus_message_skip(m, "a{sv}");
-                        if (sd_bus_message_enter_container(m, 'a', "v") >= 0) {
-                            while (sd_bus_message_skip(m, "v") > 0) {
-                                ++r->children;
-                            }
-                            sd_bus_message_exit_container(m);
-                        }
-                        sd_bus_message_exit_container(m);
-                    }
-                    r->done = true;
-                    r->loop->quit();
-                    return 0;
-                },
-                &lr, "iias", 0, -1, 0) >= 0);
-    client_bus.arm();
-    REQUIRE(run_until(loop, [&] {
-        return lr.done;
-    }));
-    sd_bus_slot_unref(slot);
-    CHECK(lr.rev == 2);
-    CHECK(lr.children == 9);
-
-    // 4. AboutToShowGroup reports unknown item IDs in idErrors.
-    struct ShowGroupResult {
-        std::vector<int32_t> updates, errs;
-        bool done = false;
-        Loop *loop = nullptr;
-    } sgr{.loop = &loop};
-    REQUIRE(sd_bus_call_method_async(
-                client_bus.get(), &slot, dest.c_str(), "/MenuBar", "com.canonical.dbusmenu", "AboutToShowGroup",
-                [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
-                    auto *r = static_cast<ShowGroupResult *>(u);
-                    if (sd_bus_message_enter_container(m, 'a', "i") >= 0) {
-                        int32_t v = 0;
-                        while (sd_bus_message_read_basic(m, 'i', &v) > 0) {
-                            r->updates.push_back(v);
-                        }
-                        sd_bus_message_exit_container(m);
-                    }
-                    if (sd_bus_message_enter_container(m, 'a', "i") >= 0) {
-                        int32_t v = 0;
-                        while (sd_bus_message_read_basic(m, 'i', &v) > 0) {
-                            r->errs.push_back(v);
-                        }
-                        sd_bus_message_exit_container(m);
-                    }
-                    r->done = true;
-                    r->loop->quit();
-                    return 0;
-                },
-                &sgr, "ai", 3, 0, 1, 99) >= 0);
-    client_bus.arm();
-    REQUIRE(run_until(loop, [&] {
-        return sgr.done;
-    }));
-    sd_bus_slot_unref(slot);
-    CHECK(sgr.updates.empty());
-    CHECK(sgr.errs == std::vector<int32_t>{99});
-
-    // 5. EventGroup invokes enabled items, ignores disabled Previous (id=2), and reports invalid id=99 in idErrors.
-    struct EvResult {
-        std::vector<int32_t> errs;
         bool is_error = false;
         bool done = false;
-        Loop *loop = nullptr;
-    } er{.loop = &loop};
-    auto call_event_group = [&](std::initializer_list<int32_t> ids) {
-        er = {.loop = &loop};
-        sd_bus_message *eg = nullptr;
-        REQUIRE(sd_bus_message_new_method_call(client_bus.get(), &eg, dest.c_str(), "/MenuBar", "com.canonical.dbusmenu", "EventGroup") >= 0);
-        REQUIRE(sd_bus_message_open_container(eg, 'a', "(isvu)") >= 0);
-        for (int32_t id : ids) {
-            REQUIRE(sd_bus_message_open_container(eg, 'r', "isvu") >= 0);
-            REQUIRE(sd_bus_message_append(eg, "is", id, "clicked") >= 0);
-            REQUIRE(sd_bus_message_append(eg, "v", "s", "") >= 0);
-            REQUIRE(sd_bus_message_append(eg, "u", uint32_t{0}) >= 0);
-            REQUIRE(sd_bus_message_close_container(eg) >= 0);
+    };
+    auto finish = [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
+        auto &r = *static_cast<Reply *>(u);
+        r.is_error = sd_bus_message_is_method_error(m, nullptr) != 0;
+        const char *v = nullptr;
+        if (!r.is_error && (sd_bus_message_read(m, "v", "o", &v) > 0 || sd_bus_message_read(m, "v", "s", &v) > 0) && v) {
+            r.value = v;
         }
-        REQUIRE(sd_bus_message_close_container(eg) >= 0);
-        REQUIRE(sd_bus_call_async(
-                    client_bus.get(), &slot, eg,
-                    [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
-                        auto *r = static_cast<EvResult *>(u);
-                        if (sd_bus_message_is_method_error(m, nullptr)) {
-                            r->is_error = true;
-                        } else if (sd_bus_message_enter_container(m, 'a', "i") >= 0) {
-                            int32_t bad = 0;
-                            while (sd_bus_message_read_basic(m, 'i', &bad) > 0) {
-                                r->errs.push_back(bad);
-                            }
-                            sd_bus_message_exit_container(m);
-                        }
-                        r->done = true;
-                        r->loop->quit();
-                        return 0;
-                    },
-                    &er, 0) >= 0);
-        sd_bus_message_unref(eg);
+        r.done = true;
+        r.loop.quit();
+        return 0;
+    };
+    auto call = [&](const char *path, const char *iface, const char *method, const char *types, auto &&...args) {
+        Reply r{.loop = loop};
+        sd_bus_slot *slot = nullptr;
+        REQUIRE(sd_bus_call_method_async(client_bus.get(), &slot, dest.c_str(), path, iface, method, finish, &r, types, args...) >= 0);
         client_bus.arm();
         REQUIRE(run_until(loop, [&] {
-            return er.done;
+            return r.done;
         }));
         sd_bus_slot_unref(slot);
+        return r;
     };
 
-    call_event_group({1, 2, 3, 5, 6, 8, 9, 99});
-    CHECK_FALSE(er.is_error);
-    CHECK(toggle_n == 1);
-    CHECK(prev_n == 0);
-    CHECK(next_n == 1);
-    CHECK(lyrics_n == 1);
-    CHECK(mini_n == 1);
-    CHECK(show_n == 1);
-    CHECK(quit_n == 1);
-    CHECK(er.errs == std::vector<int32_t>{99});
+    // 1. Menu property points to /NO_DBUSMENU so hosts invoke ContextMenu(x, y).
+    CHECK(call("/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", "ss", "org.kde.StatusNotifierItem", "Menu").value == "/NO_DBUSMENU");
 
-    // EventGroup with exclusively unknown IDs returns a D-Bus error.
-    call_event_group({99, 100});
-    CHECK(er.is_error);
+    // 2. Activate, SecondaryActivate, ContextMenu(x, y), and Scroll route to handlers.
+    CHECK_FALSE(call("/StatusNotifierItem", "org.kde.StatusNotifierItem", "Activate", "ii", int32_t{10}, int32_t{20}).is_error);
+    CHECK_FALSE(call("/StatusNotifierItem", "org.kde.StatusNotifierItem", "SecondaryActivate", "ii", int32_t{10}, int32_t{20}).is_error);
+    CHECK_FALSE(call("/StatusNotifierItem", "org.kde.StatusNotifierItem", "ContextMenu", "ii", int32_t{1840}, int32_t{1052}).is_error);
+    CHECK_FALSE(call("/StatusNotifierItem", "org.kde.StatusNotifierItem", "Scroll", "is", int32_t{120}, "vertical").is_error);
+    CHECK(activate_n == 1);
+    CHECK(toggle_n == 1);
+    CHECK(menu_calls == 1);
+    CHECK(menu_x == 1840);
+    CHECK(menu_y == 1052);
+    CHECK(scroll_delta == 120);
+    CHECK_FALSE(scroll_horiz);
+
+    // 3. set_tooltip updates Title and emits NewToolTip.
+    struct TipSig {
+        Loop &loop;
+        int count = 0;
+    } tip_sig{.loop = loop};
+    sd_bus_slot *tip_slot = nullptr;
+    REQUIRE(sd_bus_add_match(
+                client_bus.get(), &tip_slot, "type='signal',path='/StatusNotifierItem',interface='org.kde.StatusNotifierItem',member='NewToolTip'",
+                [](sd_bus_message *, void *u, sd_bus_error *) -> int {
+                    auto &s = *static_cast<TipSig *>(u);
+                    ++s.count;
+                    s.loop.quit();
+                    return 0;
+                },
+                &tip_sig) >= 0);
+    client_bus.arm();
+    auto arm_timer = loop.after(30ms, [&] {
+        tray->set_tooltip("Night Train", "Mira Chen");
+    });
+    REQUIRE(run_until(loop, [&] {
+        return tip_sig.count >= 1;
+    }));
+    loop.cancel(arm_timer);
+    sd_bus_slot_unref(tip_slot);
+    CHECK(call("/StatusNotifierItem", "org.freedesktop.DBus.Properties", "Get", "ss", "org.kde.StatusNotifierItem", "Title").value == "Night Train");
 }
 
-TEST_CASE("notifier escapes markup, unpremultiplies cover, forwards ActivationToken, cancels pending, and resets on daemon restart") {
+TEST_CASE("notifier escapes markup, sends straight RGBA cover, forwards ActivationToken, cancels pending, and resets on daemon restart") {
     Loop loop;
     Bus srv(loop);
     Bus cli(loop);
@@ -471,9 +264,9 @@ TEST_CASE("notifier escapes markup, unpremultiplies cover, forwards ActivationTo
     // Allow signal match rules to settle on the bus.
     pump_for(loop, 20ms);
 
-    // 1. Markup escaping on body, unpremultiplication on semi-transparent RGBA, and queued replacement.
-    std::vector<uint8_t> premul{64, 128, 0, 128}; // 1x1 premultiplied RGBA -> straight (128, 255, 0, 128)
-    notifier.notify("Song <A> & 1", "A & B <Live>", {.w = 1, .h = 1, .px = std::move(premul)});
+    // 1. Markup escaping on body, straight RGBA cover image-data, and queued replacement.
+    std::vector<uint8_t> straight{128, 255, 0, 128};
+    notifier.notify("Song <A> & 1", "A & B <Live>", {.width = 1, .height = 1, .rgba = std::move(straight)});
     notifier.notify("Song B", "Artist B");
 
     REQUIRE(run_until(loop, [&] {

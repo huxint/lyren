@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iterator>
 
+#include "app/view/tray_menu.hpp"
 #include "gfx/image.hpp"
 #include "scene.hpp"
 #include "temp_dir.hpp"
@@ -2404,4 +2405,101 @@ TEST_CASE("mini player mode, customizable shortcuts, single-key toggle, CLI copy
     scene.click(clear_btn->box.right() - 12.f, notif_lbl->box.y + 12.f);
     REQUIRE_FALSE(scene.setting_changes.empty());
     CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"interface", "track_notifications", "true"});
+}
+
+TEST_CASE("tray popup anchors cleanly around screen edges, controls playback, and dismisses on Esc or outside press") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(0), test::Service::song(1)}, .current = 0});
+    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "http://127.0.0.1:1/track.mp3"};
+    };
+    scene.draw();
+    TrayMenu menu(scene.shell);
+    ui::Ui tray_ui;
+    double now = 1.0;
+
+    auto frame = [&](float w, float h, ui::FrameInput input = {}) {
+        now += 1.0;
+        scene.painter.begin(1, 0, 0);
+        tray_ui.begin(scene.painter, scene.theme(), w, h, now, input);
+        const auto action = menu.draw(tray_ui, w, h);
+        tray_ui.end();
+        input.consumed();
+        return action;
+    };
+    auto click_at = [&](float x, float y, uint32_t button = BTN_LEFT) {
+        ui::FrameInput in{.x = x, .y = y, .inside = true};
+        in.actions = {{.x = x, .y = y, .button = button, .press = true}, {.x = x, .y = y, .button = button, .press = false}};
+        return frame(1920, 1080, std::move(in));
+    };
+    auto click_run = [&](const ui::Painter::Run &run) {
+        return click_at(run.box.x + run.box.w * 0.5f, run.box.y + run.box.h * 0.5f);
+    };
+
+    // 1. Smart positioning: bottom-right opens above and clamps inside right margin; top opens below; left dock opens right.
+    menu.open(1860, 1060, true, now);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+    CHECK(menu.card_rect().bottom() < 1060);
+    CHECK(menu.card_rect().right() <= 1920 - 12);
+    CHECK(menu.card_rect().x >= 12);
+
+    menu.open(1860, 20, true, now);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+    CHECK(menu.card_rect().y > 20);
+    CHECK(menu.card_rect().right() <= 1920 - 12);
+
+    menu.open(24, 540, true, now);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+    CHECK(menu.card_rect().x > 24);
+
+    // 2. Live controls keep the popup open while mutating playback and icon-only toggle state.
+    menu.open(1860, 1060, true, now);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+    CHECK(drew(scene.painter.runs(), test::Service::song(0).title));
+
+    const auto *mode_btn = scene.find("repeat", true);
+    REQUIRE(mode_btn != nullptr);
+    CHECK(click_run(*mode_btn) == TrayMenu::Action::none);
+    CHECK(scene.shell.playback.mode() == PlayMode::one);
+
+    const auto *next_btn = scene.find("skip-forward-fill", true);
+    REQUIRE(next_btn != nullptr);
+    CHECK(click_run(*next_btn) == TrayMenu::Action::none);
+    CHECK(scene.shell.playback.index() == 1);
+    CHECK(frame(1920, 1080) == TrayMenu::Action::none);
+
+    const auto *lyrics_btn = scene.find("captions", true);
+    REQUIRE(lyrics_btn != nullptr);
+    CHECK(click_run(*lyrics_btn) == TrayMenu::Action::none);
+    CHECK(scene.shell.desktop.enabled());
+
+    // 3. Closing actions return the expected action.
+    const auto *title_lbl = scene.find(test::Service::song(1).title);
+    REQUIRE(title_lbl != nullptr);
+    CHECK(click_run(*title_lbl) == TrayMenu::Action::show_window);
+
+    const auto *mini_btn = scene.find("mini-player", true);
+    REQUIRE(mini_btn != nullptr);
+    CHECK(click_run(*mini_btn) == TrayMenu::Action::toggle_mini);
+
+    const auto *quit_btn = scene.find("log-out", true);
+    REQUIRE(quit_btn != nullptr);
+    CHECK(click_run(*quit_btn) == TrayMenu::Action::quit);
+
+    // 4. Dismissal: Esc and outside press dismiss, while stray release outside (e.g. from the right-click that opened the menu) does not.
+    {
+        ui::FrameInput esc;
+        esc.keys.push_back({.keysym = XKB_KEY_Escape, .pressed = true});
+        CHECK(frame(1920, 1080, std::move(esc)) == TrayMenu::Action::dismiss);
+    }
+    {
+        ui::FrameInput stray_release{.x = 20, .y = 20, .inside = true};
+        stray_release.actions.push_back({.x = 20, .y = 20, .button = BTN_RIGHT, .press = false});
+        CHECK(frame(1920, 1080, std::move(stray_release)) == TrayMenu::Action::none);
+    }
+    {
+        ui::FrameInput outside_press{.x = 20, .y = 20, .inside = true};
+        outside_press.actions.push_back({.x = 20, .y = 20, .button = BTN_LEFT, .press = true});
+        CHECK(frame(1920, 1080, std::move(outside_press)) == TrayMenu::Action::dismiss);
+    }
 }

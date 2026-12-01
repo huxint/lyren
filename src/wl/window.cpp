@@ -102,7 +102,7 @@ namespace lyren::wl {
         update_margin();
     }
 
-    void Window::activate(const std::string &token) {
+    void Window::activate(const std::string &token, wl_surface *source) {
         if (!display_.activation) {
             return;
         }
@@ -127,7 +127,7 @@ namespace lyren::wl {
         activation_token_ = xdg_activation_v1_get_activation_token(display_.activation);
         xdg_activation_token_v1_add_listener(activation_token_, &listener, this);
         xdg_activation_token_v1_set_serial(activation_token_, display_.input->serial(), display_.seat);
-        xdg_activation_token_v1_set_surface(activation_token_, surface_);
+        xdg_activation_token_v1_set_surface(activation_token_, source ? source : surface_);
         xdg_activation_token_v1_commit(activation_token_);
     }
 
