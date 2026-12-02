@@ -1,0 +1,117 @@
+# 构建、配置与开发
+
+本文说明 Lyren 的编译依赖、构建选项、运行时配置路径、命令行控制与开发诊断工具。
+
+## 环境与依赖
+
+运行环境需提供 Wayland 会话、Vulkan 驱动与 PipeWire 服务。CMake 通过 `find_package(GIF)` 查找 `giflib`，其余系统库通过 `pkg-config` 检测；构建期拉取的纯头文件与协议依赖版本固定于 [cmake/Deps.cmake](../cmake/Deps.cmake)。
+
+| 分类 | 依赖项 |
+|---|---|
+| **构建工具链** | 支持 C++26 的 GCC 16、CMake 4.0+、Ninja、`glslc`、`wayland-scanner` |
+| **Wayland 与图形** | `wayland-client`、`vulkan`、`xkbcommon` |
+| **文本与图像** | `freetype2`、`harfbuzz`、`fontconfig`、`libpng`、`libturbojpeg`、`libwebp`、`libwebpdemux`、`giflib` |
+| **音频与媒体** | `libpipewire-0.3`、`libmpg123`、`flac`、`fdk-aac`、`ogg`、`opus`、`vorbisfile`、`taglib` |
+| **网络、存储与系统** | `libcurl`、`libcrypto` (OpenSSL)、`zlib`、`sqlite3`、`libqrencode`、`libsystemd` |
+
+## 构建与测试
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/lyren
+```
+
+执行已启用的测试套:
+
+```sh
+ctest --test-dir build --output-on-failure
+```
+
+[CMakePresets.json](../CMakePresets.json) 内置了 AddressSanitizer / UBSan 与 ThreadSanitizer 预设:
+
+```sh
+cmake --preset asan && cmake --build --preset asan && ctest --preset asan
+cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan
+```
+
+### CMake 可选参数
+
+| 参数 | 默认值 | 说明 |
+|---|---|---|
+| `-DBUILD_TESTING=OFF` | `ON` | 仅构建 `lyren` 主程序与 `lyren-probe` 命令行工具 |
+| `-DLYREN_LTO=OFF` | `ON` | 关闭 Release / RelWithDebInfo 的链接时优化 (LTO) |
+| `-DLYREN_NATIVE=ON` | `OFF` | 按本机 CPU 优化 (`-march=native`)；产物需兼容架构运行 |
+| `-DLYREN_TEST_GRAPHICS=ON` | `OFF` | 启用 Wayland / Vulkan 图形集成测试 (需 `kwin_wayland`) |
+
+## 配置与数据
+
+Lyren 遵循 XDG Base Directory 规范，首次启动自动生成默认配置文件，完整配置项见 [assets/default-config.toml](../assets/default-config.toml)。
+
+| 路径 | 用途 |
+|---|---|
+| `~/.config/lyren/config.toml` | 主配置文件 (遵循 `XDG_CONFIG_HOME`，除 GPU 选择外即时生效) |
+| `~/.config/lyren/themes/*.toml` | 用户自定义主题配色目录 |
+| `~/.local/state/lyren/state.json` | 播放队列、进度与界面持久化状态 (遵循 `XDG_STATE_HOME`) |
+| `systemd` 用户凭据 | 各平台账号会话独立管理并加密存储 |
+
+### 命令行选项
+
+单实例运行模式下，重复启动会唤起已有窗口；也可通过命令行控制运行中实例或打开链接与本地文件:
+
+```sh
+lyren [--toggle | --next | --prev | --lyrics | --open URL|PATH] [--debug] [--script FILE] [URL|PATH...]
+```
+
+### 默认快捷键
+
+可在 `config.toml` 的 `[shortcuts]` 段或设置页中自定义或解除绑定:
+
+| 操作 | 默认快捷键 | 操作 | 默认快捷键 |
+|---|---|---|---|
+| 播放 / 暂停 | `Space` | 打开正在播放舞台 | `L` |
+| 快退 / 快进 | `Left` / `Right` | 全屏切换 | `F11` |
+| 上一首 / 下一首 | `Ctrl+Left` / `Ctrl+Right` | 迷你窗口切换 | `P` |
+| 音量增 / 减 | `Up` / `Down` | 播放队列面板 | `Q` |
+| 静音切换 | `M` | 评论面板 | `C` |
+| 聚焦搜索栏 | `/` | 桌面歌词开关 | `D` |
+| 快捷键面板 | `?` | 退出应用 | `Ctrl+Q` |
+
+## 开发与诊断
+
+- `./build/lyren --debug` 启用调试日志。
+- `--script FILE` 支持重放应用内输入并截图，建议使用独立 D-Bus 会话与隔离 XDG 目录:
+
+```sh
+dbus-run-session -- env \
+  XDG_CONFIG_HOME="$PWD/.scratch/config" \
+  XDG_STATE_HOME="$PWD/.scratch/state" \
+  XDG_CACHE_HOME="$PWD/.scratch/cache" \
+  ./build/lyren --script .scratch/session.txt
+```
+
+- `./build/lyren-probe` 提供平台接口诊断、账号连通性检查 (`qishui check`) 与音频播放检查，命令及参数见 [tools/lyren-probe.cpp](../tools/lyren-probe.cpp)。
+- 启用提交前自动格式化 (使用 `clang-format` 与 Python 3，按 [.clang-format](../.clang-format) 格式化暂存的 C/C++ 文件):
+
+```sh
+git config core.hooksPath .githooks
+```
+
+## 目录结构
+
+| 目录 | 构建目标 | 职责 |
+|---|---|---|
+| [src/core/](../src/core/) | `lyren_base` | 事件循环、C++26 协程调度、加密、编码转换、国际化与基础类型 |
+| [src/net/](../src/net/) | `lyren_base` | 基于 `libcurl` 的异步 HTTP 请求与渐进式下载 |
+| [src/audio/](../src/audio/) | `lyren_base` | 环形缓冲、6 种原生解码器、10 段 EQ、变调倍速与 PipeWire 输出 |
+| [src/media/](../src/media/) | `lyren_base` | 统一音乐数据模型、`Provider` 平台契约与多格式歌词解析 |
+| [src/ncm/](../src/ncm/) [src/qq/](../src/qq/) [src/qishui/](../src/qishui/) [src/kugou/](../src/kugou/) [src/bodian/](../src/bodian/) | `lyren_base` | 网易云、QQ、汽水、酷狗、波点五大音乐平台适配器 |
+| [src/wl/](../src/wl/) | `lyren_ui` | Wayland 客户端窗口、指针 / 键盘 / 输入法与 `wlr-layer-shell` 表面 |
+| [src/gfx/](../src/gfx/) | `lyren_ui` | Vulkan 渲染上下文、自研着色器管线与多格式图像解码 |
+| [src/text/](../src/text/) | `lyren_ui` | Fontconfig 字体管理、HarfBuzz 整形、字形图集与 `nanosvg` 图标栅格化 |
+| [src/ui/](../src/ui/) | `lyren_ui` | 即时模式组件、明暗主题系统、动效曲线与快捷键管理 |
+| [src/sys/](../src/sys/) | `lyren_model` | TOML 配置、`systemd` 加密凭据、MPRIS、托盘、全局快捷键与通知 |
+| [src/local/](../src/local/) | `lyren_model` | 本地音乐库扫描、`TagLib` 标签提取与 `inotify` 目录监听 |
+| [src/app/](../src/app/) | `lyren_lib` | 应用装配、图片工作池缓存、脚本回放与状态持久化 |
+| [src/app/model/](../src/app/model/) | `lyren_model` | 播放、跨平台匹配、本地歌单、离线固定、曲库、评论与社交状态机 |
+| [src/app/view/](../src/app/view/) | `lyren_lib` | 窗口外壳、页面、播放栏、正在播放舞台、迷你窗、歌词卡片、设置与桌面歌词 |

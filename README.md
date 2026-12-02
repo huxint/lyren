@@ -1,118 +1,130 @@
-# Lyren
+<div align="center">
 
-Lyren（弦间）是面向 Wayland 桌面的 C++26 音乐播放器，使用 Vulkan 绘制窗口和界面。音频通过 PipeWire 输出。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/banner-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/banner-light.svg" />
+  <img src="docs/assets/banner-dark.svg" alt="Lyren (弦间)" width="760" />
+</picture>
 
-## 功能
+<p>
+  <img src="https://img.shields.io/badge/C%2B%2B-26-18181b?style=flat-square&logo=cplusplus&logoColor=white" alt="C++26" />
+  <img src="https://img.shields.io/badge/Display-Wayland-18181b?style=flat-square&logo=wayland&logoColor=white" alt="Wayland" />
+  <img src="https://img.shields.io/badge/Renderer-Vulkan-18181b?style=flat-square&logo=vulkan&logoColor=white" alt="Vulkan" />
+  <img src="https://img.shields.io/badge/Audio-PipeWire-18181b?style=flat-square&logo=linux&logoColor=white" alt="PipeWire" />
+  <img src="https://img.shields.io/badge/Build-CMake%204.0%2B-18181b?style=flat-square&logo=cmake&logoColor=white" alt="CMake 4.0+" />
+</p>
 
-平台适配模块支持网易云音乐、QQ 音乐、汽水音乐、酷狗音乐、波点音乐，通过共享界面提供搜索、播放和音乐资料浏览。
+<p>
+  <a href="#核心特性">核心特性</a>
+  &nbsp;|&nbsp;
+  <a href="#界面预览">界面预览</a>
+  &nbsp;|&nbsp;
+  <a href="#平台支持">平台支持</a>
+  &nbsp;|&nbsp;
+  <a href="#系统架构">系统架构</a>
+  &nbsp;|&nbsp;
+  <a href="#相关文档">相关文档</a>
+</p>
 
-推荐、搜索、资料库和账号状态按平台管理。界面根据平台能力显示歌单、收藏、评论、听众主页、动态和账号操作；播放队列按歌曲所属平台获取资源。具体范围见[平台接口](docs/integrations.md)。
+<p>
+  <strong>Lyren (弦间)</strong> 是一款面向 Wayland 桌面的 C++26 原生音乐播放器，采用自研 Vulkan 即时模式渲染与 PipeWire 音频输出，通过统一界面整合五大在线音乐平台与本地音乐库。
+</p>
 
-支持 MP3、FLAC、AAC、Vorbis、Opus 和 WAV 解码、渐进下载、进度跳转、音量控制、10 段均衡器、PipeWire 输出设备切换与采样率直通、切歌淡入淡出和倍速播放，以及基于 TagLib 与 `inotify` 的本地音乐库自动扫描与 ReplayGain 响度均衡。播放地址与可用音质由平台响应决定。
+<br />
 
-歌词按歌曲时间轴同步显示，支持翻译、音译和逐字高亮；正在播放页支持全屏模式与歌词分享卡片图导出（复制或保存为 PNG）。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/preview-dark.webp" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/preview-light.webp" />
+  <img src="docs/assets/preview-dark.webp" alt="Lyren 主界面预览" width="100%" />
+</picture>
 
-通过 MPRIS、系统托盘弹窗、全局快捷键 Portal（`GlobalShortcuts`）与可选后台切歌通知融入 Wayland 桌面；提供迷你窗口模式、自定义应用内快捷键及桌面歌词（独立 Wayland 表面，可调整位置、锁定和切换显示模式）。
+</div>
 
-## 运行环境
+---
 
-需要支持 C++26 的 GCC 16 工具链、CMake 4.0 或更新版本、Ninja 和 `glslc`。运行环境需提供 Wayland 会话和 Vulkan 驱动。播放需要 PipeWire 服务。
+## 核心特性
 
-构建需要 Wayland 客户端库与 `wayland-scanner`、Vulkan、xkbcommon、FreeType、HarfBuzz、Fontconfig、libpng、libjpeg-turbo、WebP（含 demux）、giflib、libcurl、OpenSSL libcrypto、zlib、mpg123、FLAC、FDK-AAC、Ogg、Opus、Vorbisfile、PipeWire、SQLite3、TagLib、libqrencode 和 libsystemd 的开发文件。CMake 通过 `find_package(GIF)` 查找 giflib，其余系统库由 `pkg-config` 检测。构建时下载的依赖版本见 [cmake/Deps.cmake](cmake/Deps.cmake)。
+### 多平台接入与本地音乐库
+- 统一适配 **网易云音乐、QQ 音乐、汽水音乐、酷狗音乐、波点音乐**，并内置基于 `TagLib` 与 `inotify` 的 **本地音乐库** 自动扫描与增量更新。
+- 推荐、搜索、资料库与账号会话按平台独立管理；界面依据平台 `Provider` 能力动态展示歌单、收藏、评论、听众主页、动态及账号入口。
+- 播放队列按曲目归属自动调度对应平台资源，支持跨平台音轨自动匹配回退、歌词补全以及多选批量歌单编辑。
 
-## 构建和运行
+### 原生音频引擎与 PipeWire 输出
+- 内置 **MP3、FLAC、AAC (含非分段 MP4 CENC 解密)、Vorbis、Opus、WAV** 原生解码器，支持 HTTP Range 渐进式缓冲与任意进度跳转。
+- 基于 PipeWire 直接输出，支持输出设备热切换、外部 DAC 采样率直通、10 段均衡器、变调保持倍速播放、切歌淡入淡出 / 无缝切换与 ReplayGain 响度均衡。
 
-```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-./build/lyren
-```
+### Vulkan 即时模式界面与排版
+- 全链路自研 Vulkan 渲染管线与即时模式布局，采用 HarfBuzz + FreeType + Fontconfig 实现分角色字体配置 (英文、中文、数字、歌词) 与实时预览。
+- 内置 6 套明暗配色 (Obsidian、Mocha、Twilight、Espresso、Paper、Ivory)，支持自定义 TOML 配色与 OKLab 封面感知取色。
+- 配备输出 RMS 电平驱动的进度琴弦、全屏沉浸播放舞台、逐字高亮 / 翻译 / 音译同步歌词，以及歌词分享卡片 PNG 导出。
 
-CMake 可选参数：
+### 深度 Wayland 桌面集成
+- 原生 Wayland 客户端，支持 `fractional-scale`、`text-input-v3`、`xdg-decoration` 及 `wlr-layer-shell` 独立桌面歌词表面 (支持浮窗 / 灵动岛、位置吸附与防误触锁定)。
+- 完整集成迷你窗口模式、MPRIS 媒体控制、StatusNotifier 系统托盘弹窗、XDG `GlobalShortcuts` 全局快捷键、静默后台切歌通知与 `systemd` 用户凭据加密保存。
 
-| 参数 | 作用 |
-|---|---|
-| `-DBUILD_TESTING=OFF` | 只构建应用和命令行工具 |
-| `-DLYREN_LTO=OFF` | 关闭 Release / RelWithDebInfo 的链接时优化 |
-| `-DLYREN_NATIVE=ON` | 按本机 CPU 优化；生成的程序需要兼容的 CPU |
-| `-DLYREN_TEST_GRAPHICS=ON` | 启用 Wayland / Vulkan 集成测试，需要 `kwin_wayland` |
+---
 
-执行已启用的测试：
+## 界面预览
 
-```sh
-ctest --test-dir build --output-on-failure
-```
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-stage.webp" alt="正在播放舞台与逐字歌词" width="100%" />
+      <br />
+      <sub><strong>正在播放舞台</strong> — 封面氛围背景、逐字高亮双语歌词与进度琴弦</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="docs/assets/preview-settings.webp" alt="外观与主题设置" width="100%" />
+      <br />
+      <sub><strong>外观与排版设置</strong> — 多套内置配色实时预览、封面取色与分角色字体</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center">
+      <img src="docs/assets/preview-mini.webp" alt="迷你窗口模式" width="380" />
+      <br />
+      <sub><strong>迷你窗口模式</strong> — 独立紧凑浮窗，实时呈现封面、当前歌词与快捷播控</sub>
+    </td>
+  </tr>
+</table>
 
-## 配置与数据
+---
 
-首次运行会生成 `~/.config/lyren/config.toml`。配置项及默认值见 [default-config.toml](assets/default-config.toml)；配置目录遵循 `XDG_CONFIG_HOME`。
+## 平台支持
 
-播放状态保存在 `~/.local/state/lyren/state.json`，状态目录遵循 `XDG_STATE_HOME`。
+界面能力随各平台适配器声明自动启用，播放地址与可用音质由对应平台响应决定。完整协议细节、能力边界与签名服务规范见 [平台接口与账号连接](docs/integrations.md)。
 
-账号凭据通过 systemd 用户凭据接口加密保存。各平台会话独立管理。
+| 平台 | 发现与搜索 | 账号与会话 | 资料库与歌单维护 | 歌词、评论与主页 |
+|---|---|---|---|---|
+| **网易云音乐** | 推荐、榜单、分类、新歌新碟、日推、私人 FM、心动模式、相似歌曲；歌曲 / 专辑 / 歌手 / 歌单 / 用户搜索 | 二维码登录、XEAPI 加密取流、`systemd` 凭据加密保存 | 喜欢、收藏、关注歌手、云盘、自建歌单增删改与排序 | 逐字 / 翻译 / 音译歌词；完整评论读写、听众主页、听歌排行与动态 |
+| **QQ 音乐** | 推荐、榜单、分类、新歌新碟、猜你喜欢、雷达推荐、相似歌曲、推荐排除项；多维度分页搜索 | 二维码登录、会话自动续期、`systemd` 凭据加密保存 | 喜欢、收藏、关注歌手、自建歌单增删改与排序 | 逐字 / 翻译歌词；完整评论读写、主页资料与关注 / 粉丝列表 |
+| **汽水音乐** | 匿名探索歌单、公开榜单、新歌榜、推荐电台、相似歌曲与登录态个性化推荐 | 支持匿名公开播放；导入签名服务与会话接入个人账号 | 喜欢、收藏、关注歌手、自建歌单增删改与排序 | 公开 / 签名取流与 CENC AAC；逐字歌词；评论读写与公开歌单主页 |
+| **酷狗音乐** | 推荐歌单、榜单、分类歌单、登录态每日推荐；歌曲 / 专辑 / 歌单搜索 | 二维码登录与设备身份 (`dfid`) 持久化保存 | 喜欢歌曲、自建歌单增删改、隐私设置与读回校验 | KRC 逐字歌词与翻译、LRC；歌曲热门 / 最新评论只读与账号主页 |
+| **波点音乐** | 推荐模块、榜单、分类歌单；歌曲 / 专辑 / 歌手 / 歌单分页搜索 | 二维码登录、`systemd` 凭据加密保存 | 喜欢、收藏、关注歌手、自建歌单增删改与排序 | 逐行 / 逐字歌词；歌曲评论点赞与发表、个人及他人公开主页 |
+| **本地音乐库** | 文件夹自动扫描、按曲目 / 专辑 / 歌手浏览与即时筛选 | 无需账号 | `TagLib` 元数据解析、`inotify` 增量监听、本地歌单与 SQLite 索引 | 内嵌 / 同目录歌词与 ReplayGain 响度标签读取 |
 
-汽水音乐支持匿名搜索和公开曲目播放。连接个人账号所需的签名服务、Cookie 和命令行诊断步骤见 [汽水账号连接](docs/integrations.md#汽水账号连接)。
+> 汽水音乐无需账号即可匿名搜索和播放公开曲目；接入个人账号与签名服务的配置与诊断方法见 [汽水账号连接](docs/integrations.md#汽水账号连接)。
 
-## 开发
+---
 
-`./build/lyren --debug` 启用调试日志。
+## 系统架构
 
-`--script FILE` 重放应用内输入并支持截图。回放使用独立的会话总线及 XDG 目录：
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/architecture-dark.png" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/architecture-light.png" />
+    <img src="docs/assets/architecture-light.png" alt="Lyren 系统架构图" width="100%" />
+  </picture>
+  <p><sub>可编辑 Excalidraw 源文件: <a href="docs/assets/architecture.excalidraw">docs/assets/architecture.excalidraw</a></sub></p>
+</div>
 
-```sh
-dbus-run-session -- env \
-  XDG_CONFIG_HOME="$PWD/.scratch/config" \
-  XDG_STATE_HOME="$PWD/.scratch/state" \
-  XDG_CACHE_HOME="$PWD/.scratch/cache" \
-  ./build/lyren --script .scratch/session.txt
-```
+---
 
-`lyren-probe` 提供接口诊断和音频检查；命令及参数见 [lyren-probe.cpp](tools/lyren-probe.cpp)。
+## 相关文档
 
-启用提交前格式化：
-
-```sh
-git config core.hooksPath .githooks
-```
-
-提交钩子使用 `clang-format` 和 Python 3，按 [.clang-format](.clang-format) 格式化暂存的 C/C++ 文件。
-
-Pull Request 自动代码审查配置位于 [.github/workflows/code-review.yml](.github/workflows/code-review.yml)，由 `@deepseek-ai/dsh` 在只读 headless 模式下结合 [.github/CODE_REVIEW.md](.github/CODE_REVIEW.md) 与 [AGENTS.md](AGENTS.md) 执行。工作流在 PR 打开、更新或重新开启时触发，并支持通过 `workflow_dispatch` 手动触发。仓库中需配置以下项：
-
-| 类型 | 名称 | 说明 |
-|---|---|---|
-| Secret | `REVIEW_API_KEY` | 模型接口密钥；未配置或来自 fork 的 PR 会自动跳过 |
-| Variable | `REVIEW_MODEL` | 审查使用的模型名 |
-| Variable | `REVIEW_API_BASE_URL` | 可选，接口基础地址 |
-| Variable | `REVIEW_API_FORMAT` | 可选，接口协议：`gemini`（默认）、`openai`、`anthropic` 或 `llm-pi-ai` 支持的协议名 |
-| Variable | `REVIEW_REASONING_EFFORT` | 可选，推理档位（如 `low` / `medium` / `high`）；留空使用模型默认行为 |
-| Variable | `DSH_VERSION` | 可选，覆盖 `@deepseek-ai/dsh` 版本 |
-
-## 项目结构
-
-| 目录 | 职责 |
-|---|---|
-| [src/core/](src/core/) | 事件循环、协程和基础类型 |
-| [src/wl/](src/wl/) | Wayland 窗口与输入 |
-| [src/gfx/](src/gfx/) | Vulkan 渲染与图像处理 |
-| [src/text/](src/text/) | 字体、文字整形和字形缓存 |
-| [src/ui/](src/ui/) | 界面组件、主题与动效 |
-| [src/net/](src/net/) | HTTP 请求与下载 |
-| [src/audio/](src/audio/) | 缓冲、音频解码与 PipeWire 输出 |
-| [src/media/](src/media/) | 音乐模型、平台契约与歌词 |
-| [src/ncm/](src/ncm/) | 网易云音乐平台适配 |
-| [src/qq/](src/qq/) | QQ 音乐平台适配 |
-| [src/qishui/](src/qishui/) | 汽水音乐平台适配 |
-| [src/kugou/](src/kugou/) | 酷狗音乐平台适配 |
-| [src/bodian/](src/bodian/) | 波点音乐平台适配 |
-| [src/sys/](src/sys/) | 配置、凭据与桌面服务 |
-| [src/app/](src/app/) | 应用装配、图片缓存与保存的状态 |
-| [src/app/model/](src/app/model/) | 播放、曲库、导航、账号、评论与社交的状态和读写 |
-| [src/app/view/](src/app/view/) | 窗口的各个部分：侧栏、页面、播放栏、正在播放、主页与动态、评论、设置、桌面歌词 |
-
-## 文档
-
-- [平台接口与账号连接](docs/integrations.md)
-- [QQ 音乐接口规范](docs/qqmusic-api.md)
-- [资源与调度](docs/performance.md)
-- [测试数据说明](tests/data/README.md)
+- [构建、配置与开发](docs/development.md) — 依赖清单、CMake 构建与测试、目录结构、XDG 路径及开发诊断工具
+- [平台接口与账号连接](docs/integrations.md) — 五平台能力矩阵、汽水签名服务契约与歌单读写一致性约定
+- [QQ 音乐接口规范](docs/qqmusic-api.md) — 请求结构、认证流程、资源标识与签名编码说明
+- [资源与调度](docs/performance.md) — 缓存预算、图片工作池、线程内存布局、CENC 解码与性能测量方法
+- [默认配置模板](assets/default-config.toml) — 全量配置项与默认值参考
+- [测试数据说明](tests/data/README.md) — 音频 / 图像 / 加密测试夹具的生成方式与校验目标

@@ -32,7 +32,7 @@ Release / RelWithDebInfo 默认启用 LTO。`LYREN_NATIVE=ON` 按本机 CPU 生�
 
 内存测量应固定构建参数、窗口尺寸、平台、页面数据和缓存状态，记录 `/proc/<pid>/status` 与 `/proc/<pid>/smaps_rollup`。空闲 CPU 测量在动画和下载结束后读取进程计数；图形验证层的额外开销单独记录。
 
-功能验证通过 CTest 执行。图形测试使用私有 Wayland / Vulkan 会话和独立的数据目录；测试参数见[构建说明](../README.md)。
+功能验证通过 CTest 执行。图形测试使用私有 Wayland / Vulkan 会话和独立的数据目录；测试参数见[构建说明](development.md)。
 
 ## CENC 解码
 
