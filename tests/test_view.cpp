@@ -1893,34 +1893,91 @@ TEST_CASE("appearance settings switch schemes by polarity and open interactive f
         }
         scene.draw(1180, 760);
 
-        const auto *numeric_lbl = scene.find("Numeric font");
-        REQUIRE(numeric_lbl != nullptr);
-        const auto pill = std::ranges::find_if(scene.painter.runs(), [&](const auto &run) {
-            return !run.icon && run.text == "Follow UI font" && std::abs(run.box.y - numeric_lbl->box.y) < 30.f;
-        });
-        REQUIRE(pill != scene.painter.runs().end());
-        scene.click(*pill, 1180, 760);
-        REQUIRE(scene.ui.modal_open());
+        const auto open_numeric_picker = [&] {
+            const auto *numeric_lbl = scene.find("Numeric font");
+            REQUIRE(numeric_lbl != nullptr);
+            const std::string_view expected_pill = scene.config().theme.fonts.numeric.empty() ? "Follow UI font" : std::string_view(scene.config().theme.fonts.numeric);
+            const auto pill = std::ranges::find_if(scene.painter.runs(), [&](const auto &run) {
+                return !run.icon && run.text == expected_pill && std::abs(run.box.y - numeric_lbl->box.y) < 30.f;
+            });
+            REQUIRE(pill != scene.painter.runs().end());
+            scene.click(*pill, 1180, 760);
+            REQUIRE(scene.ui.modal_open());
+        };
+        open_numeric_picker();
 
-        const auto *done = scene.find("Done"), *all_chip = scene.find("All");
-        REQUIRE(done != nullptr);
+        const auto *apply = scene.find("Apply"), *all_chip = scene.find("All");
+        REQUIRE(apply != nullptr);
         REQUIRE(all_chip != nullptr);
-        const float list_top = all_chip->box.bottom(), footer_y = done->box.y;
+        const float list_top = all_chip->box.bottom(), footer_y = apply->box.y;
         const auto filtered = scene.type(target, 1180, 760);
         const auto match = std::ranges::find_if(filtered, [&](const auto &run) {
             return !run.icon && run.text == target && run.box.y > list_top && run.box.y < footer_y - 20.f;
         });
         REQUIRE(match != filtered.end());
+        // Single-clicking previews the font globally without persisting yet.
         scene.click(*match, 1180, 760);
-        REQUIRE_FALSE(scene.setting_changes.empty());
-        CHECK(scene.setting_changes.back() == Change{"theme.fonts", "numeric", toml_quote(target)});
+        CHECK(scene.setting_changes.empty());
+        REQUIRE(scene.previewed_fonts.has_value());
+        CHECK(scene.previewed_fonts->numeric == target);
         CHECK(scene.ui.modal_open());
+
+        // Closing via the top-right close button reverts the live preview and does not save.
+        const auto *close_btn = scene.find("x", true);
+        REQUIRE(close_btn != nullptr);
+        scene.click(*close_btn, 1180, 760);
+        CHECK_FALSE(scene.ui.modal_open());
+        CHECK_FALSE(scene.previewed_fonts.has_value());
+        CHECK(scene.setting_changes.empty());
+
+        // Pressing Esc while the search box is focused closes in one press and reverts immediately.
+        open_numeric_picker();
+        const auto filtered_esc = scene.type(target, 1180, 760);
+        const auto match_esc = std::ranges::find_if(filtered_esc, [&](const auto &run) {
+            return !run.icon && run.text == target && run.box.y > list_top && run.box.y < footer_y - 20.f;
+        });
+        REQUIRE(match_esc != filtered_esc.end());
+        scene.click(*match_esc, 1180, 760);
+        REQUIRE(scene.previewed_fonts.has_value());
+        const auto *search_icon = scene.find("search", true);
+        REQUIRE(search_icon != nullptr);
+        scene.click(*search_icon, 1180, 760);
+        scene.key(XKB_KEY_Escape, 0, 1180, 760);
+        CHECK_FALSE(scene.ui.modal_open());
+        CHECK_FALSE(scene.previewed_fonts.has_value());
+        CHECK(scene.setting_changes.empty());
+
+        // Clicking outside the modal backdrop also closes and reverts immediately.
+        open_numeric_picker();
+        const auto filtered_bg = scene.type(target, 1180, 760);
+        const auto match_bg = std::ranges::find_if(filtered_bg, [&](const auto &run) {
+            return !run.icon && run.text == target && run.box.y > list_top && run.box.y < footer_y - 20.f;
+        });
+        REQUIRE(match_bg != filtered_bg.end());
+        scene.click(*match_bg, 1180, 760);
+        REQUIRE(scene.previewed_fonts.has_value());
+        scene.click(20.f, 20.f, 1180, 760);
+        CHECK_FALSE(scene.ui.modal_open());
+        CHECK_FALSE(scene.previewed_fonts.has_value());
+        CHECK(scene.setting_changes.empty());
+
+        // Reopen, pick the font, verify filter scroll reset, and persist via Enter even after clicking rows/filters.
+        open_numeric_picker();
+        const auto filtered2 = scene.type(target, 1180, 760);
+        const auto match2 = std::ranges::find_if(filtered2, [&](const auto &run) {
+            return !run.icon && run.text == target && run.box.y > list_top && run.box.y < footer_y - 20.f;
+        });
+        REQUIRE(match2 != filtered2.end());
+        scene.click(*match2, 1180, 760);
+        CHECK(scene.setting_changes.empty());
+        REQUIRE(scene.previewed_fonts.has_value());
+        CHECK(scene.previewed_fonts->numeric == target);
 
         const auto *clear_btn = scene.find("circle-x", true);
         REQUIRE(clear_btn != nullptr);
         scene.click(*clear_btn, 1180, 760);
         for (int i = 0; i < 6; ++i) {
-            scene.wheel(590.f, footer_y - 160.f, 200.f, 1180, 760, 0.05);
+            scene.wheel(460.f, footer_y - 160.f, 200.f, 1180, 760, 0.05);
         }
         all_chip = scene.find("All");
         REQUIRE(all_chip != nullptr);
@@ -1928,10 +1985,68 @@ TEST_CASE("appearance settings switch schemes by polarity and open interactive f
         CHECK(std::ranges::any_of(after_filter, [&](const auto &run) {
             return !run.icon && run.text == "Follow UI font" && run.box.y > list_top && run.box.y < footer_y - 180.f;
         }));
-        done = scene.find("Done");
-        REQUIRE(done != nullptr);
-        scene.click(*done, 1180, 760);
+        // Enter still confirms the staged draft even though focus left the search box when clicking rows/filters.
+        scene.key(XKB_KEY_Return, 0, 1180, 760);
         CHECK_FALSE(scene.ui.modal_open());
+        CHECK_FALSE(scene.previewed_fonts.has_value());
+        REQUIRE_FALSE(scene.setting_changes.empty());
+        CHECK(scene.setting_changes.back() == Change{"theme.fonts", "numeric", toml_quote(target)});
+        scene.config().theme.fonts.numeric = target;
+
+        // Reopen with a saved non-mono font: initial filter switches to All and scrolls to it.
+        const auto non_mono = std::ranges::find_if(installed, [](const text::FontInfo &f) {
+            return !f.mono;
+        });
+        if (non_mono != installed.end()) {
+            scene.config().theme.fonts.numeric = non_mono->family;
+            scene.draw(1180, 760);
+            open_numeric_picker();
+            const auto non_mono_runs = scene.draw(1180, 760);
+            CHECK(std::ranges::any_of(non_mono_runs, [&](const auto &run) {
+                return !run.icon && run.text == non_mono->family && run.box.y > list_top && run.box.y < footer_y - 20.f;
+            }));
+            // Up/Down updates specimen preview even when the pointer rests stationary over the list.
+            scene.point(420.f, list_top + 40.f);
+            scene.draw(1180, 760);
+            const auto after_down = scene.key(XKB_KEY_Down, 0, 1180, 760);
+            CHECK(std::ranges::any_of(after_down, [&](const auto &run) {
+                return !run.icon && run.text == "Preview";
+            }));
+            scene.key(XKB_KEY_Escape, 0, 1180, 760);
+            CHECK_FALSE(scene.ui.modal_open());
+            scene.config().theme.fonts.numeric = target;
+        }
+
+        // Reopen with saved font: Reset stages default live preview, Apply saves "".
+        scene.draw(1180, 760);
+        open_numeric_picker();
+        const auto reopened = scene.draw(1180, 760);
+        const auto reset = std::ranges::find_if(reopened | std::views::reverse, [&](const auto &run) {
+            return !run.icon && run.text == "Reset" && std::abs(run.box.y - footer_y) < 20.f;
+        });
+        REQUIRE(reset != reopened.rend());
+        scene.click(*reset, 1180, 760);
+        CHECK(scene.setting_changes.size() == 1);
+        REQUIRE(scene.previewed_fonts.has_value());
+        CHECK(scene.previewed_fonts->numeric.empty());
+        apply = scene.find("Apply");
+        REQUIRE(apply != nullptr);
+        scene.click(*apply, 1180, 760);
+        CHECK_FALSE(scene.ui.modal_open());
+        CHECK_FALSE(scene.previewed_fonts.has_value());
+        CHECK(scene.setting_changes.back() == Change{"theme.fonts", "numeric", "\"\""});
+    }
+
+    SUBCASE("stage pre-caches next and previous large covers while playing") {
+        std::vector<Track> queue{test::Service::song(0), test::Service::song(1), test::Service::song(2)};
+        queue[0].cover = "https://example.invalid/stage-0.jpg";
+        queue[1].cover = "https://example.invalid/stage-1.jpg";
+        queue[2].cover = "https://example.invalid/stage-2.jpg";
+        Scene scene({.dark = true, .queue = queue, .current = 1});
+        scene.shell.stage.show(true);
+        scene.draw(1180, 760);
+        // Each 512x512 cover reserves 1 MiB plus its 48x48 blurred backdrop; all three tracks (current, next, prev) are queued.
+        CHECK(scene.shell.images.bytes() >= 3u * 512u * 512u * 4u);
     }
 
     SUBCASE("clearing queue resets cover accent instead of leaking previous track") {

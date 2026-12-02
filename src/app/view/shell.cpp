@@ -80,6 +80,7 @@ namespace lyren {
       stage(*this, saved),
       desktop(*this, saved),
       set_settings_(std::move(d.set_settings)),
+      preview_fonts_(std::move(d.preview_fonts)),
       open_config_(std::move(d.open_config)),
       desktop_changed_(std::move(d.desktop_changed)),
       list_outputs_(std::move(d.list_outputs)) {

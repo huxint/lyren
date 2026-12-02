@@ -141,10 +141,15 @@ namespace lyren {
                                if (auto r = save_settings(config_, changes); !r) {
                                    return toast(r.error());
                                }
+                               font_preview_.reset();
                                for (const auto &c : changes) {
                                    log::info("config: {}.{} = {}", c.section, c.key, c.value);
                                }
                                config_updated(std::move(previous));
+                           },
+                       .preview_fonts =
+                           [this](std::optional<text::FontSpec> fonts) {
+                               preview_fonts(std::move(fonts));
                            },
                        .desktop_changed =
                            [this] {
@@ -430,6 +435,7 @@ namespace lyren {
         std::tie(saved_w_, saved_h_) = window_->normal_size();
         shell_.stage.on_window_configure(false);
         shell_.save(std::pair{saved_w_, saved_h_}, false);
+        main_.ui.dismiss_overlays();
         main_.frames.reset();
         renderer_.destroy_target(main_.target);
         main_.target = nullptr;
@@ -578,6 +584,7 @@ namespace lyren {
     }
 
     App::~App() {
+        closing_ = true;
         cancel_pending_notification();
         shell_.global_shortcuts = nullptr;
         shell_.save(window_ ? std::optional{window_->normal_size()} : std::nullopt, true);
@@ -592,11 +599,30 @@ namespace lyren {
     }
 
     void App::load_text() {
-        text_.emplace(renderer_, config_.config.theme.fonts);
+        const text::FontSpec &want = font_preview_ ? *font_preview_ : config_.config.theme.fonts;
+        if (text_ && loaded_fonts_ == want) {
+            return;
+        }
+        loaded_fonts_ = want;
+        text_.emplace(renderer_, want);
         shell_.stage.invalidate_text_layout();
         main_.ui.invalidate_text_layout();
         overlay_.ui.invalidate_text_layout();
         tray_surface_.ui.invalidate_text_layout();
+    }
+
+    void App::preview_fonts(std::optional<text::FontSpec> fonts) {
+        if (closing_ || font_preview_ == fonts) {
+            return;
+        }
+        font_preview_ = std::move(fonts);
+        loop_.defer([this] {
+            if (closing_) {
+                return;
+            }
+            load_text();
+            request_redraw();
+        });
     }
 
     bool App::reload_custom_schemes() {
@@ -656,9 +682,7 @@ namespace lyren {
             if (previous.local.folders != config_.config.local.folders) {
                 local_.set_folders(config_.config.local.folders);
             }
-            if (previous.theme.fonts != config_.config.theme.fonts) {
-                load_text();
-            }
+            load_text();
             apply_config();
             if (previous.gpu.device != config_.config.gpu.device) {
                 toast(std::string(tr("GPU changes take effect after restarting")));

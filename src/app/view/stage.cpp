@@ -232,23 +232,25 @@ namespace lyren {
         const float change = ui.progress(playback_.changed_at(), 520);
         const int preview_px = Images::tier(small.w * p.scale()), sharp_px = Images::tier((wide_ ? std::max(420.f, large.cover.w) : stacked.cover.w) * p.scale());
         auto artwork = [&](const std::string &url) {
-            const auto &preview = images_.get(url, static_cast<uint32_t>(preview_px));
-            const float shown = preview.ready ? ui.progress(preview.ready_at, 320, ease::standard) : 0;
-            if (shown < 1) {
-                p.rect(cover, t.fill(1.4f), radius);
-                p.set_zoom(cover.w * 0.36f / 24, cover.x + cover.w / 2, cover.y + cover.h / 2);
-                p.icon("music", ui::center(cover, 24, 24), t.text_dim.with_alpha(0.5f * (1 - shown)));
-                p.set_zoom(1);
-            }
-            if (preview.ready) {
-                Fade fade(p, shown);
-                p.image(cover, preview.tex, radius);
-            }
-            if (np > 0 && sharp_px > preview_px) {
-                if (const auto &sharp = images_.get(url, static_cast<uint32_t>(sharp_px)); sharp.ready) {
-                    Fade fade(p, ui.progress(sharp.ready_at, 240, ease::standard));
-                    p.image(cover, sharp.tex, radius);
+            const auto *sharp = (np > 0 && sharp_px > preview_px) ? &images_.get(url, static_cast<uint32_t>(sharp_px)) : nullptr;
+            const float sharp_shown = sharp && sharp->ready ? ui.progress(sharp->ready_at, 240, ease::standard) : 0.f;
+            if (sharp_shown < 1) {
+                const auto &preview = images_.get(url, static_cast<uint32_t>(preview_px));
+                const float shown = preview.ready ? ui.progress(preview.ready_at, 320, ease::standard) : 0;
+                if (shown < 1) {
+                    p.rect(cover, t.fill(1.4f), radius);
+                    p.set_zoom(cover.w * 0.36f / 24, cover.x + cover.w / 2, cover.y + cover.h / 2);
+                    p.icon("music", ui::center(cover, 24, 24), t.text_dim.with_alpha(0.5f * (1 - shown)));
+                    p.set_zoom(1);
                 }
+                if (preview.ready) {
+                    Fade fade(p, shown);
+                    p.image(cover, preview.tex, radius);
+                }
+            }
+            if (sharp && sharp->ready) {
+                Fade fade(p, sharp_shown);
+                p.image(cover, sharp->tex, radius);
             }
         };
         const Track &before = playback_.previous();
@@ -260,6 +262,26 @@ namespace lyren {
             artwork(track->cover);
         }
         p.rect(cover, {}, radius, t.surface_edge(0.9f).mix(white.with_alpha(0.10f), depth), 1);
+
+        // Pre-cache current (for opening the stage) plus next/previous large covers and blurred backdrops so track
+        // changes render sharp immediately without flashing an upscaled thumbnail.
+        auto warm_cover = [&](const Track *song) {
+            if (!song || song->cover.empty()) {
+                return;
+            }
+            images_.prefetch(song->cover, static_cast<uint32_t>(std::max(sharp_px, preview_px)));
+            images_.prefetch(song->cover, 128, true);
+        };
+        if (np == 0) {
+            warm_cover(track);
+        }
+        const Track *next = playback_.peek_next();
+        if (next && next->cover != track->cover) {
+            warm_cover(next);
+        }
+        if (const Track *prev = playback_.peek_previous(); prev && prev->cover != track->cover && (!next || prev->cover != next->cover)) {
+            warm_cover(prev);
+        }
 
         // While it moves, the text is scaled from glyphs at the stage's sizes instead of being rasterized at a new
         // size every frame. A line that does not fit fades out softly inside its clipped bounds so nothing ever

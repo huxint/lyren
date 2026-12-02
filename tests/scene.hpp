@@ -207,6 +207,7 @@ namespace lyren::test {
         std::optional<CopiedData> copied_data;
         std::vector<ui::Painter::Run> last_offscreen_runs;
         std::vector<std::tuple<std::string, std::string, std::string>> setting_changes;
+        std::optional<text::FontSpec> previewed_fonts;
 
         // The first thing drawn last frame with this text, or this icon's name.
         const ui::Painter::Run *find(std::string_view text, bool icon = false) const {
@@ -284,6 +285,10 @@ namespace lyren::test {
                             for (const auto &c : changes) {
                                 setting_changes.emplace_back(std::string(c.section), std::string(c.key), std::string(c.value));
                             }
+                        },
+                    .preview_fonts =
+                        [this](std::optional<text::FontSpec> fonts) {
+                            previewed_fonts = std::move(fonts);
                         },
                     .desktop_changed = [] {},
                     .open_config = [] {},

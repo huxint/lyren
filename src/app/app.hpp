@@ -120,6 +120,7 @@ namespace lyren {
         void config_updated(Config previous);
         void apply_config();
         void load_text();
+        void preview_fonts(std::optional<text::FontSpec> fonts);
         void toast(std::string message);
         // Replays synthetic input (development aid for visual checks); see main.cpp for the commands.
         void run_script(size_t line);
@@ -132,6 +133,9 @@ namespace lyren {
         gfx::Context gpu_;
         gfx::Renderer renderer_;
         std::optional<TextStack> text_;
+        text::FontSpec loaded_fonts_;
+        std::optional<text::FontSpec> font_preview_;
+        bool closing_ = false;
         std::unique_ptr<wl::Window> window_;
         std::unique_ptr<wl::LayerSurface> lyrics_;
         std::unique_ptr<wl::LayerSurface> tray_menu_;

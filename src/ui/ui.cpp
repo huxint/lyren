@@ -461,6 +461,9 @@ namespace lyren::ui {
     }
 
     void Ui::open_modal(float w, float h, std::move_only_function<void(Ui &, Rect)> body, bool bare) {
+        if (auto cb = std::exchange(modal_on_close_, nullptr)) {
+            cb();
+        }
         modal_ = std::move(body);
         modal_bare_ = bare;
         modal_w_ = w, modal_h_ = h, modal_time_ = now;

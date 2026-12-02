@@ -1,5 +1,7 @@
 #include "app/view/settings.hpp"
 
+#include <xkbcommon/xkbcommon-keysyms.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -252,6 +254,13 @@ namespace lyren {
     };
 
     struct SettingsPage::FontSlot {
+        enum class Kind : uint8_t {
+            latin,
+            cjk,
+            numeric,
+            lyrics
+        };
+        Kind kind;
         std::string_view row_id, title, hint, key, fallback, sample;
         std::string text::FontSpec::*member;
         std::inplace_vector<std::string_view, 4> filters;
@@ -261,39 +270,115 @@ namespace lyren {
         if (!system_fonts_) {
             system_fonts_ = text::list_system_fonts();
         }
+        auto matches_tag = [](const text::FontInfo &f, std::string_view tag) {
+            return tag == "All" || (tag == "CJK" && f.cjk) || (tag == "Mono" && f.mono) || (tag == "Serif" && f.serif) || (tag == "Sans" && !f.serif && !f.mono);
+        };
+        const std::string &initial = env_.config.theme.fonts.*(spec.member);
+        int init_filter = 0;
+        if (!initial.empty()) {
+            if (auto it = std::ranges::find(*system_fonts_, initial, &text::FontInfo::family); it != system_fonts_->end() && !matches_tag(*it, spec.filters[0])) {
+                if (auto all = std::ranges::find(spec.filters, std::string_view("All")); all != spec.filters.end()) {
+                    init_filter = static_cast<int>(all - spec.filters.begin());
+                }
+            }
+        }
         struct State {
+            std::string draft;
             std::string query, cached_query;
             std::vector<const text::FontInfo *> matches;
             int filter = 0, cached_filter = -1;
+            int kbd_idx = -1;
+            float last_px = -1.f, last_py = -1.f;
             bool focus_search = true;
+            bool scroll_to_current = true;
         };
-        ui.open_modal(480, 520, [this, &spec, st = State{}](ui::Ui &u, Rect r) mutable {
+        const float init_w = ui.width >= 720 ? std::min(680.f, ui.width - 40) : std::min(460.f, ui.width - 40);
+        const float init_h = std::min(536.f, ui.height - 64);
+        ui.open_modal(init_w, init_h, [this, &spec, matches_tag, st = State{.draft = initial, .filter = init_filter}](ui::Ui &u, Rect r) mutable {
             auto &p = u.painter();
             const auto &t = u.theme();
             const std::string &current = env_.config.theme.fonts.*(spec.member);
             const std::string_view default_label = lyren::tr(spec.fallback);
 
-            u.resize_modal(std::min(480.f, u.width - 40), std::min(520.f, u.height - 64));
+            auto stage = [&](std::string_view fam) {
+                if (st.draft == fam) {
+                    return;
+                }
+                st.draft.assign(fam);
+                if (st.draft == current) {
+                    shell_.preview_fonts(std::nullopt);
+                } else {
+                    text::FontSpec next = env_.config.theme.fonts;
+                    next.*(spec.member) = st.draft;
+                    shell_.preview_fonts(std::move(next));
+                }
+            };
+            auto commit = [&] {
+                if (st.draft != current) {
+                    shell_.set_setting("theme.fonts", spec.key, toml_quote(st.draft));
+                }
+                u.close_modal();
+            };
+
+            const bool wide_modal = u.width >= 720;
+            u.resize_modal(wide_modal ? std::min(680.f, u.width - 40) : std::min(460.f, u.width - 40), std::min(536.f, u.height - 64));
+
             dialog_title(u, r, lyren::tr(spec.title), lyren::tr(spec.hint));
+            p.rect({r.x, r.y + 58, r.w, 1}, t.line(0.75f));
+
+            constexpr float header_h = 68.f, footer_h = 46.f;
+            Rect body{r.x, r.y + header_h, r.w, std::max(140.f, r.h - header_h - footer_h - 10.f)};
+            const bool split = body.w >= 520.f;
+            Rect list_col, preview_col;
+            if (split) {
+                list_col = ui::cut_left(body, std::round(body.w * 0.54f));
+                ui::cut_left(body, 18.f);
+                preview_col = body;
+            } else {
+                preview_col = ui::cut_top(body, 74.f);
+                ui::cut_top(body, 12.f);
+                list_col = body;
+            }
+
+            // Intercept Escape and Enter before text_box so Esc closes/reverts in one press and Enter works even after clicking list/filter controls.
+            bool enter_pressed = false;
+            if (u.modal_open()) {
+                auto &keys = u.input().keys;
+                for (auto it = keys.begin(); it != keys.end();) {
+                    if (it->keysym == XKB_KEY_Escape) {
+                        it = keys.erase(it);
+                        u.close_modal();
+                        continue;
+                    }
+                    if (it->keysym == XKB_KEY_Return || it->keysym == XKB_KEY_KP_Enter) {
+                        it = keys.erase(it);
+                        enter_pressed = true;
+                        continue;
+                    }
+                    ++it;
+                }
+            }
 
             const ui::Id search_id = u.id("font-search"), list_id = u.id("font-list");
             if (std::exchange(st.focus_search, false)) {
                 u.keep_focus(search_id);
             }
-            u.text_box(search_id, {r.x, r.y + 62, r.w, 36}, st.query, lyren::tr("Search fonts"), "search");
+            const bool submitted = enter_pressed | u.text_box(search_id, {list_col.x, list_col.y, list_col.w, 34.f}, st.query, lyren::tr("Search fonts"), "search");
 
-            float cx = r.x;
-            const float chip_y = r.y + 108;
-            u.push_id(u.id("font-filter"));
-            for (size_t i = 0; i < spec.filters.size(); ++i) {
-                const std::string_view label = lyren::tr(spec.filters[i]);
-                const float cw = u.chip_width(label);
-                if (u.chip(u.id(static_cast<uint64_t>(i)), {cx, chip_y, cw, 28}, label, st.filter == static_cast<int>(i))) {
-                    st.filter = static_cast<int>(i);
+            const float filter_y = list_col.y + 42.f;
+            float seg_w = 0;
+            {
+                std::inplace_vector<std::string_view, 4> labels;
+                float ideal_seg = 0;
+                const auto seg_st = t.style(type::label, {}, text::medium);
+                for (std::string_view f : spec.filters) {
+                    const std::string_view lbl = lyren::tr(f);
+                    labels.push_back(lbl);
+                    ideal_seg += std::ceil(p.measure(lbl, seg_st)) + 24.f;
                 }
-                cx += cw + 8;
+                seg_w = std::min(ideal_seg, std::max(120.f, list_col.w - 38.f));
+                u.segmented(u.id("font-filter"), {list_col.x, filter_y, seg_w, 28.f}, labels, st.filter, true);
             }
-            u.pop_id();
 
             const std::string_view q = trim(st.query);
             if (st.cached_filter != st.filter || st.cached_query != q) {
@@ -303,76 +388,373 @@ namespace lyren {
                     st.matches.push_back(nullptr); // use the default family
                 }
                 for (const auto &f : *system_fonts_) {
-                    if (contains_ci(f.family, q) &&
-                        (tag == "All" || (tag == "CJK" && f.cjk) || (tag == "Mono" && f.mono) || (tag == "Serif" && f.serif) || (tag == "Sans" && !f.serif && !f.mono))) {
+                    if (contains_ci(f.family, q) && matches_tag(f, tag)) {
                         st.matches.push_back(&f);
                     }
                 }
-                u.scroll_to(list_id, 0);
+                if (st.cached_filter >= 0) {
+                    u.scroll_to(list_id, 0);
+                }
+                st.kbd_idx = -1;
                 st.cached_filter = st.filter;
                 st.cached_query = q;
             }
 
-            constexpr float row_h = 40.f, footer_h = 48.f;
-            const float list_top = chip_y + 38.f;
-            const Rect view{r.x - 4, list_top, r.w + 16, std::max(80.f, r.bottom() - footer_h - list_top)};
+            const bool has_default = !st.matches.empty() && st.matches.front() == nullptr;
+            const size_t font_count = st.matches.size() - (has_default ? 1uz : 0uz);
+            {
+                const auto count_txt = int_text(static_cast<int64_t>(font_count));
+                u.label({list_col.x + seg_w + 6.f, filter_y, std::max(0.f, list_col.right() - list_col.x - seg_w - 6.f), 28.f}, count_txt,
+                        t.style(type::micro, t.faint(), text::tabular_nums), Align::right);
+            }
+
+            const float list_top = filter_y + 38.f;
+            const Rect list_box{list_col.x, list_top, list_col.w, std::max(80.f, list_col.bottom() - list_top)};
+            p.rect(list_box, t.fill(0.45f), t.radius, t.surface_edge(1.1f), 1);
+
+            const Rect view = list_box.inset(4, 4);
+            constexpr float row_h = 38.f, default_sep_h = 9.f;
             const size_t total_rows = st.matches.size();
-            const float off = u.begin_scroll(list_id, view, static_cast<float>(total_rows) * row_h);
+            const bool has_default_sep = has_default && total_rows > 1;
+            auto row_y_at = [&](size_t i) {
+                return static_cast<float>(i) * row_h + (has_default_sep && i > 0 ? default_sep_h : 0.f);
+            };
+            const float content_h = static_cast<float>(total_rows) * row_h + (has_default_sep ? default_sep_h : 0.f);
+
+            auto find_selected_idx = [&]() -> int {
+                for (size_t i = 0; i < total_rows; ++i) {
+                    const std::string_view fam = st.matches[i] ? std::string_view(st.matches[i]->family) : std::string_view{};
+                    if (fam == st.draft) {
+                        return static_cast<int>(i);
+                    }
+                }
+                return -1;
+            };
+
+            const bool ptr_moved = st.last_px >= 0.f && (std::abs(u.input().x - st.last_px) > 0.5f || std::abs(u.input().y - st.last_py) > 0.5f);
+            st.last_px = u.input().x;
+            st.last_py = u.input().y;
+            if (ptr_moved) {
+                st.kbd_idx = -1;
+            }
+
+            float off = u.begin_scroll(list_id, view, content_h);
+            if (std::exchange(st.scroll_to_current, false)) {
+                float target = 0.f;
+                if (!st.draft.empty()) {
+                    if (const int sel = find_selected_idx(); sel > 0) {
+                        const float sy = row_y_at(static_cast<size_t>(sel));
+                        if (sy + row_h > view.h) {
+                            target = std::max(0.f, sy - (view.h - row_h) * 0.5f);
+                        }
+                    }
+                }
+                u.scroll_to(list_id, target);
+                off = u.scroll_offset(list_id);
+            }
+
+            // Up/Down arrows step through the filtered list regardless of search box focus.
+            if (u.modal_open() && total_rows > 0) {
+                auto &keys = u.input().keys;
+                for (auto it = keys.begin(); it != keys.end();) {
+                    const bool up = it->keysym == XKB_KEY_Up || it->keysym == XKB_KEY_KP_Up;
+                    const bool down = it->keysym == XKB_KEY_Down || it->keysym == XKB_KEY_KP_Down;
+                    if (!up && !down) {
+                        ++it;
+                        continue;
+                    }
+                    int base = st.kbd_idx >= 0 ? st.kbd_idx : find_selected_idx();
+                    if (base < 0) {
+                        base = down ? -1 : static_cast<int>(total_rows);
+                    }
+                    st.kbd_idx = std::clamp(base + (down ? 1 : -1), 0, static_cast<int>(total_rows) - 1);
+                    const float ry = row_y_at(static_cast<size_t>(st.kbd_idx));
+                    const float cur_off = u.scroll_offset(list_id);
+                    if (ry < cur_off) {
+                        u.scroll_to(list_id, ry, true);
+                        off = u.scroll_offset(list_id);
+                    } else if (ry + row_h > cur_off + view.h) {
+                        u.scroll_to(list_id, ry + row_h - view.h, true);
+                        off = u.scroll_offset(list_id);
+                    }
+                    it = keys.erase(it);
+                    u.redraw();
+                }
+            }
+
+            const bool scrolls = content_h > view.h;
+            const float right_pad = scrolls ? 16.f : 10.f;
 
             std::optional<std::string_view> picked;
+            bool commit_now = false;
+            if (submitted && u.modal_open()) {
+                if (total_rows > 0) {
+                    const int idx = (st.kbd_idx >= 0 && st.kbd_idx < static_cast<int>(total_rows)) ? st.kbd_idx : (!q.empty() ? 0 : -1);
+                    if (idx >= 0) {
+                        const auto *info = st.matches[static_cast<size_t>(idx)];
+                        picked = info ? std::string_view(info->family) : std::string_view{};
+                        commit_now = true;
+                    }
+                }
+                if (!commit_now && st.draft != current) {
+                    commit_now = true;
+                }
+            }
+
+            int hovered_now = -1;
             u.push_id(u.id("font-items"));
-            const size_t first_row = static_cast<size_t>(std::max(0.f, std::floor(off / row_h)));
+            const size_t first_row = off < row_h ? 0uz : static_cast<size_t>(std::max(0.f, std::floor((off - (has_default_sep ? default_sep_h : 0.f)) / row_h)));
             const size_t last_row = std::min(total_rows, static_cast<size_t>(std::ceil((off + view.h) / row_h)) + 1);
             for (size_t row_i = first_row; row_i < last_row; ++row_i) {
                 const auto *info = st.matches[row_i];
                 const std::string_view family = info ? std::string_view(info->family) : std::string_view{};
-                const bool selected = family == current;
-                const Rect row{view.x, view.y - off + static_cast<float>(row_i) * row_h, r.w + 8, row_h};
+                const bool selected = family == st.draft;
+                const bool kbd_focus = st.kbd_idx == static_cast<int>(row_i);
+                const Rect row{view.x, view.y - off + row_y_at(row_i), view.w, row_h};
                 const ui::Id rid = u.id(family);
                 const auto it = u.interact(rid, row);
                 if (it.hovered) {
                     u.cursor = wl::Cursor::pointer;
+                    hovered_now = static_cast<int>(row_i);
                 }
-                const float hot = u.anim(rid, it.hovered ? 1.f : 0.f, pace::quick);
+                const float hot = u.anim(rid, (st.kbd_idx >= 0 ? kbd_focus : it.hovered) ? 1.f : 0.f, pace::quick);
                 if (selected) {
-                    p.rect(row.inset(1), t.accent.with_alpha(0.11f + 0.05f * hot), t.radius_s());
-                    p.icon("check", {row.x + 12, row.y + (row.h - 14) / 2, 14, 14}, t.accent);
+                    p.rect(row.inset(1), t.accent.with_alpha(0.12f + 0.05f * hot), t.radius_s());
                 } else if (hot > 0) {
                     p.rect(row.inset(1), t.fill(hot), t.radius_s());
                 }
-                const uint16_t pf = info ? p.preview_face(info->path, info->index) : text::no_face;
-                float right = row.right() - 12;
+                float right = row.right() - right_pad;
+                if (selected) {
+                    p.icon("check", {right - 14.f, row.y + (row.h - 14.f) / 2, 14.f, 14.f}, t.accent);
+                    right -= 20.f;
+                }
                 if (info) {
-                    ui::TextStyle sample_st = t.style(type::label, t.text_dim);
-                    sample_st.face = pf;
-                    const float sw = std::min(110.f, std::ceil(p.measure(spec.sample, sample_st)) + 4);
-                    u.label({right - sw, row.y, sw, row.h}, spec.sample, sample_st, Align::right);
-                    right -= sw + 12;
+                    const std::string_view tag = info->mono ? "Mono" : info->serif ? "Serif" : std::string_view{};
+                    if (!tag.empty()) {
+                        const auto tag_st = t.style(type::micro, t.faint());
+                        const float tw = std::ceil(p.measure(tag, tag_st)) + 2.f;
+                        u.label({right - tw, row.y, tw, row.h}, tag, tag_st, Align::right);
+                        right -= tw + 8.f;
+                    }
                 }
-                ui::TextStyle name_st = t.style(type::lead, selected ? t.accent : t.text);
+                const uint16_t pf = info ? p.preview_face(info->path, info->index) : text::no_face;
+                ui::TextStyle name_st = t.style(type::body, selected ? t.accent : t.text, selected ? text::medium : 0);
                 name_st.face = pf;
-                u.label({row.x + 34, row.y, std::max(0.f, right - row.x - 34), row.h}, info ? family : default_label, name_st);
-                if (it.clicked) {
+                u.label({row.x + 12.f, row.y, std::max(0.f, right - row.x - 12.f), row.h}, info ? family : default_label, name_st);
+                if (it.double_clicked && u.modal_open()) {
                     picked = family;
+                    commit_now = true;
+                    st.kbd_idx = -1;
+                } else if (it.clicked && u.modal_open()) {
+                    picked = family;
+                    st.kbd_idx = -1;
                 }
+            }
+            if (has_default_sep && off < row_h + default_sep_h) {
+                p.rect({view.x + 10.f, view.y - off + row_h + 4.f, std::max(0.f, view.w - 20.f), 1}, t.line(0.55f));
             }
             if (total_rows == 0) {
-                u.label({view.x, view.y + 36, r.w, 28}, lyren::tr("No matching fonts"), t.style(type::label, t.faint()), Align::center);
+                u.label({view.x, view.y + 40.f, view.w, 28.f}, lyren::tr("No matching fonts"), t.style(type::label, t.faint()), Align::center);
             }
             u.pop_id();
+            const ui::Color list_bg = t.elevated.mix(t.text, (t.dark ? 0.06f : 0.045f) * 0.45f);
+            if (off > 0.5f) {
+                p.gradient({view.x, view.y, view.w, 12.f}, list_bg.with_alpha(0.95f), list_bg.with_alpha(0));
+            }
+            if (off + view.h < content_h - 0.5f) {
+                p.gradient({view.x, view.bottom() - 12.f, view.w, 12.f}, list_bg.with_alpha(0), list_bg.with_alpha(0.95f));
+            }
             u.end_scroll();
 
-            p.rect({r.x, r.bottom() - footer_h + 4, r.w, 1}, t.line(0.7f));
-            const auto done_lbl = lyren::tr("Done");
-            const float bw = std::max(76.f, u.button_width(done_lbl));
-            const Rect done_r{r.right() - bw, r.bottom() - control::medium, bw, control::medium};
-            u.label({r.x, done_r.y, std::max(0.f, done_r.x - r.x - 12), done_r.h}, current.empty() ? default_label : std::string_view(current), t.style(type::caption, t.text_dim));
-            if (u.button(u.id("font-done"), done_r, done_lbl, ui::ButtonKind::primary)) {
+            // Resolve which font to showcase in the live specimen card: keyboard > hovered > staged draft.
+            const text::FontInfo *draft_info = nullptr;
+            if (!st.draft.empty()) {
+                if (auto it = std::ranges::find(*system_fonts_, st.draft, &text::FontInfo::family); it != system_fonts_->end()) {
+                    draft_info = &*it;
+                }
+            }
+            const int preview_row = (st.kbd_idx >= 0 && st.kbd_idx < static_cast<int>(total_rows)) ? st.kbd_idx : hovered_now;
+            const bool has_preview_override = preview_row >= 0;
+            const text::FontInfo *shown_info = has_preview_override ? st.matches[static_cast<size_t>(preview_row)] : draft_info;
+            const std::string_view shown_family = shown_info ? std::string_view(shown_info->family) : std::string_view{};
+            const bool previewing_other = has_preview_override && shown_family != st.draft;
+            const bool dirty = st.draft != current;
+            const uint16_t preview_pf = shown_info ? p.preview_face(shown_info->path, shown_info->index) : text::no_face;
+
+            // Live specimen panel.
+            p.rect(preview_col, t.fill(0.52f), t.radius, t.surface_edge(1.1f), 1);
+            auto face_style = [&](float sz, ui::Color col, uint8_t feats = 0) {
+                ui::TextStyle st_out = t.style(sz, col, feats);
+                st_out.face = preview_pf;
+                return st_out;
+            };
+            const std::string_view status_lbl = previewing_other ? lyren::tr_ctx("font", "Preview") : dirty ? lyren::tr("Selected") : lyren::tr("Active");
+            const ui::Color status_col = (previewing_other || dirty) ? t.accent : t.faint();
+            if (split) {
+                const Rect inner = preview_col.inset(18, 16);
+                u.label({inner.x, inner.y, 90.f, 20.f}, status_lbl, t.style(type::micro, status_col, text::medium));
+                // Subtle attribute badges for the previewed font.
+                std::inplace_vector<std::string_view, 2> badges;
+                if (!shown_info) {
+                    badges.push_back(lyren::tr("Default"));
+                } else {
+                    if (shown_info->cjk) {
+                        badges.push_back("CJK");
+                    }
+                    badges.push_back(shown_info->mono ? "Mono" : shown_info->serif ? "Serif" : "Sans");
+                }
+                float bx = inner.right();
+                const auto badge_st = t.style(type::micro, t.text_dim);
+                for (auto b : badges | std::views::reverse) {
+                    const float bw = std::ceil(p.measure(b, badge_st)) + 14.f;
+                    bx -= bw;
+                    const Rect pill{bx, inner.y, bw, 20.f};
+                    p.rect(pill, t.fill(0.95f), t.round(pill.h));
+                    u.label(pill, b, badge_st, Align::center);
+                    bx -= 6.f;
+                }
+
+                constexpr float meta_h = 42.f;
+                const Rect spec_area{inner.x, inner.y + 30.f, inner.w, std::max(80.f, inner.h - 30.f - meta_h - 10.f)};
+                u.push_clip(spec_area);
+                float y = spec_area.y;
+                const uint8_t num_feat = shown_info ? text::tabular_nums : 0;
+                switch (spec.kind) {
+                    case FontSlot::Kind::latin: {
+                        const auto hero = face_style(30, t.text);
+                        u.label({spec_area.x, y, spec_area.w, 42.f}, "Aa Bb", hero);
+                        y += 48.f;
+                        p.rect({spec_area.x, y, spec_area.w, 1}, t.line(0.55f));
+                        y += 14.f;
+                        u.label({spec_area.x, y, spec_area.w, 24.f}, "Faded Light", face_style(type::heading, t.text, text::semibold));
+                        y += 23.f;
+                        u.label({spec_area.x, y, spec_area.w, 19.f}, "PYLOT · Solai", face_style(type::label, t.text_dim));
+                        y += 30.f;
+                        const auto prose = face_style(type::label, t.text.with_alpha(0.86f));
+                        u.label({spec_area.x, y, spec_area.w, 20.f}, "The quick brown fox jumps", prose);
+                        y += 20.f;
+                        u.label({spec_area.x, y, spec_area.w, 20.f}, "over the lazy dog.", prose);
+                        y += 28.f;
+                        const auto chars = face_style(type::caption, t.text_dim);
+                        u.label({spec_area.x, y, spec_area.w, 18.f}, "ABCDEFGHIJKLM", chars);
+                        y += 18.f;
+                        u.label({spec_area.x, y, spec_area.w, 18.f}, "0123456789  ()[]-:/", chars);
+                        break;
+                    }
+                    case FontSlot::Kind::cjk: {
+                        u.label({spec_area.x, y, spec_area.w, 42.f}, "弦间旋律", face_style(28, t.text));
+                        y += 48.f;
+                        p.rect({spec_area.x, y, spec_area.w, 1}, t.line(0.55f));
+                        y += 14.f;
+                        u.label({spec_area.x, y, spec_area.w, 24.f}, "夜航星", face_style(type::heading, t.text, text::semibold));
+                        y += 23.f;
+                        u.label({spec_area.x, y, spec_area.w, 19.f}, "雨夜霓虹与温柔节拍", face_style(type::label, t.text_dim));
+                        y += 30.f;
+                        const auto prose = face_style(type::label, t.text.with_alpha(0.86f));
+                        u.label({spec_area.x, y, spec_area.w, 20.f}, "风穿过城市与灯火,", prose);
+                        y += 20.f;
+                        u.label({spec_area.x, y, spec_area.w, 20.f}, "把未说出口的旋律留在耳边.", prose);
+                        y += 28.f;
+                        u.label({spec_area.x, y, spec_area.w, 18.f}, "无损音质 (FLAC), 共 12 首", face_style(type::caption, t.text_dim));
+                        break;
+                    }
+                    case FontSlot::Kind::numeric: {
+                        u.label({spec_area.x, y, spec_area.w, 44.f}, "03:42", face_style(32, t.text, num_feat));
+                        y += 50.f;
+                        p.rect({spec_area.x, y, spec_area.w, 1}, t.line(0.55f));
+                        y += 16.f;
+                        // Mini playback progress mock.
+                        const auto tm_st = face_style(type::micro, t.text_dim, num_feat);
+                        u.label({spec_area.x, y, 48.f, 16.f}, "01:28", tm_st);
+                        u.label({spec_area.right() - 48.f, y, 48.f, 16.f}, "04:15", tm_st, Align::right);
+                        y += 20.f;
+                        p.rect({spec_area.x, y, spec_area.w, 3.f}, t.text.with_alpha(0.14f), 1.5f);
+                        p.rect({spec_area.x, y, spec_area.w * 0.36f, 3.f}, t.accent, 1.5f);
+                        y += 22.f;
+                        const auto spec_st = face_style(type::label, t.text.with_alpha(0.86f), num_feat);
+                        u.label({spec_area.x, y, spec_area.w, 20.f}, "FLAC 24-bit  96.0 kHz", spec_st);
+                        y += 22.f;
+                        u.label({spec_area.x, y, spec_area.w, 20.f}, "1,411 kbps  +1.25 dB", face_style(type::caption, t.text_dim, num_feat));
+                        y += 32.f;
+                        u.label({spec_area.x, y, spec_area.w, 20.f}, "0 1 2 3 4 5 6 7 8 9", face_style(type::lead, t.text_dim, num_feat));
+                        y += 22.f;
+                        u.label({spec_area.x, y, spec_area.w, 18.f}, "12,345  99.8%  : / -", face_style(type::caption, t.faint(), num_feat));
+                        break;
+                    }
+                    case FontSlot::Kind::lyrics: {
+                        const ui::Color stage_bg = t.dark ? t.bg.with_alpha(0.65f) : ui::Color{0.09f, 0.09f, 0.11f, 1.f};
+                        const Rect box{spec_area.x, y, spec_area.w, 140.f};
+                        p.rect(box, stage_bg, t.radius_s(), t.surface_edge(1.1f), 1);
+                        const Rect in_box = box.inset(14, 14);
+                        float ly = in_box.y;
+                        u.label({in_box.x, ly, in_box.w, 20.f}, "风吹过雨夜霓虹", face_style(type::label, white.with_alpha(0.36f)));
+                        ly += 26.f;
+                        u.label({in_box.x, ly, in_box.w, 28.f}, "把旋律留在耳边", face_style(20, white, text::semibold));
+                        ly += 29.f;
+                        u.label({in_box.x, ly, in_box.w, 20.f}, "Neon rain across the street", face_style(type::caption, white.with_alpha(0.68f)));
+                        ly += 27.f;
+                        u.label({in_box.x, ly, in_box.w, 20.f}, "灯火尽头是黎明", face_style(type::label, white.with_alpha(0.42f)));
+                        y = box.bottom() + 18.f;
+                        u.label({spec_area.x, y, spec_area.w, 20.f}, "Faded Light · 弦间旋律", face_style(type::label, t.text.with_alpha(0.84f)));
+                        y += 22.f;
+                        u.label({spec_area.x, y, spec_area.w, 18.f}, "03:42  PYLOT · Solai", face_style(type::caption, t.text_dim));
+                        break;
+                    }
+                }
+                u.pop_clip();
+
+                const float meta_y = inner.bottom() - meta_h;
+                p.rect({inner.x, meta_y - 6.f, inner.w, 1}, t.line(0.55f));
+                u.label({inner.x, meta_y, inner.w, 20.f}, shown_info ? shown_family : default_label, t.style(type::label, t.text, text::medium));
+                const std::string_view sub_note = previewing_other ? lyren::tr("Click to select") : lyren::tr(spec.hint);
+                u.label({inner.x, meta_y + 20.f, inner.w, 18.f}, sub_note, t.style(type::micro, t.faint()));
+            } else {
+                const Rect inner = preview_col.inset(14, 10);
+                const float badge_w = std::ceil(p.measure(status_lbl, t.style(type::micro, {}, text::medium))) + 4.f;
+                u.label({inner.x, inner.y, std::max(0.f, inner.w - badge_w - 8.f), 18.f}, shown_info ? shown_family : default_label,
+                        t.style(type::caption, t.text_dim, text::medium));
+                u.label({inner.right() - badge_w, inner.y, badge_w, 18.f}, status_lbl, t.style(type::micro, status_col, text::medium), Align::right);
+                u.label({inner.x, inner.y + 22.f, inner.w, 30.f}, spec.sample,
+                        face_style(type::title, t.text, spec.kind == FontSlot::Kind::numeric && shown_info ? text::tabular_nums : 0));
+            }
+
+            // Footer: optional Reset on the left, Cancel + Apply on the right.
+            p.rect({r.x, r.bottom() - footer_h, r.w, 1}, t.line(0.75f));
+            const float btn_y = r.bottom() - control::medium;
+            if (!st.draft.empty()) {
+                const auto reset_lbl = lyren::tr("Reset");
+                const float reset_w = u.button_width(reset_lbl, true);
+                if (u.button(u.id("font-reset"), {r.x, btn_y, reset_w, control::medium}, reset_lbl, ui::ButtonKind::ghost, "rotate-ccw") && u.modal_open()) {
+                    picked = std::string_view{};
+                    st.kbd_idx = -1;
+                    if (has_default) {
+                        u.scroll_to(list_id, 0, true);
+                    }
+                }
+            }
+            const auto apply_lbl = lyren::tr("Apply"), cancel_lbl = lyren::tr("Cancel");
+            const float apply_w = std::max(76.f, u.button_width(apply_lbl));
+            const float cancel_w = std::max(72.f, u.button_width(cancel_lbl));
+            const Rect apply_r{r.right() - apply_w, btn_y, apply_w, control::medium};
+            const Rect cancel_r{apply_r.x - cancel_w - 8.f, btn_y, cancel_w, control::medium};
+            if (u.button(u.id("font-cancel"), cancel_r, cancel_lbl, ui::ButtonKind::ghost) && u.modal_open()) {
                 u.close_modal();
             }
-            if (picked && *picked != current) {
-                shell_.set_setting("theme.fonts", spec.key, toml_quote(*picked));
+            {
+                ui::Enabled can_apply(u, dirty);
+                if (u.button(u.id("font-apply"), apply_r, apply_lbl, ui::ButtonKind::primary) && u.modal_open()) {
+                    commit_now = true;
+                }
             }
+            if (picked) {
+                stage(*picked);
+            }
+            if (commit_now) {
+                commit();
+            }
+        });
+        ui.on_modal_close([this] {
+            shell_.preview_fonts(std::nullopt);
         });
     }
 
@@ -646,10 +1028,34 @@ namespace lyren {
         }
 
         static const std::array<FontSlot, 4> font_slot_specs{{
-            {"font-latin", "Latin font", "English text and symbols", "latin", "System default", "Aa 123", &text::FontSpec::latin, {"All", "Sans", "Serif", "Mono"}},
-            {"font-cjk", "Chinese font", "Chinese text and punctuation", "cjk", "System default", "弦间", &text::FontSpec::cjk, {"CJK", "All"}},
-            {"font-numeric", "Numeric font", "Timers, counts and audio specs", "numeric", "Follow UI font", "03:42", &text::FontSpec::numeric, {"Mono", "All"}},
-            {"font-lyrics", "Lyrics font", "Now playing and desktop lyrics", "lyrics", "Follow UI font", "弦间旋律", &text::FontSpec::lyrics, {"All", "CJK", "Serif"}},
+            {FontSlot::Kind::latin,
+             "font-latin",
+             "Latin font",
+             "English text and symbols",
+             "latin",
+             "System default",
+             "Aa Bb 123",
+             &text::FontSpec::latin,
+             {"All", "Sans", "Serif", "Mono"}},
+            {FontSlot::Kind::cjk, "font-cjk", "Chinese font", "Chinese text and punctuation", "cjk", "System default", "弦间旋律", &text::FontSpec::cjk, {"CJK", "All"}},
+            {FontSlot::Kind::numeric,
+             "font-numeric",
+             "Numeric font",
+             "Timers, counts and audio specs",
+             "numeric",
+             "Follow UI font",
+             "03:42 / 04:18",
+             &text::FontSpec::numeric,
+             {"Mono", "All"}},
+            {FontSlot::Kind::lyrics,
+             "font-lyrics",
+             "Lyrics font",
+             "Now playing and desktop lyrics",
+             "lyrics",
+             "Follow UI font",
+             "把旋律留在耳边",
+             &text::FontSpec::lyrics,
+             {"All", "CJK", "Serif"}},
         }};
         for (size_t i = 0; i < font_slot_specs.size(); ++i) {
             const auto &spec = font_slot_specs[i];

@@ -64,6 +64,8 @@ namespace lyren {
         const Config &config;
         // Applies one or more TOML setting changes atomically; config reflects them once this returns.
         std::move_only_function<void(std::span<const SettingChange>)> set_settings;
+        // Live in-memory font preview while picking fonts; nullopt reverts to the saved config.
+        std::move_only_function<void(std::optional<text::FontSpec>)> preview_fonts;
         std::move_only_function<void()> desktop_changed;
         std::move_only_function<void()> open_config;                 // in the user's editor
         std::move_only_function<void()> redraw;                      // async results arrived
@@ -119,6 +121,11 @@ namespace lyren {
         }
         void set_settings(std::span<const SettingChange> changes) {
             set_settings_(changes);
+        }
+        void preview_fonts(std::optional<text::FontSpec> fonts) {
+            if (preview_fonts_) {
+                preview_fonts_(std::move(fonts));
+            }
         }
         void open_config() {
             open_config_();
@@ -185,6 +192,7 @@ namespace lyren {
         std::shared_ptr<int> life_ = std::make_shared<int>(0);
         uint64_t uri_gen_ = 0;
         std::move_only_function<void(std::span<const SettingChange>)> set_settings_;
+        std::move_only_function<void(std::optional<text::FontSpec>)> preview_fonts_;
         std::move_only_function<void()> open_config_, desktop_changed_;
         std::move_only_function<std::vector<std::pair<std::string, std::string>>()> list_outputs_;
         std::optional<PendingImport> pending_import_;

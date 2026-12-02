@@ -307,6 +307,10 @@ namespace lyren::ui {
         }
         // bare: no panel, padding or close button around the body, for a picture shown large.
         void open_modal(float w, float h, std::move_only_function<void(Ui &, Rect)> body, bool bare = false);
+        // Runs once as soon as the current modal starts closing, is dismissed, or is replaced.
+        void on_modal_close(std::move_only_function<void()> cb) {
+            modal_on_close_ = std::move(cb);
+        }
         // A closing modal is still drawn while it fades out but no longer takes input.
         bool modal_open() const {
             return (modal_ || modal_running_) && modal_closed_ < 0;
@@ -318,6 +322,9 @@ namespace lyren::ui {
         void close_modal() {
             if (modal_closed_ < 0) {
                 modal_closed_ = now, focus = 0, redraw_ = true;
+                if (auto cb = std::exchange(modal_on_close_, nullptr)) {
+                    cb();
+                }
             }
         }
         // Immediately clears keyboard focus and dismisses any open modal, context menu, or popover (e.g. entering mini mode).
@@ -326,6 +333,9 @@ namespace lyren::ui {
             if (!modal_running_) {
                 modal_ = nullptr;
                 modal_closed_ = -1;
+                if (auto cb = std::exchange(modal_on_close_, nullptr)) {
+                    cb();
+                }
             } else {
                 close_modal();
             }
@@ -428,6 +438,7 @@ namespace lyren::ui {
         Rect popover_rect_;
         std::move_only_function<void(Ui &, Rect)> popover_;
         std::move_only_function<void(Ui &, Rect)> modal_;
+        std::move_only_function<void()> modal_on_close_;
         float modal_w_ = 0, modal_h_ = 0;
         double modal_time_ = 0, modal_closed_ = -1;
         bool modal_bare_ = false, modal_running_ = false;
