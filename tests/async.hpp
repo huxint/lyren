@@ -26,14 +26,31 @@ namespace lyren::test {
 
     struct Gate {
         std::coroutine_handle<> waiter{};
-        bool await_ready() const noexcept {
-            return false;
+        struct Awaiter {
+            Gate &gate;
+            std::coroutine_handle<> handle{};
+            ~Awaiter() {
+                if (handle && gate.waiter == handle) {
+                    gate.waiter = {};
+                }
+            }
+            bool await_ready() const noexcept {
+                return false;
+            }
+            void await_suspend(std::coroutine_handle<> h) {
+                REQUIRE_FALSE(gate.waiter);
+                gate.waiter = handle = h;
+            }
+            void await_resume() noexcept {
+                handle = {};
+            }
+        };
+        Awaiter operator co_await() noexcept {
+            return {*this};
         }
-        void await_suspend(std::coroutine_handle<> h) {
-            REQUIRE_FALSE(waiter);
-            waiter = h;
+        bool waiting() const noexcept {
+            return static_cast<bool>(waiter);
         }
-        void await_resume() const noexcept {}
         void release() {
             REQUIRE(waiter);
             std::exchange(waiter, {}).resume();

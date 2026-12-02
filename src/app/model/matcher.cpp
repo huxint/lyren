@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <coroutine>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "core/string_map.hpp"
@@ -348,6 +350,136 @@ namespace lyren {
         co_return std::nullopt;
     }
 
+    namespace {
+        struct PlatformLyrics {
+            std::optional<FallbackLyrics> match;
+            bool word_timed = false;
+            int quality = -1;
+        };
+
+        Task<PlatformLyrics> lookup_platform_lyrics(Env &env, SourceKey key, const std::string &query, const Track &target, bool need_word_timing) {
+            Provider &provider = env.provider(key.source, key.instance);
+            auto res = co_await provider.search(query, SearchKind::tracks, 0, 10);
+            if (!res || res->tracks.empty()) {
+                co_return PlatformLyrics{};
+            }
+            std::vector<std::pair<int, size_t>> ranked;
+            ranked.reserve(res->tracks.size());
+            for (size_t i = 0; i < res->tracks.size(); ++i) {
+                const auto m = score_match(target, res->tracks[i]);
+                // Strict matching so cross-platform lyrics stay synchronized with the playing track.
+                if (m.acceptable && m.score >= 70 && m.duration_diff <= 4) {
+                    ranked.emplace_back(m.score, i);
+                }
+            }
+            std::ranges::stable_sort(ranked, [](const auto &a, const auto &b) {
+                return a.first > b.first;
+            });
+            PlatformLyrics best;
+            const size_t tries = std::min<size_t>(ranked.size(), 2);
+            for (size_t k = 0; k < tries; ++k) {
+                Track cand = res->tracks[ranked[k].second];
+                auto r = co_await provider.lyrics(cand);
+                if (!r || r->empty()) {
+                    continue;
+                }
+                if (has_word_timing(*r)) {
+                    co_return PlatformLyrics{.match = FallbackLyrics{std::move(cand), std::move(*r)}, .word_timed = true, .quality = 0};
+                }
+                if (!need_word_timing) {
+                    const int q = (has_translation(*r) ? 2 : 0) + (has_romanization(*r) ? 1 : 0);
+                    if (!best.match || q > best.quality) {
+                        best.match = FallbackLyrics{std::move(cand), std::move(*r)};
+                        best.quality = q;
+                    }
+                }
+            }
+            co_return best;
+        }
+
+        struct LyricFanOut {
+            std::vector<std::optional<PlatformLyrics>> slots;
+            size_t remaining = 0;
+            std::optional<FallbackLyrics> winner;
+            bool done = false;
+            std::coroutine_handle<> caller;
+
+            std::coroutine_handle<> finish(size_t index, PlatformLyrics res) {
+                slots[index] = std::move(res);
+                --remaining;
+                if (!done && slots[index]->word_timed && slots[index]->match) {
+                    winner = std::move(slots[index]->match);
+                    done = true;
+                } else if (!done && remaining == 0) {
+                    int best_q = -1;
+                    for (auto &slot : slots) {
+                        if (slot && slot->match && slot->quality > best_q) {
+                            best_q = slot->quality;
+                            winner = std::move(slot->match);
+                        }
+                    }
+                    done = true;
+                }
+                return done && caller ? std::exchange(caller, {}) : std::noop_coroutine();
+            }
+        };
+
+        struct LyricBranch {
+            struct promise_type {
+                LyricFanOut *state = nullptr;
+                size_t index = 0;
+                PlatformLyrics result;
+                LyricBranch get_return_object() {
+                    return LyricBranch{std::coroutine_handle<promise_type>::from_promise(*this)};
+                }
+                std::suspend_always initial_suspend() noexcept {
+                    return {};
+                }
+                struct Final {
+                    bool await_ready() noexcept {
+                        return false;
+                    }
+                    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> h) noexcept {
+                        auto &p = h.promise();
+                        return p.state->finish(p.index, std::move(p.result));
+                    }
+                    void await_resume() noexcept {}
+                };
+                Final final_suspend() noexcept {
+                    return {};
+                }
+                void return_value(PlatformLyrics v) noexcept {
+                    result = std::move(v);
+                }
+                void unhandled_exception() {
+                    std::terminate();
+                }
+            };
+
+            std::coroutine_handle<promise_type> h;
+            explicit LyricBranch(std::coroutine_handle<promise_type> handle) noexcept
+            : h(handle) {}
+            LyricBranch(LyricBranch &&o) noexcept
+            : h(std::exchange(o.h, {})) {}
+            LyricBranch(const LyricBranch &) = delete;
+            LyricBranch &operator=(const LyricBranch &) = delete;
+            ~LyricBranch() {
+                if (h) {
+                    h.destroy();
+                }
+            }
+            void start(LyricFanOut &state, size_t index) {
+                h.promise().state = &state;
+                h.promise().index = index;
+                h.resume();
+            }
+        };
+
+        LyricBranch run_lyric_branch(Task<PlatformLyrics> task) {
+            co_return co_await std::move(task);
+        }
+    } // namespace
+
     Task<std::optional<FallbackLyrics>> find_fallback_lyrics(Env &env, const Track &target, bool need_word_timing) {
         const std::string query = match_query(target);
         if (query.empty()) {
@@ -385,52 +517,42 @@ namespace lyren {
             }
             order.push_back({entry.source, entry.instance});
         }
+        if (order.empty()) {
+            co_return std::nullopt;
+        }
         std::ranges::stable_sort(order, [&](const SourceKey &a, const SourceKey &b) {
             return platform_rank(a.source) < platform_rank(b.source);
         });
 
-        std::optional<FallbackLyrics> best_line_timed;
-        int best_quality = -1;
-
+        LyricFanOut state;
+        state.slots.resize(order.size());
+        state.remaining = order.size();
+        std::vector<LyricBranch> branches;
+        branches.reserve(order.size());
         for (const auto &key : order) {
-            Provider &provider = env.provider(key.source, key.instance);
-            auto res = co_await provider.search(query, SearchKind::tracks, 0, 10);
-            if (!res || res->tracks.empty()) {
-                continue;
-            }
-            std::vector<std::pair<int, size_t>> ranked;
-            ranked.reserve(res->tracks.size());
-            for (size_t i = 0; i < res->tracks.size(); ++i) {
-                const auto m = score_match(target, res->tracks[i]);
-                // Strict matching so cross-platform lyrics stay synchronized with the playing track.
-                if (m.acceptable && m.score >= 70 && m.duration_diff <= 4) {
-                    ranked.emplace_back(m.score, i);
-                }
-            }
-            std::ranges::stable_sort(ranked, [](const auto &a, const auto &b) {
-                return a.first > b.first;
-            });
-            const size_t tries = std::min<size_t>(ranked.size(), 2);
-            for (size_t k = 0; k < tries; ++k) {
-                Track cand = res->tracks[ranked[k].second];
-                auto r = co_await provider.lyrics(cand);
-                if (!r || r->empty()) {
-                    continue;
-                }
-                const bool word_timed = has_word_timing(*r);
-                if (word_timed) {
-                    co_return FallbackLyrics{std::move(cand), std::move(*r)};
-                }
-                if (!need_word_timing) {
-                    const int q = (has_translation(*r) ? 2 : 0) + (has_romanization(*r) ? 1 : 0);
-                    if (!best_line_timed || q > best_quality) {
-                        best_quality = q;
-                        best_line_timed = FallbackLyrics{std::move(cand), std::move(*r)};
-                    }
-                }
-            }
+            branches.push_back(run_lyric_branch(lookup_platform_lyrics(env, key, query, target, need_word_timing)));
         }
-        co_return best_line_timed;
+
+        struct Wait {
+            LyricFanOut &state;
+            std::vector<LyricBranch> &branches;
+            bool await_ready() const noexcept {
+                return false;
+            }
+            bool await_suspend(std::coroutine_handle<> h) {
+                for (size_t i = 0; i < branches.size() && !state.done; ++i) {
+                    branches[i].start(state, i);
+                }
+                if (state.done) {
+                    return false;
+                }
+                state.caller = h;
+                return true;
+            }
+            void await_resume() const noexcept {}
+        };
+        co_await Wait{state, branches};
+        co_return std::move(state.winner);
     }
 
 } // namespace lyren

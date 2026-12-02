@@ -63,6 +63,9 @@ namespace lyren {
         const Track *current() const {
             return current_ >= 0 ? &queue_[static_cast<size_t>(current_)] : nullptr;
         }
+        // Adjacent tracks that skip(+1) / skip(-1) will land on, for pre-caching stage artwork.
+        const Track *peek_next();
+        const Track *peek_previous() const;
         bool is_current(const Track &t) const {
             return current() && same(*current(), t);
         }
@@ -267,6 +270,7 @@ namespace lyren {
         int next_index();
         Task<void> load_track(uint64_t gen, Track t);
         Task<void> load_lyrics(Track t);
+        void start_lyrics(Track t);
         void drop_lyrics();
         Task<void> prefetch(Track t);
         void schedule_prefetch();
@@ -337,6 +341,7 @@ namespace lyren {
         double lyrics_since_ = -10;
         uint64_t lyrics_serial_ = 0;
         Loop::TimerId lyrics_reveal_timer_ = 0;
+        Task<void> lyrics_task_;
 
         std::vector<Track> recent_; // newest first, at most 200 across all platforms
         StringMap<std::vector<Track>> history_;

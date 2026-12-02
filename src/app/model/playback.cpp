@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <ranges>
 
 #include "app/state.hpp"
 #include "core/encoding.hpp"
@@ -56,14 +57,15 @@ namespace lyren {
         config_changed(nullptr);
         apply_volume();
         if (current()) {
-            spawn(load_lyrics(*current()));
+            start_lyrics(*current());
         }
     }
 
     Playback::~Playback() {
         env_.loop.cancel(prefetch_timer_);
         env_.loop.cancel(sleep_timer_);
-        env_.loop.cancel(lyrics_reveal_timer_);
+        env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
+        lyrics_task_ = {};
         player_.on_change = nullptr;
         player_.on_seeked = nullptr;
         player_.on_gapless_advance = nullptr;
@@ -503,7 +505,7 @@ namespace lyren {
             set_current(0);
             halt();
             drop_lyrics();
-            spawn(load_lyrics(*current()));
+            start_lyrics(*current());
         } else {
             queue_.insert(queue_.begin() + (current_ + 1), tracks.begin(), tracks.end());
             if (mode_ == Mode::shuffle) {
@@ -529,7 +531,7 @@ namespace lyren {
             set_current(0);
             halt();
             drop_lyrics();
-            spawn(load_lyrics(*current()));
+            start_lyrics(*current());
         } else {
             invalidate_gapless();
         }
@@ -616,7 +618,7 @@ namespace lyren {
                 halt();
                 resume_at_ = last_pos_ = snap.position;
                 drop_lyrics();
-                spawn(load_lyrics(*current()));
+                start_lyrics(*current());
                 touch();
             }
         } else {
@@ -650,7 +652,7 @@ namespace lyren {
                 halt();
                 drop_lyrics();
                 if (current()) {
-                    spawn(load_lyrics(*current()));
+                    start_lyrics(*current());
                 }
             }
         } else {
@@ -894,6 +896,33 @@ namespace lyren {
         return shuffle_next_;
     }
 
+    const Track *Playback::peek_next() {
+        const int n = static_cast<int>(queue_.size());
+        if (n <= 1 || current_ < 0) {
+            return nullptr;
+        }
+        if (radio_) {
+            return current_ + 1 < n ? &queue_[static_cast<size_t>(current_ + 1)] : nullptr;
+        }
+        const int i = next_index();
+        return i >= 0 && i != current_ ? &queue_[static_cast<size_t>(i)] : nullptr;
+    }
+
+    const Track *Playback::peek_previous() const {
+        const int n = static_cast<int>(queue_.size());
+        if (n <= 1 || current_ < 0) {
+            return nullptr;
+        }
+        if (mode_ == Mode::shuffle) {
+            for (int prev : shuffle_history_ | std::views::reverse) {
+                if (prev >= 0 && prev < n && prev != current_) {
+                    return &queue_[static_cast<size_t>(prev)];
+                }
+            }
+        }
+        return &queue_[static_cast<size_t>((current_ - 1 + n) % n)];
+    }
+
     void Playback::skip(int delta) {
         step(delta, false);
     }
@@ -936,7 +965,7 @@ namespace lyren {
             while (!shuffle_history_.empty()) {
                 const int prev = shuffle_history_.back();
                 shuffle_history_.pop_back();
-                if (prev >= 0 && prev < n && !std::ranges::contains(failed_, prev)) {
+                if (prev >= 0 && prev < n && prev != current_ && !std::ranges::contains(failed_, prev)) {
                     i = prev;
                     break;
                 }
@@ -959,11 +988,18 @@ namespace lyren {
 
     void Playback::drop_lyrics() {
         env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
+        lyrics_task_ = {};
         lyrics_id_ = current() ? key(*current()) : std::string();
         lyrics_.clear();
         has_translation_ = has_romanization_ = false;
         lyrics_loading_ = current() != nullptr;
         ++lyrics_serial_;
+    }
+
+    void Playback::start_lyrics(Track t) {
+        env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
+        lyrics_task_ = load_lyrics(std::move(t));
+        lyrics_task_.await_suspend({}).resume();
     }
 
     void Playback::start(double at, bool play, int direction) {
@@ -1084,7 +1120,7 @@ namespace lyren {
         }
         player_.set_title(t.title + " - " + t.artist);
         if (lyrics_.empty() && lyrics_id_ == key(t)) {
-            spawn(load_lyrics(t));
+            start_lyrics(t);
         }
         env_.redraw();
     }
@@ -1157,7 +1193,7 @@ namespace lyren {
                 spawn(report_start(*listen_));
             }
             drop_lyrics();
-            spawn(load_lyrics(*cur));
+            start_lyrics(*cur);
         }
         schedule_prefetch();
         touch();
@@ -1234,6 +1270,13 @@ namespace lyren {
 
     Task<void> Playback::load_lyrics(Track t) {
         env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
+        struct CancelTimer {
+            Loop &loop;
+            Loop::TimerId &id;
+            ~CancelTimer() {
+                loop.cancel(std::exchange(id, 0));
+            }
+        } cancel_reveal{env_.loop, lyrics_reveal_timer_};
         const uint64_t request = ++lyrics_serial_;
         lyrics_id_ = key(t);
         lyrics_loading_ = true;
@@ -1258,7 +1301,7 @@ namespace lyren {
             // matches display once instead of flashing one version of the lyrics and snapping to another.
             bool revealed = false;
             if (!primary.empty()) {
-                lyrics_reveal_timer_ = env_.loop.after(350ms, [this, request, &revealed, &publish, &primary] {
+                lyrics_reveal_timer_ = env_.loop.after(750ms, [this, request, &revealed, &publish, &primary] {
                     lyrics_reveal_timer_ = 0;
                     if (lyrics_serial_ == request) {
                         revealed = true;

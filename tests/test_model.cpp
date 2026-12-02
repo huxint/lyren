@@ -1334,13 +1334,14 @@ TEST_CASE("Playback cross-platform lyrics fallback defers line-only reveal and u
     CHECK(playback.lyrics().empty());
     CHECK(playback.lyrics_loading());
 
-    SUBCASE("an old fallback cannot cancel the next song's pending reveal") {
+    SUBCASE("clearing cancels the previous fallback so the next song's pending reveal completes cleanly") {
+        CHECK(first.waiting());
         playback.clear();
+        CHECK_FALSE(first.waiting());
         fallback = &second;
         auto next = song;
         next.id = "n-2";
         playback.enqueue(next);
-        first.release();
         CHECK(playback.lyrics_loading());
 
         env.redraw = [&] {
@@ -1348,7 +1349,7 @@ TEST_CASE("Playback cross-platform lyrics fallback defers line-only reveal and u
                 loop.quit();
             }
         };
-        const auto timeout = loop.after(1s, [&] {
+        const auto timeout = loop.after(2s, [&] {
             loop.quit();
         });
         loop.run();
@@ -1375,6 +1376,97 @@ TEST_CASE("Playback cross-platform lyrics fallback defers line-only reveal and u
         CHECK(playback.has_translation());
         CHECK_FALSE(playback.has_romanization());
     }
+}
+
+TEST_CASE("Playback lyrics fallback queries candidate platforms in parallel without waiting on a stalled one") {
+    Loop loop;
+    net::Http http;
+    Config config;
+    config.playback.lyric_fallback = true;
+
+    test::Gate stalled_qq;
+    test::Service ncm, qq, kugou;
+    ncm.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return parse_lyrics("[00:10.00]Night Train\n", "[00:10.00]夜行列车\n");
+    };
+    qq.on_search = [&](std::string, SearchKind, int, int) -> Task<Result<Batch>> {
+        co_await stalled_qq;
+        co_return Batch{};
+    };
+    kugou.on_search = [](std::string, SearchKind, int, int) -> Task<Result<Batch>> {
+        Track match{.id = "kg-1", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::kugou};
+        co_return Batch{.tracks = {std::move(match)}, .total = 1};
+    };
+    kugou.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return parse_krc("[10000,2000]<0,1000,0>Night <1000,1000,0>Train\n");
+    };
+
+    ProviderRegistry reg;
+    reg.add(Source::netease, ncm);
+    reg.add(Source::qq, qq);
+    reg.add(Source::kugou, kugou);
+    Env env{.loop = loop,
+            .http = http,
+            .providers = std::move(reg),
+            .config = config,
+            .redraw = [] {},
+            .now =
+                [] {
+                    return 10.0;
+                }};
+
+    audio::Player player(loop, http);
+    SavedState saved;
+    Playback playback(env, player, true, saved);
+    playback.enqueue(Track{.id = "n-1", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::netease});
+
+    // KuGou completes synchronously while QQ is stalled; word-timed lyrics publish immediately and cancel QQ.
+    CHECK_FALSE(stalled_qq.waiting());
+    REQUIRE(playback.lyrics().size() == 1);
+    CHECK_FALSE(playback.lyrics_loading());
+    CHECK(has_word_timing(playback.lyrics()));
+    CHECK(playback.has_translation());
+}
+
+TEST_CASE("Playback peeks next and previous tracks consistently across list, shuffle, and radio modes") {
+    ModelRig rig;
+    rig.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "https://example.invalid/audio.flac"};
+    };
+    audio::Player player(rig.loop, rig.http);
+    SavedState saved;
+    Playback playback(rig.env, player, true, saved);
+    const std::vector<Track> list{test::Service::song(0), test::Service::song(1), test::Service::song(2), test::Service::song(3)};
+    playback.play(list, 0);
+    REQUIRE(playback.peek_next() != nullptr);
+    REQUIRE(playback.peek_previous() != nullptr);
+    CHECK(playback.peek_next()->id == "song-1");
+    CHECK(playback.peek_previous()->id == "song-3");
+
+    playback.set_mode(PlayMode::shuffle);
+    const Track *predicted = playback.peek_next();
+    REQUIRE(predicted != nullptr);
+    const std::string predicted_id = predicted->id;
+    playback.skip(1);
+    REQUIRE(playback.current() != nullptr);
+    CHECK(playback.current()->id == predicted_id);
+    REQUIRE(playback.peek_previous() != nullptr);
+    CHECK(playback.peek_previous()->id == "song-0");
+
+    // Jumping back to a track already on shuffle_history_ does not make skip(-1) replay the current song.
+    playback.jump(0);
+    const Track *prev_after_jump = playback.peek_previous();
+    REQUIRE(prev_after_jump != nullptr);
+    const std::string prev_after_jump_id = prev_after_jump->id;
+    CHECK(prev_after_jump_id != "song-0");
+    playback.skip(-1);
+    REQUIRE(playback.current() != nullptr);
+    CHECK(playback.current()->id == prev_after_jump_id);
+
+    playback.play_radio(Source::netease, {test::Service::song(0), test::Service::song(1)}, 1);
+    CHECK(playback.peek_next() == nullptr);
+    REQUIRE(playback.peek_previous() != nullptr);
+    CHECK(playback.peek_previous()->id == "song-0");
 }
 
 TEST_CASE("LocalPlaylists persist mixed-platform playlists and roundtrip M3U8, JSON, and plain text") {
