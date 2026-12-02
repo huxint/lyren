@@ -194,7 +194,7 @@ namespace lyren::net {
         std::string post;
         uint64_t from = 0, offset = 0, total = 0, at = 0, range_end = 0;
         size_t max_bytes = 32u << 20;
-        bool started = false, keep_cookies = false, has_range = false;
+        bool started = false, keep_cookies = false, has_range = false, range_error = false;
         std::chrono::steady_clock::time_point due;
         std::array<char, CURL_ERROR_SIZE> error{};
 
@@ -213,8 +213,8 @@ namespace lyren::net {
         auto *t = static_cast<Http::Transfer *>(ud);
         std::string_view line(p, n);
         if (line.starts_with("HTTP/")) {
-            t->offset = t->total = 0;
-            t->has_range = false;
+            t->offset = t->total = t->range_end = 0;
+            t->has_range = t->range_error = false;
             t->resp.location.clear();
             t->resp.verification = Verification::none;
         } else if (t->done && has_key(line, "set-cookie:")) {
@@ -273,6 +273,7 @@ namespace lyren::net {
             long status = 0;
             curl_easy_getinfo(t->easy, CURLINFO_RESPONSE_CODE, &status);
             if (status == 206 && !t->has_range) {
+                t->range_error = true;
                 return 0;
             }
             if (status != 206) {
@@ -286,6 +287,7 @@ namespace lyren::net {
             t->cb.head(t->offset, t->total);
         }
         if (t->has_range && n > t->range_end - t->at) {
+            t->range_error = true;
             return 0;
         }
         t->cb.data(t->at, {reinterpret_cast<const std::byte *>(p), n});
@@ -465,10 +467,12 @@ namespace lyren::net {
                 long status = 0;
                 curl_easy_getinfo(owned->easy, CURLINFO_RESPONSE_CODE, &status);
                 std::string err;
-                if (!owned->done && status == 206 && (!owned->has_range || owned->at != owned->range_end)) {
+                if (!owned->done && owned->range_error) {
                     err = "Invalid HTTP byte range";
                 } else if (rc != CURLE_OK) {
                     err = owned->error[0] ? owned->error.data() : curl_easy_strerror(rc);
+                } else if (!owned->done && status == 206 && (!owned->has_range || owned->at != owned->range_end)) {
+                    err = owned->has_range ? "Incomplete HTTP byte range" : "Invalid HTTP byte range";
                 }
                 log::debug("http {}: {} {}", owned->id, status, err);
                 if (owned->done) {

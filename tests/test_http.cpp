@@ -262,6 +262,58 @@ TEST_CASE("HTTP rejects a 206 with an incomplete range field before publishing i
     CHECK_FALSE(future.get().empty());
 }
 
+TEST_CASE("HTTP distinguishes transport truncation from clean-EOF incomplete 206 ranges") {
+    SUBCASE("Content-Length mismatch reports transport error instead of malformed range") {
+        Server server([](std::string_view) {
+            // Declares 100 bytes in both Content-Range and Content-Length, then closes after 10 bytes.
+            return std::string("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/200\r\nContent-Length: 100\r\nConnection: close\r\n\r\n0123456789");
+        });
+        std::promise<std::pair<long, std::string>> done;
+        auto future = done.get_future();
+        size_t received = 0;
+        net::Http http;
+        http.stream({.url = server.url(), .from = 0}, {.head = [](uint64_t, uint64_t) {},
+                                                       .data =
+                                                           [&](uint64_t, std::span<const std::byte> data) {
+                                                               received += data.size();
+                                                           },
+                                                       .done =
+                                                           [&](long status, std::string error) {
+                                                               done.set_value({status, std::move(error)});
+                                                           }});
+        REQUIRE(future.wait_for(2s) == std::future_status::ready);
+        auto [status, error] = future.get();
+        CHECK(status == 206);
+        CHECK(received == 10);
+        CHECK_FALSE(error.empty());
+        CHECK(error != "Invalid HTTP byte range");
+    }
+
+    SUBCASE("clean EOF before Content-Range end without Content-Length reports incomplete range") {
+        Server server([](std::string_view) {
+            return std::string("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-99/200\r\nConnection: close\r\n\r\n0123456789");
+        });
+        std::promise<std::pair<long, std::string>> done;
+        auto future = done.get_future();
+        size_t received = 0;
+        net::Http http;
+        http.stream({.url = server.url(), .from = 0}, {.head = [](uint64_t, uint64_t) {},
+                                                       .data =
+                                                           [&](uint64_t, std::span<const std::byte> data) {
+                                                               received += data.size();
+                                                           },
+                                                       .done =
+                                                           [&](long status, std::string error) {
+                                                               done.set_value({status, std::move(error)});
+                                                           }});
+        REQUIRE(future.wait_for(2s) == std::future_status::ready);
+        auto [status, error] = future.get();
+        CHECK(status == 206);
+        CHECK(received == 10);
+        CHECK(error == "Incomplete HTTP byte range");
+    }
+}
+
 TEST_CASE("HTTP byte ranges retain the response offset and resource size") {
     const std::string body = "range data";
     Server server([&](std::string_view) {
