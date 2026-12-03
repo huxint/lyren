@@ -45,16 +45,18 @@ namespace lyren {
 
         // Headed paragraphs in their own scrolling view: an artist's introduction, an album's notes. Laid out every
         // frame; there are only a few, and the shaping is cached.
-        void prose(ui::Ui &ui, Rect r, ui::Id id, std::span<const std::pair<std::string, std::string>> sections) {
+        void prose(ui::Ui &ui, Rect r, ui::Id id, std::span<const std::pair<std::string, std::string>> sections, float tail = 24) {
             auto &p = ui.painter();
             const auto &t = ui.theme();
             const TextStyle body = t.style(type::body, t.text.mix(t.text_dim, 0.25f));
             const float lh = std::round(body.size * 1.75f), w = r.w - 16, head_h = 36, gap = 24;
             std::vector<std::vector<std::string_view>> wrapped;
             float content = 0;
-            for (const auto &[head, text] : sections) {
+            for (size_t i = 0; i < sections.size(); ++i) {
+                const auto &[head, text] = sections[i];
                 wrapped.push_back(p.wrap_lines(text, body.size, w));
-                content += (head.empty() ? 0 : head_h) + static_cast<float>(wrapped.back().size()) * lh + gap;
+                content += (head.empty() ? 0 : head_h) + static_cast<float>(wrapped.back().size()) * lh;
+                content += i + 1 < sections.size() ? gap : tail;
             }
             const float off = ui.begin_scroll(id, r, content);
             float y = r.y - off;
@@ -75,12 +77,90 @@ namespace lyren {
             ui.end_scroll();
         }
 
-        void show_notes(ui::Ui &ui, std::string_view title, const std::string &about) {
-            std::array sections{std::pair{std::string{}, about}};
-            ui.open_modal(560, std::min(ui.height - 120, 600.f), [title = std::string(title), sections = std::move(sections)](ui::Ui &u, Rect mr) {
-                dialog_title(u, mr, title);
-                prose(u, {mr.x, mr.y + 48, mr.w + 16, mr.h - 48}, u.id("list-notes"), sections);
-            });
+        std::string trim_notes(std::string_view text) {
+            constexpr std::string_view ws = " \t\r\n";
+            const size_t first = text.find_first_not_of(ws);
+            if (first == text.npos) {
+                return {};
+            }
+            const size_t last = text.find_last_not_of(ws);
+            std::string out;
+            out.reserve(last - first + 1);
+            for (const char ch : text.substr(first, last - first + 1)) {
+                if (ch != '\r') {
+                    out.push_back(ch);
+                }
+            }
+            return out;
+        }
+
+        std::string collapse_summary(std::string_view text) {
+            std::string out;
+            out.reserve(std::min<size_t>(text.size(), 256));
+            bool space = false;
+            for (const char raw : text) {
+                const unsigned char ch = static_cast<unsigned char>(raw);
+                if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n') {
+                    space = !out.empty();
+                    continue;
+                }
+                if (out.size() >= 240 && (ch & 0xc0u) != 0x80u) {
+                    out += "…";
+                    break;
+                }
+                if (space) {
+                    out.push_back(' ');
+                    space = false;
+                }
+                out.push_back(raw);
+            }
+            return out;
+        }
+
+        std::pair<float, float> notes_modal_size(ui::Ui &u, std::string_view title, std::string_view about) {
+            auto &p = u.painter();
+            const auto &t = u.theme();
+            const TextStyle title_style = t.style(type::title, t.text, text::semibold);
+            const TextStyle body = t.style(type::body, t.text);
+            const float lh = std::round(body.size * 1.75f);
+
+            float max_line_w = p.measure(title, title_style) + 40.f;
+            for (auto part : std::views::split(about, '\n')) {
+                const std::string_view seg(part.begin(), part.end());
+                if (!seg.empty()) {
+                    max_line_w = std::max(max_line_w, p.measure(seg, body));
+                }
+            }
+            const float max_w = std::max(320.f, std::min(560.f, u.width - 64.f));
+            const float min_w = std::min(400.f, max_w);
+            const float w = std::clamp(std::ceil(max_line_w) + 56.f, min_w, max_w);
+
+            const float text_w = std::max(120.f, w - 56.f);
+            const size_t lines = std::max<size_t>(1, p.wrap_lines(about, body.size, text_w).size());
+            const float max_h = std::max(168.f, std::min(560.f, u.height - 120.f));
+            const float h = std::clamp(100.f + static_cast<float>(lines) * lh, 168.f, max_h);
+            return {w, h};
+        }
+
+        void show_notes(ui::Ui &ui, std::string_view title, std::string_view raw_about) {
+            std::string about = trim_notes(raw_about);
+            if (about.empty()) {
+                return;
+            }
+            const auto [init_w, init_h] = notes_modal_size(ui, title, about);
+            std::array sections{std::pair{std::string{}, std::move(about)}};
+            ui.open_modal(init_w, init_h,
+                          [title = std::string(title), sections = std::move(sections), last_w = ui.width, last_h = ui.height,
+                           last_fs = ui.theme().fs(type::body)](ui::Ui &u, Rect mr) mutable {
+                              const float fs = u.theme().fs(type::body);
+                              if (u.width != last_w || u.height != last_h || fs != last_fs) {
+                                  last_w = u.width, last_h = u.height, last_fs = fs;
+                                  const auto [w, h] = notes_modal_size(u, title, sections[0].second);
+                                  u.resize_modal(w, h);
+                              }
+                              dialog_title(u, mr, title);
+                              prose(u, {mr.x, mr.y + 48, mr.w + 16, mr.h - 48}, u.id("list-notes"), sections, 0);
+                          });
         }
 
         std::string_view source_short_label(const Providers &providers, Source source, std::string_view instance) {
@@ -1976,16 +2056,13 @@ namespace lyren {
 
         const float tx = cov.right() + (compact ? 20.f : 28.f), tw = head.right() - tx;
         const TextStyle sub = t.style(type::label, t.text_dim);
-        const bool has_eyebrow = page == Page::playlist || page == Page::local_playlist || page == Page::album || page == Page::similar;
-        if (has_eyebrow) {
-            const std::string_view kind = page == Page::album            ? lyren::tr("Albums")
-                                          : page == Page::similar        ? lyren::tr("Similar songs")
-                                          : page == Page::local_playlist ? lyren::tr("Local playlists")
-                                                                         : lyren::tr("Playlists");
-            ui.label({tx, head.y + 2, tw, 16}, kind, t.style(type::micro, t.faint(), text::semibold));
-        }
         const bool built_in = page == Page::daily || page == Page::radar || page == Page::cloud || page == Page::liked || page == Page::recent || page == Page::pinned;
-        const float title_y = head.y + (has_eyebrow ? 20.f : 12.f);
+        const auto &list = browser_.route().list;
+        const auto *album = page == Page::album && list && list->loaded && !list->album.artist.empty() ? &list->album : nullptr;
+        const auto *playlist = list ? list->playlist.get() : nullptr;
+        const bool rich_meta = album || (playlist && (!playlist->creator.empty() || !playlist->about.empty() || !playlist->tags.empty() || playlist->play_count >= 0));
+        const bool show_about = !compact && rich_meta && (album ? album->about : playlist->about).find_first_not_of(" \t\r\n") != std::string::npos;
+        const float title_y = head.y + (show_about ? 4.f : (compact ? 6.f : 12.f));
         const float title_h = compact ? 30.f : 38.f;
         const std::string_view display_title = built_in                                                                  ? lyren::tr(c.title)
                                                : !c.title.empty()                                                        ? std::string_view(c.title)
@@ -1993,74 +2070,87 @@ namespace lyren {
                                                : page == Page::album                                                     ? lyren::tr("Album")
                                                                                                                          : lyren::tr("Playlist");
         ui.label({tx, title_y, tw, title_h}, display_title, t.style(compact ? type::title : type::display, t.text, text::semibold));
-        const float sub_y = title_y + title_h + 4;
-        const auto &list = browser_.route().list;
-        const auto *album = page == Page::album && list && list->loaded && !list->album.artist.empty() ? &list->album : nullptr;
-        const auto *playlist = list ? list->playlist.get() : nullptr;
-        if (album || (playlist && (!playlist->creator.empty() || !playlist->about.empty() || !playlist->tags.empty() || playlist->play_count >= 0))) {
+        const float sub_y = title_y + title_h + 6.f;
+        if (rich_meta) {
             const auto &author = album ? album->artist : playlist->creator;
             const auto &id = album ? album->artist_id : playlist->creator_id;
             const auto &about = album ? album->about : playlist->about;
-            const float aw = author.empty() ? 0 : std::min(std::ceil(p.measure(author, sub)) + 1, tw);
-            const Rect author_rect{tx, sub_y, aw, 20};
-            if (!author.empty() && !id.empty() && (album || provider(c).capabilities.profiles)) {
-                if (ui.link(ui.id(album ? "album-artist" : "playlist-creator"), author_rect, author, sub)) {
-                    if (album) {
-                        browser_.open(Page::artist,
-                                      {.kind = CardKind::artist, .source = c.source, .instance = c.instance, .id = id, .title = author.substr(0, author.find(" / "))});
-                    } else {
-                        browser_.open_profile(c.source, id, author, "");
+            const TextStyle author_st = t.style(type::label, t.text.mix(t.text_dim, 0.15f), text::medium);
+            const TextStyle stat_st = t.style(type::label, t.text_dim, text::tabular_nums);
+            const float right = tx + tw;
+            float mx = tx;
+            if (!author.empty()) {
+                const float aw = std::min(std::ceil(p.measure(author, author_st)) + 1.f, tw);
+                const Rect author_rect{mx, sub_y, aw, 22};
+                if (!id.empty() && (album || provider(c).capabilities.profiles)) {
+                    if (ui.link(ui.id(album ? "album-artist" : "playlist-creator"), author_rect, author, author_st)) {
+                        if (album) {
+                            browser_.open(Page::artist,
+                                          {.kind = CardKind::artist, .source = c.source, .instance = c.instance, .id = id, .title = author.substr(0, author.find(" / "))});
+                        } else {
+                            browser_.open_profile(c.source, id, author, "");
+                        }
+                        return;
                     }
+                } else {
+                    ui.label(author_rect, author, author_st);
+                }
+                mx += aw;
+            }
+            const bool has_stats = album ? (!album->date.empty() || !album->company.empty()) : true;
+            if (!author.empty() && has_stats && mx + 24 < right) {
+                mx += 10.f;
+                p.rect({std::round(mx), std::round(sub_y + 6.f), 1.f, 10.f}, t.line(1.4f));
+                mx += 11.f;
+            }
+            auto put_meta = [&](std::string_view text) {
+                if (text.empty() || mx >= right - 16) {
                     return;
                 }
-            } else {
-                ui.label(author_rect, author, sub);
-            }
-            const Rect detail_rect{tx + aw, sub_y, std::max(0.f, tw - aw), 20};
-            const auto first_line = [](std::string_view text) {
-                return text.substr(0, text.find('\n'));
+                const float w = std::ceil(p.measure(text, stat_st)) + 1.f;
+                const float rem = right - mx;
+                if (w <= rem) {
+                    ui.label({mx, sub_y, w, 22}, text, stat_st);
+                    mx += w + 12.f;
+                } else if (rem > 32) {
+                    ui.label({mx, sub_y, rem, 22}, text, stat_st);
+                    mx = right;
+                }
             };
             if (album) {
-                std::string rest;
-                for (const auto *part : {&album->date, &album->company}) {
-                    if (!part->empty()) {
-                        rest.append(", ").append(*part);
-                    }
-                }
-                ui.label(detail_rect, rest, sub);
+                put_meta(album->date);
+                put_meta(album->company);
             } else {
                 const int count = playlist->count >= 0 ? playlist->count : static_cast<int>(tracks.size());
                 if (!caption_playlist_.owner_equal(list->playlist) || caption_language_ != language() || caption_count_ != count) {
                     caption_playlist_ = list->playlist;
                     caption_language_ = language();
                     caption_count_ = count;
-                    playlist_caption_ = author.empty() ? "" : ", ";
-                    playlist_caption_ += lyren::trf("{} songs", count);
-                    if (playlist->play_count > 0) {
-                        playlist_caption_.append(", ").append(lyren::trf("{} plays", short_number(playlist->play_count)));
-                    }
-                    for (auto [i, tag] : playlist->tags | std::views::take(3) | std::views::enumerate) {
-                        playlist_caption_.append(i ? " / " : ", ").append(tag);
-                    }
-                    playlist_preview_ = lyren::trf("About: {}", first_line(about));
+                    playlist_songs_ = lyren::trf("{} songs", count);
+                    playlist_plays_ = playlist->play_count > 0 ? lyren::trf("{} plays", short_number(playlist->play_count)) : std::string{};
+                    playlist_preview_ = collapse_summary(about);
                 }
-                ui.label(detail_rect, playlist_caption_, sub);
+                put_meta(playlist_songs_);
+                put_meta(playlist_plays_);
+                const TextStyle tag_st = t.style(type::micro, t.text_dim);
+                for (const auto &tag : playlist->tags | std::views::take(3)) {
+                    if (tag.empty()) {
+                        continue;
+                    }
+                    const float pill_w = std::ceil(p.measure(tag, tag_st)) + 16.f;
+                    if (mx + pill_w > right) {
+                        break;
+                    }
+                    const Rect pill{mx, std::round(sub_y + 1.f), pill_w, 20.f};
+                    p.rect(pill, t.fill(0.95f), t.round(pill.h));
+                    ui.label(pill, tag, tag_st, Align::center);
+                    mx += pill_w + 6.f;
+                }
             }
-            if (!about.empty() && !compact) {
-                const Rect ab{tx, sub_y + 22, tw, 20};
-                const ui::Id bid = ui.id(album ? "album-about" : "playlist-about");
-                const auto bt = ui.interact(bid, ab);
-                if (bt.hovered) {
-                    ui.cursor = wl::Cursor::pointer;
-                }
-                const float bh = ui.anim(bid, bt.hovered ? 1 : 0, pace::quick);
-                const auto style = t.style(type::caption, t.text_dim.mix(t.text, 0.6f * bh));
-                if (album) {
-                    p.text(tx, ab.y + 15, lyren::trf("About: {}", first_line(about)), style, tw);
-                } else {
-                    p.text(tx, ab.y + 15, playlist_preview_, style, tw);
-                }
-                if (bt.clicked) {
+            if (show_about) {
+                const std::string album_preview = album ? collapse_summary(about) : std::string{};
+                const std::string_view preview = album ? std::string_view(album_preview) : std::string_view(playlist_preview_);
+                if (!preview.empty() && ui.link(ui.id(album ? "album-about" : "playlist-about"), {tx, sub_y + 26.f, tw, 20.f}, preview, t.style(type::caption, t.faint()))) {
                     show_notes(ui, album ? std::string_view(c.title) : display_title, about);
                 }
             }
