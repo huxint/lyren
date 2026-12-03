@@ -89,7 +89,7 @@ namespace lyren {
         Loop &loop;
         Images *owner; // loop thread only
         // Image jobs are coarse and sparse. Small queues and sleeping workers keep the idle footprint low.
-        huxint::nexus::basic_pool<huxint::nexus::priority, huxint::nexus::worker_cap<2>, huxint::nexus::queue_cap<64, 16>> pool{{.threads = 2, .spin_budget = 0us}};
+        huxint::nexus::basic_pool<huxint::nexus::priority, huxint::nexus::queue_cap<64, 16>> pool{{.threads = 2, .spin_budget = 0us}};
     };
 
     Images::Images(Loop &loop, net::Http &http, gfx::Renderer &renderer, std::move_only_function<void()> redraw, std::move_only_function<double()> now)

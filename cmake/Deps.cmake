@@ -34,9 +34,9 @@ FetchContent_Declare(
   SOURCE_SUBDIR none)
 FetchContent_Declare(
   nexus
-  URL https://github.com/huxint/nexus/archive/35c004cd3a7ab0fbeb510f3b9b0b988345a8233f.tar.gz
+  URL https://github.com/huxint/nexus/archive/97ce2588df71cb4f7274d820c7db6da213e0fa1b.tar.gz
   URL_HASH
-    SHA256=24255cf3cec4ec65ce106658a5466a60b5d9ed6b6279dad214f8cf96f60de285
+    SHA256=0919892f04425507f0d53caa929a9421584c2eedbc8b4e1d9b8170305c034b6a
   SOURCE_SUBDIR none)
 FetchContent_MakeAvailable(vulkan_headers wayland_protocols glaze nanosvg nexus)
 
