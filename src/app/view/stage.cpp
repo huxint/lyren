@@ -357,7 +357,7 @@ namespace lyren {
                 float fhot = 0;
                 if (settled && np >= 1 && est_w > 0) {
                     const ui::Id fid = ui.id("stage-audio-info");
-                    const Rect fr{cap.x - 6, std::round(format_y - p.ascent(fs) - 4), est_w + 12, std::round(fs + 10)};
+                    const Rect fr{cap.x, std::round(format_y - p.ascent(fs) - 2), est_w, std::round(fs + 6)};
                     const auto fit = ui.interact(fid, fr);
                     fhot = ui.anim(fid, fit.hovered ? 1.f : 0.f, ui::pace::quick);
                     if (fit.hovered) {
@@ -366,15 +366,15 @@ namespace lyren {
                             ui.tooltip(fid, fr, lyren::tr("Audio info"));
                         }
                     }
-                    if (fhot > 0.01f) {
-                        p.rect(fr, t.fill(fhot), t.radius_s());
-                    }
                     if (fit.clicked) {
                         show_audio_info(ui);
                     }
                 }
                 const ui::Color ink = t.faint().mix(t.text.with_alpha(0.86f), fhot);
-                line(cap.x, format_y, format, fs, t.fs(type::caption), ink, cap.w);
+                const float fw = line(cap.x, format_y, format, fs, t.fs(type::caption), ink, cap.w);
+                if (fhot > 0.01f && fw > 0) {
+                    p.rect({cap.x, std::round(format_y + 3), fw, 1}, ink.with_alpha(0.6f * fhot));
+                }
             }
             // The heart follows the title.
             if (!likes) {
