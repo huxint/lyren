@@ -14,12 +14,28 @@ namespace lyren::audio {
     void Tempo::configure(uint32_t rate, uint32_t channels, float speed) {
         channels_ = channels;
         speed_ = clamp_speed(speed);
-        reset();
-        if (!bypass()) {
+        if (bypass()) {
+            release();
+        } else {
+            reset();
             // 40 ms Hann window, 50% overlap and a +/-10 ms correlation search.
             set_window(std::max<size_t>(128, static_cast<size_t>(rate) * 20 / 1000));
             search_ = std::max<size_t>(32, static_cast<size_t>(rate) * 10 / 1000);
         }
+    }
+
+    void Tempo::release() {
+        reset();
+        half_ = 0;
+        search_ = 0;
+        window_.clear();
+        window_.shrink_to_fit();
+        in_.shrink_to_fit();
+        prev_tail_.clear();
+        prev_tail_.shrink_to_fit();
+        analysis_.clear();
+        analysis_.shrink_to_fit();
+        out_.shrink_to_fit();
     }
 
     void Tempo::set_window(size_t half) {

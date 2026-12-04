@@ -104,6 +104,7 @@ namespace lyren::audio {
                 o->pause_ramp_.store(false, std::memory_order_release);
                 o->stream_active_.store(false, std::memory_order_release);
                 pw_stream_set_active(o->stream_, false);
+                o->publish_timing({});
             }
             return 0;
         }
@@ -353,6 +354,57 @@ namespace lyren::audio {
         pw_deinit();
     }
 
+    void Output::publish_timing(const TimingSnapshot &snap) {
+        const uint32_t v = timing_ver_.load(std::memory_order_relaxed);
+        timing_ver_.store(v + 1, std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_release);
+        timing_ = snap;
+        timing_ver_.store(v + 2, std::memory_order_release);
+    }
+
+    Output::TimingSnapshot Output::read_timing() const {
+        for (int tries = 0; tries < 4; ++tries) {
+            const uint32_t v1 = timing_ver_.load(std::memory_order_acquire);
+            if ((v1 & 1u) != 0) {
+                continue;
+            }
+            const TimingSnapshot snap = timing_;
+            std::atomic_thread_fence(std::memory_order_acquire);
+            if (timing_ver_.load(std::memory_order_relaxed) == v1) {
+                return snap;
+            }
+        }
+        return {};
+    }
+
+    void Output::release() {
+        pw_thread_loop_lock(loop_);
+        ++stream_id_;
+        active_stream_id_.store(stream_id_, std::memory_order_release);
+        session_id_.fetch_add(1, std::memory_order_acq_rel);
+        if (stream_) {
+            spa_hook_remove(&listener_);
+            pw_stream_destroy(stream_);
+            stream_ = nullptr;
+        }
+        stream_active_.store(false, std::memory_order_release);
+        pause_ramp_.store(false, std::memory_order_release);
+        volume_ready_.store(false, std::memory_order_release);
+        publish_timing({});
+        ring_.reset();
+        cap_ = 0;
+        fmt_ = {};
+        last_frame_.clear();
+        last_frame_.shrink_to_fit();
+        w_ = 0, r_ = 0, drop_to_ = 0, flush_base_ = 0, floor_base_ = 0, played_fp_ = 0, eos_ = UINT64_MAX;
+        boundary_write_ = 0, boundary_read_ = 0;
+        cancel_boundary_gen_ = 0, cancel_boundary_seq_ = 0;
+        draining_ = false, drained_state_ = false, drain_delivered_ = false;
+        pending_boundary_drain_ = false, pending_boundary_drain_seq_ = 0, flush_fading_ = false;
+        publish({});
+        pw_thread_loop_unlock(loop_);
+    }
+
     Result<void> Output::start(Format f, uint64_t generation) {
         if (f.channels > SPA_AUDIO_MAX_CHANNELS) {
             return std::unexpected("This audio file has more channels than PipeWire supports");
@@ -408,6 +460,7 @@ namespace lyren::audio {
         sync_eq();
         meter_.reset(f.rate);
         publish({});
+        publish_timing({});
 
         if (auto r = create_stream_locked(); !r) {
             pw_thread_loop_unlock(loop_);
@@ -708,6 +761,23 @@ namespace lyren::audio {
 
         submit();
 
+        if (pw_time t{}; pw_stream_get_time_n(stream_, &t, sizeof t) == 0 && t.rate.denom > 0) {
+            const uint64_t pw_now = pw_stream_get_nsec(stream_);
+            const int64_t steady_now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const int64_t age_ns = t.now ? static_cast<int64_t>(pw_now - static_cast<uint64_t>(t.now)) : 0;
+            publish_timing({
+                .steady_origin_ns = t.now ? steady_now - age_ns : 0,
+                .delay = t.delay,
+                .rate_num = t.rate.num,
+                .rate_denom = t.rate.denom,
+                .queued = t.queued,
+                .buffered = t.buffered,
+                .size = t.size,
+                .stream_rate = fmt_.rate,
+                .valid = true,
+            });
+        }
+
         if (!draining_ && !drain_delivered_.load(std::memory_order_acquire) && (pending_boundary_drain_ || (offset < n && at_eos))) {
             draining_ = true;
             drained_state_.store(true, std::memory_order_release);
@@ -739,6 +809,7 @@ namespace lyren::audio {
                 if (stream_) {
                     pw_stream_set_active(stream_, false);
                 }
+                publish_timing({});
             } else {
                 // Keep the stream running for ~10 ms while process() fades the audio down to silence.
                 pause_ramp_.store(true, std::memory_order_release);
@@ -792,11 +863,8 @@ namespace lyren::audio {
     }
 
     uint32_t Output::graph_rate() {
-        pw_thread_loop_lock(loop_);
-        pw_time t{};
-        const bool ok = stream_ && pw_stream_get_time_n(stream_, &t, sizeof t) == 0 && t.rate.denom > 0;
-        pw_thread_loop_unlock(loop_);
-        return ok ? static_cast<uint32_t>(t.rate.denom) : 0;
+        const TimingSnapshot snap = read_timing();
+        return snap.valid ? snap.rate_denom : 0;
     }
 
     void Output::set_name(std::string name) {
@@ -819,40 +887,34 @@ namespace lyren::audio {
     }
 
     uint64_t Output::position() {
-        pw_thread_loop_lock(loop_);
-        pw_time t{};
-        bool ok = stream_ && pw_stream_get_time_n(stream_, &t, sizeof t) == 0 && t.rate.denom;
-        uint64_t now = ok ? pw_stream_get_nsec(stream_) : 0;
-        double rate = fmt_.rate;
-        pw_thread_loop_unlock(loop_);
         if (flush_applied_.load(std::memory_order_acquire) != flush_seq_.load(std::memory_order_acquire)) {
             return flush_base_.load(std::memory_order_acquire);
         }
         const double played = static_cast<double>(played_fp_.load(std::memory_order_acquire)) / static_cast<double>(played_scale);
-        if (!ok) {
+        const TimingSnapshot snap = read_timing();
+        if (!snap.valid || !stream_active_.load(std::memory_order_acquire) || snap.rate_denom == 0 || snap.stream_rate == 0) {
             return static_cast<uint64_t>(played);
         }
         // Frames handed to PipeWire minus what is still queued, in the resampler and on the way to the device, plus
         // what the device played since the last graph cycle.
+        const double rate = static_cast<double>(snap.stream_rate);
         const double spd = static_cast<double>(speed_.load(std::memory_order_relaxed));
-        const double delay = static_cast<double>(std::max<int64_t>(t.delay, 0)) * t.rate.num * rate / t.rate.denom;
-        const double since =
-            active_ && t.now ? std::clamp(static_cast<double>(static_cast<int64_t>(now - static_cast<uint64_t>(t.now))) * 1e-9 * rate, 0.0, static_cast<double>(t.size)) : 0;
-        const double audible = played - (static_cast<double>(t.queued) + static_cast<double>(t.buffered) + delay - since) * spd;
+        const double delay = static_cast<double>(std::max<int64_t>(snap.delay, 0)) * snap.rate_num * rate / snap.rate_denom;
+        const int64_t steady_now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        const double since = active_.load(std::memory_order_acquire) && snap.steady_origin_ns
+                                 ? std::clamp(static_cast<double>(steady_now - snap.steady_origin_ns) * 1e-9 * rate, 0.0, static_cast<double>(snap.size))
+                                 : 0.0;
+        const double audible = played - (static_cast<double>(snap.queued) + static_cast<double>(snap.buffered) + delay - since) * spd;
         return static_cast<uint64_t>(std::max(static_cast<double>(floor_base_.load(std::memory_order_acquire)), std::min(audible, played)));
     }
 
     double Output::latency_ms() {
-        pw_thread_loop_lock(loop_);
-        pw_time t{};
-        const bool ok = stream_ && pw_stream_get_time_n(stream_, &t, sizeof t) == 0 && t.rate.denom > 0 && fmt_.rate > 0;
-        const double rate = fmt_.rate;
-        pw_thread_loop_unlock(loop_);
-        if (!ok) {
+        const TimingSnapshot snap = read_timing();
+        if (!snap.valid || snap.rate_denom == 0 || snap.stream_rate == 0) {
             return -1.0;
         }
-        const double graph_delay_s = static_cast<double>(std::max<int64_t>(t.delay, 0)) * t.rate.num / t.rate.denom;
-        const double stream_buf_s = static_cast<double>(t.queued + t.buffered) / rate;
+        const double graph_delay_s = static_cast<double>(std::max<int64_t>(snap.delay, 0)) * snap.rate_num / snap.rate_denom;
+        const double stream_buf_s = static_cast<double>(snap.queued + snap.buffered) / static_cast<double>(snap.stream_rate);
         return (graph_delay_s + stream_buf_s) * 1000.0;
     }
 

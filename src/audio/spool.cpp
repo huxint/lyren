@@ -594,7 +594,7 @@ namespace lyren::audio {
                 return finish_cached_download(std::move(lk));
             }
         }
-        if (waiting_) {
+        if (waiting_.load(std::memory_order_relaxed)) {
             cv_.notify_all();
         }
     }
@@ -744,9 +744,9 @@ namespace lyren::audio {
             if (!coming) {
                 fetch(off);
             }
-            waiting_ = true;
+            waiting_.store(true, std::memory_order_relaxed);
             cv_.wait(lk);
-            waiting_ = false;
+            waiting_.store(false, std::memory_order_relaxed);
         }
     }
 
@@ -796,8 +796,7 @@ namespace lyren::audio {
     }
 
     bool Spool::waiting() const {
-        std::lock_guard lk(m_);
-        return waiting_;
+        return waiting_.load(std::memory_order_relaxed);
     }
 
     bool Spool::cache_hit() const {

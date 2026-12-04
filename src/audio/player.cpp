@@ -22,6 +22,7 @@ namespace lyren::audio {
                                }
                                state_ = State::ended;
                                out_.set_active(false, true);
+                               push({.kind = Cmd::release_prev, .gen = gen_});
                                changed();
                            });
                        },
@@ -55,9 +56,6 @@ namespace lyren::audio {
                                if (!info) {
                                    return;
                                }
-                               if (next_opener_.joinable()) {
-                                   next_opener_.join();
-                               }
                                next_spool_.reset();
                                gen_ = gen;
                                next_gen_ = 0;
@@ -67,6 +65,7 @@ namespace lyren::audio {
                                duration_ = static_cast<double>(info->length) / info->format.rate;
                                last_pos_ = 0;
                                spool_ = std::move(info->spool);
+                               push({.kind = Cmd::release_prev, .gen = gen});
                                if (on_gapless_advance) {
                                    on_gapless_advance();
                                }
@@ -106,7 +105,10 @@ namespace lyren::audio {
                                }
                            });
                        }}) {
-        thread_ = std::thread([this] {
+        opener_thread_ = std::jthread([this](std::stop_token st) {
+            run_opener(st);
+        });
+        thread_ = std::jthread([this] {
             run();
         });
     }
@@ -117,12 +119,55 @@ namespace lyren::audio {
         if (spool_) {
             spool_->close();
         }
+        {
+            std::lock_guard lk(opener_m_);
+            opener_req_.reset();
+            if (opener_active_spool_) {
+                opener_active_spool_->close();
+            }
+        }
+        opener_thread_.request_stop();
+        opener_cv_.notify_all();
+        if (opener_thread_.joinable()) {
+            opener_thread_.join();
+        }
         push({.kind = Cmd::quit});
-        thread_.join();
+        if (thread_.joinable()) {
+            thread_.join();
+        }
+    }
+
+    void Player::run_opener(std::stop_token stop) {
+        for (;;) {
+            OpenReq req;
+            {
+                std::unique_lock lk(opener_m_);
+                opener_active_spool_.reset();
+                if (!opener_cv_.wait(lk, stop, [this] {
+                        return opener_req_.has_value();
+                    })) {
+                    return;
+                }
+                req = std::move(*opener_req_);
+                opener_req_.reset();
+                opener_active_spool_ = req.spool;
+            }
+            if (next_gen_.load(std::memory_order_acquire) != req.gen) {
+                continue;
+            }
+            std::string error;
+            auto dec = open_decoder(*req.spool, error, req.key);
+            if (next_gen_.load(std::memory_order_acquire) == req.gen) {
+                if (!dec && !req.spool->closed() && req.spool->error().empty()) {
+                    req.spool->invalidate_cache();
+                }
+                push({.kind = Cmd::next_ready, .gen = req.gen, .dec = std::move(dec)});
+            }
+        }
     }
 
     uint64_t Player::cancel_next(const Spool *keep_open, bool discard) {
-        const auto gen = next_gen_.exchange(0);
+        const auto gen = next_gen_.exchange(0, std::memory_order_acq_rel);
         if (!gen) {
             return 0;
         }
@@ -131,10 +176,17 @@ namespace lyren::audio {
             discard |= gapless_ready_.has_value();
             gapless_ready_.reset();
         }
-        if (next_spool_.get() != keep_open && (discard || opening_next_.load())) {
+        bool still_opening = false;
+        {
+            std::lock_guard lk(opener_m_);
+            if (opener_req_ && opener_req_->gen == gen) {
+                opener_req_.reset();
+            }
+            still_opening = opener_active_spool_ && opener_active_spool_.get() == next_spool_.get();
+        }
+        if (next_spool_ && next_spool_.get() != keep_open && (discard || still_opening)) {
             next_spool_->close();
         }
-        next_opener_.join();
         next_spool_.reset();
         return gen;
     }
@@ -184,19 +236,12 @@ namespace lyren::audio {
         const float cf = std::isfinite(next.crossfade_seconds) ? std::clamp(next.crossfade_seconds, 0.f, 12.f) : 0.f;
         push({.kind = Cmd::queue_next, .gen = next_gen_, .spool = next.spool, .seq = seek_seq_, .key = next.key, .gain = next.gain, .crossfade = cf});
 
-        // Pre-open the next track off the decoder thread so slow network headers/tails never stall current playback.
-        opening_next_ = true;
-        next_opener_ = std::thread([this, gen = next_gen_.load(), sp = std::move(next.spool), key = next.key] {
-            std::string error;
-            auto dec = open_decoder(*sp, error, key);
-            opening_next_ = false;
-            if (next_gen_ == gen) {
-                if (!dec && !sp->closed() && sp->error().empty()) {
-                    sp->invalidate_cache();
-                }
-                push({.kind = Cmd::next_ready, .gen = gen, .dec = std::move(dec)});
-            }
-        });
+        // Pre-open the next track on the reusable opener worker so slow network headers/tails never stall playback or the UI thread.
+        {
+            std::lock_guard lk(opener_m_);
+            opener_req_ = OpenReq{.gen = next_gen_.load(std::memory_order_relaxed), .spool = std::move(next.spool), .key = next.key};
+        }
+        opener_cv_.notify_one();
     }
 
     void Player::clear_next() {
@@ -334,14 +379,16 @@ namespace lyren::audio {
         bool tempo_flushed = false;
         std::vector<float> pcm_a, pcm_b;
         bool done = true;
-        auto fail = [this](uint64_t gen, std::string error) {
-            post([this, gen, error = std::move(error)] {
+        auto fail = [&](uint64_t g, std::string error) {
+            dec.reset(), spool.reset(), active_key.reset(), prev.reset(), fade_out.reset(), tempo.release();
+            post([this, gen = g, error = std::move(error)] {
                 if (gen != gen_) {
                     return;
                 }
                 log::warn("playback failed: {}", error);
                 state_ = State::failed;
                 error_ = error;
+                spool_.reset();
                 out_.set_active(false, true);
                 changed();
             });
@@ -469,8 +516,14 @@ namespace lyren::audio {
                     return;
                 }
                 if (c.kind == Cmd::stop) {
-                    dec.reset(), spool.reset(), active_key.reset(), prev.reset(), queued.reset(), fade_out.reset(), tempo.reset();
+                    dec.reset(), spool.reset(), active_key.reset(), prev.reset(), queued.reset(), fade_out.reset(), tempo.release();
+                    pcm_a.clear(), pcm_a.shrink_to_fit(), pcm_b.clear(), pcm_b.shrink_to_fit();
+                    out_.release();
                     decoded_frames = 0, tempo_flushed = false, done = true;
+                } else if (c.kind == Cmd::release_prev) {
+                    if (prev && gen == c.gen) {
+                        prev.reset();
+                    }
                 } else if (c.kind == Cmd::queue_next) {
                     if (gen != 0) {
                         queued = Queued{.gen = c.gen, .seq = c.seq, .spool = std::move(c.spool), .dec = nullptr, .key = c.key, .gain = c.gain, .crossfade = c.crossfade};

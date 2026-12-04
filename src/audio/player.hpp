@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -141,6 +142,7 @@ namespace lyren::audio {
                 queue_next,
                 next_ready,
                 clear_next,
+                release_prev,
                 set_speed,
                 quit
             } kind;
@@ -161,6 +163,11 @@ namespace lyren::audio {
             std::string_view codec;
             std::shared_ptr<Spool> spool;
         };
+        struct OpenReq {
+            uint64_t gen = 0;
+            std::shared_ptr<Spool> spool;
+            std::optional<crypto::Aes128Key> key;
+        };
 
         uint64_t cancel_next(const Spool *keep_open = nullptr, bool discard = false);
         void post(auto fn) {
@@ -172,6 +179,7 @@ namespace lyren::audio {
         }
         void push(Cmd c);
         void run();
+        void run_opener(std::stop_token stop);
         void changed();
 
         Loop &loop_;
@@ -195,13 +203,17 @@ namespace lyren::audio {
         std::shared_ptr<Spool> spool_;
         std::shared_ptr<Spool> next_spool_;
         std::atomic<uint64_t> next_gen_{0};
-        std::atomic<bool> opening_next_{false};
-        std::thread next_opener_;
+
+        std::mutex opener_m_;
+        std::condition_variable_any opener_cv_;
+        std::optional<OpenReq> opener_req_;
+        std::shared_ptr<Spool> opener_active_spool_;
 
         std::mutex m_;
         std::vector<Cmd> cmds_;
         std::optional<GaplessInfo> gapless_ready_;
-        std::thread thread_;
+        std::jthread opener_thread_;
+        std::jthread thread_;
     };
 
 } // namespace lyren::audio

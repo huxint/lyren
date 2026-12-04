@@ -83,7 +83,8 @@ namespace lyren::audio {
         std::condition_variable cv_;
         Ranges have_;
         uint64_t size_ = unknown;
-        bool closed_ = false, waiting_ = false, no_ranges_ = false, progressed_ = false, cache_hit_ = false;
+        bool closed_ = false, no_ranges_ = false, progressed_ = false, cache_hit_ = false;
+        std::atomic<bool> waiting_{false};
         std::string error_;
         net::Http::Id http_id_ = 0; // running request, numbered req_
         uint64_t req_ = 0;

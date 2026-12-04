@@ -108,6 +108,7 @@ namespace lyren::audio {
 
         // Decoder thread.
         Result<void> start(Format f, uint64_t generation); // checks PipeWire's channel limit, then starts or recreates the stream
+        void release();                                    // destroys the stream and releases ring memory when stopped
         void flush(uint64_t first_frame);                  // seek: drops queued audio, the next written frame is first_frame
         size_t space() const;
         size_t capacity() const {
@@ -168,6 +169,17 @@ namespace lyren::audio {
             uint64_t generation = 0;
             float gain = 1.f;
         };
+        struct TimingSnapshot {
+            int64_t steady_origin_ns = 0;
+            int64_t delay = 0;
+            uint32_t rate_num = 0;
+            uint32_t rate_denom = 0;
+            uint64_t queued = 0;
+            uint64_t buffered = 0;
+            uint64_t size = 0;
+            uint32_t stream_rate = 0;
+            bool valid = false;
+        };
         static constexpr size_t boundary_slots = 4;
 
         friend struct StreamEvents;
@@ -176,6 +188,8 @@ namespace lyren::audio {
         void disconnect_core_locked();
         Result<void> create_stream_locked();
         void reconnect_stream_locked();
+        void publish_timing(const TimingSnapshot &snap);
+        TimingSnapshot read_timing() const;
         void sync_eq();
         void process();
         void apply_volume();
@@ -249,6 +263,10 @@ namespace lyren::audio {
         std::vector<float> last_frame_; // realtime thread: last output frame for smooth fade-out on underrun/seek
         Meter meter_;                   // realtime thread
         std::array<std::atomic<float>, 4> level_{};
+
+        // Lock-free timing snapshot published by process() so UI-thread position()/latency_ms()/graph_rate() never take loop_.
+        std::atomic<uint32_t> timing_ver_{0};
+        TimingSnapshot timing_{};
     };
 
 } // namespace lyren::audio

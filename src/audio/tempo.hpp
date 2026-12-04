@@ -25,6 +25,7 @@ namespace lyren::audio {
 
         void configure(uint32_t rate, uint32_t channels, float speed);
         void reset();
+        void release(); // clears state and frees working buffers when stopped or bypassed
 
         bool bypass() const {
             return std::abs(speed_ - 1.f) < 1e-4f;
