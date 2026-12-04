@@ -306,7 +306,6 @@ namespace lyren::ncm {
         };
         struct UserDetailReply {
             int32_t level = 0, listenSongs = 0, createDays = -1;
-            std::optional<bool> peopleCanSeeMyPlayRecord;
             std::optional<NUserProfile> profile;
         };
         struct FollowsReply {
@@ -318,7 +317,7 @@ namespace lyren::ncm {
         };
 
         struct NPic {
-            Str originUrl, pcRectangleUrl, rectangleUrl;
+            Str originUrl;
             int32_t width = 0, height = 0;
         };
         struct NResourceInfo {

@@ -828,18 +828,9 @@ TEST_CASE("a heartbeat response arriving after the listener chooses a song prese
     CHECK(playback.queue().front().id == "chosen");
 }
 
-TEST_CASE("Store persists KV, search history, cross-platform listening stats, and reference-counted offline pins") {
+TEST_CASE("Store persists search history, cross-platform listening stats, and reference-counted offline pins") {
     Store store(":memory:");
     REQUIRE(store.open());
-
-    // KV CRUD.
-    CHECK_FALSE(store.get_kv("theme").has_value());
-    store.set_kv("theme", "dark");
-    CHECK(store.get_kv("theme") == "dark");
-    store.set_kv("theme", "light");
-    CHECK(store.get_kv("theme") == "light");
-    store.remove_kv("theme");
-    CHECK_FALSE(store.get_kv("theme").has_value());
 
     // Search history dedup, ordering, prefix filter, remove, and clear.
     store.record_search("Night Train", 100);
@@ -916,7 +907,8 @@ TEST_CASE("Store persists KV, search history, cross-platform listening stats, an
     REQUIRE(store.pinned_tracks().size() == 1);
     CHECK(store.pinned_tracks()[0].track.id == "n1");
     store.update_pinned_cache(t_ncm, "ckey", "abc123");
-    CHECK(store.pinned_cache_hash(t_ncm) == "abc123");
+    REQUIRE(store.pinned_tracks().size() == 1);
+    CHECK(store.pinned_tracks()[0].cache_hash == "abc123");
     store.set_track_pin(t_ncm, false, now + 5);
     CHECK(store.pinned_tracks().empty());
 }

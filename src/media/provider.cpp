@@ -207,9 +207,6 @@ namespace lyren {
     }
 
     std::string ProviderRegistry::add(SourceEntry entry) {
-        if (entry.owned && !entry.provider) {
-            entry.provider = entry.owned.get();
-        }
         entry.id = source_id(entry.source, entry.instance);
         const auto &meta = platform(entry.source);
         if (entry.name.empty()) {
@@ -231,12 +228,6 @@ namespace lyren {
             entries_.push_back(std::move(entry));
         }
         return id;
-    }
-
-    bool ProviderRegistry::remove(std::string_view id) {
-        return std::erase_if(entries_, [&](const SourceEntry &e) {
-                   return e.id == id;
-               }) > 0;
     }
 
     const SourceEntry *ProviderRegistry::entry(std::string_view id) const {

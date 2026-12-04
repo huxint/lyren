@@ -66,25 +66,11 @@ namespace lyren {
         return {reinterpret_cast<const char *>(default_config), sizeof default_config};
     }
 
-    struct RoleOverrides {
-        struct Theme {
-            text::FontSpec fonts;
-        } theme;
-    };
-
     std::expected<Config, std::string> parse_config(std::string_view toml) {
         Config c;
         std::string buf(toml);
         if (auto ec = glz::read<glz::opts{.format = glz::TOML}>(c, buf)) {
             return std::unexpected(glz::format_error(ec, buf));
-        }
-        if (!c.theme.font.empty()) {
-            // Apply explicit per-role values (including an empty system default) over the old shared family.
-            RoleOverrides roles{{{c.theme.font, c.theme.font}}};
-            if (auto ec = glz::read<glz::opts{.format = glz::TOML, .error_on_unknown_keys = false}>(roles, buf)) {
-                return std::unexpected(glz::format_error(ec, buf));
-            }
-            c.theme.fonts = std::move(roles.theme.fonts);
         }
         return c;
     }

@@ -72,6 +72,19 @@ namespace lyren::qishui {
             return quality == "higher" ? 1 : 0;
         }
 
+        std::string_view normalize_quality(std::string_view quality) {
+            if (quality == "hi_res") {
+                return "hires";
+            }
+            if (quality == "highest") {
+                return "exhigh";
+            }
+            if (quality == "medium") {
+                return "standard";
+            }
+            return quality;
+        }
+
         void candidates(const Json &value, const auto &select, std::string_view auth = {}, double duration = 0) {
             if (value.is_array()) {
                 for (const auto &child : value.get_array()) {
@@ -159,7 +172,7 @@ namespace lyren::qishui {
         if (!best) {
             return std::unexpected("Qishui Music did not provide playable audio for this account");
         }
-        Stream stream{.url = std::string(best->url), .level = std::string(best->quality)};
+        Stream stream{.url = std::string(best->url), .level = std::string(normalize_quality(best->quality))};
         stream.trial = best->duration > 0 && track_duration > 0 && best->duration < track_duration - 2.0;
         if (!best->auth.empty()) {
             auto key = stream_key(best->auth);

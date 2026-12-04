@@ -186,7 +186,6 @@ namespace lyren {
         std::string short_name; // compact selector label
         std::string scan_hint;
         Provider *provider = nullptr;
-        std::shared_ptr<Provider> owned; // set for dynamically added runtime instances
     };
 
     // Dynamic registry of active music sources. Supports the built-in 5 online platforms as well as accountless
@@ -202,7 +201,6 @@ namespace lyren {
         std::string add(Source source, Provider &provider, std::string instance = {}, std::string name = {}, std::string short_name = {}) {
             return add(SourceEntry{.source = source, .instance = std::move(instance), .name = std::move(name), .short_name = std::move(short_name), .provider = &provider});
         }
-        bool remove(std::string_view id);
 
         std::span<const SourceEntry> entries() const {
             return entries_;

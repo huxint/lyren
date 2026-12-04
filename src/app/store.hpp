@@ -125,11 +125,6 @@ namespace lyren {
             return playlists_serial_;
         }
 
-        // Incremental key-value store.
-        std::optional<std::string> get_kv(std::string_view key) const;
-        void set_kv(std::string_view key, std::string_view value);
-        void remove_kv(std::string_view key);
-
         // Search history.
         void record_search(std::string_view query, int64_t now = 0);
         std::vector<SearchEntry> search_history(std::string_view prefix = {}, int limit = 10) const;
@@ -139,7 +134,6 @@ namespace lyren {
         // Cross-platform local listening statistics.
         void record_listen(const Track &track, int seconds, bool ended, int64_t played_at = 0);
         ListeningStats listening_stats(StatsRange range, int64_t now = 0) const;
-        void clear_listening_stats();
 
         // Offline cache pinning (tracks and playlists/albums).
         void set_track_pin(const Track &track, bool pinned, int64_t now = 0);
@@ -148,8 +142,6 @@ namespace lyren {
         void update_pinned_cache(const Track &track, std::string_view cache_key, std::string_view cache_hash);
         std::vector<PinnedTrack> pinned_tracks() const;
         std::vector<PinnedList> pinned_lists() const;
-        std::vector<std::string> pinned_cache_hashes() const;
-        std::optional<std::string> pinned_cache_hash(const Track &track) const;
 
         // Cross-platform local mixed playlists.
         std::string create_local_playlist(std::string_view name, std::span<const Track> initial = {}, int64_t now = 0);

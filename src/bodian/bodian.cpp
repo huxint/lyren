@@ -61,7 +61,7 @@ namespace lyren::bodian {
         struct Artist {
             uint64_t id = 0, artistId = 0;
             Str name, aliasName, pic, desc;
-            int songNum = 0, albumNum = 0, musicCnt = 0, albumCnt = 0;
+            int songNum = 0, musicCnt = 0, albumCnt = 0;
         };
         template <class T, glz::string_literal Key = "resultList">
         struct Page {
@@ -639,10 +639,6 @@ namespace lyren::bodian {
     }
 
     Task<Result<Track>> Bodian::track_detail(std::string id) {
-        co_return co_await song_detail(std::move(id));
-    }
-
-    Task<Result<Track>> Bodian::song_detail(std::string id) {
         co_return parse<Song>(co_await client.call({.path = "service/music/info", .query = {{"musicId", std::move(id)}}, .sign = true})).and_then([](Song song) -> Result<Track> {
             if (!song.id) {
                 return std::unexpected("Could not parse server response");

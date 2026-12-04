@@ -60,9 +60,9 @@ namespace lyren::kugou {
         using Provider::edit_playlist;
         Task<Result<void>> edit_playlist(std::string id, std::vector<Track> tracks, bool add) override;
         Task<Result<std::vector<Track>>> daily_songs();
-        Task<Result<Track>> song_detail(std::string hash, uint64_t album_id = 0);
 
     private:
+        Task<Result<Track>> song_detail(std::string hash, uint64_t album_id = 0);
         struct PlaylistEntry {
             std::string hash;
             uint64_t fileid = 0;

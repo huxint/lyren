@@ -82,7 +82,6 @@ namespace lyren::qq {
 
         Task<Result<Batch>> search(std::string query, SearchKind kind, int offset, int limit) override;
         Task<Result<Track>> track_detail(std::string id) override;
-        Task<Result<Track>> song_detail(std::string mid);
         Task<Result<Stream>> stream(Track track, Quality quality) override;
         Task<Result<std::vector<LyricLine>>> lyrics(Track track) override;
         Task<Result<std::vector<Track>>> tracks(Card card) override;
@@ -142,6 +141,7 @@ namespace lyren::qq {
         }
 
     private:
+        Task<Result<Track>> song_detail(std::string mid);
         Task<Result<void>> renew_once();
         struct Renewal {
             uint64_t generation;

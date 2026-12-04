@@ -42,19 +42,6 @@ TEST_CASE("config errors carry the line number and reject unknown keys") {
     CHECK(unknown.error().starts_with("3:"));
 }
 
-TEST_CASE("role settings override the shared font in an existing config") {
-    const std::string old = "[theme]\nfont = \"Source Sans 3\"\n[playback]\nnormalize = true\n";
-    const auto shared = parse_config(old);
-    REQUIRE(shared);
-    CHECK(shared->playback.normalize);
-    CHECK(shared->theme.fonts.latin == "Source Sans 3");
-    CHECK(shared->theme.fonts.cjk == "Source Sans 3");
-    const auto reset = parse_config(set_config_value(old, "theme.fonts", "latin", "\"\""));
-    REQUIRE(reset);
-    CHECK(reset->theme.fonts.latin.empty());
-    CHECK(reset->theme.fonts.cjk == "Source Sans 3");
-}
-
 TEST_CASE("theme colours") {
     CHECK(ui::parse_color("#ff0000")->r == doctest::Approx(1));
     CHECK(ui::parse_color("#00000080")->a == doctest::Approx(128 / 255.f));

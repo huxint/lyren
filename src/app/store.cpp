@@ -175,11 +175,6 @@ namespace lyren {
         }
         exec("BEGIN IMMEDIATE;");
         const bool ok = exec(R"SQL(
-            CREATE TABLE IF NOT EXISTS kv (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS search_history (
                 query TEXT PRIMARY KEY,
                 count INTEGER NOT NULL DEFAULT 1,
@@ -204,7 +199,6 @@ namespace lyren {
                 track_json TEXT NOT NULL
             );
             CREATE INDEX IF NOT EXISTS idx_listen_events_time ON listen_events(played_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_listen_events_track ON listen_events(source_id, track_id);
 
             CREATE TABLE IF NOT EXISTS pinned_tracks (
                 source_id TEXT NOT NULL,
@@ -252,7 +246,6 @@ namespace lyren {
                 PRIMARY KEY (playlist_id, position),
                 FOREIGN KEY (playlist_id) REFERENCES local_playlists(id) ON DELETE CASCADE
             );
-            CREATE INDEX IF NOT EXISTS idx_local_playlist_tracks_pl ON local_playlist_tracks(playlist_id, position);
             CREATE TABLE IF NOT EXISTS local_tracks (
                 path TEXT PRIMARY KEY,
                 mtime INTEGER NOT NULL,
@@ -262,39 +255,6 @@ namespace lyren {
             PRAGMA user_version = 1;
         )SQL");
         exec(ok ? "COMMIT;" : "ROLLBACK;");
-    }
-
-    std::optional<std::string> Store::get_kv(std::string_view key) const {
-        Stmt st(db_, "SELECT value FROM kv WHERE key = ?1;");
-        if (!st) {
-            return std::nullopt;
-        }
-        st.bind(1, key);
-        if (!st.step_row()) {
-            return std::nullopt;
-        }
-        return st.text(0);
-    }
-
-    void Store::set_kv(std::string_view key, std::string_view value) {
-        Stmt st(db_, "INSERT INTO kv(key, value, updated_at) VALUES(?1, ?2, ?3) "
-                     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;");
-        if (!st) {
-            return;
-        }
-        st.bind(1, key);
-        st.bind(2, value);
-        st.bind(3, unix_timestamp());
-        st.step_done();
-    }
-
-    void Store::remove_kv(std::string_view key) {
-        Stmt st(db_, "DELETE FROM kv WHERE key = ?1;");
-        if (!st) {
-            return;
-        }
-        st.bind(1, key);
-        st.step_done();
     }
 
     void Store::record_search(std::string_view raw, int64_t now) {
@@ -571,12 +531,6 @@ namespace lyren {
         return out;
     }
 
-    void Store::clear_listening_stats() {
-        if (exec("DELETE FROM listen_events;")) {
-            ++stats_serial_;
-        }
-    }
-
     void Store::set_track_pin(const Track &track, bool pinned, int64_t now) {
         set_track_pins(std::span{&track, 1}, pinned, now);
     }
@@ -744,31 +698,6 @@ namespace lyren {
             out.push_back({st.text(0), st.text(1), st.text(2), static_cast<CardKind>(st.i32(3)), st.i64(4)});
         }
         return out;
-    }
-
-    std::vector<std::string> Store::pinned_cache_hashes() const {
-        std::vector<std::string> out;
-        Stmt st(db_, "SELECT DISTINCT cache_hash FROM pinned_tracks WHERE cache_hash != '';");
-        if (!st) {
-            return out;
-        }
-        while (st.step_row()) {
-            out.push_back(st.text(0));
-        }
-        return out;
-    }
-
-    std::optional<std::string> Store::pinned_cache_hash(const Track &track) const {
-        Stmt st(db_, "SELECT cache_hash FROM pinned_tracks WHERE source_id = ?1 AND track_id = ?2 AND cache_hash != '';");
-        if (!st) {
-            return std::nullopt;
-        }
-        st.bind(1, source_id(track.source, track.instance));
-        st.bind(2, track.id);
-        if (!st.step_row()) {
-            return std::nullopt;
-        }
-        return st.text(0);
     }
 
     std::string Store::create_local_playlist(std::string_view raw_name, std::span<const Track> initial, int64_t now) {

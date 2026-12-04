@@ -292,6 +292,7 @@ TEST_CASE("Qishui media selects full audio, decodes stream keys and retains word
     auto stream = qishui::parse_stream(response, Quality::lossless, 240);
     REQUIRE(stream);
     CHECK(stream->url == "https://audio.example/full?auth=keep");
+    CHECK(stream->level == "exhigh");
     CHECK_FALSE(stream->trial);
     REQUIRE(stream->decrypt_key);
     CHECK(*stream->decrypt_key == expected);
@@ -301,7 +302,7 @@ TEST_CASE("Qishui media selects full audio, decodes stream keys and retains word
         Quality::standard, 240);
     REQUIRE(model);
     CHECK(model->url == "https://audio.example/low");
-    CHECK(model->level == "medium");
+    CHECK(model->level == "standard");
     auto preview = qishui::parse_stream(
         parse_json(R"({"Result":{"Data":{"PlayInfoList":[{"MainPlayUrl":"","BackupPlayUrl":"https://audio.example/clip","Quality":"medium","Duration":30}]}}})"), Quality::hires,
         240);

@@ -286,11 +286,16 @@ namespace {
         return std::string(input);
     }
 
-    Task<Result<void>> run_common(Provider &p, Source source, std::string_view cmd, std::span<const std::string> args, Loop &loop, creds::Credentials &credentials,
-                                  std::move_only_function<Task<Result<Track>>(std::string)> resolve_track) {
+    Task<Result<void>> run_common(Provider &p, Source source, std::string_view cmd, std::span<const std::string> args, Loop &loop, creds::Credentials &credentials) {
         const auto &plat = platform(source);
         auto arg = [&](size_t i) {
             return arg_at(args, i);
+        };
+        auto resolve = [&](std::string id) -> Task<Result<Track>> {
+            if (source == Source::qq || source == Source::kugou || source == Source::bodian) {
+                co_return co_await p.track_detail(std::move(id));
+            }
+            co_return Track{.id = std::move(id), .source = source};
         };
 
         if (cmd == "search") {
@@ -314,7 +319,7 @@ namespace {
             if (args.empty()) {
                 co_return std::unexpected("Expected url <id> [standard|higher|exhigh|lossless|hires]");
             }
-            Track track = resolve_track ? co_await ok(co_await resolve_track(args[0])) : Track{.id = args[0], .source = source};
+            Track track = co_await ok(co_await resolve(args[0]));
             auto r = co_await ok(co_await p.stream(std::move(track), parse_quality(arg(1))));
             std::println("{}\nlevel {}, gain {:+.2f} dB, peak {:.3f}{}", r.url, r.level, r.gain, r.peak,
                          r.trial ? std::format(", trial clip only (from {} s)", r.trial_start) : "");
@@ -324,7 +329,7 @@ namespace {
             if (args.empty()) {
                 co_return std::unexpected("Expected lyrics <id>");
             }
-            Track track = resolve_track ? co_await ok(co_await resolve_track(args[0])) : Track{.id = args[0], .source = source};
+            Track track = co_await ok(co_await resolve(args[0]));
             auto r = co_await ok(co_await p.lyrics(std::move(track)));
             for (const auto &l : r) {
                 std::println("{:7.3f}  {}{}{}{}", l.time, l.text, l.translation.empty() ? "" : "  /  ", l.translation,
@@ -783,8 +788,6 @@ namespace {
             ncm::Netease *ncm_ptr = nullptr;
             qq::Qq *qq_ptr = nullptr;
             qishui::Qishui *qishui_ptr = nullptr;
-            kugou::Kugou *kugou_ptr = nullptr;
-            bodian::Bodian *bodian_ptr = nullptr;
 
             switch (source) {
                 case Source::netease: {
@@ -805,18 +808,12 @@ namespace {
                     owned = std::move(p);
                     break;
                 }
-                case Source::kugou: {
-                    auto p = std::make_unique<kugou::Kugou>(loop, http);
-                    kugou_ptr = p.get();
-                    owned = std::move(p);
+                case Source::kugou:
+                    owned = std::make_unique<kugou::Kugou>(loop, http);
                     break;
-                }
-                case Source::bodian: {
-                    auto p = std::make_unique<bodian::Bodian>(loop, http);
-                    bodian_ptr = p.get();
-                    owned = std::move(p);
+                case Source::bodian:
+                    owned = std::make_unique<bodian::Bodian>(loop, http);
                     break;
-                }
                 default:
                     co_return fail("Unsupported source");
             }
@@ -874,21 +871,7 @@ namespace {
                 co_return;
             }
 
-            std::move_only_function<Task<Result<Track>>(std::string)> resolve_track;
-            if (qq_ptr) {
-                resolve_track = [qq_ptr](std::string id) {
-                    return qq_ptr->song_detail(std::move(id));
-                };
-            } else if (kugou_ptr) {
-                resolve_track = [kugou_ptr](std::string id) {
-                    return kugou_ptr->song_detail(std::move(id));
-                };
-            } else if (bodian_ptr) {
-                resolve_track = [bodian_ptr](std::string id) {
-                    return bodian_ptr->song_detail(std::move(id));
-                };
-            }
-            if (auto r = co_await run_common(*owned, source, cmd, rest, loop, credentials, std::move(resolve_track)); !r) {
+            if (auto r = co_await run_common(*owned, source, cmd, rest, loop, credentials); !r) {
                 fail(r.error());
             }
         };

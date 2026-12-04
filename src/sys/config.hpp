@@ -84,7 +84,6 @@ namespace lyren {
             double font_size = 14;
             double radius = 10;
             double motion = 1.0;
-            std::string font; // shared family in older config files
             text::FontSpec fonts;
             struct Colors {
                 std::optional<std::string> bg, surface, elevated, border, text, text_dim, danger;
