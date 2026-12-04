@@ -37,14 +37,21 @@ namespace lyren::audio {
     public:
         static constexpr uint64_t unknown = UINT64_MAX;
 
+        struct CacheStats {
+            uint64_t total = 0;  // total bytes in persistent audio cache (pinned + unpinned)
+            uint64_t pinned = 0; // bytes used by pinned cached tracks
+        };
+
         static void set_cache_limit(uint64_t bytes);
         static uint64_t cache_limit();
         static std::string cache_hash(std::string_view cache_key);
         static void set_pinned_hashes(std::vector<std::string> hashes);
         static bool is_hash_cached(std::string_view hash);
-        static uint64_t cache_usage();        // total bytes in persistent audio cache (pinned + unpinned)
-        static uint64_t pinned_cache_usage(); // bytes used by pinned cached tracks
-        static uint64_t clear_cache(bool include_pinned = false);
+        static CacheStats cache_stats();
+        static void query_cache_stats(std::move_only_function<void(CacheStats)> done); // runs on background cache worker
+        static uint64_t cache_usage();                                                 // total bytes in persistent audio cache (pinned + unpinned)
+        static uint64_t pinned_cache_usage();                                          // bytes used by pinned cached tracks
+        static uint64_t clear_cache(bool include_pinned = false, CacheStats *remaining = nullptr);
         static void shutdown_cache(); // drains in-flight cache writes and drops queued callbacks before Loop exits
         static std::shared_ptr<Spool> file(const std::string &path);
         static std::shared_ptr<Spool> cached_file(std::string_view hash);

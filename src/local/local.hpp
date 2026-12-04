@@ -1,11 +1,14 @@
 #pragma once
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -68,8 +71,8 @@ namespace lyren::local {
             return artists_;
         }
 
-        // Resolves arbitrary local file or directory paths (from CLI arguments or Wayland drag-and-drop) into tracks.
-        std::vector<Track> resolve_paths(std::span<const std::string> paths) const;
+        // Resolves arbitrary local file or directory paths (from CLI arguments or Wayland drag-and-drop) off the loop thread.
+        Task<std::vector<Track>> resolve_paths(std::vector<std::string> paths);
 
         Task<Result<Batch>> search(std::string query, SearchKind kind, int offset, int limit) override;
         Task<Result<Stream>> stream(Track track, Quality quality) override;
@@ -82,17 +85,37 @@ namespace lyren::local {
         Task<Result<Batch>> artist_albums(std::string id, int offset) override;
 
     private:
+        struct CachedEntry {
+            Store::FileStamp stamp;
+            std::string cover;
+        };
+        struct ScanJob {
+            uint64_t gen = 0;
+            uint64_t watch_gen = 0;
+            bool full = false;
+            std::vector<std::filesystem::path> targets;
+            StringHashMap<CachedEntry> known;
+            std::filesystem::path cover_dir;
+            std::stop_source stop;
+        };
+
         void rebuild_index();
         void cancel_scan();
+        void run_scan_worker(std::stop_token thread_stop);
+        void submit_io(std::move_only_function<void()> fn);
+        void run_io_worker(std::stop_token thread_stop);
         void clear_watches();
         void sync_watches();
-        void add_watch(const std::filesystem::path &dir);
-        void watch_missing_root(const std::filesystem::path &root);
+        void add_watch(const std::filesystem::path &dir, uint64_t gen);
+        void watch_missing_root(const std::filesystem::path &root, uint64_t gen);
         bool is_under_folders(const std::filesystem::path &dir) const;
         void on_watch_event();
         void schedule_watch_rescan();
         void dispatch_watch_work();
         void scan_paths(std::vector<std::filesystem::path> targets);
+
+        template <class Fn>
+        auto offload(Fn fn);
 
         Loop &loop_;
         Store *store_ = nullptr;
@@ -112,17 +135,29 @@ namespace lyren::local {
         StringHashMap<IndexedFile> track_by_id_;
 
         uint64_t serial_ = 1;
+        uint64_t scan_gen_ = 0;
         bool scanning_ = false;
         bool full_rescan_pending_ = false;
         bool watch_limit_warned_ = false;
         int watch_fd_ = -1;
+        uint64_t watch_gen_ = 0;
         Loop::TimerId watch_timer_ = 0;
         std::mutex watches_mutex_;
         std::unordered_map<int, std::filesystem::path> watch_paths_;
         StringHashSet watched_dirs_;
         StringHashMap<std::vector<std::string>> ancestor_targets_;
         std::vector<std::filesystem::path> dirty_paths_;
+
+        std::mutex scan_mutex_;
+        std::condition_variable_any scan_cv_;
+        std::optional<ScanJob> pending_scan_;
+        std::stop_source active_scan_stop_;
         std::jthread scan_thread_;
+
+        std::mutex io_mutex_;
+        std::condition_variable_any io_cv_;
+        std::deque<std::move_only_function<void()>> io_queue_;
+        std::jthread io_thread_;
     };
 
 } // namespace lyren::local

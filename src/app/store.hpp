@@ -155,7 +155,6 @@ namespace lyren {
 
         // Incremental metadata cache for local audio files.
         void load_local_tracks(std::function_ref<void(Track, FileStamp)> add) const;
-        StringHashMap<FileStamp> local_file_stamps() const;
         bool update_local_tracks(std::span<const LocalTrackCache> changed, std::span<const std::string> removed);
         void clear_local_tracks();
 

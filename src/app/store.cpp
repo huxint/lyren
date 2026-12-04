@@ -927,15 +927,6 @@ namespace lyren {
         }
     }
 
-    StringHashMap<Store::FileStamp> Store::local_file_stamps() const {
-        StringHashMap<FileStamp> stamps;
-        Stmt st(db_, "SELECT path, mtime, size FROM local_tracks;");
-        while (st && st.step_row()) {
-            stamps.emplace(st.text(0), FileStamp{st.i64(1), st.i64(2)});
-        }
-        return stamps;
-    }
-
     bool Store::update_local_tracks(std::span<const LocalTrackCache> changed, std::span<const std::string> removed) {
         if (changed.empty() && removed.empty()) {
             return true;

@@ -243,7 +243,7 @@ namespace lyren {
                 std::error_code ec;
                 if (!std::filesystem::is_directory(*path, ec) && is_playlist_file(*path)) {
                     playlist_file = std::move(*path);
-                } else {
+                } else if (std::filesystem::is_directory(*path, ec) || local::is_supported_audio_file(*path)) {
                     local_paths.push_back(path->string());
                 }
             } else {
@@ -251,16 +251,8 @@ namespace lyren {
             }
         }
         if (!local_paths.empty() && local) {
-            auto tracks = local->resolve_paths(local_paths);
-            if (!tracks.empty()) {
-                const size_t n = tracks.size();
-                playback.play(std::move(tracks), 0);
-                if (n > 1) {
-                    env.notify(lyren::trf("Playing {} local songs", n), "folder");
-                }
-                env.redraw();
-                return true;
-            }
+            spawn(open_local_paths(++uri_gen_, std::move(local_paths)));
+            return true;
         }
         if (playlist_file) {
             std::ifstream in(*playlist_file, std::ios::binary);
@@ -295,6 +287,20 @@ namespace lyren {
             co_return;
         }
         playback.play({std::move(*result)}, 0);
+        env.redraw();
+    }
+
+    Task<void> Shell::open_local_paths(uint64_t gen, std::vector<std::string> paths) {
+        const std::weak_ptr<int> alive = life_;
+        auto tracks = co_await local->resolve_paths(std::move(paths));
+        if (alive.expired() || gen != uri_gen_ || tracks.empty()) {
+            co_return;
+        }
+        const size_t n = tracks.size();
+        playback.play(std::move(tracks), 0);
+        if (n > 1) {
+            env.notify(lyren::trf("Playing {} local songs", n), "folder");
+        }
         env.redraw();
     }
 

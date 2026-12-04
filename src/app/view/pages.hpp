@@ -15,7 +15,11 @@ namespace lyren {
     class Pages : public Part {
     public:
         explicit Pages(Shell &shell)
-        : Part(shell) {}
+        : Part(shell),
+          cache_gate_(std::make_shared<LoopGate>(env_.loop)) {}
+        ~Pages() {
+            cache_gate_->detach();
+        }
 
         // The page the browser is on.
         void draw(ui::Ui &ui, ui::Rect r);
@@ -79,6 +83,8 @@ namespace lyren {
         double pinned_cache_checked_ = -100;
         size_t pinned_cache_count_ = 0;
         bool pinned_was_caching_ = false;
+        bool pinned_cache_pending_ = false;
+        std::shared_ptr<LoopGate> cache_gate_;
         int local_tab_ = 0;
         std::string local_pl_id_;
         uint64_t local_pl_serial_ = 0;

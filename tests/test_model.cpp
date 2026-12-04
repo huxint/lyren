@@ -1588,8 +1588,7 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     wait_for_scan();
 
     REQUIRE(provider.all_tracks().size() == 2);
-    const std::string dir_str = dir.path.string();
-    CHECK(provider.resolve_paths({&dir_str, 1}).size() == 2);
+    CHECK(test::run(loop, provider.resolve_paths({dir.path.string()})).size() == 2);
 
     const auto page = test::run(loop, provider.search(" dEmO ", SearchKind::tracks, 0, 1));
     REQUIRE(page);

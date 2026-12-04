@@ -2165,11 +2165,21 @@ namespace lyren {
                 subtitle = lyren::trf("{} songs", tracks.size());
             } else if (page == Page::pinned) {
                 const bool caching = pins_.caching();
-                if (pinned_cache_checked_ < 0 || ui.now - pinned_cache_checked_ >= 5.0 || pinned_cache_count_ != tracks.size() || pinned_was_caching_ != caching) {
-                    pinned_cache_bytes_ = audio::Spool::pinned_cache_usage();
+                if (!pinned_cache_pending_ &&
+                    (pinned_cache_checked_ < 0 || ui.now - pinned_cache_checked_ >= 5.0 || pinned_cache_count_ != tracks.size() || pinned_was_caching_ != caching)) {
+                    pinned_cache_pending_ = true;
                     pinned_cache_checked_ = ui.now;
                     pinned_cache_count_ = tracks.size();
                     pinned_was_caching_ = caching;
+                    audio::Spool::query_cache_stats([this, gate = cache_gate_](audio::Spool::CacheStats stats) {
+                        gate->post([this, stats] {
+                            pinned_cache_pending_ = false;
+                            if (pinned_cache_bytes_ != stats.pinned) {
+                                pinned_cache_bytes_ = stats.pinned;
+                                env_.redraw();
+                            }
+                        });
+                    });
                 }
                 subtitle = lyren::trf("{} songs, {}", tracks.size(), std::string_view(format_bytes(pinned_cache_bytes_)));
                 if (caching) {

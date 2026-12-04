@@ -60,10 +60,15 @@ namespace lyren::audio {
             return fd;
         }
 
-        void prune_audio_cache(const std::filesystem::path &dir, uint64_t limit, const std::filesystem::path &keep = {}, bool include_pinned = false) {
+        struct PruneStats {
+            uint64_t freed = 0;
+            Spool::CacheStats remaining{};
+        };
+
+        PruneStats prune_audio_cache(const std::filesystem::path &dir, uint64_t limit, const std::filesystem::path &keep = {}, bool include_pinned = false) {
             std::lock_guard lk(cache_prune_mutex);
             StringHashSet pinned;
-            if (!include_pinned) {
+            {
                 std::lock_guard files(cache_files_mutex);
                 pinned = pinned_hashes;
             }
@@ -72,9 +77,11 @@ namespace lyren::audio {
                 std::filesystem::file_time_type mtime;
                 uint64_t size;
                 std::filesystem::path path;
+                bool is_pinned;
             };
             std::vector<Entry> files;
             uint64_t evictable_total = 0;
+            uint64_t pinned_total = 0;
             const auto now = std::filesystem::file_time_type::clock::now();
             for (const auto &de : std::filesystem::directory_iterator(dir, ec)) {
                 if (!de.is_regular_file(ec)) {
@@ -88,34 +95,44 @@ namespace lyren::audio {
                     }
                     continue;
                 }
-                if (!include_pinned && pinned.contains(name)) {
-                    continue;
-                }
                 const uint64_t sz = de.file_size(ec);
                 if (ec) {
                     continue;
                 }
+                const bool is_pinned = pinned.contains(name);
+                if (is_pinned) {
+                    pinned_total += sz;
+                    if (!include_pinned) {
+                        continue;
+                    }
+                }
                 evictable_total += sz;
                 if (de.path() != keep) {
-                    files.push_back({mtime, sz, de.path()});
+                    files.push_back({mtime, sz, de.path(), is_pinned});
                 }
             }
-            if (evictable_total <= limit) {
-                return;
-            }
-            std::ranges::sort(files, {}, &Entry::mtime);
-            const uint64_t kept_size = evictable_total - std::accumulate(files.begin(), files.end(), uint64_t{0}, [](uint64_t a, const Entry &e) {
-                                           return a + e.size;
-                                       });
-            const uint64_t target = std::max(keep.empty() ? uint64_t{0} : kept_size, limit * 7 / 8);
-            for (const auto &f : files) {
-                if (evictable_total <= target) {
-                    break;
+            uint64_t freed = 0;
+            if (evictable_total > limit) {
+                std::ranges::sort(files, {}, &Entry::mtime);
+                const uint64_t kept_size = evictable_total - std::accumulate(files.begin(), files.end(), uint64_t{0}, [](uint64_t a, const Entry &e) {
+                                               return a + e.size;
+                                           });
+                const uint64_t target = std::max(keep.empty() ? uint64_t{0} : kept_size, limit * 7 / 8);
+                for (const auto &f : files) {
+                    if (evictable_total <= target) {
+                        break;
+                    }
+                    if (std::filesystem::remove(f.path, ec)) {
+                        evictable_total -= std::min(evictable_total, f.size);
+                        if (f.is_pinned) {
+                            pinned_total -= std::min(pinned_total, f.size);
+                        }
+                        freed += f.size;
+                    }
                 }
-                if (std::filesystem::remove(f.path, ec)) {
-                    evictable_total -= std::min(evictable_total, f.size);
-                }
             }
+            const uint64_t total = include_pinned ? evictable_total : (evictable_total + pinned_total);
+            return {.freed = freed, .remaining = {.total = total, .pinned = pinned_total}};
         }
 
         int open_cached(const std::string &path) {
@@ -197,12 +214,20 @@ namespace lyren::audio {
             void submit(std::unique_ptr<CacheWrite> write) {
                 {
                     std::lock_guard lock(mutex_);
-                    if (!worker_.joinable()) {
-                        worker_ = std::jthread([this](std::stop_token stop) {
-                            run(stop);
-                        });
-                    }
+                    ensure_started();
                     queue_.push_back(std::move(write));
+                }
+                ready_.notify_one();
+            }
+
+            void query_stats(std::move_only_function<void(Spool::CacheStats)> done) {
+                if (!done) {
+                    return;
+                }
+                {
+                    std::lock_guard lock(mutex_);
+                    ensure_started();
+                    stats_waiters_.push_back(std::move(done));
                 }
                 ready_.notify_one();
             }
@@ -215,6 +240,7 @@ namespace lyren::audio {
                         w->on_complete = {};
                     }
                     queue_.clear();
+                    stats_waiters_.clear();
                     t = std::move(worker_);
                 }
                 if (t.joinable()) {
@@ -225,17 +251,27 @@ namespace lyren::audio {
             }
 
         private:
+            void ensure_started() {
+                if (!worker_.joinable()) {
+                    worker_ = std::jthread([this](std::stop_token stop) {
+                        run(stop);
+                    });
+                }
+            }
+
             void run(std::stop_token stop) {
                 std::vector<std::unique_ptr<CacheWrite>> batch;
+                std::vector<std::move_only_function<void(Spool::CacheStats)>> stats_batch;
                 for (;;) {
                     {
                         std::unique_lock lock(mutex_);
                         if (!ready_.wait(lock, stop, [this] {
-                                return !queue_.empty();
+                                return !queue_.empty() || !stats_waiters_.empty();
                             })) {
                             return;
                         }
                         batch.swap(queue_);
+                        stats_batch.swap(stats_waiters_);
                     }
                     for (auto &write : batch) {
                         if (stop.stop_requested()) {
@@ -251,12 +287,23 @@ namespace lyren::audio {
                         write.reset();
                     }
                     batch.clear();
+                    if (!stats_batch.empty() && !stop.stop_requested()) {
+                        const Spool::CacheStats stats = Spool::cache_stats();
+                        for (auto &cb : stats_batch) {
+                            if (stop.stop_requested()) {
+                                break;
+                            }
+                            cb(stats);
+                        }
+                    }
+                    stats_batch.clear();
                 }
             }
 
             std::mutex mutex_;
             std::condition_variable_any ready_;
             std::vector<std::unique_ptr<CacheWrite>> queue_;
+            std::vector<std::move_only_function<void(Spool::CacheStats)>> stats_waiters_;
             std::jthread worker_;
         };
 
@@ -315,13 +362,18 @@ namespace lyren::audio {
         return std::filesystem::is_regular_file(path, ec) && std::filesystem::file_size(path, ec) > 0 && !ec;
     }
 
-    uint64_t Spool::cache_usage() {
+    Spool::CacheStats Spool::cache_stats() {
+        StringHashSet pinned;
+        {
+            std::lock_guard lock(cache_files_mutex);
+            pinned = pinned_hashes;
+        }
         std::error_code ec;
         const auto dir = paths::cache_dir() / "audio";
         if (!std::filesystem::exists(dir, ec)) {
-            return 0;
+            return {};
         }
-        uint64_t total = 0;
+        CacheStats out;
         for (const auto &de : std::filesystem::directory_iterator(dir, ec)) {
             if (!de.is_regular_file(ec)) {
                 continue;
@@ -332,10 +384,21 @@ namespace lyren::audio {
             }
             const uint64_t sz = de.file_size(ec);
             if (!ec) {
-                total += sz;
+                out.total += sz;
+                if (pinned.contains(name)) {
+                    out.pinned += sz;
+                }
             }
         }
-        return total;
+        return out;
+    }
+
+    void Spool::query_cache_stats(std::move_only_function<void(CacheStats)> done) {
+        cache_writer().query_stats(std::move(done));
+    }
+
+    uint64_t Spool::cache_usage() {
+        return cache_stats().total;
     }
 
     uint64_t Spool::pinned_cache_usage() {
@@ -363,7 +426,7 @@ namespace lyren::audio {
         return total;
     }
 
-    uint64_t Spool::clear_cache(bool include_pinned) {
+    uint64_t Spool::clear_cache(bool include_pinned, CacheStats *remaining) {
         {
             std::lock_guard lock(cache_files_mutex);
             if (include_pinned) {
@@ -374,10 +437,11 @@ namespace lyren::audio {
                 });
             }
         }
-        const uint64_t before = cache_usage();
-        prune_audio_cache(audio_cache_dir(), 0, {}, include_pinned);
-        const uint64_t after = cache_usage();
-        return before > after ? before - after : 0;
+        const auto res = prune_audio_cache(audio_cache_dir(), 0, {}, include_pinned);
+        if (remaining) {
+            *remaining = res.remaining;
+        }
+        return res.freed;
     }
 
     void Ranges::add(uint64_t b, uint64_t e) {

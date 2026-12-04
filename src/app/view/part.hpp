@@ -1,4 +1,6 @@
 #pragma once
+#include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -35,6 +37,32 @@ namespace lyren {
         Part &operator=(const Part &) = delete;
 
     protected:
+        struct LoopGate : std::enable_shared_from_this<LoopGate> {
+            explicit LoopGate(Loop &l)
+            : loop(&l) {}
+            std::mutex mutex;
+            Loop *loop;
+
+            void post(std::move_only_function<void() &> fn) {
+                std::lock_guard lock(mutex);
+                if (loop) {
+                    loop->post([self = shared_from_this(), fn = std::move(fn)]() mutable {
+                        {
+                            std::lock_guard lk(self->mutex);
+                            if (!self->loop) {
+                                return;
+                            }
+                        }
+                        fn();
+                    });
+                }
+            }
+            void detach() {
+                std::lock_guard lock(mutex);
+                loop = nullptr;
+            }
+        };
+
         explicit Part(Shell &shell);
 
         Provider &provider() const {

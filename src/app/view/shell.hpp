@@ -181,6 +181,7 @@ namespace lyren {
         void sync_frame(ui::Ui &ui);
         void sync_stage_comments();
         Task<void> open_song_link(uint64_t gen, Source source, std::string id);
+        Task<void> open_local_paths(uint64_t gen, std::vector<std::string> paths);
         void page(ui::Ui &ui, ui::Rect area);
         void keys(ui::Ui &ui);
 

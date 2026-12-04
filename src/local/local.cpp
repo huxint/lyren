@@ -353,25 +353,123 @@ namespace lyren::local {
     }
 
     LocalProvider::~LocalProvider() {
-        cancel_scan();
+        {
+            std::lock_guard lk(scan_mutex_);
+            active_scan_stop_.request_stop();
+            pending_scan_.reset();
+        }
+        if (scan_thread_.joinable()) {
+            scan_thread_.request_stop();
+            scan_cv_.notify_all();
+            scan_thread_.join();
+        }
+        {
+            std::lock_guard lk(io_mutex_);
+            io_queue_.clear();
+        }
+        if (io_thread_.joinable()) {
+            io_thread_.request_stop();
+            io_cv_.notify_all();
+            io_thread_.join();
+        }
         clear_watches();
+    }
+
+    template <class Fn>
+    auto LocalProvider::offload(Fn fn) {
+        using R = std::invoke_result_t<Fn>;
+        struct State {
+            std::optional<R> value;
+            std::coroutine_handle<> h;
+            bool cancelled = false;
+        };
+        struct Awaiter {
+            LocalProvider &self;
+            Fn fn;
+            std::shared_ptr<State> state = std::make_shared<State>();
+
+            ~Awaiter() {
+                state->cancelled = true;
+                state->h = {};
+            }
+            bool await_ready() const noexcept {
+                return false;
+            }
+            void await_suspend(std::coroutine_handle<> h) {
+                state->h = h;
+                Loop *loop = &self.loop_;
+                self.submit_io([loop, st = state, fn = std::move(fn)]() mutable {
+                    R res = fn();
+                    loop->post([st = std::move(st), res = std::move(res)]() mutable {
+                        if (st->cancelled) {
+                            return;
+                        }
+                        st->value.emplace(std::move(res));
+                        if (auto handle = std::exchange(st->h, {})) {
+                            handle.resume();
+                        }
+                    });
+                });
+            }
+            R await_resume() {
+                return std::move(*state->value);
+            }
+        };
+        return Awaiter{*this, std::move(fn)};
+    }
+
+    void LocalProvider::submit_io(std::move_only_function<void()> fn) {
+        {
+            std::lock_guard lk(io_mutex_);
+            if (!io_thread_.joinable()) {
+                io_thread_ = std::jthread([this](std::stop_token stop) {
+                    run_io_worker(stop);
+                });
+            }
+            io_queue_.push_back(std::move(fn));
+        }
+        io_cv_.notify_one();
+    }
+
+    void LocalProvider::run_io_worker(std::stop_token thread_stop) {
+        for (;;) {
+            std::move_only_function<void()> task;
+            {
+                std::unique_lock lk(io_mutex_);
+                if (!io_cv_.wait(lk, thread_stop, [this] {
+                        return !io_queue_.empty();
+                    })) {
+                    return;
+                }
+                task = std::move(io_queue_.front());
+                io_queue_.pop_front();
+            }
+            if (task) {
+                task();
+            }
+        }
     }
 
     void LocalProvider::clear_watches() {
         loop_.cancel(std::exchange(watch_timer_, 0));
-        watch_paths_.clear();
-        watched_dirs_.clear();
-        ancestor_targets_.clear();
-        if (watch_fd_ >= 0) {
-            loop_.unwatch(watch_fd_);
-            close(watch_fd_);
-            watch_fd_ = -1;
+        int fd = -1;
+        {
+            std::lock_guard lock(watches_mutex_);
+            ++watch_gen_;
+            watch_paths_.clear();
+            watched_dirs_.clear();
+            ancestor_targets_.clear();
+            fd = std::exchange(watch_fd_, -1);
+        }
+        if (fd >= 0) {
+            loop_.unwatch(fd);
+            close(fd);
         }
     }
 
-    void LocalProvider::add_watch(const std::filesystem::path &dir) {
+    void LocalProvider::add_watch(const std::filesystem::path &dir, uint64_t gen) {
         std::lock_guard lock(watches_mutex_);
-        if (watch_fd_ < 0) {
+        if (watch_fd_ < 0 || watch_gen_ != gen) {
             return;
         }
         const auto &key = dir.native();
@@ -391,7 +489,7 @@ namespace lyren::local {
         watched_dirs_.insert(key);
     }
 
-    void LocalProvider::watch_missing_root(const std::filesystem::path &root) {
+    void LocalProvider::watch_missing_root(const std::filesystem::path &root, uint64_t gen) {
         std::filesystem::path cur = root;
         std::error_code ec;
         while (!cur.empty()) {
@@ -403,7 +501,8 @@ namespace lyren::local {
             cur = parent;
             if (!std::filesystem::is_symlink(cur, ec) && std::filesystem::is_directory(cur, ec)) {
                 const auto norm = normalize_path(cur);
-                add_watch(norm);
+                add_watch(norm, gen);
+                std::lock_guard lock(watches_mutex_);
                 auto &targets = ancestor_targets_[norm.native()];
                 if (!child.empty() && !std::ranges::contains(targets, child)) {
                     targets.push_back(std::move(child));
@@ -432,21 +531,27 @@ namespace lyren::local {
         if (folders_.empty()) {
             return;
         }
-        watch_fd_ = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
-        if (watch_fd_ < 0) {
+        const int fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+        if (fd < 0) {
             log::warn("local library watcher unavailable: {}", std::strerror(errno));
             return;
+        }
+        uint64_t gen = 0;
+        {
+            std::lock_guard lock(watches_mutex_);
+            watch_fd_ = fd;
+            gen = watch_gen_;
         }
         // Watch roots immediately. The worker installs descendant watches before enumerating their contents.
         std::error_code ec;
         for (const auto &dir : folders_) {
             if (std::filesystem::is_directory(dir, ec)) {
-                add_watch(dir);
+                add_watch(dir, gen);
             } else {
-                watch_missing_root(dir);
+                watch_missing_root(dir, gen);
             }
         }
-        loop_.watch(watch_fd_, EPOLLIN, [this](uint32_t) {
+        loop_.watch(fd, EPOLLIN, [this](uint32_t) {
             on_watch_event();
         });
     }
@@ -472,6 +577,9 @@ namespace lyren::local {
 
     void LocalProvider::on_watch_event() {
         std::lock_guard lock(watches_mutex_);
+        if (watch_fd_ < 0) {
+            return;
+        }
         alignas(inotify_event) std::array<char, 8192> buf{};
         bool trigger = false;
 
@@ -553,10 +661,12 @@ namespace lyren::local {
     }
 
     void LocalProvider::cancel_scan() {
-        scan_thread_.request_stop();
-        if (scan_thread_.joinable()) {
-            scan_thread_.join();
+        {
+            std::lock_guard lk(scan_mutex_);
+            active_scan_stop_.request_stop();
+            pending_scan_.reset();
         }
+        ++scan_gen_;
         scanning_ = false;
     }
 
@@ -607,39 +717,93 @@ namespace lyren::local {
         if (full) {
             targets = std::vector<std::filesystem::path>(folders_.begin(), folders_.end());
         }
-        // Only the loop thread touches SQLite. The worker borrows the published index until its result is applied or it is joined.
-        auto pending = full && store_ ? store_->local_file_stamps() : StringHashMap<Store::FileStamp>{};
-        scanning_ = true;
-        scan_thread_ = std::jthread([this, full, targets = std::move(targets), pending = std::move(pending)](std::stop_token stop) mutable {
-            std::vector<std::filesystem::path> files;
-            std::vector<std::string> prefixes;
-            constexpr Store::FileStamp reread{0, -1};
-            for (const auto &path : targets) {
-                if (stop.stop_requested()) {
-                    return;
-                }
-                if (!full) {
-                    // An explicit write can preserve both mtime and size. Directory events only invalidate descendants.
-                    if (track_by_id_.contains(path.native())) {
-                        pending.emplace(path.native(), reread);
-                    }
-                    std::error_code ec;
-                    if (!std::filesystem::is_regular_file(path, ec)) {
-                        prefixes.push_back((path / "").native());
-                    }
-                }
-                collect_audio_files(path, files, stop, [this](const auto &dir) {
-                    add_watch(dir);
-                });
+        // Snapshot the known stamps and covers from memory so the worker never borrows live index containers or blocks on SQLite.
+        StringHashMap<CachedEntry> known;
+        constexpr Store::FileStamp reread{0, -1};
+        if (full) {
+            known.reserve(track_by_id_.size());
+            for (const auto &[id, file] : track_by_id_) {
+                known.emplace(id, CachedEntry{file.stamp, tracks_[file.index].cover});
             }
-            if (full || !prefixes.empty()) {
+        } else {
+            std::vector<std::string> prefixes;
+            for (const auto &path : targets) {
+                if (auto it = track_by_id_.find(path.native()); it != track_by_id_.end()) {
+                    // An explicit write can preserve both mtime and size.
+                    known.insert_or_assign(it->first, CachedEntry{reread, tracks_[it->second.index].cover});
+                }
+                std::error_code ec;
+                if (!std::filesystem::is_regular_file(path, ec)) {
+                    prefixes.push_back((path / "").native());
+                }
+            }
+            if (!prefixes.empty()) {
                 for (const auto &[id, file] : track_by_id_) {
-                    if (full || std::ranges::any_of(prefixes, [&](const auto &prefix) {
+                    if (std::ranges::any_of(prefixes, [&](const auto &prefix) {
                             return id.starts_with(prefix);
                         })) {
-                        pending.try_emplace(id, full && store_ ? reread : file.stamp);
+                        known.try_emplace(id, CachedEntry{file.stamp, tracks_[file.index].cover});
                     }
                 }
+            }
+        }
+        uint64_t watch_gen = 0;
+        {
+            std::lock_guard lock(watches_mutex_);
+            watch_gen = watch_gen_;
+        }
+        const uint64_t gen = ++scan_gen_;
+        scanning_ = true;
+        {
+            std::lock_guard lk(scan_mutex_);
+            active_scan_stop_.request_stop();
+            pending_scan_ = ScanJob{
+                .gen = gen,
+                .watch_gen = watch_gen,
+                .full = full,
+                .targets = std::move(targets),
+                .known = std::move(known),
+                .cover_dir = cover_dir_,
+                .stop = std::stop_source{},
+            };
+            if (!scan_thread_.joinable()) {
+                scan_thread_ = std::jthread([this](std::stop_token stop) {
+                    run_scan_worker(stop);
+                });
+            }
+        }
+        scan_cv_.notify_one();
+    }
+
+    void LocalProvider::run_scan_worker(std::stop_token thread_stop) {
+        for (;;) {
+            ScanJob job;
+            {
+                std::unique_lock lk(scan_mutex_);
+                if (!scan_cv_.wait(lk, thread_stop, [this] {
+                        return pending_scan_.has_value();
+                    })) {
+                    return;
+                }
+                job = std::move(*pending_scan_);
+                pending_scan_.reset();
+                active_scan_stop_ = job.stop;
+            }
+            auto stop = job.stop.get_token();
+            auto aborted = [&] {
+                return stop.stop_requested() || thread_stop.stop_requested();
+            };
+            std::vector<std::filesystem::path> files;
+            for (const auto &path : job.targets) {
+                if (aborted()) {
+                    break;
+                }
+                collect_audio_files(path, files, stop, [this, gen = job.watch_gen](const auto &dir) {
+                    add_watch(dir, gen);
+                });
+            }
+            if (aborted()) {
+                continue;
             }
             std::ranges::sort(files);
             files.erase(std::ranges::unique(files).begin(), files.end());
@@ -656,8 +820,8 @@ namespace lyren::local {
                 return last_cover;
             };
             for (const auto &file : files) {
-                if (stop.stop_requested()) {
-                    return;
+                if (aborted()) {
+                    break;
                 }
                 std::error_code ec;
                 const auto fsize = static_cast<int64_t>(std::filesystem::file_size(file, ec));
@@ -670,23 +834,25 @@ namespace lyren::local {
                 }
                 const Store::FileStamp stamp{std::chrono::duration_cast<std::chrono::nanoseconds>(ftime.time_since_epoch()).count(), fsize};
                 const auto &path = file.native();
-                auto saved = pending.extract(path);
-                const auto known = track_by_id_.find(path);
-                if (known != track_by_id_.end() && known->second.stamp == stamp && saved && saved.mapped() == stamp) {
-                    const auto &cover = tracks_[known->second.index].cover;
+                auto saved = job.known.extract(path);
+                if (saved && saved.mapped().stamp == stamp) {
+                    const auto &cover = saved.mapped().cover;
                     if (cover.empty() ? sidecar(file.parent_path()).empty() : !cover.starts_with("file://") || std::filesystem::exists(std::string_view(cover).substr(7), ec)) {
                         continue;
                     }
                 }
-                if (auto track = read_tags(file, cover_dir_, sidecar)) {
+                if (auto track = read_tags(file, job.cover_dir, sidecar)) {
                     changed.push_back({std::move(*track), stamp});
                 } else if (saved) {
                     removed.push_back(std::move(saved.key()));
                 }
             }
-            removed.append_range(pending | std::views::keys);
-            loop_.post([this, stop, full, changed = std::move(changed), removed = std::move(removed)]() mutable {
-                if (stop.stop_requested()) {
+            if (aborted()) {
+                continue;
+            }
+            removed.append_range(job.known | std::views::keys);
+            loop_.post([this, gen = job.gen, full = job.full, changed = std::move(changed), removed = std::move(removed)]() mutable {
+                if (gen != scan_gen_) {
                     return;
                 }
                 scanning_ = false;
@@ -723,11 +889,11 @@ namespace lyren::local {
                 if ((full || !changed.empty() || !removed.empty()) && on_change) {
                     on_change();
                 }
-                if (!stop.stop_requested() && !watch_timer_) {
+                if (gen == scan_gen_ && !watch_timer_) {
                     dispatch_watch_work();
                 }
             });
-        });
+        }
     }
 
     void LocalProvider::rebuild_index() {
@@ -813,33 +979,62 @@ namespace lyren::local {
         ++serial_;
     }
 
-    std::vector<Track> LocalProvider::resolve_paths(std::span<const std::string> paths) const {
-        std::vector<std::filesystem::path> files;
-        for (const auto &raw : paths) {
-            std::string_view v = trim(raw);
-            if (v.starts_with("file://")) {
-                v.remove_prefix(7);
+    Task<std::vector<Track>> LocalProvider::resolve_paths(std::vector<std::string> paths) {
+        auto files = co_await offload([paths = std::move(paths)]() {
+            std::vector<std::filesystem::path> raw_files;
+            for (const auto &raw : paths) {
+                std::string_view v = trim(raw);
+                if (v.starts_with("file://")) {
+                    v.remove_prefix(7);
+                }
+                if (v.empty()) {
+                    continue;
+                }
+                collect_audio_files(std::filesystem::path(v), raw_files, {}, [](const auto &) {});
             }
-            if (v.empty()) {
-                continue;
+            std::vector<std::filesystem::path> unique;
+            StringHashSet seen;
+            unique.reserve(raw_files.size());
+            for (auto &f : raw_files) {
+                if (seen.insert(f.native()).second) {
+                    unique.push_back(std::move(f));
+                }
             }
-            collect_audio_files(std::filesystem::path(v), files, {}, [](const auto &) {});
+            return unique;
+        });
+
+        std::vector<std::optional<Track>> slots(files.size());
+        std::vector<std::pair<size_t, std::filesystem::path>> missing;
+        for (size_t i = 0; i < files.size(); ++i) {
+            if (auto it = track_by_id_.find(files[i].native()); it != track_by_id_.end()) {
+                slots[i] = tracks_[it->second.index];
+            } else {
+                missing.emplace_back(i, std::move(files[i]));
+            }
+        }
+        if (!missing.empty()) {
+            auto read = co_await offload([missing = std::move(missing), cover_dir = cover_dir_]() mutable {
+                std::vector<std::pair<size_t, Track>> resolved;
+                resolved.reserve(missing.size());
+                for (auto &[idx, f] : missing) {
+                    if (auto t = read_local_track(f, cover_dir)) {
+                        resolved.emplace_back(idx, std::move(*t));
+                    }
+                }
+                return resolved;
+            });
+            for (auto &[idx, t] : read) {
+                slots[idx] = std::move(t);
+            }
         }
         std::vector<Track> out;
-        std::unordered_set<std::string> seen;
-        out.reserve(files.size());
-        for (const auto &f : files) {
-            const std::string key = f.string();
-            if (!seen.insert(key).second) {
-                continue;
-            }
-            if (auto it = track_by_id_.find(key); it != track_by_id_.end()) {
-                out.push_back(tracks_[it->second.index]);
-            } else if (auto t = read_local_track(f, cover_dir_)) {
-                out.push_back(std::move(*t));
+        out.reserve(slots.size());
+        for (auto &slot : slots) {
+            if (slot) {
+                out.push_back(std::move(*slot));
             }
         }
-        return out;
+        co_return out;
     }
 
     Task<Result<Batch>> LocalProvider::search(std::string query, SearchKind kind, int offset, int limit) {
@@ -878,25 +1073,35 @@ namespace lyren::local {
     }
 
     Task<Result<Stream>> LocalProvider::stream(Track track, Quality) {
-        std::error_code ec;
-        const std::filesystem::path p(track.id);
-        if (track.id.empty() || !std::filesystem::is_regular_file(p, ec)) {
+        if (track.id.empty()) {
             co_return std::unexpected("Local audio file not found");
         }
-        std::string ext = p.extension().string();
-        if (ext.starts_with('.')) {
-            ext.erase(0, 1);
-        }
-        Stream s{.url = "file://" + track.id, .level = ascii_upper(ext)};
-        if (const ReplayGain rg = read_local_replaygain(p); rg.valid) {
-            s.gain = rg.gain;
-            s.peak = rg.peak;
-        }
-        co_return s;
+        co_return co_await offload([id = std::move(track.id)]() -> Result<Stream> {
+            std::error_code ec;
+            const std::filesystem::path p(id);
+            if (!std::filesystem::is_regular_file(p, ec)) {
+                return std::unexpected("Local audio file not found");
+            }
+            std::string ext = p.extension().string();
+            if (ext.starts_with('.')) {
+                ext.erase(0, 1);
+            }
+            Stream s{.url = "file://" + id, .level = ascii_upper(ext)};
+            if (const ReplayGain rg = read_local_replaygain(p); rg.valid) {
+                s.gain = rg.gain;
+                s.peak = rg.peak;
+            }
+            return s;
+        });
     }
 
     Task<Result<std::vector<LyricLine>>> LocalProvider::lyrics(Track track) {
-        co_return read_local_lyrics(track.id);
+        if (track.id.empty()) {
+            co_return std::vector<LyricLine>{};
+        }
+        co_return co_await offload([id = std::move(track.id)]() -> Result<std::vector<LyricLine>> {
+            return read_local_lyrics(id);
+        });
     }
 
     Task<Result<std::vector<Track>>> LocalProvider::tracks(Card card) {
@@ -923,8 +1128,11 @@ namespace lyren::local {
         if (auto it = track_by_id_.find(id); it != track_by_id_.end()) {
             co_return tracks_[it->second.index];
         }
-        if (auto t = read_local_track(id, cover_dir_)) {
-            co_return *t;
+        auto t = co_await offload([id = std::move(id), cover_dir = cover_dir_]() {
+            return read_local_track(id, cover_dir);
+        });
+        if (t) {
+            co_return std::move(*t);
         }
         co_return std::unexpected("Local audio file not found");
     }

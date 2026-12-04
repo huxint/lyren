@@ -1,7 +1,9 @@
 #pragma once
 #include <array>
+#include <atomic>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "app/view/draw.hpp"
@@ -16,7 +18,11 @@ namespace lyren {
     class SettingsPage : public Part {
     public:
         explicit SettingsPage(Shell &shell)
-        : Part(shell) {}
+        : Part(shell),
+          cache_gate_(std::make_shared<LoopGate>(env_.loop)) {}
+        ~SettingsPage() {
+            cache_gate_->detach();
+        }
 
         void draw(ui::Ui &ui, ui::Rect r);
 
@@ -49,10 +55,16 @@ namespace lyren {
         int eq_drag_band_ = -1;
         int eq_reset_band_ = -1;
         std::optional<std::vector<text::FontInfo>> system_fonts_;
+        std::optional<std::vector<text::FontInfo>> scanned_fonts_;
+        std::atomic<bool> font_scan_ready_{false};
+        bool font_scan_started_ = false;
+        std::jthread font_scan_thread_;
 
         audio::Follower meter_{};
         double meter_time_ = 0, cache_checked_ = -100;
         uint64_t audio_cache_bytes_ = 0, pinned_cache_bytes_ = 0;
+        bool cache_query_pending_ = false;
+        std::shared_ptr<LoopGate> cache_gate_;
     };
 
 } // namespace lyren

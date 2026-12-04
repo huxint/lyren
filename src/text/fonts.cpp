@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <mutex>
 #include <ranges>
 #include <string_view>
 
@@ -85,6 +86,9 @@ namespace lyren::text {
             FcResult res;
             return Pattern{FcFontMatch(cfg, pat.get(), &res)};
         }
+
+        // Serializes FcInitLoadConfigAndFonts()/FcFini() across background font enumeration and main-thread reloads.
+        std::mutex fc_mutex;
     } // namespace
 
     bool Coverage::has(char32_t cp) const {
@@ -107,71 +111,74 @@ namespace lyren::text {
     }
 
     std::vector<FontInfo> list_system_fonts() {
-        FcConfig *cfg = FcInitLoadConfigAndFonts();
         std::vector<FontInfo> out;
-        if (!cfg) {
-            return out;
-        }
-        FcPattern *pat = FcPatternCreate();
-        FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_COLOR, FC_SYMBOL, FC_SPACING, FC_LANG, FC_CHARSET, nullptr);
-        FcFontSet *set = FcFontList(cfg, pat, os);
-
-        StringHashMap<FontInfo> by_family;
-        for (int i = 0; set && i < set->nfont; ++i) {
-            FcPattern *font = set->fonts[i];
-            FcBool color = FcFalse, symbol = FcFalse;
-            FcPatternGetBool(font, FC_COLOR, 0, &color);
-            FcPatternGetBool(font, FC_SYMBOL, 0, &symbol);
-            FcChar8 *fam = nullptr;
-            FcCharSet *cs = nullptr;
-            if (color || symbol || FcPatternGetString(font, FC_FAMILY, 0, &fam) != FcResultMatch || !fam || !*fam ||
-                FcPatternGetCharSet(font, FC_CHARSET, 0, &cs) != FcResultMatch || !cs) {
-                continue;
+        {
+            std::lock_guard lock(fc_mutex);
+            FcConfig *cfg = FcInitLoadConfigAndFonts();
+            if (!cfg) {
+                return out;
             }
-            const bool has_latin = FcCharSetHasChar(cs, 'A') && FcCharSetHasChar(cs, 'a') && FcCharSetHasChar(cs, '0') && FcCharSetHasChar(cs, '9');
-            FcLangSet *ls = nullptr;
-            const bool has_cjk =
-                (FcCharSetHasChar(cs, 0x4e2d) && FcCharSetHasChar(cs, 0x7684) && FcCharSetHasChar(cs, 0x97f3)) ||
-                (FcPatternGetLangSet(font, FC_LANG, 0, &ls) == FcResultMatch && ls && FcLangSetHasLang(ls, reinterpret_cast<const FcChar8 *>("zh-cn")) != FcLangDifferentLang);
-            if (!has_latin && !has_cjk) {
-                continue;
-            }
-            int spacing = FC_PROPORTIONAL;
-            FcPatternGetInteger(font, FC_SPACING, 0, &spacing);
-            const std::string family(reinterpret_cast<const char *>(fam));
-            auto &info = by_family[family];
-            if (info.family.empty()) {
-                info.family = family;
-                info.serif = looks_serif(family);
-            }
-            info.cjk |= has_cjk;
-            info.mono |= spacing >= FC_MONO || contains_ci(family, "mono");
-        }
+            FcPattern *pat = FcPatternCreate();
+            FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_COLOR, FC_SYMBOL, FC_SPACING, FC_LANG, FC_CHARSET, nullptr);
+            FcFontSet *set = FcFontList(cfg, pat, os);
 
-        if (set) {
-            FcFontSetDestroy(set);
-        }
-        FcObjectSetDestroy(os);
-        FcPatternDestroy(pat);
+            StringHashMap<FontInfo> by_family;
+            for (int i = 0; set && i < set->nfont; ++i) {
+                FcPattern *font = set->fonts[i];
+                FcBool color = FcFalse, symbol = FcFalse;
+                FcPatternGetBool(font, FC_COLOR, 0, &color);
+                FcPatternGetBool(font, FC_SYMBOL, 0, &symbol);
+                FcChar8 *fam = nullptr;
+                FcCharSet *cs = nullptr;
+                if (color || symbol || FcPatternGetString(font, FC_FAMILY, 0, &fam) != FcResultMatch || !fam || !*fam ||
+                    FcPatternGetCharSet(font, FC_CHARSET, 0, &cs) != FcResultMatch || !cs) {
+                    continue;
+                }
+                const bool has_latin = FcCharSetHasChar(cs, 'A') && FcCharSetHasChar(cs, 'a') && FcCharSetHasChar(cs, '0') && FcCharSetHasChar(cs, '9');
+                FcLangSet *ls = nullptr;
+                const bool has_cjk =
+                    (FcCharSetHasChar(cs, 0x4e2d) && FcCharSetHasChar(cs, 0x7684) && FcCharSetHasChar(cs, 0x97f3)) ||
+                    (FcPatternGetLangSet(font, FC_LANG, 0, &ls) == FcResultMatch && ls && FcLangSetHasLang(ls, reinterpret_cast<const FcChar8 *>("zh-cn")) != FcLangDifferentLang);
+                if (!has_latin && !has_cjk) {
+                    continue;
+                }
+                int spacing = FC_PROPORTIONAL;
+                FcPatternGetInteger(font, FC_SPACING, 0, &spacing);
+                const std::string family(reinterpret_cast<const char *>(fam));
+                auto &info = by_family[family];
+                if (info.family.empty()) {
+                    info.family = family;
+                    info.serif = looks_serif(family);
+                }
+                info.cjk |= has_cjk;
+                info.mono |= spacing >= FC_MONO || contains_ci(family, "mono");
+            }
 
-        out.reserve(by_family.size());
-        for (auto &[family, info] : by_family) {
-            if (auto m = match_font(cfg, family, nullptr, 0)) {
-                FcBool color = FcFalse;
-                FcChar8 *file = nullptr;
-                int index = 0;
-                FcPatternGetBool(m.get(), FC_COLOR, 0, &color);
-                if (!color && FcPatternGetString(m.get(), FC_FILE, 0, &file) == FcResultMatch && file && *file) {
-                    FcPatternGetInteger(m.get(), FC_INDEX, 0, &index);
-                    info.path = reinterpret_cast<const char *>(file);
-                    info.index = index;
-                    out.push_back(std::move(info));
+            if (set) {
+                FcFontSetDestroy(set);
+            }
+            FcObjectSetDestroy(os);
+            FcPatternDestroy(pat);
+
+            out.reserve(by_family.size());
+            for (auto &[family, info] : by_family) {
+                if (auto m = match_font(cfg, family, nullptr, 0)) {
+                    FcBool color = FcFalse;
+                    FcChar8 *file = nullptr;
+                    int index = 0;
+                    FcPatternGetBool(m.get(), FC_COLOR, 0, &color);
+                    if (!color && FcPatternGetString(m.get(), FC_FILE, 0, &file) == FcResultMatch && file && *file) {
+                        FcPatternGetInteger(m.get(), FC_INDEX, 0, &index);
+                        info.path = reinterpret_cast<const char *>(file);
+                        info.index = index;
+                        out.push_back(std::move(info));
+                    }
                 }
             }
+            FcConfigDestroy(cfg);
+            FcFini();
+            malloc_trim(0);
         }
-        FcConfigDestroy(cfg);
-        FcFini();
-        malloc_trim(0);
 
         std::ranges::sort(out, [](const FontInfo &a, const FontInfo &b) {
             return std::ranges::lexicographical_compare(a.family, b.family, {}, ascii_fold, ascii_fold);
@@ -181,80 +188,83 @@ namespace lyren::text {
 
     Fonts::Fonts(const FontSpec &spec) {
         FT_Init_FreeType(&ft_);
-        FcConfig *cfg = FcInitLoadConfigAndFonts();
-        const auto latin_fam = lyren::trim(spec.latin), cjk_fam = lyren::trim(spec.cjk), numeric_fam = lyren::trim(spec.numeric), lyrics_fam = lyren::trim(spec.lyrics);
+        {
+            std::lock_guard lock(fc_mutex);
+            FcConfig *cfg = FcInitLoadConfigAndFonts();
+            const auto latin_fam = lyren::trim(spec.latin), cjk_fam = lyren::trim(spec.cjk), numeric_fam = lyren::trim(spec.numeric), lyrics_fam = lyren::trim(spec.lyrics);
 
-        auto intern = [&](FcPattern *p, bool want_color = false) -> int {
-            FcChar8 *file = nullptr;
-            FcBool color = FcFalse;
-            int index = 0;
-            FcPatternGetBool(p, FC_COLOR, 0, &color);
-            if (static_cast<bool>(color) != want_color || FcPatternGetString(p, FC_FILE, 0, &file) != FcResultMatch || !file) {
-                return -1;
-            }
-            FcPatternGetInteger(p, FC_INDEX, 0, &index);
-            const std::string_view path(reinterpret_cast<const char *>(file));
-            auto it = std::ranges::find_if(faces_, [&](const Face &f) {
-                return f.path == path && f.index == index;
-            });
-            if (it == faces_.end()) {
-                FcCharSet *cs = nullptr;
-                FcPatternGetCharSet(p, FC_CHARSET, 0, &cs);
-                faces_.push_back({.path = std::string(path), .index = index, .coverage = cs ? copy_coverage(cs) : Coverage{}, .color = want_color});
-                return static_cast<int>(faces_.size() - 1);
-            }
-            return static_cast<int>(it - faces_.begin());
-        };
+            auto intern = [&](FcPattern *p, bool want_color = false) -> int {
+                FcChar8 *file = nullptr;
+                FcBool color = FcFalse;
+                int index = 0;
+                FcPatternGetBool(p, FC_COLOR, 0, &color);
+                if (static_cast<bool>(color) != want_color || FcPatternGetString(p, FC_FILE, 0, &file) != FcResultMatch || !file) {
+                    return -1;
+                }
+                FcPatternGetInteger(p, FC_INDEX, 0, &index);
+                const std::string_view path(reinterpret_cast<const char *>(file));
+                auto it = std::ranges::find_if(faces_, [&](const Face &f) {
+                    return f.path == path && f.index == index;
+                });
+                if (it == faces_.end()) {
+                    FcCharSet *cs = nullptr;
+                    FcPatternGetCharSet(p, FC_CHARSET, 0, &cs);
+                    faces_.push_back({.path = std::string(path), .index = index, .coverage = cs ? copy_coverage(cs) : Coverage{}, .color = want_color});
+                    return static_cast<int>(faces_.size() - 1);
+                }
+                return static_cast<int>(it - faces_.begin());
+            };
 
-        auto match_one = [&](std::string_view fam, const char *lang, int wt, bool color = false) {
-            const auto m = match_font(cfg, fam, lang, wt, color);
-            return m ? intern(m.get(), color) : -1;
-        };
+            auto match_one = [&](std::string_view fam, const char *lang, int wt, bool color = false) {
+                const auto m = match_font(cfg, fam, lang, wt, color);
+                return m ? intern(m.get(), color) : -1;
+            };
 
-        auto append_sort = [&](std::vector<uint16_t> &chain, std::string_view fam, const char *lang, int wt) {
-            const auto pat = make_pattern(cfg, fam, lang, wt);
-            FcResult res;
-            if (FcFontSet *set = FcFontSort(cfg, pat.get(), FcTrue, nullptr, &res)) {
-                for (int i = 0; i < set->nfont && chain.size() < 256; ++i) {
-                    if (int at = intern(set->fonts[i]); at >= 0 && !std::ranges::contains(chain, static_cast<uint16_t>(at))) {
-                        chain.push_back(static_cast<uint16_t>(at));
+            auto append_sort = [&](std::vector<uint16_t> &chain, std::string_view fam, const char *lang, int wt) {
+                const auto pat = make_pattern(cfg, fam, lang, wt);
+                FcResult res;
+                if (FcFontSet *set = FcFontSort(cfg, pat.get(), FcTrue, nullptr, &res)) {
+                    for (int i = 0; i < set->nfont && chain.size() < 256; ++i) {
+                        if (int at = intern(set->fonts[i]); at >= 0 && !std::ranges::contains(chain, static_cast<uint16_t>(at))) {
+                            chain.push_back(static_cast<uint16_t>(at));
+                        }
+                    }
+                    FcFontSetDestroy(set);
+                }
+            };
+
+            constexpr std::array<int, weights> wanted{0, FC_WEIGHT_MEDIUM, FC_WEIGHT_DEMIBOLD};
+            for (size_t w = 0; w < chains_.size(); ++w) {
+                const int wt = wanted[w];
+                latin_[w] = match_one(latin_fam, is_generic(latin_fam) ? "en" : nullptr, wt);
+                cjk_[w] = match_one(cjk_fam, is_generic(cjk_fam) ? "zh-cn" : nullptr, wt);
+                auto &chain = chains_[w];
+                for (int idx : {latin_[w], cjk_[w]}) {
+                    if (idx >= 0 && !std::ranges::contains(chain, static_cast<uint16_t>(idx))) {
+                        chain.push_back(static_cast<uint16_t>(idx));
                     }
                 }
-                FcFontSetDestroy(set);
-            }
-        };
-
-        constexpr std::array<int, weights> wanted{0, FC_WEIGHT_MEDIUM, FC_WEIGHT_DEMIBOLD};
-        for (size_t w = 0; w < chains_.size(); ++w) {
-            const int wt = wanted[w];
-            latin_[w] = match_one(latin_fam, is_generic(latin_fam) ? "en" : nullptr, wt);
-            cjk_[w] = match_one(cjk_fam, is_generic(cjk_fam) ? "zh-cn" : nullptr, wt);
-            auto &chain = chains_[w];
-            for (int idx : {latin_[w], cjk_[w]}) {
-                if (idx >= 0 && !std::ranges::contains(chain, static_cast<uint16_t>(idx))) {
-                    chain.push_back(static_cast<uint16_t>(idx));
+                append_sort(chain, cjk_fam, "zh-cn", wt);
+                if (latin_fam != cjk_fam) {
+                    append_sort(chain, latin_fam, "en", wt);
+                }
+                if (!numeric_fam.empty()) {
+                    numeric_[w] = mono_[w] = match_one(numeric_fam, is_generic(numeric_fam) ? "en" : nullptr, wt);
+                } else {
+                    mono_[w] = match_one(default_mono, "en", wt);
+                }
+                if (!lyrics_fam.empty()) {
+                    lyrics_[w] = match_one(lyrics_fam, is_generic(lyrics_fam) ? "zh-cn" : nullptr, wt);
                 }
             }
-            append_sort(chain, cjk_fam, "zh-cn", wt);
-            if (latin_fam != cjk_fam) {
-                append_sort(chain, latin_fam, "en", wt);
-            }
-            if (!numeric_fam.empty()) {
-                numeric_[w] = mono_[w] = match_one(numeric_fam, is_generic(numeric_fam) ? "en" : nullptr, wt);
-            } else {
-                mono_[w] = match_one(default_mono, "en", wt);
-            }
-            if (!lyrics_fam.empty()) {
-                lyrics_[w] = match_one(lyrics_fam, is_generic(lyrics_fam) ? "zh-cn" : nullptr, wt);
-            }
-        }
 
-        color_ = match_one("emoji", nullptr, 0, true);
-        FcConfigDestroy(cfg);
-        FcFini();
-        malloc_trim(0);
+            color_ = match_one("emoji", nullptr, 0, true);
+            FcConfigDestroy(cfg);
+            FcFini();
+            malloc_trim(0);
+        }
         if (chains_[0].empty()) {
-            log::error("fontconfig found no font for '{}'", latin_fam);
+            log::error("fontconfig found no font for '{}'", lyren::trim(spec.latin));
             std::exit(1);
         }
         for (size_t w = 1; w < weights; ++w) {

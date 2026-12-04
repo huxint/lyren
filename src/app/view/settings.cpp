@@ -270,7 +270,12 @@ namespace lyren {
 
     void SettingsPage::open_font_picker(ui::Ui &ui, const FontSlot &spec) {
         if (!system_fonts_) {
-            system_fonts_ = text::list_system_fonts();
+            if (font_scan_thread_.joinable()) {
+                font_scan_thread_.join();
+                system_fonts_ = std::move(scanned_fonts_);
+            } else {
+                system_fonts_ = text::list_system_fonts();
+            }
         }
         auto matches_tag = [](const text::FontInfo &f, std::string_view tag) {
             return tag == "All" || (tag == "CJK" && f.cjk) || (tag == "Mono" && f.mono) || (tag == "Serif" && f.serif) || (tag == "Sans" && !f.serif && !f.mono);
@@ -922,6 +927,22 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &theme_cfg = env_.config.theme;
+
+        // Pre-warm Fontconfig enumeration off the UI thread so opening a font picker does not stall.
+        if (!system_fonts_) {
+            if (font_scan_ready_.load(std::memory_order_acquire)) {
+                if (font_scan_thread_.joinable()) {
+                    font_scan_thread_.join();
+                }
+                system_fonts_ = std::move(scanned_fonts_);
+            } else if (!font_scan_started_) {
+                font_scan_started_ = true;
+                font_scan_thread_ = std::jthread([this] {
+                    scanned_fonts_ = text::list_system_fonts();
+                    font_scan_ready_.store(true, std::memory_order_release);
+                });
+            }
+        }
 
         // Card 1: Theme polarity (System / Dark / Light) and complete color scheme presets.
         {
@@ -1744,23 +1765,32 @@ namespace lyren {
             shell_.set_setting("interface", "track_notifications", track_notif ? "true" : "false");
         }
 
-        if (cache_checked_ < 0 || ui.now - cache_checked_ >= 5.0) {
-            audio_cache_bytes_ = audio::Spool::cache_usage();
-            pinned_cache_bytes_ = audio::Spool::pinned_cache_usage();
+        if (!cache_query_pending_ && (cache_checked_ < 0 || ui.now - cache_checked_ >= 5.0)) {
+            cache_query_pending_ = true;
             cache_checked_ = ui.now;
+            audio::Spool::query_cache_stats([this, gate = cache_gate_](audio::Spool::CacheStats stats) {
+                gate->post([this, stats] {
+                    cache_query_pending_ = false;
+                    if (audio_cache_bytes_ != stats.total || pinned_cache_bytes_ != stats.pinned) {
+                        audio_cache_bytes_ = stats.total;
+                        pinned_cache_bytes_ = stats.pinned;
+                        env_.redraw();
+                    }
+                });
+            });
         }
         const std::string cache_hint = pinned_cache_bytes_ > 0
                                            ? lyren::trf("Audio {} (Pinned {}), Images {}", std::string_view(format_bytes(audio_cache_bytes_)),
                                                         std::string_view(format_bytes(pinned_cache_bytes_)), std::string_view(format_bytes(images_.bytes())))
                                            : lyren::trf("Audio {}, Images {}", std::string_view(format_bytes(audio_cache_bytes_)), std::string_view(format_bytes(images_.bytes())));
         if (rows.button("clear-cache", lyren::tr("Cache"), cache_hint, lyren::tr("Clear"), "trash", true, false)) {
-            const uint64_t kept = audio::Spool::pinned_cache_usage();
-            audio::Spool::clear_cache(false);
+            audio::Spool::CacheStats remaining;
+            audio::Spool::clear_cache(false, &remaining);
             images_.clear();
-            audio_cache_bytes_ = audio::Spool::cache_usage();
-            pinned_cache_bytes_ = audio::Spool::pinned_cache_usage();
+            audio_cache_bytes_ = remaining.total;
+            pinned_cache_bytes_ = remaining.pinned;
             cache_checked_ = ui.now;
-            ui.toast(std::string(lyren::tr(kept > 0 ? "Cache cleared (pinned songs kept)" : "Cache cleared")), "trash");
+            ui.toast(std::string(lyren::tr(remaining.pinned > 0 ? "Cache cleared (pinned songs kept)" : "Cache cleared")), "trash");
             ui.redraw();
         }
         if (rows.button("shortcuts", lyren::tr("Keyboard shortcuts"), lyren::tr("Customize bindings, single-key toggle, and CLI commands"), lyren::tr("Open"), "keyboard", false,
