@@ -105,9 +105,9 @@ TEST_CASE("decoders: format, length, seek") {
         std::string name = c.file;
         CAPTURE(name);
         auto spool = Spool::file(std::string(LYREN_TEST_DATA "/") + c.file);
-        std::string error;
-        auto d = open_decoder(*spool, error);
-        REQUIRE_MESSAGE(d, error);
+        auto opened = open_decoder(*spool);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &d = *opened;
         CHECK(d->codec == c.codec);
         CHECK(d->format == Format{22050, 2});
         CHECK(std::abs(static_cast<double>(d->length) - 22050) < 2200);
@@ -134,23 +134,23 @@ TEST_CASE("decoders: format, length, seek") {
 }
 
 TEST_CASE("missing and unsupported files fail with a reason") {
-    std::string error;
     auto missing = Spool::file("/nonexistent/x.flac");
-    CHECK_FALSE(open_decoder(*missing, error));
-    CHECK(error.find("/nonexistent/x.flac") != std::string::npos);
+    auto r_missing = open_decoder(*missing);
+    REQUIRE_FALSE(r_missing);
+    CHECK(r_missing.error().find("/nonexistent/x.flac") != std::string::npos);
 
-    error.clear();
     auto text = Spool::file(LYREN_TEST_DATA "/../test_audio.cpp");
-    CHECK_FALSE(open_decoder(*text, error));
-    CHECK(error == "unsupported format");
+    auto r_text = open_decoder(*text);
+    REQUIRE_FALSE(r_text);
+    CHECK(r_text.error() == "unsupported format");
 }
 
 TEST_CASE("MP4 constant-size sample tables decode every AAC packet") {
     // fixed.m4a has 32 copies of tone.m4a's first AAC packet and a constant-size stsz table.
     auto spool = Spool::file(LYREN_TEST_DATA "/fixed.m4a");
-    std::string error;
-    auto decoder = open_decoder(*spool, error);
-    REQUIRE_MESSAGE(decoder, error);
+    auto opened = open_decoder(*spool);
+    REQUIRE_MESSAGE(opened, opened.error());
+    auto &decoder = *opened;
     CHECK(decoder->format == Format{22050, 2});
     CHECK(decoder->length == 32 * 1024);
     CHECK(decode_all(*decoder).size() == 32 * 1024 * 2);
@@ -158,19 +158,20 @@ TEST_CASE("MP4 constant-size sample tables decode every AAC packet") {
 
 TEST_CASE("CENC AAC decrypts per sample and seeks on the original audio timeline") {
     const lyren::crypto::Aes128Key key{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
-    std::string error;
     auto plain = Spool::file(LYREN_TEST_DATA "/tone.m4a");
-    auto reference = open_decoder(*plain, error);
-    REQUIRE_MESSAGE(reference, error);
+    auto ref_r = open_decoder(*plain);
+    REQUIRE_MESSAGE(ref_r, ref_r.error());
+    auto &reference = *ref_r;
     const auto samples = decode_all(*reference);
     for (const char *file : {"cenc.m4a", "cenc-subsamples.m4a"}) {
         CAPTURE(file);
         auto spool = Spool::file(std::string(LYREN_TEST_DATA "/") + file);
-        CHECK_FALSE(open_decoder(*spool, error));
-        CHECK(error == "encrypted mp4 requires a stream key");
-        error.clear();
-        auto decoder = open_decoder(*spool, error, key);
-        REQUIRE_MESSAGE(decoder, error);
+        auto unkeyed = open_decoder(*spool);
+        REQUIRE_FALSE(unkeyed);
+        CHECK(unkeyed.error() == "encrypted mp4 requires a stream key");
+        auto opened = open_decoder(*spool, key);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &decoder = *opened;
         CHECK(decoder->format == reference->format);
         const auto actual = decode_all(*decoder);
         REQUIRE(actual.size() == samples.size());
@@ -200,23 +201,24 @@ TEST_CASE("CENC sample descriptions cannot decrypt beyond a packet boundary") {
     REQUIRE(std::fwrite(bytes.data(), 1, bytes.size(), file.get()) == bytes.size());
     REQUIRE(std::fflush(file.get()) == 0);
     auto spool = Spool::file("/proc/self/fd/" + std::to_string(fileno(file.get())));
-    std::string error;
-    CHECK_FALSE(open_decoder(*spool, error, lyren::crypto::Aes128Key{}));
-    CHECK_FALSE(error.empty());
+    auto bad = open_decoder(*spool, lyren::crypto::Aes128Key{});
+    REQUIRE_FALSE(bad);
+    CHECK_FALSE(bad.error().empty());
 }
 
 TEST_CASE("MP3 seeks before a frame index is built retain the exact sample timeline") {
     auto spool = Spool::file(LYREN_TEST_DATA "/seek-vbr.mp3");
-    std::string error;
-    auto reference = open_decoder(*spool, error);
-    REQUIRE_MESSAGE(reference, error);
+    auto ref_r = open_decoder(*spool);
+    REQUIRE_MESSAGE(ref_r, ref_r.error());
+    auto &reference = *ref_r;
     const auto samples = decode_all(*reference);
     const auto format = reference->format;
     for (uint64_t second : {8, 16, 20}) {
         CAPTURE(second);
         auto source = Spool::file(LYREN_TEST_DATA "/seek-vbr.mp3");
-        auto decoder = open_decoder(*source, error);
-        REQUIRE_MESSAGE(decoder, error);
+        auto opened = open_decoder(*source);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &decoder = *opened;
         const uint64_t target = second * format.rate + 137;
         REQUIRE(decoder->seek(target));
         std::vector<float> actual(2048 * format.channels);
@@ -337,9 +339,9 @@ TEST_CASE("FLAC tolerates trailing data but remembers earlier sync loss") {
         }
         std::ofstream(path, std::ios::binary) << bytes << junk;
         auto spool = Spool::file(path.string());
-        std::string error;
-        auto decoder = open_decoder(*spool, error);
-        REQUIRE_MESSAGE(decoder, error);
+        auto opened = open_decoder(*spool);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &decoder = *opened;
         CHECK(decode_all(*decoder).size() == decoder->length * decoder->format.channels);
         CHECK(decoder->error.empty() == !early_sync_loss);
     }
@@ -360,9 +362,9 @@ TEST_CASE("truncated FLAC streams surface a decode error and chained Ogg streams
         REQUIRE(std::fwrite(bytes.data(), 1, bytes.size(), file.get()) == bytes.size());
         REQUIRE(std::fflush(file.get()) == 0);
         auto spool = Spool::file("/proc/self/fd/" + std::to_string(fileno(file.get())));
-        std::string error;
-        auto decoder = open_decoder(*spool, error);
-        REQUIRE_MESSAGE(decoder, error);
+        auto opened = open_decoder(*spool);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &decoder = *opened;
         const auto samples = decode_all(*decoder);
         CHECK(samples.size() / decoder->format.channels < decoder->length);
         CHECK_FALSE(decoder->error.empty());
@@ -378,9 +380,9 @@ TEST_CASE("truncated FLAC streams surface a decode error and chained Ogg streams
         REQUIRE(std::fwrite(chained.data(), 1, chained.size(), file.get()) == chained.size());
         REQUIRE(std::fflush(file.get()) == 0);
         auto spool = Spool::file("/proc/self/fd/" + std::to_string(fileno(file.get())));
-        std::string error;
-        auto decoder = open_decoder(*spool, error);
-        REQUIRE_MESSAGE(decoder, error);
+        auto opened = open_decoder(*spool);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &decoder = *opened;
         const auto samples = decode_all(*decoder);
         CHECK(decoder->error.empty());
         CHECK(std::abs(static_cast<double>(samples.size() / 2) - 44100.0) < 2200.0);
@@ -434,13 +436,12 @@ TEST_CASE("MP4 decoder bounds box recursion, surfaces corrupt AAC tails, and rej
             REQUIRE(std::fwrite(bytes.data(), 1, bytes.size(), file.get()) == bytes.size());
             REQUIRE(std::fflush(file.get()) == 0);
             auto spool = Spool::file("/proc/self/fd/" + std::to_string(fileno(file.get())));
-            std::string error;
-            auto decoder = open_decoder(*spool, error);
+            auto opened = open_decoder(*spool);
             if (depth == 8) {
-                REQUIRE_MESSAGE(decoder, error);
+                REQUIRE_MESSAGE(opened, opened.error());
             } else {
-                CHECK_FALSE(decoder);
-                CHECK(error == "no audio track in mp4");
+                REQUIRE_FALSE(opened);
+                CHECK(opened.error() == "no audio track in mp4");
             }
         };
         nested(8);
@@ -459,9 +460,9 @@ TEST_CASE("MP4 decoder bounds box recursion, surfaces corrupt AAC tails, and rej
         REQUIRE(std::fwrite(bytes.data(), 1, bytes.size(), file.get()) == bytes.size());
         REQUIRE(std::fflush(file.get()) == 0);
         auto spool = Spool::file("/proc/self/fd/" + std::to_string(fileno(file.get())));
-        std::string error;
-        auto decoder = open_decoder(*spool, error);
-        REQUIRE_MESSAGE(decoder, error);
+        auto opened = open_decoder(*spool);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &decoder = *opened;
         const auto samples = decode_all(*decoder);
         CHECK(samples.size() / decoder->format.channels < decoder->length);
         CHECK_FALSE(decoder->error.empty());
@@ -471,10 +472,9 @@ TEST_CASE("MP4 decoder bounds box recursion, surfaces corrupt AAC tails, and rej
         for (const char *name : {"/tone.flac", "/tone.mp3", "/tone.ogg", "/tone.m4a"}) {
             CAPTURE(name);
             auto spool = Spool::file(std::string(LYREN_TEST_DATA) + name);
-            std::string error;
-            auto decoder = open_decoder(*spool, error);
-            REQUIRE_MESSAGE(decoder, error);
-            CHECK_FALSE(decoder->seek(UINT64_MAX / 2));
+            auto opened = open_decoder(*spool);
+            REQUIRE_MESSAGE(opened, opened.error());
+            CHECK_FALSE((*opened)->seek(UINT64_MAX / 2));
         }
     }
 }
@@ -924,9 +924,9 @@ TEST_CASE("Player gapless splicing transitions cleanly, cancels on clear_next, a
 
 TEST_CASE("Opus decoder handles 48 kHz output, pre-skip, EOS seeking, chaining, and truncation") {
     auto spool = Spool::file(LYREN_TEST_DATA "/tone.opus");
-    std::string error;
-    auto d = open_decoder(*spool, error);
-    REQUIRE_MESSAGE(d, error);
+    auto opened = open_decoder(*spool);
+    REQUIRE_MESSAGE(opened, opened.error());
+    auto &d = *opened;
     CHECK(d->codec == "opus");
     CHECK(d->format == Format{48000, 2});
     CHECK(std::abs(static_cast<double>(d->length) - 48000.0) < 2400.0);
@@ -993,8 +993,9 @@ TEST_CASE("Opus decoder handles 48 kHz output, pre-skip, EOS seeking, chaining, 
         const std::string seg2 = reserialize_ogg(single, 0x33334444u);
         std::ofstream(chained_path, std::ios::binary) << seg1 << seg2;
         auto cs = Spool::file(chained_path.string());
-        auto cd = open_decoder(*cs, error);
-        REQUIRE_MESSAGE(cd, error);
+        auto cd_r = open_decoder(*cs);
+        REQUIRE_MESSAGE(cd_r, cd_r.error());
+        auto &cd = *cd_r;
         CHECK(cd->length == frames * 2);
 
         const auto samples = decode_all(*cd);
@@ -1109,8 +1110,9 @@ TEST_CASE("Opus decoder handles 48 kHz output, pre-skip, EOS seeking, chaining, 
         const auto cont_path = dir.path / "continued.opus";
         std::ofstream(cont_path, std::ios::binary) << cont_bytes;
         auto cs = Spool::file(cont_path.string());
-        auto cd = open_decoder(*cs, error);
-        REQUIRE_MESSAGE(cd, error);
+        auto cd_r = open_decoder(*cs);
+        REQUIRE_MESSAGE(cd_r, cd_r.error());
+        auto &cd = *cd_r;
         const auto full = decode_all(*cd);
         REQUIRE(cd->error.empty());
         REQUIRE(full.size() == cd->length);
@@ -1135,8 +1137,9 @@ TEST_CASE("Opus decoder handles 48 kHz output, pre-skip, EOS seeking, chaining, 
         const auto s_path = dir.path / "surround51.opus";
         std::ofstream(s_path, std::ios::binary) << surround_bytes;
         auto ss = Spool::file(s_path.string());
-        auto sd = open_decoder(*ss, error);
-        REQUIRE_MESSAGE(sd, error);
+        auto sd_r = open_decoder(*ss);
+        REQUIRE_MESSAGE(sd_r, sd_r.error());
+        auto &sd = *sd_r;
         CHECK(sd->format == Format{48000, 6, 0});
         const auto spcm = decode_all(*sd);
         REQUIRE(spcm.size() >= 2000 * 6);
@@ -1152,8 +1155,9 @@ TEST_CASE("Opus decoder handles 48 kHz output, pre-skip, EOS seeking, chaining, 
         const auto trunc_path = dir.path / "trunc.opus";
         std::ofstream(trunc_path, std::ios::binary).write(single.data(), static_cast<std::streamsize>(single.size() * 2 / 3));
         auto ts = Spool::file(trunc_path.string());
-        auto td = open_decoder(*ts, error);
-        REQUIRE_MESSAGE(td, error);
+        auto td_r = open_decoder(*ts);
+        REQUIRE_MESSAGE(td_r, td_r.error());
+        auto &td = *td_r;
         const auto samples = decode_all(*td);
         CHECK(samples.size() / 2 < frames);
         CHECK_FALSE(td->error.empty());
@@ -1256,9 +1260,9 @@ TEST_CASE("WAV decoder supports PCM, IEEE float, extensible, and RF64, seeks exa
         const auto path = dir.path / "test.wav";
         std::ofstream(path, std::ios::binary) << bytes;
         auto spool = Spool::file(path.string());
-        std::string error;
-        auto d = open_decoder(*spool, error);
-        REQUIRE_MESSAGE(d, error);
+        auto opened = open_decoder(*spool);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &d = *opened;
         CHECK(d->codec == "wav");
         CHECK(d->format == Format{rate, 2});
         CHECK(d->length == total_frames);
@@ -1305,9 +1309,9 @@ TEST_CASE("WAV decoder supports PCM, IEEE float, extensible, and RF64, seeks exa
         const auto p = dir.path / "rf64_zero.wav";
         std::ofstream(p, std::ios::binary) << rf64_empty;
         auto sp = Spool::file(p.string());
-        std::string e;
-        auto d = open_decoder(*sp, e);
-        REQUIRE_MESSAGE(d, e);
+        auto opened = open_decoder(*sp);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &d = *opened;
         CHECK(d->length == 0);
         CHECK(decode_all(*d).empty());
         CHECK(d->error.empty());
@@ -1350,9 +1354,9 @@ TEST_CASE("WAV decoder supports PCM, IEEE float, extensible, and RF64, seeks exa
         const auto p = dir.path / "rf64_table.wav";
         std::ofstream(p, std::ios::binary) << rf64_tbl;
         auto sp = Spool::file(p.string());
-        std::string e;
-        auto d = open_decoder(*sp, e);
-        REQUIRE_MESSAGE(d, e);
+        auto opened = open_decoder(*sp);
+        REQUIRE_MESSAGE(opened, opened.error());
+        auto &d = *opened;
         CHECK(d->format == Format{48000, 6, 0x060fu});
         CHECK(d->format != Format{48000, 6, 0});
         CHECK(d->length == 4);
@@ -1365,9 +1369,9 @@ TEST_CASE("WAV decoder supports PCM, IEEE float, extensible, and RF64, seeks exa
     const auto tpath = dir.path / "trunc.wav";
     std::ofstream(tpath, std::ios::binary) << trunc;
     auto tspool = Spool::file(tpath.string());
-    std::string err;
-    auto td = open_decoder(*tspool, err);
-    REQUIRE_MESSAGE(td, err);
+    auto td_r = open_decoder(*tspool);
+    REQUIRE_MESSAGE(td_r, td_r.error());
+    auto &td = *td_r;
     CHECK(decode_all(*td).size() < expected.size());
     CHECK_FALSE(td->error.empty());
 }

@@ -80,9 +80,7 @@ namespace lyren::audio {
     }
 
     void Tempo::mark_boundary(uint64_t generation, float gain) {
-        if (boundaries_.size() == boundaries_.capacity()) {
-            return;
-        }
+        contract_assert(can_mark_boundary());
         const uint64_t target = bypass() ? out_produced_ : std::max<uint64_t>(out_pulled_, static_cast<uint64_t>(std::max<int64_t>(0, std::llround(expected_out_))));
         boundaries_.push_back({.out_frame = target, .generation = generation, .gain = gain});
     }

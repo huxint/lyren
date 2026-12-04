@@ -509,6 +509,7 @@ namespace lyren::audio {
     }
 
     void Output::write(const float *samples, size_t frames) {
+        contract_assert(ring_ && cap_ > 0 && (frames == 0 || samples != nullptr) && frames <= space());
         const uint64_t w = w_.load(std::memory_order_relaxed);
         const size_t at = w % cap_;
         const size_t first = std::min(frames, cap_ - at) * fmt_.channels;
@@ -551,6 +552,7 @@ namespace lyren::audio {
     }
 
     void Output::mark_boundary(uint64_t generation, float next_gain) {
+        contract_assert(can_mark_boundary());
         const uint32_t bw = boundary_write_.load(std::memory_order_relaxed);
         boundaries_[bw % boundary_slots] = {.pos = w_.load(std::memory_order_relaxed), .generation = generation, .gain = next_gain};
         boundary_write_.store(bw + 1, std::memory_order_release);

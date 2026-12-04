@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "core/crypto.hpp"
+#include "core/result.hpp"
 
 namespace lyren::audio {
 
@@ -56,13 +57,15 @@ namespace lyren::audio {
     };
 
     // Picks the decoder by the file's magic bytes. Blocks while the header downloads.
-    std::unique_ptr<Decoder> open_decoder(Spool &spool, std::string &error, std::optional<crypto::Aes128Key> key = {});
+    Result<std::unique_ptr<Decoder>> open_decoder(Spool &spool, std::optional<crypto::Aes128Key> key = {});
 
-    std::unique_ptr<Decoder> open_mp3(Spool &spool);
-    std::unique_ptr<Decoder> open_flac(Spool &spool);
-    std::unique_ptr<Decoder> open_vorbis(Spool &spool);
-    std::unique_ptr<Decoder> open_opus(Spool &spool);
-    std::unique_ptr<Decoder> open_wav(Spool &spool);
-    std::unique_ptr<Decoder> open_mp4(Spool &spool, std::string &error, std::optional<crypto::Aes128Key> key = {});
+    namespace detail {
+        std::unique_ptr<Decoder> open_mp3(Spool &spool);
+        std::unique_ptr<Decoder> open_flac(Spool &spool);
+        std::unique_ptr<Decoder> open_vorbis(Spool &spool);
+        std::unique_ptr<Decoder> open_opus(Spool &spool);
+        std::unique_ptr<Decoder> open_wav(Spool &spool);
+        Result<std::unique_ptr<Decoder>> open_mp4(Spool &spool, std::optional<crypto::Aes128Key> key = {});
+    } // namespace detail
 
 } // namespace lyren::audio

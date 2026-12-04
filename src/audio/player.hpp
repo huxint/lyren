@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <variant>
 #include <vector>
 
 #include "audio/decoder.hpp"
@@ -134,28 +135,42 @@ namespace lyren::audio {
         }
 
     private:
-        struct Cmd {
-            enum Kind {
-                open,
-                seek,
-                stop,
-                queue_next,
-                next_ready,
-                clear_next,
-                release_prev,
-                set_speed,
-                quit
-            } kind;
-            uint64_t gen = 0;
+        struct CmdOpen {
+            uint64_t gen;
             std::shared_ptr<Spool> spool;
-            std::unique_ptr<Decoder> dec;
-            double seconds = 0;
-            uint64_t seq = 0;
+            uint64_t seq;
             std::optional<crypto::Aes128Key> key;
-            float gain = 1.f;
-            float crossfade = 0.f;
-            float speed = 1.f;
         };
+        struct CmdSeek {
+            uint64_t gen;
+            double seconds;
+            uint64_t seq;
+        };
+        struct CmdStop {};
+        struct CmdQueueNext {
+            uint64_t gen;
+            std::shared_ptr<Spool> spool;
+            uint64_t seq;
+            std::optional<crypto::Aes128Key> key;
+            float gain;
+            float crossfade;
+        };
+        struct CmdNextReady {
+            uint64_t gen;
+            std::unique_ptr<Decoder> dec;
+        };
+        struct CmdClearNext {
+            uint64_t gen;
+        };
+        struct CmdReleasePrev {
+            uint64_t gen;
+        };
+        struct CmdSetSpeed {
+            uint64_t gen;
+            float speed;
+        };
+        struct CmdQuit {};
+        using Cmd = std::variant<CmdOpen, CmdSeek, CmdStop, CmdQueueNext, CmdNextReady, CmdClearNext, CmdReleasePrev, CmdSetSpeed, CmdQuit>;
         struct GaplessInfo {
             uint64_t gen = 0;
             Format format;

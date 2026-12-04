@@ -579,9 +579,11 @@ namespace lyren::audio {
 
     } // namespace
 
-    std::unique_ptr<Decoder> open_opus(Spool &spool) {
-        auto d = std::make_unique<Opus>(spool);
-        return d->open() ? std::move(d) : nullptr;
-    }
+    namespace detail {
+        std::unique_ptr<Decoder> open_opus(Spool &spool) {
+            auto d = std::make_unique<Opus>(spool);
+            return d->open() ? std::move(d) : nullptr;
+        }
+    } // namespace detail
 
 } // namespace lyren::audio

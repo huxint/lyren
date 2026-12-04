@@ -536,69 +536,69 @@ namespace lyren::audio {
 
     } // namespace
 
-    std::unique_ptr<Decoder> open_mp4(Spool &spool, std::string &error, std::optional<crypto::Aes128Key> key) {
-        // Top-level boxes; moov may come after mdat, which costs one extra range request.
-        uint64_t at = 0, size = spool.size();
-        std::vector<uint8_t> moov;
-        while (at + 8 <= size) {
-            std::array<uint8_t, 16> h;
-            if (!spool.read_exact(at, h.data(), std::min<uint64_t>(h.size(), size - at))) {
-                return nullptr;
-            }
-            uint64_t n = static_cast<uint64_t>(h[0]) << 24 | h[1] << 16 | h[2] << 8 | h[3], hdr = 8;
-            uint32_t type = static_cast<uint32_t>(h[4]) << 24 | h[5] << 16 | h[6] << 8 | h[7];
-            if (n == 1) {
-                if (size - at < 16) {
+    namespace detail {
+        Result<std::unique_ptr<Decoder>> open_mp4(Spool &spool, std::optional<crypto::Aes128Key> key) {
+            // Top-level boxes; moov may come after mdat, which costs one extra range request.
+            uint64_t at = 0, size = spool.size();
+            std::vector<uint8_t> moov;
+            while (at + 8 <= size) {
+                std::array<uint8_t, 16> h;
+                if (!spool.read_exact(at, h.data(), std::min<uint64_t>(h.size(), size - at))) {
+                    return std::unexpected("");
+                }
+                uint64_t n = static_cast<uint64_t>(h[0]) << 24 | h[1] << 16 | h[2] << 8 | h[3], hdr = 8;
+                uint32_t type = static_cast<uint32_t>(h[4]) << 24 | h[5] << 16 | h[6] << 8 | h[7];
+                if (n == 1) {
+                    if (size - at < 16) {
+                        break;
+                    }
+                    n = 0, hdr = 16;
+                    for (int i = 8; i < 16; ++i) {
+                        n = n << 8 | h[i];
+                    }
+                } else if (n == 0) {
+                    n = size - at;
+                }
+                if (n < hdr || n > size - at) {
                     break;
                 }
-                n = 0, hdr = 16;
-                for (int i = 8; i < 16; ++i) {
-                    n = n << 8 | h[i];
-                }
-            } else if (n == 0) {
-                n = size - at;
-            }
-            if (n < hdr || n > size - at) {
-                break;
-            }
-            if (type == fourcc("moov")) {
-                if (n > 64 << 20) {
+                if (type == fourcc("moov")) {
+                    if (n > 64 << 20) {
+                        break;
+                    }
+                    moov.resize(n - hdr);
+                    if (!spool.read_exact(at + hdr, moov.data(), moov.size())) {
+                        return std::unexpected("");
+                    }
                     break;
                 }
-                moov.resize(n - hdr);
-                if (!spool.read_exact(at + hdr, moov.data(), moov.size())) {
-                    return nullptr;
+                at += n;
+            }
+            Track t;
+            if (moov.empty() || !parse_moov(moov, t)) {
+                return std::unexpected("no audio track in mp4");
+            }
+            if (t.codec != fourcc("mp4a") || t.asc.empty()) {
+                std::string cc = {static_cast<char>(t.codec >> 24), static_cast<char>(t.codec >> 16), static_cast<char>(t.codec >> 8), static_cast<char>(t.codec)};
+                return std::unexpected("unsupported mp4 codec " + cc);
+            }
+            if (t.offsets.empty()) {
+                return std::unexpected("fragmented mp4 is not supported");
+            }
+            if (t.encryption && !key) {
+                return std::unexpected("encrypted mp4 requires a stream key");
+            }
+            for (size_t i = 0; i < t.sizes.size(); ++i) {
+                if (t.sizes[i] > std::numeric_limits<int>::max() || t.offsets[i] > size || t.sizes[i] > size - t.offsets[i]) {
+                    return std::unexpected("mp4 sample exceeds the file bounds");
                 }
-                break;
             }
-            at += n;
-        }
-        Track t;
-        if (moov.empty() || !parse_moov(moov, t)) {
-            error = "no audio track in mp4";
-            return nullptr;
-        }
-        if (t.codec != fourcc("mp4a") || t.asc.empty()) {
-            std::string cc = {static_cast<char>(t.codec >> 24), static_cast<char>(t.codec >> 16), static_cast<char>(t.codec >> 8), static_cast<char>(t.codec)};
-            error = "unsupported mp4 codec " + cc;
-            return nullptr;
-        }
-        if (t.offsets.empty()) {
-            error = "fragmented mp4 is not supported";
-            return nullptr;
-        }
-        if (t.encryption && !key) {
-            error = "encrypted mp4 requires a stream key";
-            return nullptr;
-        }
-        for (size_t i = 0; i < t.sizes.size(); ++i) {
-            if (t.sizes[i] > std::numeric_limits<int>::max() || t.offsets[i] > size || t.sizes[i] > size - t.offsets[i]) {
-                error = "mp4 sample exceeds the file bounds";
-                return nullptr;
+            auto d = std::make_unique<Aac>(spool, std::move(t));
+            if (!d->open(key)) {
+                return std::unexpected("");
             }
+            return std::unique_ptr<Decoder>(std::move(d));
         }
-        auto d = std::make_unique<Aac>(spool, std::move(t));
-        return d->open(key) ? std::move(d) : nullptr;
-    }
+    } // namespace detail
 
 } // namespace lyren::audio

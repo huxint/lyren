@@ -42,12 +42,15 @@ namespace lyren {
                 return s != nullptr;
             }
             void bind(int idx, std::string_view v) {
+                contract_assert(s != nullptr && idx >= 1);
                 sqlite3_bind_text(s, idx, v.data(), static_cast<int>(v.size()), SQLITE_TRANSIENT);
             }
             void bind(int idx, int64_t v) {
+                contract_assert(s != nullptr && idx >= 1);
                 sqlite3_bind_int64(s, idx, v);
             }
             void bind(int idx, int v) {
+                contract_assert(s != nullptr && idx >= 1);
                 sqlite3_bind_int(s, idx, v);
             }
             bool step_row() {

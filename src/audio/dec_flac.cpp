@@ -166,9 +166,11 @@ namespace lyren::audio {
 
     } // namespace
 
-    std::unique_ptr<Decoder> open_flac(Spool &spool) {
-        auto d = std::make_unique<Flac>(spool);
-        return d->open() ? std::move(d) : nullptr;
-    }
+    namespace detail {
+        std::unique_ptr<Decoder> open_flac(Spool &spool) {
+            auto d = std::make_unique<Flac>(spool);
+            return d->open() ? std::move(d) : nullptr;
+        }
+    } // namespace detail
 
 } // namespace lyren::audio

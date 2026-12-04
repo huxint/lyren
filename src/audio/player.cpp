@@ -11,6 +11,11 @@ namespace lyren::audio {
 
     static constexpr size_t chunk = 4096; // frames per decode call
 
+    template <class... Ts>
+    struct Overloaded : Ts... {
+        using Ts::operator()...;
+    };
+
     Player::Player(Loop &loop, net::Http &http)
     : loop_(loop),
       http_(http),
@@ -22,7 +27,7 @@ namespace lyren::audio {
                                }
                                state_ = State::ended;
                                out_.set_active(false, true);
-                               push({.kind = Cmd::release_prev, .gen = gen_});
+                               push(CmdReleasePrev{gen_});
                                changed();
                            });
                        },
@@ -38,7 +43,7 @@ namespace lyren::audio {
                                    cancelled_next_gen_ = 0;
                                    state_ = State::ended;
                                    out_.set_active(false, true);
-                                   push({.kind = Cmd::stop, .gen = gen_});
+                                   push(CmdStop{});
                                    changed();
                                    return;
                                }
@@ -65,7 +70,7 @@ namespace lyren::audio {
                                duration_ = static_cast<double>(info->length) / info->format.rate;
                                last_pos_ = 0;
                                spool_ = std::move(info->spool);
-                               push({.kind = Cmd::release_prev, .gen = gen});
+                               push(CmdReleasePrev{gen});
                                if (on_gapless_advance) {
                                    on_gapless_advance();
                                }
@@ -93,7 +98,7 @@ namespace lyren::audio {
                                state_ = State::failed;
                                error_ = err;
                                out_.set_active(false, true);
-                               push({.kind = Cmd::stop, .gen = gen_});
+                               push(CmdStop{});
                                changed();
                            });
                        },
@@ -131,7 +136,7 @@ namespace lyren::audio {
         if (opener_thread_.joinable()) {
             opener_thread_.join();
         }
-        push({.kind = Cmd::quit});
+        push(CmdQuit{});
         if (thread_.joinable()) {
             thread_.join();
         }
@@ -155,13 +160,12 @@ namespace lyren::audio {
             if (next_gen_.load(std::memory_order_acquire) != req.gen) {
                 continue;
             }
-            std::string error;
-            auto dec = open_decoder(*req.spool, error, req.key);
+            auto opened = open_decoder(*req.spool, req.key);
             if (next_gen_.load(std::memory_order_acquire) == req.gen) {
-                if (!dec && !req.spool->closed() && req.spool->error().empty()) {
+                if (!opened && !req.spool->closed() && req.spool->error().empty()) {
                     req.spool->invalidate_cache();
                 }
-                push({.kind = Cmd::next_ready, .gen = req.gen, .dec = std::move(dec)});
+                push(CmdNextReady{req.gen, opened ? std::move(*opened) : nullptr});
             }
         }
     }
@@ -222,7 +226,7 @@ namespace lyren::audio {
         codec_ = {};
         error_.clear();
         out_.set_active(false);
-        push({.kind = Cmd::open, .gen = gen_, .spool = spool_, .seq = seek_seq_, .key = key});
+        push(CmdOpen{gen_, spool_, seek_seq_, key});
         changed();
     }
 
@@ -234,7 +238,7 @@ namespace lyren::audio {
         next_gen_ = ++next_gen_id_;
         next_spool_ = next.spool;
         const float cf = std::isfinite(next.crossfade_seconds) ? std::clamp(next.crossfade_seconds, 0.f, 12.f) : 0.f;
-        push({.kind = Cmd::queue_next, .gen = next_gen_, .spool = next.spool, .seq = seek_seq_, .key = next.key, .gain = next.gain, .crossfade = cf});
+        push(CmdQueueNext{next_gen_, next.spool, seek_seq_, next.key, next.gain, cf});
 
         // Pre-open the next track on the reusable opener worker so slow network headers/tails never stall playback or the UI thread.
         {
@@ -247,7 +251,7 @@ namespace lyren::audio {
     void Player::clear_next() {
         if (const auto gen = cancel_next()) {
             cancelled_next_gen_ = gen;
-            push({.kind = Cmd::clear_next, .gen = gen});
+            push(CmdClearNext{gen});
         }
     }
 
@@ -279,7 +283,7 @@ namespace lyren::audio {
         seconds = std::max(0.0, duration_ > 0 ? std::min(seconds, duration_) : seconds);
         cancel_next();
         cancelled_next_gen_ = 0;
-        push({.kind = Cmd::seek, .gen = gen_, .seconds = seconds, .seq = ++seek_seq_});
+        push(CmdSeek{gen_, seconds, ++seek_seq_});
         if (state_ == State::ended) {
             state_ = State::paused;
         }
@@ -297,7 +301,7 @@ namespace lyren::audio {
         state_ = State::idle;
         duration_ = last_pos_ = 0;
         out_.set_active(false);
-        push({.kind = Cmd::stop, .gen = gen_});
+        push(CmdStop{});
         changed();
     }
 
@@ -314,7 +318,7 @@ namespace lyren::audio {
         speed_ = speed;
         cancel_next();
         cancelled_next_gen_ = 0;
-        push({.kind = Cmd::set_speed, .gen = gen_, .speed = speed});
+        push(CmdSetSpeed{gen_, speed});
     }
 
     double Player::position() {
@@ -465,8 +469,12 @@ namespace lyren::audio {
         };
 
         auto restore_prev = [&] {
-            std::string error;
-            auto restored = fade_out ? std::move(fade_out->dec) : open_decoder(*prev->spool, error, prev->key);
+            std::unique_ptr<Decoder> restored;
+            if (fade_out) {
+                restored = std::move(fade_out->dec);
+            } else if (auto opened = open_decoder(*prev->spool, prev->key)) {
+                restored = std::move(*opened);
+            }
             if (!restored) {
                 return false;
             }
@@ -503,6 +511,57 @@ namespace lyren::audio {
             return true;
         };
 
+        auto handle_seek_or_speed = [&](uint64_t cmd_gen, bool seeking, double seconds, uint64_t cmd_seq, float new_speed) {
+            if (!seeking) {
+                speed = new_speed;
+            }
+            queued.reset();
+            if (prev && cmd_gen == prev->gen && !restore_prev()) {
+                out_.cancel_boundary(gen, prev->seq);
+                done = true;
+                fail(cmd_gen, "Could not resume audio after seeking");
+                return;
+            }
+            fade_out.reset();
+            if (!dec || cmd_gen != gen) {
+                return;
+            }
+            // Read the audible position under the previous speed. A failed seek can also move the decoder.
+            uint64_t frame = seeking ? static_cast<uint64_t>(seconds * dec->format.rate) : out_.position();
+            if (seeking) {
+                sequence = cmd_seq;
+            }
+            bool positioned = reposition(frame);
+            if (!positioned && seeking) {
+                log::warn("seek to frame {} failed, resuming at the audible position", frame);
+                frame = out_.position();
+                positioned = reposition(frame);
+            }
+            if (!positioned) {
+                done = true;
+            }
+            if (!seeking) {
+                if (!positioned) {
+                    fail(gen, "Could not resume audio after changing speed");
+                }
+                return;
+            }
+            post([this, gen, seq = cmd_seq, positioned, at = static_cast<double>(frame) / dec->format.rate] {
+                if (gen != gen_ || seq != seek_seq_ || state_ == State::failed) {
+                    return;
+                }
+                last_pos_ = at;
+                if (!positioned) {
+                    state_ = State::failed;
+                    error_ = "Could not resume audio after seeking";
+                    out_.set_active(false, true);
+                } else if (on_seeked) {
+                    on_seeked(at);
+                }
+                changed();
+            });
+        };
+
         for (;;) {
             uint32_t seen = wake_.load(std::memory_order_acquire);
             std::vector<Cmd> cmds;
@@ -511,151 +570,120 @@ namespace lyren::audio {
                 cmds.swap(cmds_);
             }
             for (size_t i = 0; i < cmds.size(); ++i) {
-                Cmd &c = cmds[i];
-                if (c.kind == Cmd::quit) {
+                Cmd &cmd = cmds[i];
+                if (std::holds_alternative<CmdQuit>(cmd)) {
                     return;
                 }
-                if (c.kind == Cmd::stop) {
-                    dec.reset(), spool.reset(), active_key.reset(), prev.reset(), queued.reset(), fade_out.reset(), tempo.release();
-                    pcm_a.clear(), pcm_a.shrink_to_fit(), pcm_b.clear(), pcm_b.shrink_to_fit();
-                    out_.release();
-                    decoded_frames = 0, tempo_flushed = false, done = true;
-                } else if (c.kind == Cmd::release_prev) {
-                    if (prev && gen == c.gen) {
-                        prev.reset();
-                    }
-                } else if (c.kind == Cmd::queue_next) {
-                    if (gen != 0) {
-                        queued = Queued{.gen = c.gen, .seq = c.seq, .spool = std::move(c.spool), .dec = nullptr, .key = c.key, .gain = c.gain, .crossfade = c.crossfade};
-                    }
-                } else if (c.kind == Cmd::next_ready) {
-                    if (queued && queued->gen == c.gen) {
-                        if (c.dec && dec && c.dec->format == dec->format) {
-                            queued->dec = std::move(c.dec);
-                        } else {
-                            queued.reset();
-                        }
-                    }
-                } else if (c.kind == Cmd::clear_next) {
-                    if (queued && queued->gen == c.gen) {
-                        queued.reset();
-                    } else if (prev && gen == c.gen) {
-                        if (prev->crossfade || !tempo.bypass()) {
-                            // A pre-spliced crossfade (or stretched tail) has not reached track A's true EOF yet:
-                            // restore track A at the audible position and discard the mixed suffix so track A plays to its real end.
-                            uint64_t audible = out_.position();
-                            if (restore_prev()) {
-                                if (!reposition(audible)) {
-                                    done = true;
-                                    fail(gen, "Could not resume audio after seeking");
-                                }
-                                continue;
-                            }
-                        }
-                        // Pure gapless boundary at track A's real EOF (or recovery fallback): drain cleanly at the boundary.
-                        out_.cancel_boundary(c.gen, prev->seq);
-                        fade_out.reset();
-                        dec.reset();
-                        spool.reset();
-                        active_key.reset();
-                        tempo.reset();
-                        gen = prev->gen;
-                        sequence = prev->seq;
-                        // A seek during this drain still needs the audible track's spool and key.
-                        decoded_frames = 0;
-                        tempo_flushed = false;
-                        done = true;
-                    }
-                } else if (c.kind == Cmd::open) {
-                    dec.reset(), prev.reset(), queued.reset(), fade_out.reset(), decoded_frames = 0, tempo_flushed = false, done = true;
-                    spool = std::move(c.spool), active_key = c.key, gen = c.gen;
-                    std::string error;
-                    dec = open_decoder(*spool, error, c.key);
-                    if (!dec) {
-                        if (!spool->closed() && spool->error().empty()) {
-                            spool->invalidate_cache();
-                        }
-                        if (!spool->closed()) {
-                            fail(gen, std::move(error));
-                        }
-                        continue;
-                    }
-                    if (auto started = out_.start(dec->format, gen); !started) {
-                        dec.reset();
-                        fail(gen, std::move(started.error()));
-                        continue;
-                    }
-                    tempo.configure(dec->format.rate, dec->format.channels, speed);
-                    out_.set_speed(speed);
-                    sequence = c.seq;
-                    done = false;
-                    log::debug("open: {} {} Hz {} ch, {} frames", dec->codec, dec->format.rate, dec->format.channels, dec->length);
-                    post([this, gen, f = dec->format, len = dec->length, codec = dec->codec] {
-                        if (gen != gen_) {
-                            return;
-                        }
-                        format_ = f, codec_ = codec;
-                        duration_ = static_cast<double>(len) / f.rate;
-                        if (state_ == State::loading) {
-                            state_ = want_play_ ? State::playing : State::paused;
-                            out_.set_active(want_play_);
-                        }
-                        changed();
-                    });
-                } else if (c.kind == Cmd::seek || c.kind == Cmd::set_speed) {
-                    if (i + 1 < cmds.size() && cmds[i + 1].kind == c.kind) {
-                        continue;
-                    }
-                    const bool seeking = c.kind == Cmd::seek;
-                    if (!seeking) {
-                        speed = c.speed;
-                    }
-                    queued.reset();
-                    if (prev && c.gen == prev->gen && !restore_prev()) {
-                        out_.cancel_boundary(gen, prev->seq);
-                        done = true;
-                        fail(c.gen, "Could not resume audio after seeking");
-                        continue;
-                    }
-                    fade_out.reset();
-                    if (!dec || c.gen != gen) {
-                        continue;
-                    }
-                    // Read the audible position under the previous speed. A failed seek can also move the decoder.
-                    uint64_t frame = seeking ? static_cast<uint64_t>(c.seconds * dec->format.rate) : out_.position();
-                    if (seeking) {
-                        sequence = c.seq;
-                    }
-                    bool positioned = reposition(frame);
-                    if (!positioned && seeking) {
-                        log::warn("seek to frame {} failed, resuming at the audible position", frame);
-                        frame = out_.position();
-                        positioned = reposition(frame);
-                    }
-                    if (!positioned) {
-                        done = true;
-                    }
-                    if (!seeking) {
-                        if (!positioned) {
-                            fail(gen, "Could not resume audio after changing speed");
-                        }
-                        continue;
-                    }
-                    post([this, gen, seq = c.seq, positioned, at = static_cast<double>(frame) / dec->format.rate] {
-                        if (gen != gen_ || seq != seek_seq_ || state_ == State::failed) {
-                            return;
-                        }
-                        last_pos_ = at;
-                        if (!positioned) {
-                            state_ = State::failed;
-                            error_ = "Could not resume audio after seeking";
-                            out_.set_active(false, true);
-                        } else if (on_seeked) {
-                            on_seeked(at);
-                        }
-                        changed();
-                    });
-                }
+                std::visit(Overloaded{
+                               [](CmdQuit &) {},
+                               [&](CmdStop &) {
+                                   dec.reset(), spool.reset(), active_key.reset(), prev.reset(), queued.reset(), fade_out.reset(), tempo.release();
+                                   pcm_a.clear(), pcm_a.shrink_to_fit(), pcm_b.clear(), pcm_b.shrink_to_fit();
+                                   out_.release();
+                                   decoded_frames = 0, tempo_flushed = false, done = true;
+                               },
+                               [&](CmdReleasePrev &c) {
+                                   if (prev && gen == c.gen) {
+                                       prev.reset();
+                                   }
+                               },
+                               [&](CmdQueueNext &c) {
+                                   if (gen != 0) {
+                                       queued =
+                                           Queued{.gen = c.gen, .seq = c.seq, .spool = std::move(c.spool), .dec = nullptr, .key = c.key, .gain = c.gain, .crossfade = c.crossfade};
+                                   }
+                               },
+                               [&](CmdNextReady &c) {
+                                   if (queued && queued->gen == c.gen) {
+                                       if (c.dec && dec && c.dec->format == dec->format) {
+                                           queued->dec = std::move(c.dec);
+                                       } else {
+                                           queued.reset();
+                                       }
+                                   }
+                               },
+                               [&](CmdClearNext &c) {
+                                   if (queued && queued->gen == c.gen) {
+                                       queued.reset();
+                                   } else if (prev && gen == c.gen) {
+                                       if (prev->crossfade || !tempo.bypass()) {
+                                           // A pre-spliced crossfade (or stretched tail) has not reached track A's true EOF yet:
+                                           // restore track A at the audible position and discard the mixed suffix so track A plays to its real end.
+                                           uint64_t audible = out_.position();
+                                           if (restore_prev()) {
+                                               if (!reposition(audible)) {
+                                                   done = true;
+                                                   fail(gen, "Could not resume audio after seeking");
+                                               }
+                                               return;
+                                           }
+                                       }
+                                       // Pure gapless boundary at track A's real EOF (or recovery fallback): drain cleanly at the boundary.
+                                       out_.cancel_boundary(c.gen, prev->seq);
+                                       fade_out.reset();
+                                       dec.reset();
+                                       spool.reset();
+                                       active_key.reset();
+                                       tempo.reset();
+                                       gen = prev->gen;
+                                       sequence = prev->seq;
+                                       // A seek during this drain still needs the audible track's spool and key.
+                                       decoded_frames = 0;
+                                       tempo_flushed = false;
+                                       done = true;
+                                   }
+                               },
+                               [&](CmdOpen &c) {
+                                   dec.reset(), prev.reset(), queued.reset(), fade_out.reset(), decoded_frames = 0, tempo_flushed = false, done = true;
+                                   spool = std::move(c.spool), active_key = c.key, gen = c.gen;
+                                   auto opened = open_decoder(*spool, c.key);
+                                   if (!opened) {
+                                       if (!spool->closed() && spool->error().empty()) {
+                                           spool->invalidate_cache();
+                                       }
+                                       if (!spool->closed()) {
+                                           fail(gen, std::move(opened.error()));
+                                       }
+                                       return;
+                                   }
+                                   dec = std::move(*opened);
+                                   if (auto started = out_.start(dec->format, gen); !started) {
+                                       dec.reset();
+                                       fail(gen, std::move(started.error()));
+                                       return;
+                                   }
+                                   tempo.configure(dec->format.rate, dec->format.channels, speed);
+                                   out_.set_speed(speed);
+                                   sequence = c.seq;
+                                   done = false;
+                                   log::debug("open: {} {} Hz {} ch, {} frames", dec->codec, dec->format.rate, dec->format.channels, dec->length);
+                                   post([this, gen, f = dec->format, len = dec->length, codec = dec->codec] {
+                                       if (gen != gen_) {
+                                           return;
+                                       }
+                                       format_ = f, codec_ = codec;
+                                       duration_ = static_cast<double>(len) / f.rate;
+                                       if (state_ == State::loading) {
+                                           state_ = want_play_ ? State::playing : State::paused;
+                                           out_.set_active(want_play_);
+                                       }
+                                       changed();
+                                   });
+                               },
+                               [&](CmdSeek &c) {
+                                   if (i + 1 < cmds.size() && std::holds_alternative<CmdSeek>(cmds[i + 1])) {
+                                       return;
+                                   }
+                                   handle_seek_or_speed(c.gen, true, c.seconds, c.seq, speed);
+                               },
+                               [&](CmdSetSpeed &c) {
+                                   if (i + 1 < cmds.size() && std::holds_alternative<CmdSetSpeed>(cmds[i + 1])) {
+                                       return;
+                                   }
+                                   handle_seek_or_speed(c.gen, false, 0.0, 0, c.speed);
+                               },
+                           },
+                           cmd);
             }
 
             if (done) {
