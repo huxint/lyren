@@ -607,7 +607,7 @@ namespace lyren {
         const ui::Id row_id = ui.id("row");
         const bool pointed = ui.hovering(r) || ui.is_active(row_id), on = playback_.is_active(track);
         const bool chosen = picked.chosen.contains(track.id), selected = picked.choosing ? chosen : picked.selected == i;
-        const float hot = ui.anim(row_id, pointed ? 1 : 0, pace::quick), lit = ui.anim(ui::sub_id(row_id, 0x5e), selected ? 1 : 0, pace::steady);
+        const float hot = ui.anim_zero(row_id, pointed ? 1 : 0, pace::quick), lit = ui.anim(ui::sub_id(row_id, 0x5e), selected ? 1 : 0, pace::steady);
         if (hot > 0 || lit > 0 || (on && !picked.choosing)) {
             const Rect bg = r.inset(4, 2);
             if (picked.choosing) {

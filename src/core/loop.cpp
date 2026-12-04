@@ -45,7 +45,7 @@ namespace lyren {
     void Loop::watch(int fd, uint32_t events, FdHandler fn) {
         epoll_event ev{.events = events, .data = {.fd = fd}};
         epoll_ctl(epoll_, watches_.contains(fd) ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, fd, &ev);
-        watches_.insert_or_assign(fd, std::move(fn));
+        watches_.insert_or_assign(fd, std::make_shared<FdHandler>(std::move(fn)));
     }
 
     void Loop::unwatch(int fd) {
@@ -129,14 +129,15 @@ namespace lyren {
     }
 
     void Loop::run_posted() {
-        std::vector<std::move_only_function<void() &>> batch;
+        posted_scratch_.clear();
         {
             std::lock_guard lock(post_mutex_);
-            batch.swap(posted_);
+            posted_scratch_.swap(posted_);
         }
-        for (auto &fn : batch) {
+        for (auto &fn : posted_scratch_) {
             fn();
         }
+        posted_scratch_.clear();
     }
 
     void Loop::defer(std::move_only_function<void() &> fn) {
@@ -158,11 +159,12 @@ namespace lyren {
         running_ = true;
         while (running_) {
             while (!deferred_.empty()) {
-                auto batch = std::move(deferred_);
-                deferred_.clear();
-                for (auto &fn : batch) {
+                deferred_scratch_.clear();
+                deferred_scratch_.swap(deferred_);
+                for (auto &fn : deferred_scratch_) {
                     fn();
                 }
+                deferred_scratch_.clear();
             }
             if (!running_) {
                 break;
@@ -190,8 +192,9 @@ namespace lyren {
                     continue;
                 }
                 if (auto it = watches_.find(events_[i].data.fd); it != watches_.end()) {
+                    // Keep the handler alive across dispatch in case it replaces or removes its own watch.
                     auto fn = it->second;
-                    fn(events_[i].events);
+                    (*fn)(events_[i].events);
                 }
             }
         }

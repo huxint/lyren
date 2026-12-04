@@ -41,6 +41,11 @@ namespace lyren::ui {
         return std::round(v * scale_);
     }
 
+    bool Painter::clipped_out(float x0, float y0, float x1, float y1, float pad) const {
+        const auto &c = clips_.back();
+        return x1 + pad <= c[0] || y1 + pad <= c[1] || x0 - pad >= c[2] || y0 - pad >= c[3];
+    }
+
     gfx::Prim &Painter::emit(gfx::Kind kind, float x0, float y0, float x1, float y1) {
         gfx::Prim &p = (deferring_ ? deferred_ : prims_).emplace_back();
         p.rect[0] = x0, p.rect[1] = y0, p.rect[2] = x1 - x0, p.rect[3] = y1 - y0;
@@ -57,7 +62,11 @@ namespace lyren::ui {
         if (r.w <= 0 || r.h <= 0 || std::max(a.a, b.a) * alpha_ <= 1.f / 512.f) {
             return;
         }
-        auto &p = emit_rect(gfx::Kind::rect, r);
+        const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
+        if (clipped_out(x0, y0, x1, y1)) {
+            return;
+        }
+        auto &p = emit(gfx::Kind::rect, x0, y0, x1, y1);
         premul(p.color, a);
         premul(p.color2, b);
         p.radii.fill(radius * scale_);
@@ -92,6 +101,9 @@ namespace lyren::ui {
                 x1 = x0 + std::max(1.f, std::round(r.w * scale_));
             }
         }
+        if (clipped_out(x0, y0, x1, y1)) {
+            return;
+        }
         auto &p = emit(gfx::Kind::rect, x0, y0, x1, y1);
         premul(p.color, fill);
         premul(p.color2, border);
@@ -103,7 +115,11 @@ namespace lyren::ui {
         if (r.w <= 0 || r.h <= 0 || fill.a * alpha_ <= 1.f / 512.f) {
             return;
         }
-        auto &p = emit_rect(gfx::Kind::rect, r);
+        const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
+        if (clipped_out(x0, y0, x1, y1)) {
+            return;
+        }
+        auto &p = emit(gfx::Kind::rect, x0, y0, x1, y1);
         premul(p.color, fill);
         std::ranges::transform(radii, p.radii.begin(), [this](float radius) {
             return radius * scale_;
@@ -122,10 +138,15 @@ namespace lyren::ui {
         if (r.w <= 0 || r.h <= 0 || color.a * alpha_ <= 1.f / 512.f) {
             return;
         }
-        auto &p = emit_rect(gfx::Kind::shadow, r);
+        const float sigma = std::max(0.5f, blur * 0.5f * scale_);
+        const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
+        if (clipped_out(x0, y0, x1, y1, 3.f * sigma)) {
+            return;
+        }
+        auto &p = emit(gfx::Kind::shadow, x0, y0, x1, y1);
         premul(p.color, color);
         p.radii.fill(radius * scale_);
-        p.params[1] = std::max(0.5f, blur * 0.5f * scale_);
+        p.params[1] = sigma;
         if (cutout) {
             p.info[2] = gfx::flag_cutout;
         }
@@ -136,17 +157,28 @@ namespace lyren::ui {
             return;
         }
         int size = static_cast<int>(std::lround(std::min(r.w, r.h) * scale_));
+        if (size <= 0) {
+            return;
+        }
+        const float raw_x0 = zoom_ == 1 ? snap(r.x + ox_ + (r.w - size / scale_) / 2) : (r.x + ox_ + (r.w - size / scale_) / 2) * scale_;
+        const float raw_y0 = zoom_ == 1 ? snap(r.y + oy_ + (r.h - size / scale_) / 2) : (r.y + oy_ + (r.h - size / scale_) / 2) * scale_;
+        const float zx0 = zoom_ == 1 ? raw_x0 : zx_ + (raw_x0 - zx_) * zoom_;
+        const float zy0 = zoom_ == 1 ? raw_y0 : zy_ + (raw_y0 - zy_) * zoom_;
+        const float zsz = static_cast<float>(size) * zoom_;
+        if (!recording_ && clipped_out(zx0, zy0, zx0 + zsz, zy0 + zsz, 0.f)) {
+            return;
+        }
         const auto &e = atlas_.icon(name, size);
         if (!e.w) {
             return;
         }
-        float x0 = zoom_ == 1 ? snap(r.x + ox_ + (r.w - size / scale_) / 2) : (r.x + ox_ + (r.w - size / scale_) / 2) * scale_;
-        float y0 = zoom_ == 1 ? snap(r.y + oy_ + (r.h - size / scale_) / 2) : (r.y + oy_ + (r.h - size / scale_) / 2) * scale_;
-        auto &p = emit_zoomed(gfx::Kind::glyph, x0, y0, e.w, e.h);
-        premul(p.color, color);
-        float inv = 1.f / static_cast<float>(atlas_.size());
-        p.uv[0] = e.x * inv, p.uv[1] = e.y * inv, p.uv[2] = (e.x + e.w) * inv, p.uv[3] = (e.y + e.h) * inv;
-        p.info[1] = atlas_.texture();
+        if (!clipped_out(zx0, zy0, zx0 + e.w * zoom_, zy0 + e.h * zoom_, 0.f)) {
+            auto &p = emit_zoomed(gfx::Kind::glyph, raw_x0, raw_y0, e.w, e.h);
+            premul(p.color, color);
+            float inv = 1.f / static_cast<float>(atlas_.size());
+            p.uv[0] = e.x * inv, p.uv[1] = e.y * inv, p.uv[2] = (e.x + e.w) * inv, p.uv[3] = (e.y + e.h) * inv;
+            p.info[1] = atlas_.texture();
+        }
         if (recording_) {
             note(name, r, color.a * alpha_, false, true);
         }
@@ -156,7 +188,11 @@ namespace lyren::ui {
         if (r.w <= 0 || r.h <= 0 || tint.a * alpha_ <= 1.f / 512.f) {
             return;
         }
-        auto &p = emit_rect(gfx::Kind::image, r);
+        const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
+        if (clipped_out(x0, y0, x1, y1)) {
+            return;
+        }
+        auto &p = emit(gfx::Kind::image, x0, y0, x1, y1);
         premul(p.color, tint);
         p.radii.fill(radius * scale_);
         p.uv[0] = uv.x, p.uv[1] = uv.y, p.uv[2] = uv.right(), p.uv[3] = uv.bottom();
@@ -164,14 +200,25 @@ namespace lyren::ui {
     }
 
     void Painter::arc(Rect r, float thickness, float start, float sweep, Color color) {
-        auto &p = emit_rect(gfx::Kind::arc, r);
+        if (r.w <= 0 || r.h <= 0 || color.a * alpha_ <= 1.f / 512.f) {
+            return;
+        }
+        const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
+        if (clipped_out(x0, y0, x1, y1)) {
+            return;
+        }
+        auto &p = emit(gfx::Kind::arc, x0, y0, x1, y1);
         premul(p.color, color);
         p.params[0] = thickness * scale_, p.params[1] = start, p.params[2] = sweep;
     }
 
     void Painter::wave(Rect r, float filled, float amplitude, float wavelength, float phase, Color color, Color rest, Pluck pluck) {
         float y = r.y + r.h / 2, h = amplitude + std::abs(pluck.lift) + r.h;
-        auto &p = emit(gfx::Kind::wave, (r.x + ox_) * scale_, (y + oy_ - h) * scale_, (r.right() + ox_) * scale_, (y + oy_ + h) * scale_);
+        const float x0 = (r.x + ox_) * scale_, y0 = (y + oy_ - h) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (y + oy_ + h) * scale_;
+        if (clipped_out(x0, y0, x1, y1)) {
+            return;
+        }
+        auto &p = emit(gfx::Kind::wave, x0, y0, x1, y1);
         premul(p.color, color);
         premul(p.color2, rest);
         p.uv[0] = filled * scale_;
@@ -181,17 +228,25 @@ namespace lyren::ui {
 
     void Painter::glyphs(const text::Shaped &shaped, size_t count, float x, float baseline, const TextStyle &style) {
         const Color color = style.color;
-        if (std::max(color.a, wipe_ ? wipe_->rest.a : 0.f) * alpha_ == 0) {
+        if (count == 0 || std::max(color.a, wipe_ ? wipe_->rest.a : 0.f) * alpha_ == 0) {
             return;
         }
-        float px = style.size * scale_;
-        float bx = (x + ox_) * scale_, by = snap(baseline + oy_);
+        const float px = style.size * scale_;
+        const float bx = (x + ox_) * scale_, by = snap(baseline + oy_);
+        const auto &c = clips_.back();
+        if (zoom_ == 1.f && lifts_.empty() && (by - px * 1.6f >= c[3] || by + px * 0.8f <= c[1])) {
+            return;
+        }
+        const bool subpixel = zoom_ == 1.f && px < 24.f;
         float inv = 1.f / static_cast<float>(atlas_.size());
         for (size_t i = 0; i < count; ++i) {
             const auto &g = shaped.glyphs[i];
-            float pen = bx + g.x * px;
-            float whole = std::floor(pen);
-            int sub = std::min(3, static_cast<int>((pen - whole) * 4));
+            const float pen = bx + g.x * px;
+            if (zoom_ == 1.f && (pen + px * 2.5f < c[0] || pen - px * 1.5f > c[2])) {
+                continue;
+            }
+            const float whole = std::floor(pen);
+            const int sub = subpixel ? std::min(3, static_cast<int>((pen - whole) * 4)) : 0;
             const auto &e = atlas_.glyph(g.face, g.gid, px, sub);
             if (!e.w) {
                 continue;
@@ -207,6 +262,11 @@ namespace lyren::ui {
                         x0 += (e.w - gw) * 0.5f, y0 = by + (y0 - by) * swell;
                     }
                 }
+            }
+            const float zx0 = zoom_ == 1.f ? x0 : zx_ + (x0 - zx_) * zoom_;
+            const float zy0 = zoom_ == 1.f ? y0 : zy_ + (y0 - zy_) * zoom_;
+            if (clipped_out(zx0, zy0, zx0 + gw * zoom_, zy0 + gh * zoom_, e.color ? 1.f : 0.f)) {
+                continue;
             }
             if (e.color) {
                 // Emoji keep their own colours and take only the text's alpha, unless they are a silhouette.

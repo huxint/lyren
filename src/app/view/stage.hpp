@@ -93,6 +93,8 @@ namespace lyren {
         uint64_t selection_revision_ = 0;
         LyricAux aux_ = LyricAux::translation;
         float cover_px_ = 64;
+        std::string warmed_cur_, warmed_next_, warmed_prev_;
+        uint32_t warmed_px_ = 0;
         std::string audio_label_;
         std::vector<Block> layout_;
         std::vector<std::string_view> wrapped_; // all display lines, borrowing from the current lyrics

@@ -870,7 +870,7 @@ namespace lyren {
         if (it.hovered) {
             ui.cursor = wl::Cursor::pointer;
         }
-        float hot = ui.anim(id, it.hovered ? 1 : 0, ui::pace::quick);
+        float hot = ui.anim_zero(id, it.hovered ? 1 : 0, ui::pace::quick);
         bool down = it.held && it.hovered;
         ui::Color fg = window_->activated() ? t.text : t.text_dim;
         if (hot > 0) {

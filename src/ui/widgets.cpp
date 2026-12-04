@@ -106,7 +106,7 @@ namespace lyren::ui {
         const Theme &t = *theme_;
         r.w = std::min(std::ceil(p_->measure(s, style)) + 1, r.w);
         auto it = interact(id, r);
-        const float hot = anim(id, it.hovered ? 1 : 0, pace::quick);
+        const float hot = anim_zero(id, it.hovered ? 1 : 0, pace::quick);
         TextStyle st = style;
         st.color = style.color.mix(t.text, 0.6f * hot);
         const float w = p_->text_in(r, s, st);
@@ -132,8 +132,8 @@ namespace lyren::ui {
             changed = v != value;
             value = v;
         }
-        const float hot = spring(sub_id(id, 0x51), it.hovered || it.held ? 1.f : 0.f, 180, 0.25f);
-        const float press = spring(sub_id(id, 0x52), it.held ? 1.f : 0.f, 160, 0.34f);
+        const float hot = spring_zero(sub_id(id, 0x51), it.hovered || it.held ? 1.f : 0.f, 180, 0.25f);
+        const float press = spring_zero(sub_id(id, 0x52), it.held ? 1.f : 0.f, 160, 0.34f);
         const float hot_clamped = std::clamp(hot, 0.f, 1.f);
         const float th = 2.6f + 1.4f * hot_clamped;
         const float cy = r.y + r.h / 2;
@@ -191,7 +191,7 @@ namespace lyren::ui {
             if (it.clicked && selected != static_cast<int>(i)) {
                 selected = static_cast<int>(i), changed = true;
             }
-            const float hot = anim(sub_id(id, 0x100 + i), it.hovered ? 1 : 0, 120);
+            const float hot = anim_zero(sub_id(id, 0x100 + i), it.hovered ? 1 : 0, 120);
             const Color fg = static_cast<int>(i) == selected ? t.text : t.text_dim.mix(t.text, hot * 0.6f);
             p_->text_in(c, labels[i], {.size = st.size, .color = fg, .features = st.features});
             x += w + gap;
@@ -210,8 +210,8 @@ namespace lyren::ui {
             on = !on;
         }
         float k = spring(id, on ? 1 : 0, 220);
-        float hot = anim(sub_id(id, 1), it.hovered ? 1 : 0, 150);
-        float down = anim(sub_id(id, 0xd0), it.held ? 1 : 0, 90);
+        float hot = anim_zero(sub_id(id, 1), it.hovered ? 1 : 0, 150);
+        float down = anim_zero(sub_id(id, 0xd0), it.held ? 1 : 0, 90);
         p_->rect(r, t.text.with_alpha(0.16f + 0.06f * hot).mix(t.accent, k), t.round(r.h));
         // The knob stretches while pressed; flip ink cleanly on bright accents (e.g. dark neutral mode).
         float d = r.h - 6, stretch = 4 * down;
@@ -277,7 +277,7 @@ namespace lyren::ui {
             if (it.clicked && selected != static_cast<int>(i)) {
                 selected = static_cast<int>(i), changed = true;
             }
-            const float hot = anim(cid, it.hovered ? 1 : 0, 120);
+            const float hot = anim_zero(cid, it.hovered ? 1 : 0, 120);
             const bool on = selected == static_cast<int>(i);
             label(cell, labels[i], t.style(type::label, on ? t.text : t.text_dim.mix(t.text, 0.5f * hot), on ? text::medium : 0), Align::center);
         }

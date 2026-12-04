@@ -4,7 +4,9 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <flat_map>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -17,8 +19,7 @@ namespace lyren {
     // Single-threaded epoll loop. Everything except post() must be called from the loop thread.
     class Loop {
     public:
-        // Dispatch keeps a copy alive while a handler replaces or removes its own watch.
-        using FdHandler = std::function<void(uint32_t events)>;
+        using FdHandler = std::move_only_function<void(uint32_t events)>;
         using TimerId = uint64_t;
 
         Loop();
@@ -72,14 +73,16 @@ namespace lyren {
         int timerfd_;
         int eventfd_;
         bool running_ = false;
-        std::unordered_map<int, FdHandler> watches_;
+        std::flat_map<int, std::shared_ptr<FdHandler>> watches_;
         std::vector<TimerEntry> timer_heap_;
         std::unordered_map<TimerId, std::move_only_function<void() &>> timers_;
         Clock::time_point armed_deadline_ = Clock::time_point::max();
         TimerId next_timer_ = 1;
         std::vector<std::move_only_function<void() &>> deferred_;
+        std::vector<std::move_only_function<void() &>> deferred_scratch_;
         std::mutex post_mutex_;
         std::vector<std::move_only_function<void() &>> posted_;
+        std::vector<std::move_only_function<void() &>> posted_scratch_;
         std::array<epoll_event, 16> events_{};
         PollHook hook_;
     };

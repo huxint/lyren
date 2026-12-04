@@ -15,9 +15,19 @@ void main() {
     } else if (p.info.x != KIND_GLYPH) {
         r += vec4(-1.0, -1.0, 2.0, 2.0);
     }
-    vec2 pos = r.xy + c * r.zw;
+    vec2 q0 = max(r.xy, p.clip.xy);
+    vec2 q1 = min(r.xy + r.zw, p.clip.zw);
+    if (q0.x >= q1.x || q0.y >= q1.y) {
+        gl_Position = vec4(-2.0, -2.0, 0.0, 1.0);
+        v_pos = vec2(0.0);
+        v_uv = vec2(0.0);
+        v_index = gl_InstanceIndex;
+        return;
+    }
+    vec2 pos = mix(q0, q1, c);
     v_pos = pos;
-    v_uv = mix(p.uv.xy, p.uv.zw, c);
+    vec2 t = (pos - r.xy) / max(r.zw, vec2(1e-5));
+    v_uv = mix(p.uv.xy, p.uv.zw, t);
     v_index = gl_InstanceIndex;
     gl_Position = vec4(pos / pc.screen * 2.0 - 1.0, 0.0, 1.0);
 }

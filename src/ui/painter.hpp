@@ -173,6 +173,7 @@ namespace lyren::ui {
 
     private:
         void premul(std::array<float, 4> &out, Color c) const;
+        bool clipped_out(float x0, float y0, float x1, float y1, float pad = 1.f) const;
         gfx::Prim &emit(gfx::Kind kind, float x0, float y0, float x1, float y1);
         gfx::Prim &emit_rect(gfx::Kind kind, Rect r);
         void emit_gradient(Rect r, Color a, Color b, float radius, uint32_t flag);

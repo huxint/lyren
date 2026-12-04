@@ -39,7 +39,7 @@ namespace lyren::ui {
     }
 
     void Ui::invalidate_text_layout() {
-        for (auto &[id, box] : edits_) {
+        for (auto [id, box] : edits_) {
             box.cached_size = -1;
         }
     }

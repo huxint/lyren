@@ -1,12 +1,12 @@
 #pragma once
 #include <cstdint>
+#include <flat_map>
 #include <functional>
 #include <limits>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <vector>
 
 #include "ui/motion.hpp"
@@ -207,12 +207,16 @@ namespace lyren::ui {
 
         // Eased value that follows target over ms (scaled by theme motion). The first call returns target.
         float anim(Id id, float target, float ms = 160, Bezier curve = ease::standard);
+        // Zero-rest eased value (hover, press): avoids storing resting widgets and animates from 0 when activated.
+        float anim_zero(Id id, float target, float ms = 160, Bezier curve = ease::standard);
         // Position and velocity stay continuous when retargeted. response_ms reaches 99% of a step; bounce (0..1)
         // overshoots a little.
         double spring_d(Id id, double target, float response_ms = 280, float bounce = 0);
         float spring(Id id, float target, float response_ms = 280, float bounce = 0) {
             return static_cast<float>(spring_d(id, static_cast<double>(target), response_ms, bounce));
         }
+        // Zero-rest spring: avoids storing resting widgets and springs from 0 when activated.
+        float spring_zero(Id id, float target, float response_ms = 280, float bounce = 0);
         // A spring's value as of its last call, or fallback before the first.
         double spring_value_d(Id id, double fallback) const {
             auto it = springs_.find(id);
@@ -223,7 +227,7 @@ namespace lyren::ui {
         }
         // Hover and press for a widget that interact() just returned it for.
         Feel feel(Id id, const Interaction &it, float hover_ms = 150) {
-            return {anim(id, it.hovered ? 1 : 0, hover_ms), spring(sub_id(id, 0xd0), it.held && it.hovered ? 1 : 0, 200, 0.3f)};
+            return {anim_zero(id, it.hovered ? 1 : 0, hover_ms), spring_zero(sub_id(id, 0xd0), it.held && it.hovered ? 1 : 0, 200, 0.3f)};
         }
         // Eased 0..1 for a transition that started at the given time.
         float progress(double since, float ms, Bezier curve = ease::emphasized);
@@ -433,11 +437,11 @@ namespace lyren::ui {
         bool animating_ = false, redraw_ = false;
         double wake_ = std::numeric_limits<double>::infinity();
         bool wheel_taken_ = false;
-        std::unordered_map<Id, Anim> anims_;
-        std::unordered_map<Id, Following> springs_;
-        std::unordered_map<Id, Scroll> scrolls_;
+        std::flat_map<Id, Anim> anims_;
+        std::flat_map<Id, Following> springs_;
+        std::flat_map<Id, Scroll> scrolls_;
         std::vector<Id> scroll_stack_;
-        std::unordered_map<Id, EditBox> edits_;
+        std::flat_map<Id, EditBox> edits_;
         std::vector<MenuItem> menu_;
         float menu_x_ = 0, menu_y_ = 0;
         double menu_time_ = 0;

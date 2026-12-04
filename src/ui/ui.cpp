@@ -111,18 +111,18 @@ namespace lyren::ui {
         if (consumed_) {
             redraw_ = true;
         }
-        std::erase_if(anims_, [this](auto &kv) {
+        std::erase_if(anims_, [this](const auto &kv) {
             return kv.second.frame + 2 < frame_;
         });
-        std::erase_if(springs_, [this](auto &kv) {
+        std::erase_if(springs_, [this](const auto &kv) {
             return kv.second.frame + 2 < frame_;
         });
         // Views of pages long gone need not be remembered.
         if (frame_ % 1024 == 0) {
-            std::erase_if(scrolls_, [this](auto &kv) {
+            std::erase_if(scrolls_, [this](const auto &kv) {
                 return now - kv.second.seen > 1800;
             });
-            std::erase_if(edits_, [this](auto &kv) {
+            std::erase_if(edits_, [this](const auto &kv) {
                 return kv.first != focus && kv.second.seen + 1024 < frame_;
             });
         }
@@ -230,6 +230,72 @@ namespace lyren::ui {
             animating_ = true;
         }
         return v;
+    }
+
+    float Ui::anim_zero(Id id, float target, float ms, Bezier curve) {
+        auto it = anims_.find(id);
+        if (it == anims_.end()) {
+            if (target == 0.f) {
+                return 0.f;
+            }
+            const float dur = ms * theme_->motion;
+            if (dur <= 0.f) {
+                return target;
+            }
+            it = anims_.emplace(id, Anim{0.f, target, now, dur, curve, frame_}).first;
+            animating_ = true;
+            return 0.f;
+        }
+        Anim &a = it->second;
+        a.frame = frame_;
+        auto value = [&] {
+            float t = a.ms > 0 ? static_cast<float>((now - a.start) * 1000 / a.ms) : 1;
+            return t >= 1 ? a.to : a.from + (a.to - a.from) * a.curve(t);
+        };
+        if (target != a.to) {
+            a.from = value();
+            a.to = target, a.start = now, a.ms = ms * theme_->motion, a.curve = curve;
+        }
+        const float v = value();
+        if (v != a.to) {
+            animating_ = true;
+        } else if (v == 0.f) {
+            anims_.erase(it);
+        }
+        return v;
+    }
+
+    float Ui::spring_zero(Id id, float target, float response_ms, float bounce) {
+        auto it = springs_.find(id);
+        if (it == springs_.end()) {
+            if (target == 0.f) {
+                return 0.f;
+            }
+            if (response_ms * theme_->motion <= 0.f) {
+                return target;
+            }
+            it = springs_.emplace(id, Following{{0.0}, static_cast<double>(target), now, frame_}).first;
+            animating_ = true;
+            return 0.f;
+        }
+        Following &s = it->second;
+        const double t = static_cast<double>(target);
+        const double response = static_cast<double>(response_ms) * theme_->motion / 1000.0;
+        if (response > 0) {
+            s.motion.advance(s.target, now - s.time, response, bounce);
+        }
+        s.target = t, s.time = now, s.frame = frame_;
+        const double eps = std::max(0.005, std::abs(t) * 1e-9);
+        if (response == 0 || (std::abs(s.motion.value - t) < eps && std::abs(s.motion.velocity) < eps * 10.0)) {
+            if (t == 0.0) {
+                springs_.erase(it);
+                return 0.f;
+            }
+            s.motion = {t};
+        } else {
+            animating_ = true;
+        }
+        return static_cast<float>(s.motion.value);
     }
 
     double Ui::spring_d(Id id, double target, float response_ms, float bounce) {

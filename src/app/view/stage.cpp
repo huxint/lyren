@@ -263,24 +263,30 @@ namespace lyren {
         }
         p.rect(cover, {}, radius, t.surface_edge(0.9f).mix(white.with_alpha(0.10f), depth), 1);
 
-        // Pre-cache current (for opening the stage) plus next/previous large covers and blurred backdrops so track
-        // changes render sharp immediately without flashing an upscaled thumbnail.
-        auto warm_cover = [&](const Track *song) {
-            if (!song || song->cover.empty()) {
-                return;
-            }
-            images_.prefetch(song->cover, static_cast<uint32_t>(std::max(sharp_px, preview_px)));
-            images_.prefetch(song->cover, 128, true);
-        };
-        if (np == 0) {
-            warm_cover(track);
-        }
+        // Pre-cache current (for opening the stage) plus next/previous large covers and blurred backdrops only when
+        // the track or target resolution changes, so resting frames do not pin 6 large textures in VRAM indefinitely.
+        const uint32_t warm_px = static_cast<uint32_t>(std::max(sharp_px, preview_px));
         const Track *next = playback_.peek_next();
-        if (next && next->cover != track->cover) {
-            warm_cover(next);
-        }
-        if (const Track *prev = playback_.peek_previous(); prev && prev->cover != track->cover && (!next || prev->cover != next->cover)) {
-            warm_cover(prev);
+        const Track *prev = playback_.peek_previous();
+        const std::string_view next_cov = next && next->cover != track->cover ? std::string_view(next->cover) : std::string_view{};
+        const std::string_view prev_cov = prev && prev->cover != track->cover && prev->cover != next_cov ? std::string_view(prev->cover) : std::string_view{};
+        if (warmed_px_ != warm_px || warmed_cur_ != track->cover || warmed_next_ != next_cov || warmed_prev_ != prev_cov) {
+            warmed_px_ = warm_px;
+            warmed_cur_ = track->cover;
+            warmed_next_ = std::string(next_cov);
+            warmed_prev_ = std::string(prev_cov);
+            auto warm_cover = [&](std::string_view url) {
+                if (url.empty()) {
+                    return;
+                }
+                images_.prefetch(url, warm_px);
+                images_.prefetch(url, 128, true);
+            };
+            if (np == 0) {
+                warm_cover(track->cover);
+            }
+            warm_cover(next_cov);
+            warm_cover(prev_cov);
         }
 
         // While it moves, the text is scaled from glyphs at the stage's sizes instead of being rasterized at a new
