@@ -84,7 +84,7 @@ namespace lyren::audio {
                 std::optional<TailInfo> tail;
                 if (file_size > seg.audio_start + small_chain_scan_limit) {
                     const auto probe = scan_tail(seg, file_size);
-                    if (!probe.has_other_serial && !probe.has_later_bos && (!probe.saw_eos || probe.eos_end_offset == file_size)) {
+                    if (probe.last_granule > 0 && !probe.has_other_serial && !probe.has_later_bos) {
                         tail = probe;
                     }
                 }
@@ -92,8 +92,8 @@ namespace lyren::audio {
                     scan_audio_pages(seg, tail.has_value());
                     if (tail) {
                         seg.end_granule = tail->last_granule;
-                    }
-                    if (tail || !seg.has_eos) {
+                        seg.audio_end = tail->saw_eos ? tail->eos_end_offset : file_size;
+                    } else if (!seg.has_eos) {
                         seg.audio_end = file_size;
                     }
                     seg.pcm_offset = length;
@@ -160,25 +160,38 @@ namespace lyren::audio {
                 uint64_t best_granule = seg.base_granule;
 
                 if (preroll > seg.base_granule && seg.audio_end > seg.audio_start) {
-                    // Bisect Ogg pages in [seg.audio_start, seg.audio_end] to find the last clean packet boundary <= preroll.
+                    // Interpolated bisection in [seg.audio_start, seg.audio_end] to minimize remote Range restarts.
+                    SyncGuard sg;
                     uint64_t lo = seg.audio_start, hi = seg.audio_end;
+                    uint64_t lo_g = seg.base_granule, hi_g = seg.end_granule;
                     while (hi - lo > 4096) {
-                        const uint64_t mid = lo + (hi - lo) / 2;
-                        const auto found = find_clean_page_in_range(mid, hi, seg.serialno);
+                        uint64_t probe_off = lo + (hi - lo) / 2;
+                        if (hi_g > lo_g && preroll > lo_g && preroll < hi_g) {
+                            const double frac = static_cast<double>(preroll - lo_g) / static_cast<double>(hi_g - lo_g);
+                            const uint64_t interp = lo + static_cast<uint64_t>(frac * static_cast<double>(hi - lo));
+                            const uint64_t margin = std::max<uint64_t>(4096, (hi - lo) / 8);
+                            if (lo + margin < hi - margin) {
+                                probe_off = std::clamp(interp, lo + margin, hi - margin);
+                            }
+                        }
+                        ogg_sync_reset(&sg.oy);
+                        const auto found = find_clean_page_in_range(sg.oy, probe_off, hi, seg.serialno);
                         if (!found) {
-                            hi = mid;
+                            hi = probe_off;
                             continue;
                         }
                         if (found->granule <= preroll) {
                             best_off = found->end_off;
                             best_granule = found->granule;
                             lo = found->end_off;
+                            lo_g = found->granule;
                         } else {
-                            hi = mid;
+                            hi = probe_off;
+                            hi_g = std::min(hi_g, found->granule);
                         }
                     }
                     // Linearly refine from `lo` until passing `preroll`, accepting only pages that end cleanly on a packet boundary.
-                    SyncGuard sg;
+                    ogg_sync_reset(&sg.oy);
                     uint64_t cur = lo;
                     uint64_t page_off = lo;
                     ogg_page og{};
@@ -463,12 +476,11 @@ namespace lyren::audio {
                 return info;
             }
 
-            std::optional<PageInfo> find_clean_page_in_range(uint64_t from, uint64_t to, int serialno) {
-                SyncGuard sg;
+            std::optional<PageInfo> find_clean_page_in_range(ogg_sync_state &oy, uint64_t from, uint64_t to, int serialno) {
                 uint64_t read_pos = from;
                 uint64_t sync_off = from;
                 ogg_page og{};
-                while (read_page_from(sg.oy, read_pos, sync_off, to, og)) {
+                while (read_page_from(oy, read_pos, sync_off, to, og)) {
                     if (ogg_page_serialno(&og) != serialno) {
                         continue;
                     }

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <inplace_vector>
 #include <numbers>
 
 namespace lyren::audio {
@@ -244,30 +245,78 @@ namespace lyren::audio {
             return;
         }
         float *tail = interleaved + offset * ch;
-        for (size_t c = 0; c < ch; ++c) {
-            if (has_preamp) {
-                for (size_t i = 0; i < rem; ++i) {
-                    tail[i * ch + c] = static_cast<float>(static_cast<double>(tail[i * ch + c]) * preamp_linear_);
-                }
+
+        struct ActiveBand {
+            double b0, b1, b2, a1, a2;
+            size_t band;
+        };
+        std::inplace_vector<ActiveBand, eq_band_count> active_bands;
+        for (size_t b = 0; b < eq_band_count; ++b) {
+            if (const Biquad &f = filters_[b]; f.enabled) {
+                active_bands.push_back({f.b0, f.b1, f.b2, f.a1, f.a2, b});
             }
-            for (size_t b = 0; b < eq_band_count; ++b) {
-                const Biquad &f = filters_[b];
-                if (!f.enabled) {
-                    continue;
+        }
+        const size_t nb = active_bands.size();
+        const double preamp = preamp_linear_;
+
+        // Single-pass stereo fast path: keeps all active biquad states in registers and streams interleaved memory once.
+        if (ch == 2) {
+            std::array<double, eq_band_count> l1{}, l2{}, r1{}, r2{};
+            for (size_t k = 0; k < nb; ++k) {
+                const size_t idx = active_bands[k].band * 2;
+                l1[k] = z1_[idx], l2[k] = z2_[idx];
+                r1[k] = z1_[idx + 1], r2[k] = z2_[idx + 1];
+            }
+            for (size_t i = 0; i < rem; ++i) {
+                double yl = static_cast<double>(tail[2 * i]) * preamp;
+                double yr = static_cast<double>(tail[2 * i + 1]) * preamp;
+                for (size_t k = 0; k < nb; ++k) {
+                    const auto &f = active_bands[k];
+                    const double xl = yl;
+                    yl = f.b0 * xl + l1[k];
+                    l1[k] = f.b1 * xl - f.a1 * yl + l2[k];
+                    l2[k] = f.b2 * xl - f.a2 * yl;
+
+                    const double xr = yr;
+                    yr = f.b0 * xr + r1[k];
+                    r1[k] = f.b1 * xr - f.a1 * yr + r2[k];
+                    r2[k] = f.b2 * xr - f.a2 * yr;
                 }
-                const size_t state_idx = b * ch + c;
-                double s1 = z1_[state_idx];
-                double s2 = z2_[state_idx];
-                const double b0 = f.b0, b1 = f.b1, b2 = f.b2, a1 = f.a1, a2 = f.a2;
-                for (size_t i = 0; i < rem; ++i) {
-                    const double x = static_cast<double>(tail[i * ch + c]);
-                    const double y = b0 * x + s1;
-                    s1 = b1 * x - a1 * y + s2;
-                    s2 = b2 * x - a2 * y;
-                    tail[i * ch + c] = static_cast<float>(y);
+                tail[2 * i] = static_cast<float>(yl);
+                tail[2 * i + 1] = static_cast<float>(yr);
+            }
+            for (size_t k = 0; k < nb; ++k) {
+                const size_t idx = active_bands[k].band * 2;
+                z1_[idx] = std::abs(l1[k]) < 1e-24 ? 0.0 : l1[k];
+                z2_[idx] = std::abs(l2[k]) < 1e-24 ? 0.0 : l2[k];
+                z1_[idx + 1] = std::abs(r1[k]) < 1e-24 ? 0.0 : r1[k];
+                z2_[idx + 1] = std::abs(r2[k]) < 1e-24 ? 0.0 : r2[k];
+            }
+            return;
+        }
+
+        // General N-channel fused cascade: one read + one write per sample across all active bands.
+        std::array<double, eq_band_count> s1{}, s2{};
+        for (size_t c = 0; c < ch; ++c) {
+            for (size_t k = 0; k < nb; ++k) {
+                const size_t idx = active_bands[k].band * ch + c;
+                s1[k] = z1_[idx], s2[k] = z2_[idx];
+            }
+            for (size_t i = 0; i < rem; ++i) {
+                double y = static_cast<double>(tail[i * ch + c]) * preamp;
+                for (size_t k = 0; k < nb; ++k) {
+                    const auto &f = active_bands[k];
+                    const double x = y;
+                    y = f.b0 * x + s1[k];
+                    s1[k] = f.b1 * x - f.a1 * y + s2[k];
+                    s2[k] = f.b2 * x - f.a2 * y;
                 }
-                z1_[state_idx] = std::abs(s1) < 1e-24 ? 0.0 : s1;
-                z2_[state_idx] = std::abs(s2) < 1e-24 ? 0.0 : s2;
+                tail[i * ch + c] = static_cast<float>(y);
+            }
+            for (size_t k = 0; k < nb; ++k) {
+                const size_t idx = active_bands[k].band * ch + c;
+                z1_[idx] = std::abs(s1[k]) < 1e-24 ? 0.0 : s1[k];
+                z2_[idx] = std::abs(s2[k]) < 1e-24 ? 0.0 : s2[k];
             }
         }
     }

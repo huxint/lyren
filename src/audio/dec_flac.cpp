@@ -40,7 +40,19 @@ namespace lyren::audio {
                 size_t ch = format.channels, done = 0;
                 while (done < frames) {
                     if (head_ == buf_.size()) {
-                        if (FLAC__stream_decoder_get_state(d_) == FLAC__STREAM_DECODER_END_OF_STREAM || !FLAC__stream_decoder_process_single(d_)) {
+                        direct_out_ = out + done * ch;
+                        direct_cap_ = frames - done;
+                        direct_written_ = 0;
+                        const bool eof = FLAC__stream_decoder_get_state(d_) == FLAC__STREAM_DECODER_END_OF_STREAM;
+                        const bool ok = !eof && FLAC__stream_decoder_process_single(d_);
+                        direct_out_ = nullptr;
+                        direct_cap_ = 0;
+                        if (direct_written_ > 0) {
+                            done += direct_written_;
+                            direct_written_ = 0;
+                            continue;
+                        }
+                        if (!ok) {
                             break;
                         }
                         continue;
@@ -102,9 +114,15 @@ namespace lyren::audio {
                 }
                 d->end_sample_ = f->header.number.sample_number + n;
                 float scale = 1.f / static_cast<float>(1ull << (f->header.bits_per_sample - 1));
-                d->buf_.resize(static_cast<size_t>(n) * ch);
-                d->head_ = 0;
-                float *o = d->buf_.data();
+                float *o = nullptr;
+                if (d->direct_out_ && n <= d->direct_cap_) {
+                    o = d->direct_out_;
+                    d->direct_written_ = n;
+                } else {
+                    d->buf_.resize(static_cast<size_t>(n) * ch);
+                    d->head_ = 0;
+                    o = d->buf_.data();
+                }
                 if (ch == 2) {
                     for (size_t i = 0; i < n; ++i) {
                         o[2 * i] = static_cast<float>(in[0][i]) * scale;
@@ -139,8 +157,11 @@ namespace lyren::audio {
             FLAC__StreamDecoder *d_ = FLAC__stream_decoder_new();
             uint64_t end_sample_ = 0;
             bool bad_ = false;
-            std::vector<float> buf_; // one decoded block
+            std::vector<float> buf_; // one decoded block when caller buffer is smaller than blocksize
             size_t head_ = 0;
+            float *direct_out_ = nullptr;
+            size_t direct_cap_ = 0;
+            size_t direct_written_ = 0;
         };
 
     } // namespace

@@ -68,10 +68,18 @@ namespace lyren::audio {
                         break;
                     }
                     const size_t src = static_cast<size_t>(vi->channels);
-                    for (size_t c = 0; c < ch; ++c) {
-                        const float *samples = pcm[vorbis_channel(src, std::min(c, src - 1))];
+                    float *dst = out + done * ch;
+                    if (ch == 2 && src == 2) {
+                        const float *l = pcm[0], *r = pcm[1];
                         for (long i = 0; i < n; ++i) {
-                            out[(done + static_cast<size_t>(i)) * ch + c] = samples[i];
+                            dst[2 * static_cast<size_t>(i)] = l[i];
+                            dst[2 * static_cast<size_t>(i) + 1] = r[i];
+                        }
+                    } else {
+                        for (long i = 0; i < n; ++i) {
+                            for (size_t c = 0; c < ch; ++c) {
+                                *dst++ = pcm[vorbis_channel(src, std::min(c, src - 1))][i];
+                            }
                         }
                     }
                     done += static_cast<size_t>(n);

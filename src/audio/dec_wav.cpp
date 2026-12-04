@@ -146,7 +146,7 @@ namespace lyren::audio {
                             }
                         }
 
-                        if (channels == 0 || rate == 0 || rate > 768000) {
+                        if (channels == 0 || channels > 64 || rate == 0 || rate > 768000) {
                             return false;
                         }
                         if (audio_fmt == 1) {
@@ -225,9 +225,17 @@ namespace lyren::audio {
                 const size_t ch = format.channels;
                 auto convert = [&](size_t width, auto sample) {
                     const auto *data = raw_.data();
-                    for (size_t i = 0; i < got_frames; ++i, data += block_align_) {
-                        for (size_t c = 0; c < ch; ++c) {
-                            *out++ = sample(data + c * width);
+                    if (block_align_ == ch * width) {
+                        const size_t samples = got_frames * ch;
+                        for (size_t i = 0; i < samples; ++i) {
+                            out[i] = sample(data + i * width);
+                        }
+                        out += samples;
+                    } else {
+                        for (size_t i = 0; i < got_frames; ++i, data += block_align_) {
+                            for (size_t c = 0; c < ch; ++c) {
+                                *out++ = sample(data + c * width);
+                            }
                         }
                     }
                 };

@@ -65,6 +65,7 @@ namespace lyren::audio {
 
         std::vector<float> window_;
         std::vector<float> in_;
+        size_t in_head_ = 0; // consumed sample offset inside in_ (avoids per-hop memmove)
         double in_pos_ = 0.0;
         double expected_out_ = 0.0;
         uint64_t out_produced_ = 0;
@@ -72,6 +73,7 @@ namespace lyren::audio {
         bool has_prev_ = false;
         std::vector<float> prev_tail_; // half_ * channels_
         std::vector<float> analysis_;  // mono reference and search region
+        std::vector<double> prefix_;   // prefix sum of squared search samples for O(1) window energy
 
         std::vector<float> out_;
         size_t out_head_ = 0;
