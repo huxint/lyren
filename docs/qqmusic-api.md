@@ -349,9 +349,9 @@ Cookie: <登录确认步骤设置的 Cookie>
 
 ## 4. 搜索与歌曲资料
 
-### 4.1 桌面搜索
+### 4.1 移动搜索
 
-**RPC：** `music.search.SearchCgiService / DoSearchForQQMusicDesktop`
+**RPC：** `music.search.SearchCgiService / DoSearchForQQMusicMobile`
 
 **入口** `musics.fcg?sign=<签名>`
 
@@ -367,7 +367,7 @@ Cookie: <登录确认步骤设置的 Cookie>
 {
   "search": {
     "module": "music.search.SearchCgiService",
-    "method": "DoSearchForQQMusicDesktop",
+    "method": "DoSearchForQQMusicMobile",
     "param": {
       "query": "海阔天空",
       "search_type": 0,
@@ -382,12 +382,12 @@ Cookie: <登录确认步骤设置的 Cookie>
 
 | 类型 | 结果路径 |
 | --- | --- |
-| 歌曲 | `search.data.body.song.list` |
-| 歌手 | `search.data.body.singer.list` |
-| 专辑 | `search.data.body.album.list` |
-| 歌单 | `search.data.body.songlist.list` |
+| 歌曲 | `search.data.body.item_song` |
+| 歌手 | `search.data.body.singer` |
+| 专辑 | `search.data.body.item_album` |
+| 歌单 | `search.data.body.item_songlist` |
 
-分页使用 `data.meta.nextpage`，正数为下一页页码，`-1` 表示结束。共享搜索接口的下一页偏移为 `(nextpage - 1) * num_per_page`；实际返回条数可以小于请求容量。`meta.sum` 表示服务端估计总数。
+高亮字段可能包含 `<em>` / `</em>` 标签，解析时剥离。分页使用 `data.meta.nextpage`，正数为下一页页码，`-1` 表示结束。共享搜索接口的下一页偏移为 `(nextpage - 1) * num_per_page`；实际返回条数可以小于请求容量。`meta.sum` 表示服务端估计总数。
 
 服务端可要求登录。子请求返回 `2001` 时，读取 `feedbackURL` 并进入认证流程；不将该响应当作搜索成功后的空列表。
 

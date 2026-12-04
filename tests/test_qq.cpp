@@ -28,19 +28,22 @@ namespace {
 TEST_CASE("QQ search follows the server page when filtering returns fewer visible rows") {
     auto page = qq::parse_search({.body = R"({"req_0":{"code":0,"data":{
         "meta":{"sum":300,"nextpage":2,"perpage":40},
-        "body":{"songlist":{"list":[{"dissid":"9007199254740993","dissname":"晚风","song_count":12}]}}
+        "body":{"item_songlist":[{"dissid":"9007199254740993","dissname":"<em>晚风</em>","nickname":"创建者","logo":"https://example.invalid/c.jpg","songnum":12}]}
     }}})"},
                                  SearchKind::playlists, 40);
     REQUIRE(page);
     REQUIRE(page->cards.size() == 1);
     CHECK(page->cards[0].source == Source::qq);
     CHECK(page->cards[0].id == "9007199254740993");
+    CHECK(page->cards[0].title == "晚风");
+    CHECK(page->cards[0].subtitle == "创建者");
+    CHECK(page->cards[0].count == 12);
     CHECK(page->cards[0].collectable);
     CHECK(page->total == 300);
     CHECK(page->next_offset == 40);
     auto end = qq::parse_search({.body = R"({"req_0":{"code":0,"data":{
         "meta":{"sum":300,"nextpage":-1},
-        "body":{"songlist":{"list":[{"dissid":"last","dissname":"最后一个"}]}}
+        "body":{"item_songlist":[{"dissid":"last","dissname":"最后一个"}]}
     }}})"},
                                 SearchKind::playlists, 40);
     REQUIRE(end);
@@ -49,32 +52,35 @@ TEST_CASE("QQ search follows the server page when filtering returns fewer visibl
     {
         auto artist = qq::parse_search({.body = R"({"req_0":{"code":0,"data":{
             "meta":{"sum":1,"nextpage":-1},
-            "body":{"singer":{"list":[{"singerMID":"0025NhlN2yWrP4","singerName":"周杰伦","singerPic":"","songNum":10}]}}
+            "body":{"singer":[{"singerMID":"0025NhlN2yWrP4","singerName":"<em>周杰伦</em>","singerPic":"","songNum":10}]}
         }}})"},
                                        SearchKind::artists, 20);
         REQUIRE(artist);
         REQUIRE(artist->cards.size() == 1);
+        CHECK(artist->cards[0].title == "周杰伦");
         CHECK(artist->cards[0].cover == "https://y.gtimg.cn/music/photo_new/T001R300x300M0000025NhlN2yWrP4.jpg");
     }
     {
         auto album = qq::parse_search({.body = R"({"req_0":{"code":0,"data":{
             "meta":{"sum":1,"nextpage":-1},
-            "body":{"album":{"list":[{"albumMID":"0041WVfh2vtlJE","albumName":"太阳之子","publicTime":"2026-03-25","singerName":"周杰伦","song_count":0}]}}
+            "body":{"item_album":[{"albummid":"0041WVfh2vtlJE","name":"<em>太阳</em>之子","publish_date":"2026-03-25","singer":"<em>周杰伦</em>","singer_list":[{"name":"周杰伦"}],"song_num":0}]}
         }}})"},
                                       SearchKind::albums, 20);
         REQUIRE(album);
         REQUIRE(album->cards.size() == 1);
+        CHECK(album->cards[0].title == "太阳之子");
+        CHECK(album->cards[0].subtitle == "周杰伦 · 2026");
         CHECK(album->cards[0].count_kind == Card::Count::none);
     }
     {
-        auto song = qq::parse_search({.body = R"({"req_0":{"code":0,"data":{
+        auto song = qq::parse_search({.body = R"json({"req_0":{"code":0,"data":{
             "meta":{"sum":1,"nextpage":-1},
-            "body":{"song":{"list":[{"id":1,"mid":"song-mid","title":"","name":"实际歌名","album":{"mid":"alb-mid","title":"","name":"实际专辑"}}]}}
-        }}})"},
+            "body":{"item_song":[{"id":1,"mid":"song-mid","title":"<em>实际歌名</em> (Live)","name":"实际歌名","album":{"mid":"alb-mid","title":"<em>实际专辑</em>","name":"实际专辑"}}]}
+        }}})json"},
                                      SearchKind::tracks, 20);
         REQUIRE(song);
         REQUIRE(song->tracks.size() == 1);
-        CHECK(song->tracks[0].title == "实际歌名");
+        CHECK(song->tracks[0].title == "实际歌名 (Live)");
         CHECK(song->tracks[0].album == "实际专辑");
     }
     CHECK_FALSE(qq::parse_search({.body = R"({"req_0":{"code":2001}})"}, SearchKind::playlists, 40));

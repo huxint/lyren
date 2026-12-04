@@ -82,31 +82,24 @@ namespace lyren::qq {
             std::optional<QSong> songInfo;
         };
 
-        template <class T>
-        struct QList {
-            Vec<T> list;
-        };
         struct QSearchSinger {
             Str singerMID, singerName, singerPic;
-            int songNum = 0, albumNum = 0;
+            int songNum = 0;
         };
         struct QSearchAlbum {
-            Str albumMID, albumName, albumPic, publicTime, singerName;
-            int song_count = 0;
-        };
-        struct QCreator {
-            Str name;
+            Str albummid, name, publish_date, singer;
+            Vec<QSinger> singer_list;
+            int song_num = 0;
         };
         struct QSearchList {
-            Str dissid, dissname, imgurl;
-            int song_count = 0;
-            std::optional<QCreator> creator;
+            Str dissid, dissname, logo, nickname;
+            int songnum = 0;
         };
         struct QSearchBody {
-            std::optional<QList<QSong>> song;
-            std::optional<QList<QSearchAlbum>> album;
-            std::optional<QList<QSearchSinger>> singer;
-            std::optional<QList<QSearchList>> songlist;
+            Vec<QSong> item_song;
+            Vec<QSearchAlbum> item_album;
+            Vec<QSearchSinger> singer;
+            Vec<QSearchList> item_songlist;
         };
         struct QSearchMeta {
             int sum = 0, nextpage = -1;
@@ -489,6 +482,30 @@ namespace lyren::qq {
 
         std::string_view nonempty(const Str &s) {
             return s && !s->empty() ? std::string_view(*s) : std::string_view{};
+        }
+
+        std::string strip_em(std::string_view s) {
+            if (!s.contains("<em>") && !s.contains("</em>")) {
+                return std::string(s);
+            }
+            std::string out;
+            out.reserve(s.size());
+            for (size_t i = 0; i < s.size();) {
+                if (s.substr(i).starts_with("<em>")) {
+                    i += 4;
+                } else if (s.substr(i).starts_with("</em>")) {
+                    i += 5;
+                } else {
+                    out += s[i++];
+                }
+            }
+            return out;
+        }
+
+        void strip_em_in_place(std::string &s) {
+            if (s.contains("<em>") || s.contains("</em>")) {
+                s = strip_em(s);
+            }
         }
 
         std::string first_nonempty(std::initializer_list<std::string_view> values) {
@@ -1104,7 +1121,7 @@ namespace lyren::qq {
         std::mt19937_64 rng{std::random_device{}()};
         std::string param = std::format(R"({{"query":{},"search_type":{},"page_num":{},"num_per_page":{},"searchid":"{}"}})", glz::write_json(glz::escape_bytes_t{query}).value(),
                                         types[static_cast<int>(kind)], offset / limit + 1, limit, rng() % 100000000000000);
-        co_return parse_search(co_await client.call({{"music.search.SearchCgiService", "DoSearchForQQMusicDesktop", param}}), kind, limit);
+        co_return parse_search(co_await client.call({{"music.search.SearchCgiService", "DoSearchForQQMusicMobile", param}}), kind, limit);
     }
 
     Result<Batch> parse_search(const Reply &reply, SearchKind kind, int limit) {
@@ -1119,27 +1136,48 @@ namespace lyren::qq {
             const QSearchBody &b = *d.body;
             switch (kind) {
                 case SearchKind::tracks:
-                    if (b.song) {
-                        out.tracks = tracks_of(b.song->list);
+                    out.tracks = tracks_of(b.item_song);
+                    for (auto &t : out.tracks) {
+                        strip_em_in_place(t.title);
+                        strip_em_in_place(t.alias);
+                        strip_em_in_place(t.album);
+                        strip_em_in_place(t.artist);
+                        for (auto &a : t.artists) {
+                            strip_em_in_place(a.name);
+                        }
                     }
                     break;
                 case SearchKind::albums:
-                    if (b.album && b.album->list) {
-                        for (const auto &a : *b.album->list) {
-                            Card c = album_card(a.albumMID.value_or(""), a.albumName.value_or(""), a.publicTime.value_or(""), a.song_count);
-                            std::string year = a.publicTime.value_or("").substr(0, 4);
-                            c.subtitle = year.empty() ? a.singerName.value_or("") : a.singerName.value_or("") + " · " + year;
+                    if (b.item_album) {
+                        for (const auto &a : *b.item_album) {
+                            Card c = album_card(a.albummid.value_or(""), strip_em(a.name.value_or("")), a.publish_date.value_or(""), a.song_num);
+                            std::string artist;
+                            if (a.singer_list) {
+                                for (const auto &s : *a.singer_list) {
+                                    if (s.name && !s.name->empty()) {
+                                        if (!artist.empty()) {
+                                            artist += " / ";
+                                        }
+                                        artist += strip_em(*s.name);
+                                    }
+                                }
+                            }
+                            if (artist.empty()) {
+                                artist = strip_em(a.singer.value_or(""));
+                            }
+                            const std::string_view year = a.publish_date ? std::string_view(*a.publish_date).substr(0, 4) : std::string_view{};
+                            c.subtitle = year.empty() ? std::move(artist) : artist.empty() ? std::string(year) : std::format("{} · {}", artist, year);
                             out.cards.push_back(std::move(c));
                         }
                     }
                     break;
                 case SearchKind::artists:
-                    if (b.singer && b.singer->list) {
-                        for (const auto &a : *b.singer->list) {
+                    if (b.singer) {
+                        for (const auto &a : *b.singer) {
                             out.cards.push_back({.kind = CardKind::artist,
                                                  .source = Source::qq,
                                                  .id = a.singerMID.value_or(""),
-                                                 .title = a.singerName.value_or(""),
+                                                 .title = strip_em(a.singerName.value_or("")),
                                                  .cover = nonempty_or(a.singerPic,
                                                                       [&] {
                                                                           return photo(1, a.singerMID.value_or(""));
@@ -1150,19 +1188,15 @@ namespace lyren::qq {
                     }
                     break;
                 case SearchKind::playlists:
-                    if (b.songlist && b.songlist->list) {
-                        for (const auto &p : *b.songlist->list) {
-                            std::string sub;
-                            if (p.creator && p.creator->name) {
-                                sub = *p.creator->name;
-                            }
+                    if (b.item_songlist) {
+                        for (const auto &p : *b.item_songlist) {
                             out.cards.push_back({.kind = CardKind::playlist,
                                                  .source = Source::qq,
                                                  .id = p.dissid.value_or(""),
-                                                 .title = p.dissname.value_or(""),
-                                                 .subtitle = std::move(sub),
-                                                 .cover = p.imgurl.value_or(""),
-                                                 .count = p.song_count,
+                                                 .title = strip_em(p.dissname.value_or("")),
+                                                 .subtitle = strip_em(p.nickname.value_or("")),
+                                                 .cover = p.logo.value_or(""),
+                                                 .count = p.songnum,
                                                  .count_kind = Card::Count::songs,
                                                  .collectable = true});
                         }
