@@ -7,7 +7,6 @@
 #include <format>
 #include <iterator>
 #include <ranges>
-#include <random>
 #include <source_location>
 
 #include "core/crypto.hpp"
@@ -1018,8 +1017,7 @@ namespace lyren::qq {
         features.recent_plays = [this] {
             return recent_plays();
         };
-        std::mt19937_64 rng{std::random_device{}()};
-        guid_ = std::to_string(1000000000 + rng() % 9000000000);
+        guid_ = std::to_string(1000000000 + crypto::random_u64() % 9000000000);
     }
 
     Task<Result<void>> Qq::fm_trash(Track track) {
@@ -1121,9 +1119,8 @@ namespace lyren::qq {
             co_return std::unexpected("Unsupported search category");
         }
         static constexpr std::array types = {0, 2, 1, 3}; // songs, albums, artists, playlists
-        std::mt19937_64 rng{std::random_device{}()};
         std::string param = std::format(R"({{"query":{},"search_type":{},"page_num":{},"num_per_page":{},"searchid":"{}"}})", glz::write_json(glz::escape_bytes_t{query}).value(),
-                                        types[static_cast<int>(kind)], offset / limit + 1, limit, rng() % 100000000000000);
+                                        types[static_cast<int>(kind)], offset / limit + 1, limit, crypto::random_u64() % 100000000000000);
         co_return parse_search(co_await client.call({{"music.search.SearchCgiService", "DoSearchForQQMusicMobile", param}}), kind, limit);
     }
 

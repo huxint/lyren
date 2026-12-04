@@ -66,10 +66,28 @@ namespace lyren::crypto {
         return encoding::hex({reinterpret_cast<const char *>(digest.data()), size}, upper);
     }
 
+    uint64_t random_u64() {
+        uint64_t v = 0;
+        ::arc4random_buf(&v, sizeof(v));
+        return v;
+    }
+
     std::string random_hex(size_t digits, bool upper) {
         std::string bytes((digits + 1) / 2, '\0');
         ::arc4random_buf(bytes.data(), bytes.size());
         return encoding::hex(bytes, upper).substr(0, digits);
+    }
+
+    std::string random_string(size_t length, std::string_view alphabet) {
+        std::string out(length, '\0');
+        if (alphabet.empty()) {
+            return out;
+        }
+        const auto bound = static_cast<uint32_t>(alphabet.size());
+        for (char &c : out) {
+            c = alphabet[::arc4random_uniform(bound)];
+        }
+        return out;
     }
 
     std::string random_uuid() {

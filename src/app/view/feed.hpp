@@ -62,6 +62,7 @@ namespace lyren {
         float composer_height() const;
 
         TimelineIndex index_;
+        std::vector<std::string_view> wrap_lines_;
     };
 
 } // namespace lyren

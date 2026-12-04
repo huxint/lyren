@@ -1,12 +1,11 @@
 #include "ncm/crypto.hpp"
 
 #include <openssl/bn.h>
-#include <openssl/rand.h>
 
 #include <algorithm>
 #include <array>
-#include <memory>
 #include <format>
+#include <memory>
 
 #include "core/crypto.hpp"
 #include "core/encoding.hpp"
@@ -28,12 +27,19 @@ namespace lyren::ncm {
     // Unpadded RSA with the web client's public key, as 256 hex digits.
     static std::string rsa_hex(std::string_view data) {
         using Number = std::unique_ptr<BIGNUM, decltype(&BN_free)>;
+        static const Number n = [] {
+            BIGNUM *mod = nullptr;
+            BN_hex2bn(&mod, modulus);
+            return Number(mod, BN_free);
+        }();
+        static const Number exponent = [] {
+            Number e(BN_new(), BN_free);
+            BN_set_word(e.get(), 65537);
+            return e;
+        }();
         std::unique_ptr<BN_CTX, decltype(&BN_CTX_free)> ctx(BN_CTX_new(), BN_CTX_free);
-        BIGNUM *mod = nullptr;
-        BN_hex2bn(&mod, modulus);
-        Number n(mod, BN_free), exponent(BN_new(), BN_free), encrypted(BN_new(), BN_free);
+        Number encrypted(BN_new(), BN_free);
         Number message(BN_bin2bn(reinterpret_cast<const unsigned char *>(data.data()), static_cast<int>(data.size()), nullptr), BN_free);
-        BN_set_word(exponent.get(), 65537);
         BN_mod_exp(encrypted.get(), message.get(), exponent.get(), n.get(), ctx.get());
         std::array<unsigned char, 128> bytes{};
         BN_bn2binpad(encrypted.get(), bytes.data(), bytes.size());
@@ -50,13 +56,7 @@ namespace lyren::ncm {
 
     Weapi weapi(std::string_view text) {
         static constexpr std::string_view base62 = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-        std::array<unsigned char, 16> r;
-        RAND_bytes(r.data(), static_cast<int>(r.size()));
-        std::string key(r.size(), '\0');
-        for (size_t i = 0; i < r.size(); ++i) {
-            key[i] = base62[r[i] % base62.size()];
-        }
-        return weapi(text, key);
+        return weapi(text, crypto::random_string(16, base62));
     }
 
 } // namespace lyren::ncm

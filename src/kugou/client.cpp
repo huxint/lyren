@@ -24,8 +24,10 @@ namespace lyren::kugou {
                                                        "FxwAtRQIDAQAB\n-----END PUBLIC KEY-----\n";
         Result<std::string> rsa_portrait(std::string_view secret, json::Value uid, std::string_view token, bool upper) {
             const auto portrait = json::write(json::Value{{"aes", std::string(secret)}, {"uid", std::move(uid)}, {"token", std::string(token)}});
-            std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(device_public_key.data(), static_cast<int>(device_public_key.size())), BIO_free);
-            std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(bio ? PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr) : nullptr, EVP_PKEY_free);
+            static const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key = [] {
+                std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(device_public_key.data(), static_cast<int>(device_public_key.size())), BIO_free);
+                return std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>(bio ? PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr) : nullptr, EVP_PKEY_free);
+            }();
             std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> rsa(key ? EVP_PKEY_CTX_new(key.get(), nullptr) : nullptr, EVP_PKEY_CTX_free);
             if (!rsa || EVP_PKEY_encrypt_init(rsa.get()) <= 0 || EVP_PKEY_CTX_set_rsa_padding(rsa.get(), RSA_PKCS1_PADDING) <= 0) {
                 return std::unexpected(std::string(tr("Could not prepare KuGou Music encrypted request")));

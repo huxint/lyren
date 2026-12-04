@@ -8,8 +8,8 @@
 #include <chrono>
 #include <format>
 #include <iterator>
-#include <random>
 
+#include "core/crypto.hpp"
 #include "core/encoding.hpp"
 #include "core/log.hpp"
 #include "core/i18n.hpp"
@@ -49,7 +49,6 @@ namespace lyren::ncm {
     }
 
     void Client::ensure_fingerprint() {
-        std::mt19937_64 rng{std::random_device{}()};
         auto &c = cookies;
         if (!c.contains("_ntes_nuid")) {
             c["_ntes_nuid"] = random_hex(32);
@@ -58,11 +57,7 @@ namespace lyren::ncm {
             c["_ntes_nnid"] = c["_ntes_nuid"] + ',' + std::to_string(unix_timestamp<std::chrono::milliseconds>());
         }
         if (!c.contains("WNMCID")) {
-            std::string s;
-            for (int i = 0; i < 6; ++i) {
-                s += static_cast<char>('a' + rng() % 26);
-            }
-            c["WNMCID"] = s + '.' + std::to_string(unix_timestamp<std::chrono::milliseconds>()) + ".01.0";
+            c["WNMCID"] = crypto::random_string(6, "abcdefghijklmnopqrstuvwxyz") + '.' + std::to_string(unix_timestamp<std::chrono::milliseconds>()) + ".01.0";
         }
         c.try_emplace("WEVNSM", "1.0.0");
         if (!c.contains("deviceId")) {
@@ -132,7 +127,7 @@ namespace lyren::ncm {
                          {"resolution", "1920x1080"},
                          {"__csrf", get("__csrf")},
                          {"channel", get("channel")},
-                         {"requestId", std::format("{}_{:04}", unix_timestamp<std::chrono::milliseconds>(), std::random_device{}() % 1000)}};
+                         {"requestId", std::format("{}_{:04}", unix_timestamp<std::chrono::milliseconds>(), crypto::random_u64() % 1000)}};
             if (logged_in()) {
                 header.emplace_back("MUSIC_U", get("MUSIC_U"));
             } else if (!get("MUSIC_A").empty()) {
@@ -164,11 +159,7 @@ namespace lyren::ncm {
 
     Task<Reply> Client::call_xeapi(std::string uri, Pairs fields) {
         if (!xeapi_key_) {
-            std::string nonce(16, '0');
-            std::random_device random;
-            for (char &digit : nonce) {
-                digit += static_cast<char>(random() % 10);
-            }
+            const std::string nonce = crypto::random_string(16, "0123456789");
             const std::string timestamp = std::to_string(unix_timestamp<std::chrono::milliseconds>());
             net::Request req{.url = endpoint("https://interface.music.163.com/api/bsr/sk/get"),
                              .body = form_body({{"appVersion", "9.5.61"},

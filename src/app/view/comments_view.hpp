@@ -1,5 +1,7 @@
 #pragma once
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "app/view/part.hpp"
 
@@ -29,6 +31,10 @@ namespace lyren {
         void confirm_delete(ui::Ui &ui, Source source, Subject subject, std::string resource, Comment comment);
         // The lyric line sung now, when the comments are on the current song.
         const LyricLine *lyric();
+
+        std::vector<std::string_view> wrap_lines_;
+        std::vector<std::string_view> wrap_quoted_;
+        std::string replied_buf_;
     };
 
 } // namespace lyren

@@ -225,7 +225,11 @@ namespace lyren {
         }
         const float line_h = std::round(t.fs(type::label) * 1.55f);
         const std::string_view root_preview = utf8::truncate_bytes(reply->root.text, C::preview_limit);
-        const auto lines = tw > 0 && !root_preview.empty() ? p.wrap_lines(root_preview, t.fs(type::label), tw) : std::vector<std::string_view>{};
+        wrap_lines_.clear();
+        if (tw > 0 && !root_preview.empty()) {
+            p.wrap_lines_into(wrap_lines_, root_preview, t.fs(type::label), tw);
+        }
+        const auto &lines = wrap_lines_;
         const size_t max_lines = compact ? 1 : 3;
         const size_t shown = std::min(lines.size(), max_lines);
         float y = ry + 24;
@@ -331,7 +335,11 @@ namespace lyren {
         if (editing || reveal > 0.01f) {
             const float max_rows = std::max(1.f, std::floor((max_dock_h - chrome_h) / std::max(line_h, 1.f)));
             const float min_rows = std::min(2.f, max_rows);
-            const size_t wrapped = input_w > 0 && !draft->text.empty() ? p.wrap_lines(draft->text, t.fs(type::body), input_w).size() : size_t{1};
+            wrap_lines_.clear();
+            if (input_w > 0 && !draft->text.empty()) {
+                p.wrap_lines_into(wrap_lines_, draft->text, t.fs(type::body), input_w);
+            }
+            const size_t wrapped = std::max<size_t>(1, wrap_lines_.size());
             rows = ui.spring(ui.id("comment-composer-rows"), std::clamp(static_cast<float>(wrapped), min_rows, std::min(5.f, max_rows)), 200);
         }
         const float expanded_h = std::min(max_dock_h, chrome_h + rows * line_h);
@@ -634,17 +642,26 @@ namespace lyren {
         const float tx = x + C::avatar + 12;
         const float tw = std::max(0.f, x + w - tx);
 
-        std::string replied;
+        replied_buf_.clear();
         if (!c.reply.empty()) {
-            replied.reserve(c.reply_user.size() + c.reply.size() + 4);
-            replied.push_back('@');
-            replied.append(c.reply_user);
-            replied.append(": ");
-            replied.append(c.reply);
+            replied_buf_.reserve(c.reply_user.size() + c.reply.size() + 4);
+            replied_buf_.push_back('@');
+            replied_buf_.append(c.reply_user);
+            replied_buf_.append(": ");
+            replied_buf_.append(c.reply);
         }
-        const auto lines = tw > 0 && !c.text.empty() ? p.wrap_lines(c.text, body.size, tw) : std::vector<std::string_view>{};
+        const std::string &replied = replied_buf_;
+        wrap_lines_.clear();
+        if (tw > 0 && !c.text.empty()) {
+            p.wrap_lines_into(wrap_lines_, c.text, body.size, tw);
+        }
+        const auto &lines = wrap_lines_;
         const float q_inner = std::max(0.f, tw - 20);
-        const auto quoted = q_inner > 0 && !replied.empty() ? p.wrap_lines(replied, quote.size, q_inner) : std::vector<std::string_view>{};
+        wrap_quoted_.clear();
+        if (q_inner > 0 && !replied.empty()) {
+            p.wrap_lines_into(wrap_quoted_, replied, quote.size, q_inner);
+        }
+        const auto &quoted = wrap_quoted_;
         const float quote_h = quoted.empty() ? 0 : static_cast<float>(quoted.size()) * qh + 14;
         Rect pic = picture_box(c, tw);
 

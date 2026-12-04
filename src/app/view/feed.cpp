@@ -155,9 +155,9 @@ namespace lyren {
             const Rect quote{r.x, y, r.w, 76};
             p.rect(quote, t.fill(), t.radius);
             ui.label({quote.x + 16, quote.y + 11, quote.w - 32, 20}, "@" + quoted.author.name, t.style(type::label, t.accent, text::medium));
-            const auto lines = p.wrap_lines(gist(quoted), t.fs(type::label), quote.w - 32);
-            for (size_t i = 0; i < std::min<size_t>(lines.size(), 2); ++i) {
-                ui.label({quote.x + 16, quote.y + 32 + static_cast<float>(i) * 19, quote.w - 32, 19}, lines[i], t.style(type::label, t.text_dim));
+            p.wrap_lines_into(wrap_lines_, gist(quoted), t.fs(type::label), quote.w - 32);
+            for (size_t i = 0; i < std::min<size_t>(wrap_lines_.size(), 2); ++i) {
+                ui.label({quote.x + 16, quote.y + 32 + static_cast<float>(i) * 19, quote.w - 32, 19}, wrap_lines_[i], t.style(type::label, t.text_dim));
             }
         } else if (draft.track) {
             const Rect chip{r.x, y, r.w, 64};
@@ -461,7 +461,11 @@ namespace lyren {
         const float post_top = y + lead_h;
         const float head_y = post_top + look::pad;
         const float head_h = byline ? look::avatar : timeline ? timeline->head_h : 20.f;
-        const auto lines = post.text.empty() ? std::vector<std::string_view>{} : p.wrap_lines(post.text, body.size, inner);
+        wrap_lines_.clear();
+        if (!post.text.empty()) {
+            p.wrap_lines_into(wrap_lines_, post.text, body.size, inner);
+        }
+        const auto &lines = wrap_lines_;
         const float text_y = head_y + head_h + (byline ? 10 : 6);
         const float attach_y = text_y + static_cast<float>(lines.size()) * lh + (lines.empty() ? 0 : 10);
         ui.push_id(ui.id(post.id));
