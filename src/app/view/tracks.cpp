@@ -58,15 +58,26 @@ namespace lyren {
             return true;
         }
 
+        // O(1) change signature sampling front, quartiles, and back so filtering/sorting does not hash all N tracks every frame.
         uint64_t tracks_fingerprint(const std::vector<Track> &tracks) {
             uint64_t h = 0xcbf29ce484222325ull ^ tracks.size();
             auto mix_u64 = [&](uint64_t v) {
                 h = (h ^ v) * 0x100000001b3ull;
             };
-            for (const auto &t : tracks) {
+            auto mix_track = [&](const Track &t) {
                 mix_u64(std::hash<std::string_view>{}(t.id));
                 mix_u64(t.duration);
                 mix_u64(static_cast<uint64_t>(t.source));
+            };
+            const size_t n = tracks.size();
+            if (n <= 8) {
+                for (const auto &t : tracks) {
+                    mix_track(t);
+                }
+            } else {
+                for (size_t idx : {size_t{0}, n / 4, n / 2, (3 * n) / 4, n - 1}) {
+                    mix_track(tracks[idx]);
+                }
             }
             return h;
         }
@@ -80,6 +91,11 @@ namespace lyren {
     const std::vector<Track> &Tracks::displayed_tracks(const std::vector<Track> &tracks) {
         const std::string_view q = trim(filter_);
         if (q.empty() && sort_key_ == SortKey::none) {
+            if (!view_tracks_.empty()) {
+                view_tracks_.clear();
+                view_tracks_.shrink_to_fit();
+                cached_data_ = nullptr;
+            }
             return tracks;
         }
         const uint64_t fp = tracks_fingerprint(tracks);
@@ -201,6 +217,8 @@ namespace lyren {
             filter_focus_ = false;
             filter_had_focus_ = false;
             filter_.clear();
+            view_tracks_.clear();
+            view_tracks_.shrink_to_fit();
             cached_data_ = nullptr;
             drag_from_ = drag_to_ = -1;
             dragging_ = false;
@@ -376,10 +394,10 @@ namespace lyren {
                 tools_left = filter_right - fw;
                 if (want_filter || fw > 31.f) {
                     ui::Enabled live(ui, want_filter, 1);
-                    const std::string before = filter_;
+                    prev_filter_.assign(filter_);
                     ui.text_box(filter_id, {filter_right - fw, head.y + (head.h - 28) / 2, fw, 28}, filter_, want_filter ? lyren::tr("Filter songs") : std::string_view{},
                                 "search");
-                    if (filter_ != before) {
+                    if (filter_ != prev_filter_) {
                         ui.scroll_to(id, 0);
                     }
                     if (ui.focus == filter_id) {

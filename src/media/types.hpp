@@ -117,6 +117,21 @@ namespace lyren {
     inline std::string key(const Track &t) {
         return key(t.source, t.id, t.instance);
     }
+    // Compares a stored key(track) string against track without allocating.
+    inline bool same_track_key(std::string_view k, const Track &t) {
+        const std::string_view base = platform(t.source).id;
+        if (!k.starts_with(base)) {
+            return false;
+        }
+        k.remove_prefix(base.size());
+        if (!t.instance.empty()) {
+            if (!k.starts_with('/') || !k.substr(1).starts_with(t.instance)) {
+                return false;
+            }
+            k.remove_prefix(1 + t.instance.size());
+        }
+        return k.starts_with(':') && k.substr(1) == t.id;
+    }
 
     // A cover, avatar or playlist picture at the service's size closest to px.
     std::string cover_url(std::string_view url, int px);

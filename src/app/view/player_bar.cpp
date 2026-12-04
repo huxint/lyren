@@ -162,14 +162,16 @@ namespace lyren {
 
         const bool timed = smode == Playback::SleepMode::timed;
         SmallText<16> clock_text;
+        SmallText<64> tip_buf;
         std::string_view text_label;
-        std::string tip;
+        std::string_view tip;
         if (timed) {
             const double rem_exact = playback_.sleep_remaining();
             const int rem = rem_exact > 0.0 ? static_cast<int>(std::ceil(rem_exact)) : 0;
             clock_text = mmss(rem);
             text_label = clock_text;
-            tip = lyren::trf("Sleep timer: {}", text_label);
+            tip_buf = small_trf<64>("Sleep timer: {}", text_label);
+            tip = tip_buf;
             if (rem > 0) {
                 const double until_next = rem_exact - static_cast<double>(rem - 1);
                 ui.wake(ui.now + std::clamp(until_next, 0.02, 1.0) + 0.008);
@@ -202,9 +204,9 @@ namespace lyren {
             sleep_roller_.last_seen = ui.now;
         } else if (smode == Playback::SleepMode::after_track) {
             text_label = lyren::tr("After current song");
-            tip = std::string(lyren::tr("Sleep timer: after current song"));
+            tip = lyren::tr("Sleep timer: after current song");
         } else {
-            tip = std::string(lyren::tr("Sleep timer"));
+            tip = lyren::tr("Sleep timer");
         }
 
         const auto num_style = t.style(type::label, t.accent, text::medium | text::tabular_nums | text::mono);

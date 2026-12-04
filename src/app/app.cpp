@@ -252,7 +252,9 @@ namespace lyren {
               render_tray_menu();
           }) {
         local_.on_change = [this] {
-            request_redraw();
+            if (window_) {
+                main_.frames.request();
+            }
         };
         local_.set_folders(config_.config.local.folders);
         display_.on_outputs_changed = [this] {
@@ -1340,7 +1342,9 @@ namespace lyren {
         }
         note_input();
         main_.input.keys.push_back(e);
-        request_redraw();
+        if (window_) {
+            main_.frames.request();
+        }
     }
 
     void App::on_text_input(const wl::TextInputEvent &e) {

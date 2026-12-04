@@ -2386,15 +2386,14 @@ namespace lyren {
                                      }});
                 }
                 if (list && !list->tracks.empty()) {
-                    auto songs = std::make_shared<std::vector<Track>>(list->tracks);
                     const float mx = x - height - gap, my = y + height + 6;
                     items.push_back({"download", std::string(lyren::tr("Export")),
-                                     [this, &ui, mx, my, title = c.title, songs] {
-                                         shell_.dialogs.export_playlist_menu(ui, mx, my, title, std::move(*songs));
+                                     [this, &ui, mx, my, title = c.title, list] {
+                                         shell_.dialogs.export_playlist_menu(ui, mx, my, title, list->tracks);
                                      },
                                      false, true});
-                    items.push_back({"arrow-left-right", std::string(lyren::tr("Migrate to platform")), [this, &ui, title = c.title, songs] {
-                                         shell_.dialogs.migrate_playlist(ui, title, std::move(*songs));
+                    items.push_back({"arrow-left-right", std::string(lyren::tr("Migrate to platform")), [this, &ui, title = c.title, list] {
+                                         shell_.dialogs.migrate_playlist(ui, title, list->tracks);
                                      }});
                 }
                 if (auto link = share_url(c); !link.empty()) {

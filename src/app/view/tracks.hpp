@@ -59,6 +59,7 @@ namespace lyren {
         bool sort_desc_ = false;
         bool filter_open_ = false, filter_focus_ = false, filter_had_focus_ = false;
         std::string filter_;
+        std::string prev_filter_;
 
         std::vector<Track> view_tracks_;
         std::string cached_filter_;

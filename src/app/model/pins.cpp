@@ -1,7 +1,10 @@
 #include "app/model/pins.hpp"
 
 #include <algorithm>
+#include <array>
+#include <charconv>
 #include <format>
+#include <utility>
 
 #include "core/encoding.hpp"
 #include "core/i18n.hpp"
@@ -73,24 +76,77 @@ namespace lyren {
         audio::Spool::set_pinned_hashes(std::move(hashes));
     }
 
+    namespace {
+        template <class F>
+        auto with_track_key(const Track &t, F &&fn) {
+            const std::string_view base = platform(t.source).id;
+            const size_t need = base.size() + (t.instance.empty() ? 0 : 1 + t.instance.size()) + 1 + t.id.size();
+            if (need <= 256) {
+                std::array<char, 256> buf;
+                char *out = std::ranges::copy(base, buf.data()).out;
+                if (!t.instance.empty()) {
+                    *out++ = '/';
+                    out = std::ranges::copy(t.instance, out).out;
+                }
+                *out++ = ':';
+                out = std::ranges::copy(t.id, out).out;
+                return fn(std::string_view(buf.data(), static_cast<size_t>(out - buf.data())));
+            }
+            const std::string owned = key(t);
+            return fn(std::string_view(owned));
+        }
+
+        template <class F>
+        auto with_card_key(const Card &c, F &&fn) {
+            const std::string_view base = platform(c.source).id;
+            const size_t need = base.size() + (c.instance.empty() ? 0 : 1 + c.instance.size()) + 1 + c.id.size() + 4;
+            if (need <= 256) {
+                std::array<char, 256> buf;
+                char *out = std::ranges::copy(base, buf.data()).out;
+                if (!c.instance.empty()) {
+                    *out++ = '/';
+                    out = std::ranges::copy(c.instance, out).out;
+                }
+                *out++ = ':';
+                out = std::ranges::copy(c.id, out).out;
+                *out++ = ':';
+                out = std::to_chars(out, buf.data() + buf.size(), std::to_underlying(c.kind)).ptr;
+                return fn(std::string_view(buf.data(), static_cast<size_t>(out - buf.data())));
+            }
+            const std::string owned = key(c);
+            return fn(std::string_view(owned));
+        }
+    } // namespace
+
     bool Pins::is_pinned(const Track &track) const {
-        return pinned_keys_.contains(key(track));
+        return !pinned_keys_.empty() && with_track_key(track, [this](std::string_view k) {
+            return pinned_keys_.contains(k);
+        });
     }
 
     bool Pins::is_cached(const Track &track) const {
-        return cached_keys_.contains(key(track));
+        return !cached_keys_.empty() && with_track_key(track, [this](std::string_view k) {
+            return cached_keys_.contains(k);
+        });
     }
 
     bool Pins::is_list_pinned(const Card &list) const {
-        return pinned_list_keys_.contains(key(list));
+        return !pinned_list_keys_.empty() && with_card_key(list, [this](std::string_view k) {
+            return pinned_list_keys_.contains(k);
+        });
     }
 
     std::optional<std::string> Pins::cached_hash(const Track &track) const {
-        const auto it = cache_hashes_.find(key(track));
-        if (it != cache_hashes_.end() && audio::Spool::is_hash_cached(it->second)) {
-            return it->second;
+        if (cache_hashes_.empty()) {
+            return std::nullopt;
         }
-        return std::nullopt;
+        return with_track_key(track, [this](std::string_view k) -> std::optional<std::string> {
+            const auto it = cache_hashes_.find(k);
+            if (it != cache_hashes_.end() && audio::Spool::is_hash_cached(it->second)) {
+                return it->second;
+            }
+            return std::nullopt;
+        });
     }
 
     void Pins::toggle_pin(const Track &track) {

@@ -424,17 +424,16 @@ namespace lyren::ui {
         emit(g[start].cluster, s.size());
     }
 
-    std::vector<std::string_view> Painter::wrap(std::string_view s, float size, float width, uint8_t features) {
-        std::vector<std::string_view> out;
-        wrap_into(out, s, size, width, features);
-        return out;
+    void Painter::wrap_lines_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features) {
+        out.clear();
+        for (auto part : std::views::split(s, '\n')) {
+            wrap_into(out, std::string_view(part.begin(), part.end()), size, width, features);
+        }
     }
 
     std::vector<std::string_view> Painter::wrap_lines(std::string_view s, float size, float width, uint8_t features) {
         std::vector<std::string_view> out;
-        for (auto part : std::views::split(s, '\n')) {
-            wrap_into(out, std::string_view(part.begin(), part.end()), size, width, features);
-        }
+        wrap_lines_into(out, s, size, width, features);
         return out;
     }
 

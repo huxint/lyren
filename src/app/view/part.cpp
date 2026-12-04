@@ -232,9 +232,10 @@ namespace lyren {
         const float step = g.ch + CardGrid::gap;
         const auto ucols = static_cast<size_t>(g.cols);
         size_t first = 0, limit = cards.size();
-        if (!g.reflowing && step > 0) {
-            const int r0 = std::max(0, static_cast<int>(std::floor((clip.y - clip.h - r.y) / step)));
-            const int r1 = std::max(0, static_cast<int>(std::ceil((clip.bottom() + clip.h - r.y) / step)) + 1);
+        if (step > 0) {
+            const float margin = g.reflowing ? clip.h * 2.f : clip.h;
+            const int r0 = std::max(0, static_cast<int>(std::floor((clip.y - margin - r.y) / step)));
+            const int r1 = std::max(0, static_cast<int>(std::ceil((clip.bottom() + margin - r.y) / step)) + 1);
             first = std::min(cards.size(), static_cast<size_t>(r0) * ucols);
             limit = std::min(cards.size(), static_cast<size_t>(r1) * ucols);
         }

@@ -42,6 +42,37 @@ namespace lyren {
         return out;
     }
 
+    namespace detail {
+        struct BoundedOut {
+            char *p;
+            char *end;
+            using difference_type = std::ptrdiff_t;
+            BoundedOut &operator*() noexcept {
+                return *this;
+            }
+            BoundedOut &operator++() noexcept {
+                return *this;
+            }
+            BoundedOut &operator++(int) noexcept {
+                return *this;
+            }
+            BoundedOut &operator=(char c) noexcept {
+                if (p < end) {
+                    *p++ = c;
+                }
+                return *this;
+            }
+        };
+    } // namespace detail
+
+    template <size_t N = 64, class... Args>
+    SmallText<N> small_trf(std::string_view english, Args &&...args) {
+        SmallText<N> out;
+        const auto done = std::vformat_to(detail::BoundedOut{out.buf.data(), out.buf.data() + N}, lyren::tr(english), std::make_format_args(args...));
+        out.len = static_cast<size_t>(done.p - out.buf.data());
+        return out;
+    }
+
     inline SmallText<16> mmss(double seconds) {
         using namespace std::chrono;
         const auto whole = duration_cast<std::chrono::seconds>(duration<double>(std::max(0.0, seconds)));
@@ -49,7 +80,13 @@ namespace lyren {
     }
 
     inline SmallText<32> codec_label(std::string_view codec, uint32_t rate) {
-        const auto name = ascii_upper(codec);
+        std::array<char, 16> upper{};
+        const size_t n = std::min(codec.size(), upper.size());
+        for (size_t i = 0; i < n; ++i) {
+            const unsigned char c = static_cast<unsigned char>(codec[i]);
+            upper[i] = static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+        }
+        const std::string_view name(upper.data(), n);
         return rate ? small_format<32>("{} {:.1f} kHz", name, rate / 1000.0) : small_format<32>("{}", name);
     }
 
@@ -179,9 +216,7 @@ namespace lyren {
             if (byte >= to) {
                 return shaped.width * size + soft;
             }
-            auto glyph = std::ranges::find_if(shaped.glyphs, [&](const text::Glyph &g) {
-                return g.cluster >= byte - from;
-            });
+            auto glyph = std::ranges::lower_bound(shaped.glyphs, byte - from, {}, &text::Glyph::cluster);
             return (glyph == shaped.glyphs.end() ? shaped.width : glyph->x) * size;
         };
         const float sung = word.duration() > 0 ? static_cast<float>(std::clamp((time - word.time()) / word.duration(), 0.0, 1.0)) : 1;
@@ -269,7 +304,7 @@ namespace lyren {
             } else if (s[i] == '@') {
                 // A name runs to a space or a punctuation mark, ASCII or full-width.
                 size_t end = i + 1;
-                while (end < s.size() && !std::strchr(" \t\n:,.!?@", s[end]) && !s.substr(end).starts_with("\xef\xbc") && !s.substr(end).starts_with("\xe3\x80")) {
+                while (end < s.size() && !std::string_view(" \t\n:,.!?@").contains(s[end]) && !s.substr(end).starts_with("\xef\xbc") && !s.substr(end).starts_with("\xe3\x80")) {
                     end = utf8::next(s, end);
                 }
                 if (end > i + 1) {
@@ -279,29 +314,6 @@ namespace lyren {
             }
         }
         return out;
-    }
-
-    // One wrapped line of s, from offset, the marked parts in mark.
-    inline void rich_line(ui::Painter &p, float x, float baseline, std::string_view s, std::string_view line, const std::vector<std::pair<size_t, size_t>> &marks,
-                          ui::TextStyle style, ui::Color mark) {
-        const auto from = static_cast<size_t>(line.data() - s.data()), to = from + line.size();
-        size_t at = from;
-        for (auto [a, b] : marks) {
-            if (b <= at || a >= to) {
-                continue;
-            }
-            a = std::max(a, at), b = std::min(b, to);
-            if (a > at) {
-                x += p.text(x, baseline, s.substr(at, a - at), style);
-            }
-            ui::TextStyle lit = style;
-            lit.color = mark;
-            x += p.text(x, baseline, s.substr(a, b - a), lit);
-            at = b;
-        }
-        if (at < to) {
-            p.text(x, baseline, s.substr(at, to - at), style);
-        }
     }
 
     // One wrapped line of s with clickable #topic# / @mention highlights; returns the full clicked token in s.

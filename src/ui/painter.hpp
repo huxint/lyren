@@ -86,8 +86,8 @@ namespace lyren::ui {
         // Display text wraps at word and CJK boundaries; returned views borrow s. features: as in the style it is
         // drawn with, since a heavier weight is wider.
         void wrap_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features = 0);
-        std::vector<std::string_view> wrap(std::string_view s, float size, float width, uint8_t features = 0);
         // Explicit line breaks and blank lines stay.
+        void wrap_lines_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features = 0);
         std::vector<std::string_view> wrap_lines(std::string_view s, float size, float width, uint8_t features = 0);
         const text::Shaped &shape(std::string_view s, const TextStyle &style) {
             return shaper_.shape(s, style.features, style.face);

@@ -332,7 +332,7 @@ namespace lyren {
             }
             if (detail > 0 && under > 0 && !song.album.empty()) {
                 Fade more(p, detail * under);
-                line(cap.x + artist_w, y + cap.gap, " · " + song.album, cap.sub, t.fs(type::lead), t.text_dim, cap.w - artist_w);
+                line(cap.x + artist_w, y + cap.gap, small_format<128>(" · {}", song.album), cap.sub, t.fs(type::lead), t.text_dim, cap.w - artist_w);
             }
             if (detail > 0 && live && has_audio_info) {
                 Fade more(p, detail);
@@ -352,7 +352,7 @@ namespace lyren {
                 }
                 if (const auto &fb = playback_.fallback_source()) {
                     const auto *entry = env_.providers.entry(fb->source, fb->instance);
-                    append(lyren::trf("via {}", lyren::tr(entry ? entry->short_name : platform(fb->source).short_name)));
+                    append(small_trf<48>("via {}", lyren::tr(entry ? entry->short_name : platform(fb->source).short_name)));
                 }
                 if (const float spd = playback_.speed(); std::abs(spd - 1.f) > 1e-3f) {
                     append(small_format<16>("{:g}x", spd));
@@ -810,6 +810,7 @@ namespace lyren {
                 }
             }
             p.set_zoom(scale, r.x + text_w / 2 * centered, top + block.h / 2);
+            const text::Shaped *shaped_main = (on > 0 && !l.words.empty() && t.motion > 0) ? &p.shape(l.text, main) : nullptr;
             float y = top;
             auto row = [&](std::string_view s, const TextStyle &style, float lh, ui::Color color, bool wiped) {
                 const float x = centered == 0 ? r.x : r.x + (text_w - std::min(p.measure(s, style), text_w)) / 2 * centered;
@@ -817,8 +818,8 @@ namespace lyren {
                 if (wiped) {
                     p.set_wipe(x + lyric_sung_x(p, l, s, style.size, soft, now, style.features), soft, unsung);
                 }
-                if (&style == &main && on > 0 && !l.words.empty() && t.motion > 0) {
-                    fill_lyric_wave(lyric_lifts_, p.shape(l.text, style), l, s, style.size, now, on);
+                if (&style == &main && shaped_main) {
+                    fill_lyric_wave(lyric_lifts_, *shaped_main, l, s, style.size, now, on);
                 }
                 p.set_lifts(lyric_lifts_);
                 p.text(x, y + lh * 0.72f, s, {.size = style.size, .color = color, .features = style.features}, text_w);

@@ -811,7 +811,7 @@ namespace lyren {
     }
 
     const LyricLine *Playback::line_at(const Track &track, double song_seconds) const {
-        if (lyrics_id_ != key(track)) {
+        if (!same_track_key(lyrics_id_, track)) {
             return nullptr;
         }
         const int at = lyric_at(lyrics_, song_seconds);

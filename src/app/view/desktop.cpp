@@ -226,14 +226,14 @@ namespace lyren {
         const uint8_t lyric_feat = line ? text::lyrics : 0;
         const float text_w = p.measure(text, {.size = line_size, .features = lyric_feat});
         const float pill_w = ui.spring(ui.id("island-w"), std::clamp(left + text_w + right, 230.f, 460.f), 420, 0.2f);
+        const float was = std::clamp(ui.spring_value(ui.id("island-open"), 0), 0.f, 1.f);
         auto &lines = island_.wrapped;
         lines.clear();
-        if (lyric_text) {
+        if (lyric_text && (was > 0.001f || t.motion == 0 || ui.pointing({center - pill_w / 2 - 2, top - 2, pill_w + 4, pill_h + 4}))) {
             p.wrap_into(lines, text, 16, open_w - 2 * pad, lyric_feat);
         }
-        const size_t shown_lines = std::min(lines.size(), size_t{2});
+        const size_t shown_lines = std::max<size_t>(1, std::min(lines.size(), size_t{2}));
         const bool has_trans = lyric_text && !trans.empty();
-        const float was = std::clamp(ui.spring_value(ui.id("island-open"), 0), 0.f, 1.f);
         const float head_h = art ? 52.f : 40.f;
         const float raw_lines_h = static_cast<float>(shown_lines) * 23 + (has_trans ? 22.f : 0.f);
         const float lines_h = ui.spring(ui.id("island-lines-h"), raw_lines_h, was > 0.01f ? 240.f : 0.f);
