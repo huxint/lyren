@@ -181,10 +181,10 @@ namespace lyren {
         if (sd_bus_add_object_vtable(bus.get(), &tray->sni_slot_, sni_path, sni_iface, sni_vtable, tray.get()) < 0) {
             return nullptr;
         }
-        sd_bus_add_match(bus.get(), &tray->watcher_slot_,
-                         "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
-                         "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'",
-                         TC::on_watcher_owner, tray.get());
+        sd_bus_add_match_async(bus.get(), &tray->watcher_slot_,
+                               "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
+                               "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'",
+                               TC::on_watcher_owner, nullptr, tray.get());
         tray->register_with_watcher();
         bus.arm();
         return tray;

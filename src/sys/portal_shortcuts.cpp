@@ -209,9 +209,10 @@ namespace lyren {
             if (op == GlobalShortcuts::PendingOp::create_session && !session_handle.empty()) {
                 gs.session_ = std::move(session_handle);
                 gs.portal_available_ = true;
-                sd_bus_match_signal(gs.bus_.get(), &gs.activated_slot_, portal_bus, portal_path, gs_iface, "Activated", on_activated, &gs);
-                sd_bus_match_signal(gs.bus_.get(), &gs.changed_slot_, portal_bus, portal_path, gs_iface, "ShortcutsChanged", on_shortcuts_changed, &gs);
-                sd_bus_match_signal(gs.bus_.get(), &gs.closed_slot_, portal_bus, gs.session_.c_str(), sess_iface, "Closed", on_session_closed, &gs);
+                sd_bus_match_signal_async(gs.bus_.get(), &gs.activated_slot_, portal_bus, portal_path, gs_iface, "Activated", on_activated, nullptr, &gs);
+                sd_bus_match_signal_async(gs.bus_.get(), &gs.changed_slot_, portal_bus, portal_path, gs_iface, "ShortcutsChanged", on_shortcuts_changed, nullptr, &gs);
+                sd_bus_match_signal_async(gs.bus_.get(), &gs.closed_slot_, portal_bus, gs.session_.c_str(), sess_iface, "Closed", on_session_closed, nullptr, &gs);
+                gs.bus_.arm();
                 log::debug("global shortcuts: session ready ({})", gs.session_);
                 gs.notify_change();
                 if (std::exchange(gs.pending_configure_, false)) {
@@ -295,10 +296,10 @@ namespace lyren {
             return nullptr;
         }
         std::unique_ptr<GlobalShortcuts> gs(new GlobalShortcuts(bus, std::move(h)));
-        sd_bus_add_match(bus.get(), &gs->owner_slot_,
-                         "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
-                         "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'",
-                         PSC::on_owner_changed, gs.get());
+        sd_bus_add_match_async(bus.get(), &gs->owner_slot_,
+                               "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
+                               "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'",
+                               PSC::on_owner_changed, nullptr, gs.get());
         gs->query_version();
         gs->start_session();
         bus.arm();
@@ -329,7 +330,11 @@ namespace lyren {
         if (req_path.empty() || !bus_.get()) {
             return false;
         }
-        return sd_bus_match_signal(bus_.get(), &response_slot_, portal_bus, req_path.c_str(), req_iface, "Response", PSC::on_response, this) >= 0;
+        const bool ok = sd_bus_match_signal_async(bus_.get(), &response_slot_, portal_bus, req_path.c_str(), req_iface, "Response", PSC::on_response, nullptr, this) >= 0;
+        if (ok) {
+            bus_.arm();
+        }
+        return ok;
     }
 
     void GlobalShortcuts::query_version() {

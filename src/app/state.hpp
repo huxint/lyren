@@ -41,6 +41,7 @@ namespace lyren {
     Result<SavedState> parse_state(std::string_view text); // validates and normalizes persisted input
     std::string format_state(const SavedStateView &s);
     SavedState load_state();
-    void save_state(const SavedStateView &s); // atomic replace
+    void save_state(const SavedStateView &s);       // synchronous atomic replace (flushes any queued async write first)
+    void save_state_async(const SavedStateView &s); // coalesced background atomic replace (never blocks UI thread)
 
 } // namespace lyren

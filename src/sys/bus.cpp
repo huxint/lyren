@@ -67,7 +67,7 @@ namespace lyren {
         on_scheme_ = std::move(on_change);
         scheme_slot_ = sd_bus_slot_unref(scheme_slot_);
         portal_owner_slot_ = sd_bus_slot_unref(portal_owner_slot_);
-        sd_bus_add_match(
+        sd_bus_add_match_async(
             bus_, &scheme_slot_,
             "type='signal',sender='org.freedesktop.portal.Desktop',path='/org/freedesktop/portal/desktop',interface='org.freedesktop.portal.Settings',"
             "member='SettingChanged',arg0='org.freedesktop.appearance',arg1='color-scheme'",
@@ -79,8 +79,8 @@ namespace lyren {
                 }
                 return 0;
             },
-            this);
-        sd_bus_add_match(
+            nullptr, this);
+        sd_bus_add_match_async(
             bus_, &portal_owner_slot_,
             "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
             "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'",
@@ -91,7 +91,7 @@ namespace lyren {
                 }
                 return 0;
             },
-            this);
+            nullptr, this);
         read_color_scheme();
     }
 

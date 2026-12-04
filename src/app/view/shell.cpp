@@ -138,9 +138,11 @@ namespace lyren {
         playback.save(state);
         stage.save(state);
         desktop.save(state);
-        save_state(state);
         if (flush_accounts) {
+            save_state(state);
             accounts.flush();
+        } else {
+            save_state_async(state);
         }
     }
 

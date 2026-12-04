@@ -143,6 +143,7 @@ namespace lyren {
 
         // Offline cache pinning (tracks and playlists/albums).
         void set_track_pin(const Track &track, bool pinned, int64_t now = 0);
+        void set_track_pins(std::span<const Track> tracks, bool pinned, int64_t now = 0);
         void set_list_pin(const Card &list, std::span<const Track> tracks, bool pinned, int64_t now = 0);
         void update_pinned_cache(const Track &track, std::string_view cache_key, std::string_view cache_hash);
         std::vector<PinnedTrack> pinned_tracks() const;
@@ -172,6 +173,7 @@ namespace lyren {
 
         sqlite3 *db_ = nullptr;
         int64_t last_search_ts_ = 0;
+        mutable std::optional<std::vector<SearchEntry>> search_cache_;
         uint64_t stats_serial_ = 1;
         uint64_t search_serial_ = 1;
         uint64_t pins_serial_ = 1;

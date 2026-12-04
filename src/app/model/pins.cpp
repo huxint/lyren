@@ -166,9 +166,7 @@ namespace lyren {
         if (!env_.store || tracks.empty()) {
             return;
         }
-        for (const auto &t : tracks) {
-            env_.store->set_track_pin(t, true);
-        }
+        env_.store->set_track_pins(tracks, true);
         reload();
         if (!silent_) {
             enqueue_missing();
@@ -180,9 +178,7 @@ namespace lyren {
         if (!env_.store || tracks.empty()) {
             return;
         }
-        for (const auto &t : tracks) {
-            env_.store->set_track_pin(t, false);
-        }
+        env_.store->set_track_pins(tracks, false);
         reload();
         env_.notify(std::string(lyren::tr("Removed offline pin")), "pin-off");
     }
@@ -209,12 +205,17 @@ namespace lyren {
             return;
         }
         const std::string k = key(track);
-        env_.store->update_pinned_cache(track, cache_key, hash);
-        cache_hashes_.insert_or_assign(k, hash);
+        const bool same_hash = cache_hashes_.contains(k) && cache_hashes_.at(k) == hash;
+        if (!same_hash) {
+            env_.store->update_pinned_cache(track, cache_key, hash);
+            cache_hashes_.insert_or_assign(k, hash);
+        }
         if (audio::Spool::is_hash_cached(hash)) {
             cached_keys_.insert(k);
         }
-        sync_spool();
+        if (!same_hash) {
+            sync_spool();
+        }
     }
 
     std::move_only_function<void(bool)> Pins::on_stream_download(const Track &track, std::string_view cache_key) {

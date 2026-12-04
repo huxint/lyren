@@ -4,11 +4,15 @@
 
 #include <unistd.h>
 
+#include <algorithm>
+#include <condition_variable>
 #include <cstdio>
 #include <filesystem>
 #include <format>
 #include <fstream>
-#include <algorithm>
+#include <mutex>
+#include <optional>
+#include <thread>
 #include <utility>
 
 #include "core/log.hpp"
@@ -75,25 +79,110 @@ namespace lyren {
         return text;
     }
 
-    void save_state(const SavedStateView &s) {
-        const std::string text = format_state(s);
-        auto path = paths::state_dir() / "state.json", tmp = path;
-        tmp += std::format(".tmp.{}", ::getpid());
-        {
-            std::ofstream out(tmp, std::ios::trunc);
-            out << text;
-            out.close();
-            if (!out) {
+    namespace {
+        void write_state_file(const std::filesystem::path &path, std::string_view text) {
+            auto tmp = path;
+            tmp += std::format(".tmp.{}", ::getpid());
+            {
+                std::ofstream out(tmp, std::ios::trunc);
+                out.write(text.data(), static_cast<std::streamsize>(text.size()));
+                out.close();
+                if (!out) {
+                    std::error_code ec;
+                    std::filesystem::remove(tmp, ec);
+                    return log::warn("cannot write {}", tmp.string());
+                }
+            }
+            if (std::rename(tmp.c_str(), path.c_str()) != 0) {
                 std::error_code ec;
                 std::filesystem::remove(tmp, ec);
-                return log::warn("cannot write {}", tmp.string());
+                log::warn("cannot replace {}", path.string());
             }
         }
-        if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-            std::error_code ec;
-            std::filesystem::remove(tmp, ec);
-            log::warn("cannot replace {}", path.string());
+
+        // Single background writer that coalesces rapid state saves so disk I/O never stalls the UI loop.
+        class StateWriter {
+        public:
+            ~StateWriter() {
+                if (worker_.joinable()) {
+                    worker_.request_stop();
+                    cv_.notify_all();
+                    worker_.join();
+                }
+            }
+
+            void enqueue(std::filesystem::path path, std::string text) {
+                {
+                    std::lock_guard lk(m_);
+                    pending_ = Pending{std::move(path), std::move(text)};
+                    if (!worker_.joinable()) {
+                        worker_ = std::jthread([this](std::stop_token st) {
+                            run(st);
+                        });
+                    }
+                }
+                cv_.notify_one();
+            }
+
+            void write_sync(const std::filesystem::path &path, std::string_view text) {
+                std::unique_lock lk(m_);
+                pending_.reset();
+                done_cv_.wait(lk, [this] {
+                    return !writing_;
+                });
+                write_state_file(path, text);
+            }
+
+        private:
+            struct Pending {
+                std::filesystem::path path;
+                std::string text;
+            };
+
+            void run(std::stop_token stop) {
+                for (;;) {
+                    Pending job;
+                    {
+                        std::unique_lock lk(m_);
+                        if (!cv_.wait(lk, stop, [this] {
+                                return pending_.has_value();
+                            })) {
+                            return;
+                        }
+                        job = std::move(*pending_);
+                        pending_.reset();
+                        writing_ = true;
+                    }
+                    write_state_file(job.path, job.text);
+                    {
+                        std::lock_guard lk(m_);
+                        writing_ = false;
+                    }
+                    done_cv_.notify_all();
+                }
+            }
+
+            std::mutex m_;
+            std::condition_variable_any cv_;
+            std::condition_variable done_cv_;
+            std::optional<Pending> pending_;
+            bool writing_ = false;
+            std::jthread worker_;
+        };
+
+        StateWriter &state_writer() {
+            static StateWriter writer;
+            return writer;
         }
+    } // namespace
+
+    void save_state(const SavedStateView &s) {
+        const std::string text = format_state(s);
+        state_writer().write_sync(paths::state_dir() / "state.json", text);
+    }
+
+    void save_state_async(const SavedStateView &s) {
+        state_writer().enqueue(paths::state_dir() / "state.json", format_state(s));
     }
 
 } // namespace lyren

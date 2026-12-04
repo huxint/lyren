@@ -7,6 +7,7 @@
 #include <chrono>
 #include <ctime>
 #include <format>
+#include <inplace_vector>
 #include <system_error>
 #include <unordered_map>
 #include <unordered_set>
@@ -80,18 +81,6 @@ namespace lyren {
             return override_now > 0 ? override_now : unix_timestamp();
         }
 
-        std::string escape_like(std::string_view s) {
-            std::string out;
-            out.reserve(s.size() + 4);
-            for (char c : s) {
-                if (c == '%' || c == '_' || c == '\\') {
-                    out.push_back('\\');
-                }
-                out.push_back(c);
-            }
-            return out;
-        }
-
         std::string encode_track(const Track &t) {
             std::string json;
             static_cast<void>(glz::write_json(t, json));
@@ -110,13 +99,13 @@ namespace lyren {
         }
 
         // Splits joined artist names ("Artist A / Artist B") into individual names for artist distribution stats.
-        std::vector<std::string_view> split_artists(std::string_view raw) {
-            std::vector<std::string_view> out;
+        std::inplace_vector<std::string_view, 8> split_artists(std::string_view raw) {
+            std::inplace_vector<std::string_view, 8> out;
             size_t pos = 0;
-            while (pos < raw.size()) {
+            while (pos < raw.size() && out.size() < out.capacity()) {
                 const size_t sep = raw.find(" / ", pos);
                 std::string_view part = trim(sep == raw.npos ? raw.substr(pos) : raw.substr(pos, sep - pos));
-                if (!part.empty()) {
+                if (!part.empty() && !std::ranges::contains(out, part)) {
                     out.push_back(part);
                 }
                 if (sep == raw.npos) {
@@ -321,9 +310,11 @@ namespace lyren {
             }
         }
         last_search_ts_ = std::max(last_search_ts_, ts);
+        exec("BEGIN IMMEDIATE;");
         Stmt up(db_, "INSERT INTO search_history(query, count, last_used) VALUES(?1, 1, ?2) "
                      "ON CONFLICT(query) DO UPDATE SET count = count + 1, last_used = MAX(last_used, excluded.last_used);");
         if (!up) {
+            exec("ROLLBACK;");
             return;
         }
         up.bind(1, q);
@@ -331,7 +322,11 @@ namespace lyren {
         if (up.step_done()) {
             exec("DELETE FROM search_history WHERE query NOT IN "
                  "(SELECT query FROM search_history ORDER BY last_used DESC LIMIT 100);");
+            exec("COMMIT;");
+            search_cache_.reset();
             ++search_serial_;
+        } else {
+            exec("ROLLBACK;");
         }
     }
 
@@ -340,32 +335,41 @@ namespace lyren {
         if (!db_ || limit <= 0) {
             return out;
         }
+        if (!search_cache_) {
+            std::vector<SearchEntry> cached;
+            Stmt st(db_, "SELECT query, count, last_used FROM search_history ORDER BY last_used DESC LIMIT 100;");
+            if (st) {
+                while (st.step_row()) {
+                    cached.push_back({st.text(0), st.i32(1), st.i64(2)});
+                }
+            }
+            search_cache_ = std::move(cached);
+        }
+        const auto &all = *search_cache_;
         const std::string_view p = trim(prefix);
+        const size_t cap = static_cast<size_t>(limit);
+        out.reserve(std::min(cap, all.size()));
         if (p.empty()) {
-            Stmt st(db_, "SELECT query, count, last_used FROM search_history ORDER BY last_used DESC LIMIT ?1;");
-            if (!st) {
+            const size_t n = std::min(cap, all.size());
+            out.assign(all.begin(), all.begin() + static_cast<ptrdiff_t>(n));
+            return out;
+        }
+        // Prefix matches first, then substring matches, preserving most-recent-first order.
+        for (const auto &entry : all) {
+            if (out.size() >= cap) {
                 return out;
             }
-            st.bind(1, limit);
-            while (st.step_row()) {
-                out.push_back({st.text(0), st.i32(1), st.i64(2)});
+            if (std::ranges::starts_with(entry.query, p, {}, ascii_fold, ascii_fold)) {
+                out.push_back(entry);
             }
-            return out;
         }
-        const std::string esc = escape_like(p);
-        const std::string starts = esc + "%";
-        const std::string contains = "%" + esc + "%";
-        Stmt st(db_, "SELECT query, count, last_used FROM search_history "
-                     "WHERE query LIKE ?1 ESCAPE '\\' "
-                     "ORDER BY CASE WHEN query LIKE ?2 ESCAPE '\\' THEN 0 ELSE 1 END, last_used DESC LIMIT ?3;");
-        if (!st) {
-            return out;
-        }
-        st.bind(1, contains);
-        st.bind(2, starts);
-        st.bind(3, limit);
-        while (st.step_row()) {
-            out.push_back({st.text(0), st.i32(1), st.i64(2)});
+        for (const auto &entry : all) {
+            if (out.size() >= cap) {
+                break;
+            }
+            if (!std::ranges::starts_with(entry.query, p, {}, ascii_fold, ascii_fold) && contains_ci(entry.query, p)) {
+                out.push_back(entry);
+            }
         }
         return out;
     }
@@ -377,12 +381,14 @@ namespace lyren {
         }
         st.bind(1, query);
         if (st.step_done()) {
+            search_cache_.reset();
             ++search_serial_;
         }
     }
 
     void Store::clear_search_history() {
         if (exec("DELETE FROM search_history;")) {
+            search_cache_.reset();
             ++search_serial_;
         }
     }
@@ -475,15 +481,15 @@ namespace lyren {
         }
 
         // 4. Artist distribution across all platforms (splitting collaborations cleanly).
+        // Each row is already unique per (source_id, track_id), so unique track count is a simple counter.
         {
             struct ArtistAgg {
                 ArtistStat stat;
                 int64_t best_id_secs = -1;
                 int64_t best_cover_secs = -1;
-                std::unordered_set<std::string> tracks;
             };
-            std::unordered_map<std::string, ArtistAgg> by_artist;
-            Stmt st(db_, "SELECT e.source_id, e.track_id, e.artist, e.artist_id, agg.plays, agg.secs, e.cover "
+            StringHashMap<ArtistAgg> by_artist;
+            Stmt st(db_, "SELECT e.source_id, e.artist, e.artist_id, agg.plays, agg.secs, e.cover "
                          "FROM ("
                          "  SELECT source_id, track_id, COUNT(*) AS plays, SUM(seconds) AS secs, MAX(id) AS latest_id "
                          "  FROM listen_events WHERE played_at >= ?1 "
@@ -493,36 +499,37 @@ namespace lyren {
             if (st) {
                 st.bind(1, since);
                 while (st.step_row()) {
-                    const std::string sid = st.text(0);
-                    const std::string tid = st.text(1);
-                    const std::string artist_raw = st.text(2);
-                    const std::string aid = st.text(3);
-                    const int plays = st.i32(4);
-                    const int64_t secs = st.i64(5);
-                    const std::string cov = st.text(6);
+                    const std::string_view sid = st.text_view(0);
+                    const std::string_view artist_raw = st.text_view(1);
+                    const std::string_view aid = st.text_view(2);
+                    const int plays = st.i32(3);
+                    const int64_t secs = st.i64(4);
+                    const std::string_view cov = st.text_view(5);
                     const auto sk = parse_source_key(sid).value_or(SourceKey{});
                     const auto names = split_artists(artist_raw);
                     for (size_t i = 0; i < names.size(); ++i) {
-                        std::string name(names[i]);
-                        auto &agg = by_artist[name];
-                        if (agg.stat.name.empty()) {
-                            agg.stat.name = name;
-                            agg.stat.source = sk.source;
-                            agg.stat.instance = sk.instance;
+                        const std::string_view name = names[i];
+                        auto it = by_artist.find(name);
+                        if (it == by_artist.end()) {
+                            it = by_artist.emplace(std::string(name), ArtistAgg{}).first;
+                            it->second.stat.name = it->first;
+                            it->second.stat.source = sk.source;
+                            it->second.stat.instance = sk.instance;
                         }
+                        auto &agg = it->second;
                         agg.stat.plays += plays;
                         agg.stat.seconds += secs;
-                        agg.tracks.insert(sid + ":" + tid);
+                        ++agg.stat.tracks;
                         // First artist owns Track::artist_id; pick the link from their most-played platform.
                         if (i == 0 && !aid.empty() && secs > agg.best_id_secs) {
                             agg.best_id_secs = secs;
-                            agg.stat.artist_id = aid;
+                            agg.stat.artist_id.assign(aid);
                             agg.stat.source = sk.source;
                             agg.stat.instance = sk.instance;
                         }
                         if (!cov.empty() && secs > agg.best_cover_secs) {
                             agg.best_cover_secs = secs;
-                            agg.stat.cover = cov;
+                            agg.stat.cover.assign(cov);
                         }
                     }
                 }
@@ -530,14 +537,16 @@ namespace lyren {
             out.unique_artists = static_cast<int>(by_artist.size());
             out.top_artists.reserve(by_artist.size());
             for (auto &[_, agg] : by_artist) {
-                agg.stat.tracks = static_cast<int>(agg.tracks.size());
                 out.top_artists.push_back(std::move(agg.stat));
             }
-            std::ranges::sort(out.top_artists, [](const ArtistStat &a, const ArtistStat &b) {
+            auto by_rank = [](const ArtistStat &a, const ArtistStat &b) {
                 return a.seconds != b.seconds ? a.seconds > b.seconds : a.plays > b.plays;
-            });
+            };
             if (out.top_artists.size() > 12) {
+                std::ranges::partial_sort(out.top_artists, out.top_artists.begin() + 12, by_rank);
                 out.top_artists.resize(12);
+            } else {
+                std::ranges::sort(out.top_artists, by_rank);
             }
         }
 
@@ -569,40 +578,61 @@ namespace lyren {
     }
 
     void Store::set_track_pin(const Track &track, bool pinned, int64_t now) {
-        if (!db_ || track.id.empty()) {
+        set_track_pins(std::span{&track, 1}, pinned, now);
+    }
+
+    void Store::set_track_pins(std::span<const Track> tracks, bool pinned, int64_t now) {
+        if (!db_ || tracks.empty()) {
             return;
         }
-        const std::string sid = source_id(track.source, track.instance);
         const int64_t ts = unix_now(now);
-        exec("BEGIN IMMEDIATE;");
+        if (!exec("BEGIN IMMEDIATE;")) {
+            return;
+        }
+        bool ok = true;
         if (pinned) {
             Stmt up(db_, "INSERT INTO pinned_tracks(source_id, track_id, manual, pinned_at, track_json) "
                          "VALUES(?1, ?2, 1, ?3, ?4) "
                          "ON CONFLICT(source_id, track_id) DO UPDATE SET manual = 1, pinned_at = excluded.pinned_at, track_json = excluded.track_json;");
-            if (up) {
-                up.bind(1, sid);
+            ok = static_cast<bool>(up);
+            for (const auto &track : tracks) {
+                if (!ok || track.id.empty()) {
+                    continue;
+                }
+                up.reset();
+                up.bind(1, source_id(track.source, track.instance));
                 up.bind(2, track.id);
                 up.bind(3, ts);
                 up.bind(4, encode_track(track));
-                up.step_done();
+                ok = up.step_done();
             }
         } else {
             Stmt clr(db_, "UPDATE pinned_tracks SET manual = 0 WHERE source_id = ?1 AND track_id = ?2;");
-            if (clr) {
-                clr.bind(1, sid);
-                clr.bind(2, track.id);
-                clr.step_done();
-            }
             Stmt prune(db_, "DELETE FROM pinned_tracks WHERE source_id = ?1 AND track_id = ?2 AND manual = 0 "
                             "AND NOT EXISTS (SELECT 1 FROM pinned_list_tracks WHERE track_source_id = ?1 AND track_id = ?2);");
-            if (prune) {
-                prune.bind(1, sid);
-                prune.bind(2, track.id);
-                prune.step_done();
+            ok = static_cast<bool>(clr) && static_cast<bool>(prune);
+            for (const auto &track : tracks) {
+                if (!ok || track.id.empty()) {
+                    continue;
+                }
+                const std::string sid = source_id(track.source, track.instance);
+                clr.reset();
+                clr.bind(1, sid);
+                clr.bind(2, track.id);
+                ok = clr.step_done();
+                if (ok) {
+                    prune.reset();
+                    prune.bind(1, sid);
+                    prune.bind(2, track.id);
+                    ok = prune.step_done();
+                }
             }
         }
-        exec("COMMIT;");
-        ++pins_serial_;
+        if (ok && exec("COMMIT;")) {
+            ++pins_serial_;
+        } else {
+            exec("ROLLBACK;");
+        }
     }
 
     void Store::set_list_pin(const Card &list, std::span<const Track> tracks, bool pinned, int64_t now) {

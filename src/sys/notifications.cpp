@@ -164,13 +164,13 @@ namespace lyren {
         if (!bus_.get()) {
             return;
         }
-        sd_bus_add_match(bus_.get(), &owner_slot_,
-                         "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
-                         "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.Notifications'",
-                         NC::on_owner_changed, this);
-        sd_bus_match_signal(bus_.get(), &closed_slot_, notify_bus, notify_path, notify_iface, "NotificationClosed", NC::on_closed, this);
-        sd_bus_match_signal(bus_.get(), &token_slot_, notify_bus, notify_path, notify_iface, "ActivationToken", NC::on_activation_token, this);
-        sd_bus_match_signal(bus_.get(), &action_slot_, notify_bus, notify_path, notify_iface, "ActionInvoked", NC::on_action, this);
+        sd_bus_add_match_async(bus_.get(), &owner_slot_,
+                               "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
+                               "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.Notifications'",
+                               NC::on_owner_changed, nullptr, this);
+        sd_bus_match_signal_async(bus_.get(), &closed_slot_, notify_bus, notify_path, notify_iface, "NotificationClosed", NC::on_closed, nullptr, this);
+        sd_bus_match_signal_async(bus_.get(), &token_slot_, notify_bus, notify_path, notify_iface, "ActivationToken", NC::on_activation_token, nullptr, this);
+        sd_bus_match_signal_async(bus_.get(), &action_slot_, notify_bus, notify_path, notify_iface, "ActionInvoked", NC::on_action, nullptr, this);
         bus_.arm();
     }
 

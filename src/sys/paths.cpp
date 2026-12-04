@@ -7,6 +7,7 @@
 #include <format>
 #include <fstream>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <string_view>
@@ -16,6 +17,40 @@
 #include "core/time.hpp"
 
 namespace lyren::paths {
+
+    namespace {
+        struct CachedXdg {
+            std::mutex m;
+            std::string env_key;
+            std::filesystem::path dir;
+        };
+
+        std::filesystem::path cached_xdg(CachedXdg &slot, uint64_t type, const char *env_var) {
+            const char *v = std::getenv(env_var);
+            const char *h = std::getenv("HOME");
+            const std::string_view sv = v ? v : "";
+            const std::string_view hv = h ? h : "";
+            std::lock_guard lock(slot.m);
+            if (!slot.dir.empty() && slot.env_key.size() == sv.size() + 1 + hv.size() && slot.env_key.starts_with(sv) && slot.env_key[sv.size()] == '\0' &&
+                std::string_view(slot.env_key).substr(sv.size() + 1) == hv) {
+                return slot.dir;
+            }
+            std::unique_ptr<char, decltype(&std::free)> raw(nullptr, &std::free);
+            if (int r = sd_path_lookup(type, "lyren", std::out_ptr(raw)); r < 0) {
+                throw std::system_error(-r, std::generic_category(), "sd_path_lookup");
+            }
+            std::filesystem::path dir = raw.get();
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            slot.env_key.clear();
+            slot.env_key.reserve(sv.size() + 1 + hv.size());
+            slot.env_key.append(sv);
+            slot.env_key.push_back('\0');
+            slot.env_key.append(hv);
+            slot.dir = dir;
+            return dir;
+        }
+    } // namespace
 
     std::filesystem::path expand_user_path(std::string_view input) {
         input = trim(input);
@@ -40,13 +75,6 @@ namespace lyren::paths {
             throw std::system_error(-r, std::generic_category(), "sd_path_lookup");
         }
         return path.get();
-    }
-
-    static std::filesystem::path xdg(uint64_t type) {
-        auto dir = system_path(type, "lyren");
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
-        return dir;
     }
 
     static std::filesystem::path xdg_user_dir(const char *name, std::string_view fallback) {
@@ -76,13 +104,16 @@ namespace lyren::paths {
     }
 
     std::filesystem::path config_dir() {
-        return xdg(SD_PATH_USER_CONFIGURATION);
+        static CachedXdg slot;
+        return cached_xdg(slot, SD_PATH_USER_CONFIGURATION, "XDG_CONFIG_HOME");
     }
     std::filesystem::path state_dir() {
-        return xdg(SD_PATH_USER_STATE_PRIVATE);
+        static CachedXdg slot;
+        return cached_xdg(slot, SD_PATH_USER_STATE_PRIVATE, "XDG_STATE_HOME");
     }
     std::filesystem::path cache_dir() {
-        return xdg(SD_PATH_USER_STATE_CACHE);
+        static CachedXdg slot;
+        return cached_xdg(slot, SD_PATH_USER_STATE_CACHE, "XDG_CACHE_HOME");
     }
     std::filesystem::path pictures_dir() {
         auto dir = xdg_user_dir("XDG_PICTURES_DIR", "Pictures");
