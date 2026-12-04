@@ -25,11 +25,11 @@ namespace lyren::net {
             state = std::make_shared<FetchState>();
             state->h = h;
             return http.request(req, [&loop, st = state](Response r) {
-                loop.post([st = std::move(st), r = std::move(r)]() mutable {
+                st->res = std::move(r);
+                loop.post([st = std::move(st)] {
                     if (st->cancelled) {
                         return;
                     }
-                    st->res = std::move(r);
                     if (auto resume = std::exchange(st->h, {})) {
                         resume.resume();
                     }

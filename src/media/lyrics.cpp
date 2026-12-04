@@ -6,6 +6,7 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <inplace_vector>
 #include <optional>
 #include <format>
 
@@ -47,23 +48,31 @@ namespace lyren {
                 return std::nullopt;
             }
             int min = 0;
-            if (std::from_chars(s.data(), s.data() + colon, min).ec != std::errc{}) {
+            const auto r_min = std::from_chars(s.data(), s.data() + colon, min);
+            if (r_min.ec != std::errc{} || r_min.ptr != s.data() + colon || min < 0) {
                 return std::nullopt;
             }
             std::string_view rest = s.substr(colon + 1);
             auto sep = rest.find_first_of(".:");
             int sec = 0;
             std::string_view whole = rest.substr(0, sep);
-            if (whole.empty() || std::from_chars(whole.data(), whole.data() + whole.size(), sec).ec != std::errc{}) {
+            const auto r_sec = std::from_chars(whole.data(), whole.data() + whole.size(), sec);
+            if (whole.empty() || r_sec.ec != std::errc{} || r_sec.ptr != whole.data() + whole.size() || sec < 0) {
                 return std::nullopt;
             }
             double frac = 0;
             if (sep != rest.npos) {
                 std::string_view f = rest.substr(sep + 1);
                 int v = 0;
-                if (!f.empty() && std::from_chars(f.data(), f.data() + f.size(), v).ec == std::errc{}) {
-                    frac = v / std::pow(10.0, static_cast<double>(f.size()));
+                const auto r_frac = std::from_chars(f.data(), f.data() + f.size(), v);
+                if (f.empty() || r_frac.ec != std::errc{} || r_frac.ptr != f.data() + f.size() || v < 0) {
+                    return std::nullopt;
                 }
+                double scale = 1.0;
+                for (size_t i = 0; i < f.size(); ++i) {
+                    scale *= 10.0;
+                }
+                frac = static_cast<double>(v) / scale;
             }
             return min * 60.0 + sec + frac;
         }
@@ -195,14 +204,16 @@ namespace lyren {
                         continue;
                     }
                 }
-                std::vector<double> times;
+                std::inplace_vector<double, 8> times;
                 while (line.starts_with('[')) {
                     const auto close = line.find(']');
                     if (close == line.npos) {
                         break;
                     }
                     if (auto t = timestamp(line.substr(1, close - 1))) {
-                        times.push_back(*t);
+                        if (times.size() < times.capacity()) {
+                            times.push_back(*t);
+                        }
                     } else if (auto value = lyric_offset(line.substr(0, close + 1))) {
                         offset = *value;
                     }
@@ -330,18 +341,31 @@ namespace lyren {
             return out;
         }
 
+        bool looks_comma_timed(std::string_view text) {
+            const auto comma = text.find(',');
+            return comma != text.npos && comma > 1 && text.find('[') < comma;
+        }
+
         std::vector<LyricLine> parse_qq_text(std::string_view text) {
             std::string decoded;
             if (const auto at = text.find("LyricContent="); at != text.npos) {
                 text = qrc_content(text.substr(at), decoded);
             }
-            auto lines = parse_qrc_lines(text);
-            return lines.empty() ? parse_lrc(text) : std::move(lines);
+            if (looks_comma_timed(text)) {
+                if (auto lines = parse_qrc_lines(text); !lines.empty()) {
+                    return lines;
+                }
+            }
+            return parse_lrc(text);
         }
 
         std::vector<LyricLine> parse_secondary_lines(std::string_view text) {
-            auto lines = parse_yrc(text);
-            return lines.empty() ? parse_lrc(text) : std::move(lines);
+            if (looks_comma_timed(text)) {
+                if (auto lines = parse_yrc(text); !lines.empty()) {
+                    return lines;
+                }
+            }
+            return parse_lrc(text);
         }
 
         void attach_secondary(std::vector<LyricLine> &lines, std::vector<LyricLine> extra, std::string LyricLine::*field) {

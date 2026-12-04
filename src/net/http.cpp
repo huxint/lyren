@@ -7,6 +7,7 @@
 #include <charconv>
 #include <limits>
 #include <string_view>
+#include <utility>
 
 #include "core/log.hpp"
 #include "core/string_map.hpp"
@@ -185,21 +186,28 @@ namespace lyren::net {
     }
 
     struct Http::Transfer {
-        Id id;
-        CURL *easy = curl_easy_init();
+        Id id = 0;
+        CURL *easy = nullptr;
         curl_slist *headers = nullptr;
         Stream cb;
         std::move_only_function<void(Response)> done; // whole-body request
         Response resp;
+        std::string url;
+        std::vector<std::string> req_headers;
+        std::string method;
+        std::optional<CookieJar> req_cookies;
         std::string post;
-        uint64_t from = 0, offset = 0, total = 0, at = 0, range_end = 0;
+        uint64_t from = 0, req_end = 0, offset = 0, total = 0, at = 0, range_end = 0;
         size_t max_bytes = 32u << 20;
-        bool started = false, keep_cookies = false, has_range = false, range_error = false;
+        bool follow_redirects = true, has_body = false;
+        bool started = false, reserved = false, keep_cookies = false, has_range = false, range_error = false;
         std::chrono::steady_clock::time_point due;
         std::array<char, CURL_ERROR_SIZE> error{};
 
         ~Transfer() {
-            curl_easy_cleanup(easy);
+            if (easy) {
+                curl_easy_cleanup(easy);
+            }
             curl_slist_free_all(headers);
         }
     };
@@ -259,6 +267,13 @@ namespace lyren::net {
     static size_t on_write(char *p, size_t, size_t n, void *ud) {
         auto *t = static_cast<Http::Transfer *>(ud);
         if (t->done) {
+            if (!t->reserved) {
+                t->reserved = true;
+                curl_off_t len = -1;
+                if (curl_easy_getinfo(t->easy, CURLINFO_CONTENT_LENGTH_DOWNLOAD_T, &len) == CURLE_OK && len > 0) {
+                    t->resp.body.reserve(std::min<size_t>(static_cast<size_t>(len), t->max_bytes));
+                }
+            }
             if (n > t->max_bytes || t->resp.body.size() > t->max_bytes - n) {
                 constexpr std::string_view msg = "Maximum file size exceeded";
                 std::ranges::copy(msg, t->error.data());
@@ -296,7 +311,11 @@ namespace lyren::net {
     }
 
     Http::Http() {
-        curl_global_init(CURL_GLOBAL_DEFAULT);
+        static const bool curl_inited = [] {
+            curl_global_init(CURL_GLOBAL_DEFAULT);
+            return true;
+        }();
+        static_cast<void>(curl_inited);
         multi_ = curl_multi_init();
         thread_ = std::thread([this] {
             run();
@@ -314,16 +333,44 @@ namespace lyren::net {
             curl_multi_remove_handle(multi_, t->easy);
         }
         live_.clear();
+        for (void *e : easy_pool_) {
+            curl_easy_cleanup(static_cast<CURL *>(e));
+        }
+        easy_pool_.clear();
         curl_multi_cleanup(multi_);
-        curl_global_cleanup();
     }
 
-    static void setup(Http::Transfer &t, const std::string &url, const std::vector<std::string> &headers) {
+    void *Http::acquire_easy() {
+        if (!easy_pool_.empty()) {
+            void *e = easy_pool_.back();
+            easy_pool_.pop_back();
+            return e;
+        }
+        return curl_easy_init();
+    }
+
+    void Http::recycle_easy(void *easy, bool clear_cookies) {
+        if (!easy) {
+            return;
+        }
+        auto *e = static_cast<CURL *>(easy);
+        if (easy_pool_.size() < 16) {
+            if (clear_cookies) {
+                curl_easy_setopt(e, CURLOPT_COOKIELIST, "ALL");
+            }
+            curl_easy_reset(e);
+            easy_pool_.push_back(e);
+        } else {
+            curl_easy_cleanup(e);
+        }
+    }
+
+    void Http::prepare(Transfer &t) {
         CURL *e = t.easy;
-        curl_easy_setopt(e, CURLOPT_URL, url.c_str());
+        curl_easy_setopt(e, CURLOPT_URL, t.url.c_str());
         curl_easy_setopt(e, CURLOPT_PRIVATE, &t);
         curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
-        curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, t.done ? (t.follow_redirects ? 1L : 0L) : 1L);
         curl_easy_setopt(e, CURLOPT_MAXREDIRS, 5L);
         curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT, 10L);
         // A stalled connection fails instead of hanging; callers retry.
@@ -336,52 +383,66 @@ namespace lyren::net {
         curl_easy_setopt(e, CURLOPT_HEADERDATA, &t);
         curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, on_write);
         curl_easy_setopt(e, CURLOPT_WRITEDATA, &t);
-        for (auto &h : headers) {
+        for (const auto &h : t.req_headers) {
             t.headers = curl_slist_append(t.headers, h.c_str());
         }
         curl_easy_setopt(e, CURLOPT_HTTPHEADER, t.headers);
+        if (t.done) {
+            if (t.req_cookies) {
+                curl_easy_setopt(e, CURLOPT_COOKIEFILE, "");
+                for (const auto &cookie : t.req_cookies->entries_) {
+                    curl_easy_setopt(e, CURLOPT_COOKIELIST, cookie.c_str());
+                }
+            }
+            curl_easy_setopt(e, CURLOPT_ACCEPT_ENCODING, "");
+            curl_easy_setopt(e, CURLOPT_TIMEOUT, 30L);
+            curl_easy_setopt(e, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(t.max_bytes));
+            if (t.has_body) {
+                curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE, static_cast<long>(t.post.size()));
+                curl_easy_setopt(e, CURLOPT_POSTFIELDS, t.post.c_str());
+            }
+            if (!t.method.empty()) {
+                curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, t.method.c_str());
+            }
+        } else {
+            curl_easy_setopt(e, CURLOPT_FAILONERROR, 1L);
+            curl_easy_setopt(e, CURLOPT_BUFFERSIZE, static_cast<long>(256u << 10));
+            std::string range = std::to_string(t.from) + '-';
+            if (t.req_end) {
+                range += std::to_string(t.req_end - 1);
+            }
+            curl_easy_setopt(e, CURLOPT_RANGE, range.c_str());
+        }
     }
 
     Http::Id Http::stream(Get get, Stream cb) {
         auto t = std::make_unique<Transfer>();
         t->cb = std::move(cb);
+        t->url = std::move(get.url);
+        t->req_headers = std::move(get.headers);
         t->from = get.from;
-        setup(*t, get.url, get.headers);
-        curl_easy_setopt(t->easy, CURLOPT_FAILONERROR, 1L);
-        std::string range = std::to_string(get.from) + '-';
-        if (get.end) {
-            range += std::to_string(get.end - 1);
-        }
-        curl_easy_setopt(t->easy, CURLOPT_RANGE, range.c_str());
-        log::debug("http: GET {} range {}", get.url.substr(0, get.url.find('?')), range);
+        t->req_end = get.end;
+        log::debug("http: GET {} range {}-{}", std::string_view(t->url).substr(0, t->url.find('?')), t->from, t->req_end ? std::to_string(t->req_end - 1) : std::string{});
         return add(std::move(t), get.delay);
     }
 
     Http::Id Http::request(const Request &req, std::move_only_function<void(Response)> done) {
         auto t = std::make_unique<Transfer>();
         t->done = std::move(done);
-        setup(*t, req.url, req.headers);
-        curl_easy_setopt(t->easy, CURLOPT_FOLLOWLOCATION, req.follow_redirects ? 1L : 0L);
-        curl_easy_setopt(t->easy, CURLOPT_COOKIEFILE, "");
+        t->url = req.url;
+        t->req_headers = req.headers;
+        t->follow_redirects = req.follow_redirects;
+        t->max_bytes = req.max_bytes;
         if (req.cookie_jar) {
             t->keep_cookies = true;
-            for (const auto &cookie : req.cookie_jar->entries_) {
-                curl_easy_setopt(t->easy, CURLOPT_COOKIELIST, cookie.c_str());
-            }
+            t->req_cookies = *req.cookie_jar;
         }
-        curl_easy_setopt(t->easy, CURLOPT_ACCEPT_ENCODING, "");
-        curl_easy_setopt(t->easy, CURLOPT_TIMEOUT, 30L);
-        t->max_bytes = req.max_bytes;
-        curl_easy_setopt(t->easy, CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(req.max_bytes));
         if (req.body) {
+            t->has_body = true;
             t->post = *req.body;
-            curl_easy_setopt(t->easy, CURLOPT_POSTFIELDSIZE, static_cast<long>(t->post.size()));
-            curl_easy_setopt(t->easy, CURLOPT_POSTFIELDS, t->post.c_str());
         }
-        if (!req.method.empty()) {
-            curl_easy_setopt(t->easy, CURLOPT_CUSTOMREQUEST, req.method.c_str());
-        }
-        log::debug("http: {} {}", req.method.empty() ? (req.body ? "POST" : "GET") : req.method, req.url.substr(0, req.url.find('?')));
+        t->method = req.method;
+        log::debug("http: {} {}", t->method.empty() ? (t->has_body ? "POST" : "GET") : t->method, std::string_view(t->url).substr(0, t->url.find('?')));
         return add(std::move(t), {});
     }
 
@@ -410,35 +471,52 @@ namespace lyren::net {
         auto now = std::chrono::steady_clock::now();
         // Curl supplies transfer deadlines; idle waits end when add(), cancel() or shutdown wakes the poll.
         auto wait = std::chrono::milliseconds(std::numeric_limits<int>::max());
-        std::vector<std::unique_ptr<Transfer>> due;
+        std::vector<std::unique_ptr<Transfer>> due, dropped;
         std::vector<Id> cancels;
         {
             std::lock_guard lk(m_);
             cancels.swap(cancels_);
-            for (Id id : cancels) {
-                std::erase_if(adds_, [&](const auto &t) {
-                    return t->id == id;
-                });
+            if (!cancels.empty() && !adds_.empty()) {
+                size_t keep = 0;
+                for (size_t i = 0; i < adds_.size(); ++i) {
+                    if (std::ranges::contains(cancels, adds_[i]->id)) {
+                        dropped.push_back(std::move(adds_[i]));
+                    } else {
+                        if (keep != i) {
+                            adds_[keep] = std::move(adds_[i]);
+                        }
+                        ++keep;
+                    }
+                }
+                adds_.resize(keep);
             }
-            for (auto it = adds_.begin(); it != adds_.end();) {
-                if ((*it)->due <= now) {
-                    due.push_back(std::move(*it));
-                    it = adds_.erase(it);
+            size_t keep = 0;
+            for (size_t i = 0; i < adds_.size(); ++i) {
+                if (adds_[i]->due <= now) {
+                    due.push_back(std::move(adds_[i]));
                 } else {
-                    wait = std::min(wait, std::chrono::ceil<std::chrono::milliseconds>((*it)->due - now));
-                    ++it;
+                    wait = std::min(wait, std::chrono::ceil<std::chrono::milliseconds>(adds_[i]->due - now));
+                    if (keep != i) {
+                        adds_[keep] = std::move(adds_[i]);
+                    }
+                    ++keep;
                 }
             }
+            adds_.resize(keep);
         }
+        dropped.clear();
         for (Id id : cancels) {
             if (auto it = live_.find(id); it != live_.end()) {
                 curl_multi_remove_handle(multi_, it->second->easy);
+                recycle_easy(std::exchange(it->second->easy, nullptr), it->second->keep_cookies);
                 live_.erase(it);
             }
         }
         for (auto &t : due) {
+            t->easy = static_cast<CURL *>(acquire_easy());
+            prepare(*t);
             curl_multi_add_handle(multi_, t->easy);
-            live_[t->id] = std::move(t);
+            live_.emplace(t->id, std::move(t));
         }
         return wait;
     }
@@ -462,8 +540,9 @@ namespace lyren::net {
                 Transfer *t = nullptr;
                 curl_easy_getinfo(msg->easy_handle, CURLINFO_PRIVATE, &t);
                 curl_multi_remove_handle(multi_, t->easy);
-                auto owned = std::move(live_[t->id]);
-                live_.erase(t->id);
+                auto live_it = live_.find(t->id);
+                auto owned = std::move(live_it->second);
+                live_.erase(live_it);
                 long status = 0;
                 curl_easy_getinfo(owned->easy, CURLINFO_RESPONSE_CODE, &status);
                 std::string err;
@@ -482,17 +561,25 @@ namespace lyren::net {
                                             rc == CURLE_SSL_CACERT_BADFILE || rc == CURLE_SSL_INVALIDCERTSTATUS || rc == CURLE_SSL_PINNEDPUBKEYNOTMATCH;
                     char *url = nullptr;
                     curl_easy_getinfo(owned->easy, CURLINFO_EFFECTIVE_URL, &url);
-                    owned->resp.url = url;
+                    if (url) {
+                        owned->resp.url = url;
+                    }
                     if (owned->keep_cookies) {
-                        curl_slist *list = nullptr;
-                        curl_easy_getinfo(owned->easy, CURLINFO_COOKIELIST, &list);
-                        std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> cookies(list, curl_slist_free_all);
-                        for (auto *cookie = cookies.get(); cookie; cookie = cookie->next) {
-                            owned->resp.cookie_jar.entries_.emplace_back(cookie->data);
+                        if (!owned->resp.cookies.empty()) {
+                            curl_slist *list = nullptr;
+                            curl_easy_getinfo(owned->easy, CURLINFO_COOKIELIST, &list);
+                            std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> cookies(list, curl_slist_free_all);
+                            for (auto *cookie = cookies.get(); cookie; cookie = cookie->next) {
+                                owned->resp.cookie_jar.entries_.emplace_back(cookie->data);
+                            }
+                        } else if (owned->req_cookies) {
+                            owned->resp.cookie_jar = std::move(*owned->req_cookies);
                         }
                     }
+                    recycle_easy(std::exchange(owned->easy, nullptr), owned->keep_cookies);
                     owned->done(std::move(owned->resp));
                 } else {
+                    recycle_easy(std::exchange(owned->easy, nullptr), false);
                     owned->cb.done(status, std::move(err));
                 }
             }

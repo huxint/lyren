@@ -60,13 +60,21 @@ namespace lyren::qishui {
             result.album = json::text(album, "name");
             result.album_id = json::text(album, "id");
             result.cover = image(json::field(album, "url_cover"));
-            result.artist = artists(json::field(value, "artists"));
             const auto people = json::array(json::field(value, "artists"));
-            result.artists.reserve(people.size());
+            const bool keep_list = people.size() > 1 || (people.size() == 1 && json::text_view(json::field(people.front(), "name")).contains(" / "));
+            if (keep_list) {
+                result.artists.reserve(people.size());
+            }
             for (const auto &artist : people) {
                 auto aid = json::text(artist, "id");
                 auto name = json::text(artist, "name");
-                if (!aid.empty() || !name.empty()) {
+                if (!name.empty()) {
+                    if (!result.artist.empty()) {
+                        result.artist += " / ";
+                    }
+                    result.artist += name;
+                }
+                if (keep_list && (!aid.empty() || !name.empty())) {
                     result.artists.push_back({std::move(aid), std::move(name)});
                 }
             }

@@ -82,13 +82,49 @@ namespace lyren::qq {
         }};
 
         // The bits of v, which is width bits wide and numbered from 1 at the top, in the order of table.
-        uint64_t permute(uint64_t v, std::span<const uint8_t> table, int width) {
+        constexpr uint64_t permute(uint64_t v, std::span<const uint8_t> table, int width) {
             uint64_t out = 0;
             for (uint8_t t : table) {
                 out = out << 1 | (v >> (width - t) & 1);
             }
             return out;
         }
+
+        // Precomputed combined S-box + P-box lookup table (2 KB) for fast Feistel rounds.
+        constexpr std::array<std::array<uint32_t, 64>, 8> sp_table = [] {
+            std::array<std::array<uint32_t, 64>, 8> tbl{};
+            for (size_t i = 0; i < 8; ++i) {
+                for (unsigned six = 0; six < 64; ++six) {
+                    const uint32_t sval = sbox[i][(six & 0x20u) | ((six & 1u) << 4) | ((six >> 1) & 15u)];
+                    tbl[i][six] = static_cast<uint32_t>(permute(static_cast<uint64_t>(sval) << (28 - 4 * i), pbox, 32));
+                }
+            }
+            return tbl;
+        }();
+
+        // Precomputed 4-bit nibble tables for IP and FP (2 × 2 KB -> 16 lookups instead of 64 serial bit steps).
+        constexpr std::array<std::array<uint64_t, 16>, 16> make_perm64_table(std::span<const uint8_t, 64> table) {
+            std::array<std::array<uint64_t, 16>, 16> out{};
+            for (size_t nib = 0; nib < 16; ++nib) {
+                for (uint64_t v = 0; v < 16; ++v) {
+                    out[nib][v] = permute(v << (nib * 4), table, 64);
+                }
+            }
+            return out;
+        }
+        constexpr auto ip_table = make_perm64_table(ip);
+        constexpr auto fp_table = make_perm64_table(fp);
+
+        constexpr uint64_t apply_perm64(uint64_t v, const std::array<std::array<uint64_t, 16>, 16> &tbl) {
+            uint64_t out = 0;
+            for (size_t i = 0; i < 16; ++i) {
+                out |= tbl[i][(v >> (i * 4)) & 0xfu];
+            }
+            return out;
+        }
+
+        static_assert(apply_perm64(0x0123456789abcdefull, ip_table) == permute(0x0123456789abcdefull, ip, 64));
+        static_assert(apply_perm64(0x0123456789abcdefull, fp_table) == permute(0x0123456789abcdefull, fp, 64));
 
         // QQ's DES reads the bytes of each 4-byte half of a block or a key backwards.
         uint64_t flip(uint64_t v) {
@@ -120,24 +156,35 @@ namespace lyren::qq {
             return out;
         }
 
-        uint32_t feistel(uint32_t r, uint64_t k) {
-            uint64_t x = permute(r, expansion, 32) ^ k;
-            uint32_t out = 0;
-            for (int i = 0; i < 8; ++i) {
-                unsigned six = static_cast<unsigned>(x >> (42 - 6 * i)) & 63;
-                out = out << 4 | sbox[i][(six & 0x20) | (six & 1) << 4 | (six >> 1 & 15)];
-            }
-            return static_cast<uint32_t>(permute(out, pbox, 32));
+        constexpr uint32_t feistel(uint32_t r, uint64_t k) {
+            const uint32_t rot = std::rotr(r, 1);
+            const uint64_t e = (static_cast<uint64_t>((rot >> 26) & 63u) << 42) | (static_cast<uint64_t>((rot >> 22) & 63u) << 36) |
+                               (static_cast<uint64_t>((rot >> 18) & 63u) << 30) | (static_cast<uint64_t>((rot >> 14) & 63u) << 24) |
+                               (static_cast<uint64_t>((rot >> 10) & 63u) << 18) | (static_cast<uint64_t>((rot >> 6) & 63u) << 12) | (static_cast<uint64_t>((rot >> 2) & 63u) << 6) |
+                               static_cast<uint64_t>(((r & 0x1fu) << 1) | (r >> 31));
+            const uint64_t x = e ^ k;
+            return sp_table[0][(x >> 42) & 63u] | sp_table[1][(x >> 36) & 63u] | sp_table[2][(x >> 30) & 63u] | sp_table[3][(x >> 24) & 63u] | sp_table[4][(x >> 18) & 63u] |
+                   sp_table[5][(x >> 12) & 63u] | sp_table[6][(x >> 6) & 63u] | sp_table[7][x & 63u];
         }
 
+        static_assert(feistel(0x89abcdefu, 0x123456789abcull) == [] {
+            const uint64_t x = permute(0x89abcdefu, expansion, 32) ^ 0x123456789abcull;
+            uint32_t out = 0;
+            for (int i = 0; i < 8; ++i) {
+                const unsigned six = static_cast<unsigned>(x >> (42 - 6 * i)) & 63u;
+                out = out << 4 | sbox[i][(six & 0x20u) | ((six & 1u) << 4) | ((six >> 1) & 15u)];
+            }
+            return static_cast<uint32_t>(permute(out, pbox, 32));
+        }());
+
         uint64_t des(uint64_t block, const Keys &k, bool decrypt) {
-            uint64_t v = permute(flip(block), ip, 64);
+            uint64_t v = apply_perm64(flip(block), ip_table);
             uint32_t l = static_cast<uint32_t>(v >> 32), r = static_cast<uint32_t>(v);
             for (int i = 0; i < 16; ++i) {
                 uint32_t next = l ^ feistel(r, k[static_cast<size_t>(decrypt ? 15 - i : i)]);
                 l = r, r = next;
             }
-            return flip(permute(static_cast<uint64_t>(r) << 32 | l, fp, 64));
+            return flip(apply_perm64(static_cast<uint64_t>(r) << 32 | l, fp_table));
         }
 
     } // namespace

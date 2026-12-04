@@ -544,7 +544,10 @@ namespace lyren::qq {
                 t.media = s.file->media_mid.value_or("");
             }
             if (s.singer) {
-                t.artists.reserve(s.singer->size());
+                const bool keep_list = s.singer->size() > 1 || (s.singer->size() == 1 && s.singer->front().name && s.singer->front().name->contains(" / "));
+                if (keep_list) {
+                    t.artists.reserve(s.singer->size());
+                }
                 for (const auto &a : *s.singer) {
                     const std::string_view name = a.name ? std::string_view(*a.name) : std::string_view{};
                     const std::string_view mid = a.mid ? std::string_view(*a.mid) : std::string_view{};
@@ -552,7 +555,7 @@ namespace lyren::qq {
                         t.artist += " / ";
                     }
                     t.artist += name;
-                    if (!name.empty() || !mid.empty()) {
+                    if (keep_list && (!name.empty() || !mid.empty())) {
                         t.artists.push_back({std::string(mid), std::string(name)});
                     }
                 }

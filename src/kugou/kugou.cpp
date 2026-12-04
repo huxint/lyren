@@ -91,12 +91,15 @@ namespace lyren::kugou {
             track.artist = joined_names(field(row, "Singers"), "name");
             if (auto singers = array(field(row, "Singers")); !singers.empty()) {
                 track.artist_id = text(singers.front(), "id");
-                track.artists.reserve(singers.size());
-                for (const auto &singer : singers) {
-                    auto sid = text(singer, "id");
-                    auto sname = text(singer, "name");
-                    if (!sid.empty() || !sname.empty()) {
-                        track.artists.push_back({std::move(sid), std::move(sname)});
+                const bool keep_list = singers.size() > 1 || (singers.size() == 1 && text(singers.front(), "name").contains(" / "));
+                if (keep_list) {
+                    track.artists.reserve(singers.size());
+                    for (const auto &singer : singers) {
+                        auto sid = text(singer, "id");
+                        auto sname = text(singer, "name");
+                        if (!sid.empty() || !sname.empty()) {
+                            track.artists.push_back({std::move(sid), std::move(sname)});
+                        }
                     }
                 }
             }
@@ -778,12 +781,15 @@ namespace lyren::kugou {
             if (!authors.empty()) {
                 track.artist_id = text(authors.front(), "author_id");
                 track.artists.clear();
-                track.artists.reserve(authors.size());
-                for (const auto &author : authors) {
-                    auto aid = text(author, "author_id");
-                    auto aname = text(author, "author_name");
-                    if (!aid.empty() || !aname.empty()) {
-                        track.artists.push_back({std::move(aid), std::move(aname)});
+                const bool keep_list = authors.size() > 1 || (authors.size() == 1 && text(authors.front(), "author_name").contains(" / "));
+                if (keep_list) {
+                    track.artists.reserve(authors.size());
+                    for (const auto &author : authors) {
+                        auto aid = text(author, "author_id");
+                        auto aname = text(author, "author_name");
+                        if (!aid.empty() || !aname.empty()) {
+                            track.artists.push_back({std::move(aid), std::move(aname)});
+                        }
                     }
                 }
             }

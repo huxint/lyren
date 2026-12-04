@@ -390,14 +390,17 @@ namespace lyren::ncm {
             Track t{.id = std::to_string(s.id), .title = s.name.value_or("")};
             const auto &ar = s.ar ? s.ar : s.artists;
             if (ar) {
-                t.artists.reserve(ar->size());
+                const bool keep_list = ar->size() > 1 || (ar->size() == 1 && ar->front().name && ar->front().name->contains(" / "));
+                if (keep_list) {
+                    t.artists.reserve(ar->size());
+                }
                 for (const auto &a : *ar) {
                     const std::string_view name = a.name ? std::string_view(*a.name) : std::string_view{};
                     if (!t.artist.empty()) {
                         t.artist += " / ";
                     }
                     t.artist += name;
-                    if (!name.empty() || a.id) {
+                    if (keep_list && (!name.empty() || a.id)) {
                         t.artists.push_back({a.id ? std::to_string(a.id) : std::string{}, std::string(name)});
                     }
                 }
