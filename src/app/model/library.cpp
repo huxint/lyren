@@ -279,7 +279,13 @@ namespace lyren {
         }
         // Keep the revision so a read begun before the write cannot overwrite a later readback.
         apply(source, kind, edit);
-        return edit.value;
+        const bool out = edit.value;
+        if (edits.size() > 64) {
+            std::erase_if(edits, [revision](const auto &kv) {
+                return !kv.second.pending && kv.second.revision + 32 < revision;
+            });
+        }
+        return out;
     }
 
     void Library::reconcile_all(Source source, Preference kind, uint64_t revision) {

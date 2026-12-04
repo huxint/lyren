@@ -1089,7 +1089,7 @@ namespace lyren::ncm {
         co_return out;
     }
 
-    Result<PlaylistPage> parse_user_playlists(const Reply &reply, std::string_view uid) {
+    Result<PlaylistPage> parse_user_playlists(const Reply &reply, std::string_view uid, bool own) {
         return parse<PlaylistsReply>(reply).and_then([&](auto r) -> Result<PlaylistPage> {
             if (!r.playlist) {
                 return std::unexpected("NetEase Music returned no playlists");
@@ -1098,7 +1098,7 @@ namespace lyren::ncm {
             for (const auto &p : *r.playlist) {
                 Card c = playlist_card(p);
                 c.owned = p.creator && std::to_string(p.creator->userId) == uid;
-                c.collectable = c.collectable && !c.owned;
+                c.collectable = c.collectable && (!own || !c.owned);
                 if (p.specialType == 5 && c.owned) {
                     out.liked = std::move(c);
                 } else {
@@ -1111,10 +1111,11 @@ namespace lyren::ncm {
 
     Task<Result<std::pair<Card, std::vector<Card>>>> Netease::user_playlists(std::string uid) {
         std::pair<Card, std::vector<Card>> out;
+        const bool own = uid.empty() || uid == client.get("uid");
         bool more = true;
         for (int offset = 0; more; offset += 100) {
             auto r = co_await ok(parse_user_playlists(
-                co_await client.call("/api/user/playlist", std::format(R"("uid":{},"limit":100,"offset":{},"includeVideo":true)", uid, offset), Api::weapi), uid));
+                co_await client.call("/api/user/playlist", std::format(R"("uid":{},"limit":100,"offset":{},"includeVideo":true)", uid, offset), Api::weapi), uid, own));
             if (!r.liked.id.empty()) {
                 out.first = std::move(r.liked);
             }

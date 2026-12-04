@@ -282,6 +282,9 @@ namespace lyren {
       path_(std::move(path)),
       on_change_(std::move(on_change)),
       fd_(inotify_init1(IN_CLOEXEC | IN_NONBLOCK)) {
+        if (fd_ < 0) {
+            return;
+        }
         // Editors save by rename, so watch the config directory (which also catches themes/ creation and replacement).
         dir_wd_ = inotify_add_watch(fd_, path_.parent_path().c_str(), IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE | IN_MOVED_FROM);
         rebind_themes();
@@ -321,9 +324,11 @@ namespace lyren {
     }
 
     ConfigWatcher::~ConfigWatcher() {
-        loop_.unwatch(fd_);
+        if (fd_ >= 0) {
+            loop_.unwatch(fd_);
+            close(fd_);
+        }
         loop_.cancel(pending_);
-        close(fd_);
     }
 
 } // namespace lyren

@@ -10,7 +10,7 @@ namespace lyren::ncm {
         bool more = false;
     };
 
-    Result<PlaylistPage> parse_user_playlists(const Reply &reply, std::string_view uid);
+    Result<PlaylistPage> parse_user_playlists(const Reply &reply, std::string_view uid, bool own = true);
     Result<std::vector<Track>> parse_new_songs(const Reply &reply);
     Result<Batch> parse_new_albums(const Reply &reply, int offset = 0);
     Result<CommentPage> parse_comments(const Reply &reply, bool replies = false);

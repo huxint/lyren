@@ -452,6 +452,17 @@ namespace lyren::creds {
             }
         };
 
+        struct DecryptParams {
+            std::string_view name = "credentials";
+            std::string_view blob;
+            std::string_view scope = "user";
+        };
+        struct EncryptParams {
+            std::string_view name = "credentials";
+            std::string data;
+            std::string_view scope = "user";
+        };
+
     } // namespace
 
     Task<Result<Credentials>> load(Loop &loop) {
@@ -471,13 +482,13 @@ namespace lyren::creds {
         while (!blob.empty() && std::isspace(static_cast<unsigned char>(blob.back()))) {
             blob.pop_back();
         }
-        auto reply = co_await ok(co_await call(loop, "Decrypt", std::format(R"({{"name":"credentials","blob":"{}","scope":"user"}})", blob)));
+        auto reply = co_await ok(co_await call(loop, "Decrypt", *glz::write_json(DecryptParams{.blob = blob})));
         co_return from_json(encoding::unbase64(reply.data.value_or("")));
     }
 
     Task<Result<void>> save(Loop &loop, std::string plaintext, SaveMode mode) {
         const uint64_t seq = blob_writer().claim_seq();
-        auto encrypted = co_await call(loop, "Encrypt", std::format(R"({{"name":"credentials","data":"{}","scope":"user"}})", encoding::base64(plaintext)));
+        auto encrypted = co_await call(loop, "Encrypt", *glz::write_json(EncryptParams{.data = encoding::base64(plaintext)}));
         if (!encrypted) {
             co_return std::unexpected(encrypted.error());
         }
@@ -486,7 +497,7 @@ namespace lyren::creds {
 
     Result<void> save_sync(std::string_view plaintext) {
         const uint64_t seq = blob_writer().claim_seq();
-        auto encrypted = call_sync("Encrypt", std::format(R"({{"name":"credentials","data":"{}","scope":"user"}})", encoding::base64(plaintext)));
+        auto encrypted = call_sync("Encrypt", *glz::write_json(EncryptParams{.data = encoding::base64(plaintext)}));
         if (!encrypted) {
             return std::unexpected(encrypted.error());
         }

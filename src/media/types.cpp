@@ -88,85 +88,88 @@ namespace lyren {
     }
 
     std::string share_url(const Card &card) {
-        if (card.source == Source::local || card.source == Source::subsonic) {
-            return {};
-        }
         if (card.kind == CardKind::user) {
             return card.source == Source::netease ? "https://music.163.com/user/home?id=" + card.id : "";
         }
-        if (card.source == Source::netease) {
-            constexpr std::array paths = {"playlist", "album", "artist"};
-            return std::format("https://music.163.com/{}?id={}", paths[static_cast<size_t>(card.kind)], card.id);
-        }
-        if (card.source == Source::qishui) {
-            if (card.kind == CardKind::album) {
-                return "https://www.qishui.com/share/album?album_id=" + card.id;
-            }
-            return card.kind == CardKind::playlist && !card.id.starts_with("top:") ? "https://www.qishui.com/playlist/" + card.id : "";
-        }
-        if (card.source == Source::kugou) {
-            if (card.id.empty()) {
+        switch (card.source) {
+            case Source::local:
+            case Source::subsonic:
                 return {};
+            case Source::netease: {
+                constexpr std::array paths = {"playlist", "album", "artist"};
+                return std::format("https://music.163.com/{}?id={}", paths[static_cast<size_t>(card.kind)], card.id);
             }
-            if (card.kind == CardKind::album) {
-                if (card.id.starts_with("info:") && card.id.size() > 5) {
-                    return "https://www.kugou.com/album/info/" + card.id.substr(5) + "/";
+            case Source::qishui:
+                if (card.kind == CardKind::album) {
+                    return "https://www.qishui.com/share/album?album_id=" + card.id;
                 }
-                return "https://www.kugou.com/yy/album/single/" + card.id + ".html";
-            }
-            if (card.kind == CardKind::artist) {
-                return "https://www.kugou.com/yy/singer/home/" + card.id + ".html";
-            }
-            if (card.kind == CardKind::playlist) {
-                if (card.id.starts_with("top:") && card.id.size() > 4) {
-                    return "https://www.kugou.com/yy/rank/home/1-" + card.id.substr(4) + ".html";
-                }
-                if (!card.id.contains(':')) {
-                    return "https://www.kugou.com/yy/special/single/" + card.id + ".html";
-                }
-            }
-            return {};
-        }
-        if (card.source == Source::bodian) {
-            constexpr std::string_view base = "https://h5app.kuwo.cn/m/bodian/";
-            if (card.kind == CardKind::album) {
-                return std::format("{}album.html?uid=-1&albumid={}", base, card.id);
-            }
-            if (card.kind == CardKind::artist) {
-                return std::format("{}singer.html?uid=-1&singerId={}", base, card.id);
-            }
-            std::string_view id = card.id, source = "4";
-            if (auto colon = id.find(':'); colon != id.npos) {
-                source = id.substr(0, colon);
-                id.remove_prefix(colon + 1);
-                if (source != "4" && source != "5" && source != "13") {
+                return card.kind == CardKind::playlist && !card.id.starts_with("top:") ? "https://www.qishui.com/playlist/" + card.id : "";
+            case Source::kugou:
+                if (card.id.empty()) {
                     return {};
                 }
-            }
-            return std::format("{}collection.html?uid=-1&playlistId={}&source={}", base, id, source);
-        }
-        std::string_view id = card.id;
-        std::string_view path;
-        switch (card.kind) {
-            case CardKind::playlist:
-                path = "playlist";
-                if (id.starts_with("top:")) {
-                    path = "toplist";
-                    id.remove_prefix(4);
-                } else if (id.starts_with("dir:")) {
-                    id = card.thread;
+                if (card.kind == CardKind::album) {
+                    if (card.id.starts_with("info:") && card.id.size() > 5) {
+                        return "https://www.kugou.com/album/info/" + card.id.substr(5) + "/";
+                    }
+                    return "https://www.kugou.com/yy/album/single/" + card.id + ".html";
                 }
-                break;
-            case CardKind::album:
-                path = "albumDetail";
-                break;
-            case CardKind::artist:
-                path = "singer";
-                break;
-            case CardKind::user:
-                break;
+                if (card.kind == CardKind::artist) {
+                    return "https://www.kugou.com/yy/singer/home/" + card.id + ".html";
+                }
+                if (card.kind == CardKind::playlist) {
+                    if (card.id.starts_with("top:") && card.id.size() > 4) {
+                        return "https://www.kugou.com/yy/rank/home/1-" + card.id.substr(4) + ".html";
+                    }
+                    if (!card.id.contains(':')) {
+                        return "https://www.kugou.com/yy/special/single/" + card.id + ".html";
+                    }
+                }
+                return {};
+            case Source::bodian: {
+                constexpr std::string_view base = "https://h5app.kuwo.cn/m/bodian/";
+                if (card.kind == CardKind::album) {
+                    return std::format("{}album.html?uid=-1&albumid={}", base, card.id);
+                }
+                if (card.kind == CardKind::artist) {
+                    return std::format("{}singer.html?uid=-1&singerId={}", base, card.id);
+                }
+                std::string_view id = card.id, source = "4";
+                if (auto colon = id.find(':'); colon != id.npos) {
+                    source = id.substr(0, colon);
+                    id.remove_prefix(colon + 1);
+                    if (source != "4" && source != "5" && source != "13") {
+                        return {};
+                    }
+                }
+                return std::format("{}collection.html?uid=-1&playlistId={}&source={}", base, id, source);
+            }
+            case Source::qq: {
+                std::string_view id = card.id;
+                std::string_view path;
+                switch (card.kind) {
+                    case CardKind::playlist:
+                        path = "playlist";
+                        if (id.starts_with("top:")) {
+                            path = "toplist";
+                            id.remove_prefix(4);
+                        } else if (id.starts_with("dir:")) {
+                            id = card.thread;
+                        }
+                        break;
+                    case CardKind::album:
+                        path = "albumDetail";
+                        break;
+                    case CardKind::artist:
+                        path = "singer";
+                        break;
+                    case CardKind::user:
+                        break;
+                }
+                return id.empty() || path.empty() ? "" : std::format("https://y.qq.com/n/ryqq/{}/{}", path, id);
+            }
         }
-        return id.empty() || path.empty() ? "" : std::format("https://y.qq.com/n/ryqq/{}/{}", path, id);
+        return {};
     }
 
     std::vector<ArtistRef> track_artists(const Track &track) {

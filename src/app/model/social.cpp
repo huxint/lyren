@@ -312,29 +312,36 @@ namespace lyren {
     }
 
     void Social::settle_likes(Source source, const std::vector<Post> &posts) {
+        std::vector<const Post *> echoed;
         for (const auto &post : posts) {
-            if (!likes_.echoed(source, post.id, post.liked)) {
-                continue;
+            if (likes_.echoed(source, post.id, post.liked)) {
+                echoed.push_back(&post);
             }
-            auto update = [&](const std::shared_ptr<Posts> &list) {
-                if (!list) {
-                    return;
-                }
-                for (auto &cached : list->items) {
-                    if (cached.id == post.id) {
-                        cached.liked = post.liked;
-                        cached.likes = post.likes;
+        }
+        if (echoed.empty()) {
+            return;
+        }
+        auto update = [&](const std::shared_ptr<Posts> &list) {
+            if (!list) {
+                return;
+            }
+            for (auto &cached : list->items) {
+                for (const Post *post : echoed) {
+                    if (cached.id == post->id) {
+                        cached.liked = post->liked;
+                        cached.likes = post->likes;
+                        break;
                     }
                 }
-            };
-            each_page([&](const std::shared_ptr<Page> &page) {
-                if (page->who.source == source) {
-                    update(page->posts);
-                }
-            });
-            if (auto it = feeds_.find(source_id(source)); it != feeds_.end()) {
-                update(it->second);
             }
+        };
+        each_page([&](const std::shared_ptr<Page> &page) {
+            if (page->who.source == source) {
+                update(page->posts);
+            }
+        });
+        if (auto it = feeds_.find(source_id(source)); it != feeds_.end()) {
+            update(it->second);
         }
     }
 
@@ -440,6 +447,7 @@ namespace lyren {
             if (!r) {
                 co_return self->env_.notify(lyren::trf("Could not delete the post: {}", lyren::tr(r.error())), "triangle-alert", true);
             }
+            self->likes_.erase(source, post.id);
             self->env_.notify(std::string(lyren::tr("Post deleted")), "trash");
             // Out of every list that shows it.
             auto drop = [&](const std::shared_ptr<Posts> &list) {

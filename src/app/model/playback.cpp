@@ -378,13 +378,17 @@ namespace lyren {
     void Playback::set_volume(float v) {
         volume_ = std::clamp(v, 0.f, 1.f), muted_ = false;
         apply_volume();
-        touch();
+        if (on_change) {
+            on_change();
+        }
     }
 
     void Playback::toggle_mute() {
         muted_ = !muted_;
         apply_volume();
-        touch();
+        if (on_change) {
+            on_change();
+        }
     }
 
     void Playback::touch() {
@@ -958,6 +962,9 @@ namespace lyren {
                 return stop_skip_run();
             }
             if (!std::ranges::contains(failed_, current_)) {
+                if (shuffle_history_.size() >= 512) {
+                    shuffle_history_.erase(shuffle_history_.begin(), shuffle_history_.begin() + 256);
+                }
                 shuffle_history_.push_back(current_);
             }
             shuffle_next_ = -1;
@@ -1149,6 +1156,9 @@ namespace lyren {
         report_listen(true);
         if (mode_ == Mode::shuffle) {
             if (!std::ranges::contains(failed_, current_)) {
+                if (shuffle_history_.size() >= 512) {
+                    shuffle_history_.erase(shuffle_history_.begin(), shuffle_history_.begin() + 256);
+                }
                 shuffle_history_.push_back(current_);
             }
             shuffle_next_ = -1;

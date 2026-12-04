@@ -284,7 +284,7 @@ namespace lyren {
             co_return;
         }
         fetching_ = false;
-        if (!r || r->url.empty() || (r->trial && env_.config.playback.trial == TrialMode::skip) || r->decrypt_key || !is_pinned(track)) {
+        if (!r || r->url.empty() || r->url.starts_with("file://") || (r->trial && env_.config.playback.trial == TrialMode::skip) || r->decrypt_key || !is_pinned(track)) {
             pump();
             co_return;
         }

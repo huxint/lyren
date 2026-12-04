@@ -1004,9 +1004,11 @@ namespace lyren::bodian {
     }
 
     Task<Result<std::pair<Card, std::vector<Card>>>> Bodian::user_playlists(std::string uid) {
-        const bool own = uid.empty() || uid == client.get("uid");
-        auto liked = co_await ok(co_await liked_playlist(uid));
-        auto created = co_await ok(parse<Page<Playlist, "playLists">>(co_await client.call({.path = "service/playlist/userCreate", .query = {{"userId", uid}}, .sign = true})));
+        const std::string target_uid = uid.empty() ? client.get("uid") : std::move(uid);
+        const bool own = target_uid.empty() || target_uid == client.get("uid");
+        auto liked = co_await ok(co_await liked_playlist(target_uid));
+        auto created =
+            co_await ok(parse<Page<Playlist, "playLists">>(co_await client.call({.path = "service/playlist/userCreate", .query = {{"userId", target_uid}}, .sign = true})));
         std::vector<Card> saved;
         if (own) {
             saved = co_await ok(co_await collected_playlists());
@@ -1019,6 +1021,9 @@ namespace lyren::bodian {
                     continue;
                 }
                 auto card = playlist_card(std::move(playlist), 5, true);
+                if (!own) {
+                    card.collectable = true;
+                }
                 if (card.id != liked.id) {
                     playlists.push_back(std::move(card));
                 }

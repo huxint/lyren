@@ -416,6 +416,11 @@ namespace lyren {
         ui.open_modal(500, 360, [this, job](ui::Ui &u, Rect r) {
             import_modal(u, r, job);
         });
+        ui.on_modal_close([job] {
+            if (!job->done_close) {
+                job->cancelled = true;
+            }
+        });
     }
 
     void Dialogs::import_modal(ui::Ui &ui, Rect r, const std::shared_ptr<ImportJob> &job) {
@@ -624,6 +629,11 @@ namespace lyren {
         }
         ui.open_modal(480, 320, [this, job](ui::Ui &u, Rect r) {
             migrate_modal(u, r, job);
+        });
+        ui.on_modal_close([job] {
+            if (!job->done_close) {
+                job->cancelled = true;
+            }
         });
     }
 

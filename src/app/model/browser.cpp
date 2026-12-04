@@ -85,7 +85,7 @@ namespace lyren {
                 if (old.search.use_count() == 1) {
                     old.search->results = {};
                 } else {
-                    old.search = std::make_shared<Search>(Search{.query = old.search->query, .tab = old.search->tab, .serial = old.search->serial});
+                    old.search = std::make_shared<Search>(Search{.query = old.search->query, .tab = old.search->tab, .serial = old.search->serial, .source = old.search->source});
                 }
             }
         }
