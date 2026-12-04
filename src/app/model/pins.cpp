@@ -174,7 +174,7 @@ namespace lyren {
         std::weak_ptr<int> weak = alive_;
         std::string track_key = key(track);
         return [this, loop, weak, track_key = std::move(track_key), hash](bool ok) mutable {
-            if (!ok) {
+            if (!ok || weak.expired()) {
                 return;
             }
             loop->post([this, weak, track_key = std::move(track_key), hash = std::move(hash)] {
@@ -242,6 +242,9 @@ namespace lyren {
         std::weak_ptr<int> weak = alive_;
         const std::string track_key = key(track);
         active_spool_ = audio::Spool::url(env_.http, r->url, ckey, [this, loop, weak, gen, track_key, hash](bool ok) {
+            if (weak.expired()) {
+                return;
+            }
             loop->post([this, weak, gen, track_key, hash, ok] {
                 if (weak.expired() || gen != gen_) {
                     return;

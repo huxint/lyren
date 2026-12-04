@@ -369,7 +369,7 @@ namespace lyren::audio {
 
         auto splice_next = [&](Queued &next, bool crossfade) -> bool {
             const uint64_t rem_a = dec->length > decoded_frames ? dec->length - decoded_frames : 0;
-            if (tempo.bypass() && !out_.can_mark_boundary()) {
+            if (tempo.bypass() ? !out_.can_mark_boundary() : !tempo.can_mark_boundary()) {
                 return false;
             }
             {
@@ -610,28 +610,29 @@ namespace lyren::audio {
                 continue;
             }
             // Arm the realtime wakeup, then re-check the condition to avoid sleeping past a notification.
-            auto wait_while = [&](auto blocked) {
+            auto wait_while = [&](size_t want_space, auto blocked) {
                 if (!blocked()) {
                     return false;
                 }
-                out_.set_waiting(true);
+                out_.set_waiting(want_space);
                 if (blocked()) {
                     wake_.wait(seen, std::memory_order_acquire);
                 }
-                out_.set_waiting(false);
+                out_.set_waiting(0);
                 return true;
             };
+            const size_t min_space = std::max<size_t>(1, out_.capacity() / 4);
             size_t space;
-            if (wait_while([&] {
+            if (wait_while(min_space, [&] {
                     space = out_.space();
-                    return space < std::max<size_t>(1, out_.capacity() / 4);
+                    return space < min_space;
                 })) {
                 continue;
             }
             if (tempo.available() || tempo.boundary_ready()) {
                 drain_tempo(space);
                 if (tempo.boundary_ready()) {
-                    wait_while([&] {
+                    wait_while(std::numeric_limits<size_t>::max(), [&] {
                         return !out_.can_mark_boundary();
                     });
                 }
@@ -644,7 +645,8 @@ namespace lyren::audio {
             }
 
             auto waiting_for_opener = [&] {
-                return !queued->dec && wait_while([&] {
+                const size_t half = std::max<size_t>(1, out_.capacity() / 2);
+                return !queued->dec && wait_while(half, [&] {
                     return out_.queued() > out_.capacity() / 2;
                 });
             };

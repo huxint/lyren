@@ -36,6 +36,9 @@ namespace lyren::audio {
         bool boundary_ready() const {
             return !boundaries_.empty() && out_pulled_ >= boundaries_.front().out_frame;
         }
+        bool can_mark_boundary() const {
+            return boundaries_.size() < boundaries_.capacity();
+        }
 
         // Feeds interleaved source frames and synthesizes any ready output frames.
         void push(const float *samples, size_t frames);

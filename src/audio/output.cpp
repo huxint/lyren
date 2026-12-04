@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstring>
 #include <format>
+#include <limits>
 #include <tuple>
 
 #include "audio/tempo.hpp"
@@ -114,7 +115,7 @@ namespace lyren::audio {
             }
             TransitionMsg msg{};
             std::memcpy(&msg, data, sizeof msg);
-            if (!o->stream_ || msg.session_id != o->session_id_) {
+            if (!o->stream_ || msg.session_id != o->session_id_.load(std::memory_order_acquire)) {
                 return 0;
             }
             o->generation_ = msg.generation;
@@ -339,8 +340,7 @@ namespace lyren::audio {
         pw_thread_loop_lock(loop_);
         ++stream_id_;
         active_stream_id_.store(stream_id_, std::memory_order_release);
-        ++session_id_;
-        active_session_id_.store(session_id_, std::memory_order_release);
+        session_id_.fetch_add(1, std::memory_order_acq_rel);
         if (stream_) {
             spa_hook_remove(&listener_);
             pw_stream_destroy(stream_);
@@ -362,16 +362,14 @@ namespace lyren::audio {
             generation_ = generation;
             ++stream_id_;
             active_stream_id_.store(stream_id_, std::memory_order_release);
-            ++session_id_;
-            active_session_id_.store(session_id_, std::memory_order_release);
+            session_id_.fetch_add(1, std::memory_order_acq_rel);
             pw_thread_loop_unlock(loop_);
             flush(0);
             return {};
         }
         ++stream_id_;
         active_stream_id_.store(stream_id_, std::memory_order_release);
-        ++session_id_;
-        active_session_id_.store(session_id_, std::memory_order_release);
+        session_id_.fetch_add(1, std::memory_order_acq_rel);
         if (stream_) {
             // No process callback runs after this returns, so the ring can be rebuilt directly.
             spa_hook_remove(&listener_);
@@ -392,7 +390,7 @@ namespace lyren::audio {
         cap_ = f.rate;
         ring_ = std::make_unique_for_overwrite<float[]>(cap_ * f.channels);
         last_frame_.assign(f.channels, 0.f);
-        w_ = 0, r_ = 0, drop_to_ = 0, base_ = 0, played_fp_ = 0, eos_ = UINT64_MAX;
+        w_ = 0, r_ = 0, drop_to_ = 0, flush_base_ = 0, floor_base_ = 0, played_fp_ = 0, eos_ = UINT64_MAX;
         boundary_write_ = 0, boundary_read_ = 0;
         cancel_boundary_gen_ = 0, cancel_boundary_seq_ = 0;
         flush_seen_ = flush_seq_.load(), flush_applied_ = flush_seen_;
@@ -422,13 +420,11 @@ namespace lyren::audio {
 
     void Output::flush(uint64_t first_frame) {
         eos_.store(UINT64_MAX, std::memory_order_relaxed);
-        cancel_boundary_gen_.store(0, std::memory_order_relaxed);
+        session_id_.fetch_add(1, std::memory_order_acq_rel);
         drop_to_.store(w_.load(std::memory_order_relaxed), std::memory_order_relaxed);
-        base_.store(first_frame, std::memory_order_relaxed);
+        flush_base_.store(first_frame, std::memory_order_relaxed);
         flush_seq_.fetch_add(1, std::memory_order_release);
         pw_thread_loop_lock(loop_);
-        ++session_id_;
-        active_session_id_.store(session_id_, std::memory_order_release);
         if (stream_) {
             // While actively streaming, let process() run a short fade-out -> jump -> fade-in to avoid clicks.
             // When inactive or drained, flush PipeWire directly so playback can resume cleanly.
@@ -454,7 +450,9 @@ namespace lyren::audio {
     }
 
     size_t Output::queued() const {
-        return static_cast<size_t>(w_.load(std::memory_order_acquire) - r_.load(std::memory_order_acquire));
+        const uint64_t r = r_.load(std::memory_order_acquire);
+        const uint64_t w = w_.load(std::memory_order_acquire);
+        return w > r ? static_cast<size_t>(w - r) : 0;
     }
 
     void Output::write(const float *samples, size_t frames) {
@@ -539,9 +537,12 @@ namespace lyren::audio {
 
         auto apply_flush = [&](uint32_t s) {
             flush_seen_ = s;
+            const uint64_t fb = flush_base_.load(std::memory_order_relaxed);
             r_.store(drop_to_.load(std::memory_order_relaxed), std::memory_order_release);
-            played_fp_.store(base_.load(std::memory_order_relaxed) * played_scale, std::memory_order_release);
+            floor_base_.store(fb, std::memory_order_relaxed);
+            played_fp_.store(fb * played_scale, std::memory_order_release);
             boundary_read_.store(boundary_write_.load(std::memory_order_acquire), std::memory_order_release);
+            cancel_boundary_gen_.store(0, std::memory_order_relaxed);
             draining_ = false;
             drained_state_.store(false, std::memory_order_release);
             drain_delivered_.store(false, std::memory_order_release);
@@ -553,6 +554,19 @@ namespace lyren::audio {
             eq_.reset();
             meter_.reset(fmt_.rate);
             flush_applied_.store(s, std::memory_order_release);
+        };
+
+        auto maybe_wake = [&] {
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+            const size_t want = waiting_space_.load(std::memory_order_relaxed);
+            if (want == 0) {
+                return;
+            }
+            const bool ready = want == std::numeric_limits<size_t>::max() ? can_mark_boundary() : space() >= want;
+            if (ready) {
+                wake_.fetch_add(1, std::memory_order_release);
+                wake_.notify_one();
+            }
         };
 
         auto advance_played = [&](uint64_t frames) {
@@ -637,10 +651,7 @@ namespace lyren::audio {
                 const StreamEvents::DeactivateMsg msg{.stream_id = active_stream_id_.load(std::memory_order_acquire)};
                 pw_loop_invoke(pw_thread_loop_get_loop(loop_), StreamEvents::deactivate_stream, 0, &msg, sizeof msg, false, this);
             }
-            if (waiting_.load(std::memory_order_relaxed) && space() >= cap_ / 4) {
-                wake_.fetch_add(1, std::memory_order_release);
-                wake_.notify_one();
-            }
+            maybe_wake();
             return;
         }
 
@@ -661,9 +672,9 @@ namespace lyren::audio {
                         break;
                     }
                     gain_.store(bnd.gain, std::memory_order_relaxed);
-                    base_.store(0, std::memory_order_relaxed);
+                    floor_base_.store(0, std::memory_order_relaxed);
                     played_fp_.store(0, std::memory_order_release);
-                    const StreamEvents::TransitionMsg msg{.session_id = active_session_id_.load(std::memory_order_acquire), .generation = bnd.generation};
+                    const StreamEvents::TransitionMsg msg{.session_id = session_id_.load(std::memory_order_acquire), .generation = bnd.generation};
                     pw_loop_invoke(pw_thread_loop_get_loop(loop_), StreamEvents::notify_transition, 0, &msg, sizeof msg, false, this);
                     continue;
                 }
@@ -683,24 +694,27 @@ namespace lyren::audio {
             audible_frames += want;
         }
 
+        const uint64_t cur_r = r_.load(std::memory_order_relaxed);
+        const bool at_eos = cur_r == eos_.load(std::memory_order_acquire);
         if (offset < n) {
-            std::fill_n(dst + offset * ch, static_cast<size_t>(n - offset) * ch, 0.f);
+            if (!pending_boundary_drain_ && !at_eos && ramp_.value > 0.f) {
+                fade_out(cur_r);
+            }
+            if (offset < n) {
+                std::fill_n(dst + offset * ch, static_cast<size_t>(n - offset) * ch, 0.f);
+            }
         }
         publish(meter_.measure(dst + (offset - audible_frames) * ch, static_cast<size_t>(audible_frames), ch));
 
         submit();
 
-        const uint64_t cur_r = r_.load(std::memory_order_relaxed);
-        if (!draining_ && !drain_delivered_.load(std::memory_order_acquire) && (pending_boundary_drain_ || (offset < n && cur_r == eos_.load(std::memory_order_acquire)))) {
+        if (!draining_ && !drain_delivered_.load(std::memory_order_acquire) && (pending_boundary_drain_ || (offset < n && at_eos))) {
             draining_ = true;
             drained_state_.store(true, std::memory_order_release);
             drain_sequence_.store(pending_boundary_drain_ ? pending_boundary_drain_seq_ : eos_sequence_.load(std::memory_order_relaxed), std::memory_order_release);
             pw_stream_flush(stream_, true);
         }
-        if (waiting_.load(std::memory_order_relaxed) && space() >= cap_ / 4) {
-            wake_.fetch_add(1, std::memory_order_release);
-            wake_.notify_one();
-        }
+        maybe_wake();
     }
 
     void Output::publish(Levels l) {
@@ -812,7 +826,7 @@ namespace lyren::audio {
         double rate = fmt_.rate;
         pw_thread_loop_unlock(loop_);
         if (flush_applied_.load(std::memory_order_acquire) != flush_seq_.load(std::memory_order_acquire)) {
-            return base_.load();
+            return flush_base_.load(std::memory_order_acquire);
         }
         const double played = static_cast<double>(played_fp_.load(std::memory_order_acquire)) / static_cast<double>(played_scale);
         if (!ok) {
@@ -825,7 +839,7 @@ namespace lyren::audio {
         const double since =
             active_ && t.now ? std::clamp(static_cast<double>(static_cast<int64_t>(now - static_cast<uint64_t>(t.now))) * 1e-9 * rate, 0.0, static_cast<double>(t.size)) : 0;
         const double audible = played - (static_cast<double>(t.queued) + static_cast<double>(t.buffered) + delay - since) * spd;
-        return static_cast<uint64_t>(std::max(static_cast<double>(base_.load()), std::min(audible, played)));
+        return static_cast<uint64_t>(std::max(static_cast<double>(floor_base_.load(std::memory_order_acquire)), std::min(audible, played)));
     }
 
     double Output::latency_ms() {

@@ -318,10 +318,11 @@ namespace lyren::audio {
                     each_box(buf, body, end, [&](uint32_t type, size_t body, size_t end) {
                         Cursor c{buf, body, end};
                         if (type == fourcc("mdhd")) {
-                            bool v1 = c.u8() == 1;
+                            const bool v1 = c.u8() == 1;
                             c.skip(v1 ? 19 : 11);
                             t.timescale = c.u32();
-                            t.duration = v1 ? c.u64() : c.u32();
+                            const uint64_t raw = v1 ? c.u64() : c.u32();
+                            t.duration = raw == (v1 ? std::numeric_limits<uint64_t>::max() : std::numeric_limits<uint32_t>::max()) ? 0 : raw;
                         } else if (type == fourcc("hdlr")) {
                             c.skip(8);
                             sound = c.u32() == fourcc("soun");

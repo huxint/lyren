@@ -15,10 +15,15 @@ namespace lyren::audio {
             explicit Flac(Spool &s)
             : cursor_{s} {}
             ~Flac() override {
-                FLAC__stream_decoder_delete(d_);
+                if (d_) {
+                    FLAC__stream_decoder_delete(d_);
+                }
             }
 
             bool open() {
+                if (!d_) {
+                    return false;
+                }
                 // libFLAC skips a leading ID3v2 tag by itself.
                 if (FLAC__stream_decoder_init_stream(d_, read_cb, seek_cb, tell_cb, length_cb, eof_cb, write_cb, metadata_cb, error_cb, this) !=
                     FLAC__STREAM_DECODER_INIT_STATUS_OK) {

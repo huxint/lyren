@@ -45,6 +45,7 @@ namespace lyren::audio {
         static uint64_t cache_usage();        // total bytes in persistent audio cache (pinned + unpinned)
         static uint64_t pinned_cache_usage(); // bytes used by pinned cached tracks
         static uint64_t clear_cache(bool include_pinned = false);
+        static void shutdown_cache(); // drains in-flight cache writes and drops queued callbacks before Loop exits
         static std::shared_ptr<Spool> file(const std::string &path);
         static std::shared_ptr<Spool> cached_file(std::string_view hash);
         static std::shared_ptr<Spool> url(net::Http &http, std::string url, std::string cache_key = {}, std::move_only_function<void(bool ok)> on_complete = {});

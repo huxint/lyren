@@ -596,6 +596,7 @@ namespace lyren {
             renderer_.destroy_target(main_.target);
         }
         loop_.cancel(idle_timer_);
+        audio::Spool::shutdown_cache();
     }
 
     void App::load_text() {

@@ -190,12 +190,38 @@ namespace lyren::audio {
 
         class CacheWriter {
         public:
+            ~CacheWriter() {
+                shutdown();
+            }
+
             void submit(std::unique_ptr<CacheWrite> write) {
                 {
                     std::lock_guard lock(mutex_);
+                    if (!worker_.joinable()) {
+                        worker_ = std::jthread([this](std::stop_token stop) {
+                            run(stop);
+                        });
+                    }
                     queue_.push_back(std::move(write));
                 }
                 ready_.notify_one();
+            }
+
+            void shutdown() {
+                std::jthread t;
+                {
+                    std::lock_guard lock(mutex_);
+                    for (auto &w : queue_) {
+                        w->on_complete = {};
+                    }
+                    queue_.clear();
+                    t = std::move(worker_);
+                }
+                if (t.joinable()) {
+                    t.request_stop();
+                    ready_.notify_all();
+                    t.join();
+                }
             }
 
         private:
@@ -212,6 +238,11 @@ namespace lyren::audio {
                         batch.swap(queue_);
                     }
                     for (auto &write : batch) {
+                        if (stop.stop_requested()) {
+                            write->on_complete = {};
+                            write.reset();
+                            continue;
+                        }
                         try {
                             write->persist();
                         } catch (const std::exception &e) {
@@ -226,11 +257,18 @@ namespace lyren::audio {
             std::mutex mutex_;
             std::condition_variable_any ready_;
             std::vector<std::unique_ptr<CacheWrite>> queue_;
-            std::jthread worker_{[this](std::stop_token stop) {
-                run(stop);
-            }};
+            std::jthread worker_;
         };
+
+        CacheWriter &cache_writer() {
+            static CacheWriter writer;
+            return writer;
+        }
     } // namespace
+
+    void Spool::shutdown_cache() {
+        cache_writer().shutdown();
+    }
 
     void Spool::set_cache_limit(uint64_t bytes) {
         max_cache_bytes.store(bytes, std::memory_order_relaxed);
@@ -597,8 +635,7 @@ namespace lyren::audio {
             if (over_limit) {
                 return;
             }
-            static CacheWriter writer;
-            writer.submit(std::move(write));
+            cache_writer().submit(std::move(write));
         } catch (const std::exception &e) {
             log::warn("audio cache: {}", e.what());
             notify_done(false);

@@ -129,8 +129,11 @@ namespace lyren::audio {
         void mark_boundary(uint64_t generation, float next_gain);
         // Cancels an unconsumed boundary for generation so playback drains cleanly at that track's end instead.
         void cancel_boundary(uint64_t generation, uint64_t drain_sequence);
-        void set_waiting(bool w) {
-            waiting_.store(w, std::memory_order_relaxed);
+        void set_waiting(size_t want_space) {
+            waiting_space_.store(want_space, std::memory_order_release);
+            if (want_space > 0) {
+                std::atomic_thread_fence(std::memory_order_seq_cst);
+            }
         }
 
         // Main thread.
@@ -182,9 +185,8 @@ namespace lyren::audio {
         Events ev_;
         uint64_t generation_ = 0; // protected by the PipeWire loop lock
         uint64_t stream_id_ = 0;  // incremented on stream create/reconnect/destroy under the PipeWire loop lock
-        uint64_t session_id_ = 0; // incremented on start/flush/destroy; preserved across device/rate reconnect
         std::atomic<uint64_t> active_stream_id_{0};
-        std::atomic<uint64_t> active_session_id_{0};
+        std::atomic<uint64_t> session_id_{0}; // incremented on start/flush/destroy; preserved across device/rate reconnect
         pw_thread_loop *loop_ = nullptr;
         pw_context *context_ = nullptr;
         pw_core *core_ = nullptr;
@@ -193,8 +195,8 @@ namespace lyren::audio {
         spa_hook listener_{};
         spa_hook registry_listener_{};
         Format fmt_;
-        std::atomic<bool> active_{false}, stream_active_{false}, pause_ramp_{false}, drained_state_{false}, drain_delivered_{false}, waiting_{false}, volume_ready_{false},
-            stream_error_{false};
+        std::atomic<bool> active_{false}, stream_active_{false}, pause_ramp_{false}, drained_state_{false}, drain_delivered_{false}, volume_ready_{false}, stream_error_{false};
+        std::atomic<size_t> waiting_space_{0}; // 0 = not waiting; SIZE_MAX = boundary slot; else minimum ring space
         float volume_ = 1;
         std::atomic<float> gain_{1};
         std::atomic<float> speed_{1.f};
@@ -219,8 +221,8 @@ namespace lyren::audio {
         // Fixed across translation units and compiler tuning; the supported x86-64 targets use 64-byte lines.
         static constexpr size_t cache_line_bytes = 64;
         alignas(cache_line_bytes) std::atomic<uint64_t> w_{0};
-        // A flush is published as (drop_to, base) then a new flush_seq_; the reader applies it before its next read.
-        std::atomic<uint64_t> drop_to_{0}, base_{0}, eos_{UINT64_MAX};
+        // A flush is published as (drop_to, flush_base) then a new flush_seq_; the reader applies it before its next read.
+        std::atomic<uint64_t> drop_to_{0}, flush_base_{0}, eos_{UINT64_MAX};
         // The completion belongs to the segment that triggered a drain, even after a seek.
         std::atomic<uint64_t> eos_sequence_{0}, drain_sequence_{0};
         std::atomic<uint32_t> flush_seq_{0};
@@ -234,7 +236,8 @@ namespace lyren::audio {
 
         alignas(cache_line_bytes) std::atomic<uint64_t> r_{0};
         static constexpr uint64_t played_scale = 256;
-        std::atomic<uint64_t> played_fp_{0}; // source frames * played_scale
+        std::atomic<uint64_t> floor_base_{0}; // realtime-owned floor for position() after flush_seq_ is applied
+        std::atomic<uint64_t> played_fp_{0};  // source frames * played_scale
         std::atomic<uint64_t> played_ns_{0};
         std::atomic<uint32_t> flush_applied_{0};
         uint32_t flush_seen_ = 0;             // realtime thread

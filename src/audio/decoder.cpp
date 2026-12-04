@@ -38,11 +38,11 @@ namespace lyren::audio {
         std::unique_ptr<Decoder> d;
         if (header.starts_with("fLaC")) {
             d = open_flac(spool);
-        } else if (header.starts_with("OggS")) {
+        } else if (at == 0 && header.starts_with("OggS")) {
             d = is_ogg_opus(at) ? open_opus(spool) : open_vorbis(spool);
-        } else if ((header.starts_with("RIFF") || header.starts_with("RF64")) && header.substr(8, 4) == "WAVE") {
+        } else if (at == 0 && (header.starts_with("RIFF") || header.starts_with("RF64")) && header.substr(8, 4) == "WAVE") {
             d = open_wav(spool);
-        } else if (header.substr(4).starts_with("ftyp")) {
+        } else if (at == 0 && header.substr(4).starts_with("ftyp")) {
             d = open_mp4(spool, error, key);
         } else if (at || (static_cast<uint8_t>(h[0]) == 0xff && (h[1] & 0xe0) == 0xe0 && (h[1] & 0x06))) {
             d = open_mp3(spool);
