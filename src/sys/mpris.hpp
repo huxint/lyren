@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -8,8 +9,6 @@
 #include <vector>
 
 #include "sys/bus.hpp"
-
-struct sd_bus_slot;
 
 namespace lyren {
 
@@ -49,7 +48,7 @@ namespace lyren {
 
         // Registers the object, then takes the well-known name; null when another process holds the name.
         static std::unique_ptr<Mpris> create(Bus &bus, Handlers h);
-        ~Mpris();
+        ~Mpris() = default;
         Mpris(const Mpris &) = delete;
         Mpris &operator=(const Mpris &) = delete;
 
@@ -66,7 +65,7 @@ namespace lyren {
         Bus &bus_;
         Handlers h_;
         MprisState state_;
-        sd_bus_slot *slots_[3]{};
+        std::array<SdBusSlot, 3> slots_;
     };
 
     enum class RemoteCommand : uint8_t {

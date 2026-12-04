@@ -82,7 +82,7 @@ namespace lyren {
             if (!had_owner && has_owner && n.call_slot_) {
                 return 0;
             }
-            n.call_slot_ = sd_bus_slot_unref(n.call_slot_);
+            n.call_slot_.reset();
             n.replaces_id_ = 0;
             n.pending_token_id_ = 0;
             n.pending_token_.clear();
@@ -92,7 +92,7 @@ namespace lyren {
 
         static int on_notify_reply(sd_bus_message *m, void *u, sd_bus_error *) {
             auto &n = self(u);
-            n.call_slot_ = sd_bus_slot_unref(n.call_slot_);
+            n.call_slot_.reset();
             if (sd_bus_message_is_method_error(m, nullptr)) {
                 const sd_bus_error *e = sd_bus_message_get_error(m);
                 log::debug("notifications: Notify failed ({})", e && e->message ? e->message : "error");
@@ -164,22 +164,14 @@ namespace lyren {
         if (!bus_.get()) {
             return;
         }
-        sd_bus_add_match_async(bus_.get(), &owner_slot_,
+        sd_bus_add_match_async(bus_.get(), std::out_ptr(owner_slot_),
                                "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
                                "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.Notifications'",
                                NC::on_owner_changed, nullptr, this);
-        sd_bus_match_signal_async(bus_.get(), &closed_slot_, notify_bus, notify_path, notify_iface, "NotificationClosed", NC::on_closed, nullptr, this);
-        sd_bus_match_signal_async(bus_.get(), &token_slot_, notify_bus, notify_path, notify_iface, "ActivationToken", NC::on_activation_token, nullptr, this);
-        sd_bus_match_signal_async(bus_.get(), &action_slot_, notify_bus, notify_path, notify_iface, "ActionInvoked", NC::on_action, nullptr, this);
+        sd_bus_match_signal_async(bus_.get(), std::out_ptr(closed_slot_), notify_bus, notify_path, notify_iface, "NotificationClosed", NC::on_closed, nullptr, this);
+        sd_bus_match_signal_async(bus_.get(), std::out_ptr(token_slot_), notify_bus, notify_path, notify_iface, "ActivationToken", NC::on_activation_token, nullptr, this);
+        sd_bus_match_signal_async(bus_.get(), std::out_ptr(action_slot_), notify_bus, notify_path, notify_iface, "ActionInvoked", NC::on_action, nullptr, this);
         bus_.arm();
-    }
-
-    Notifier::~Notifier() {
-        owner_slot_ = sd_bus_slot_unref(owner_slot_);
-        call_slot_ = sd_bus_slot_unref(call_slot_);
-        closed_slot_ = sd_bus_slot_unref(closed_slot_);
-        token_slot_ = sd_bus_slot_unref(token_slot_);
-        action_slot_ = sd_bus_slot_unref(action_slot_);
     }
 
     void Notifier::notify(std::string title, std::string body, Icon cover) {
@@ -232,7 +224,7 @@ namespace lyren {
             r = sd_bus_message_append(m, "i", int32_t{-1});
         }
         if (r >= 0) {
-            r = sd_bus_call_async(bus_.get(), &call_slot_, m, NC::on_notify_reply, this, 0);
+            r = sd_bus_call_async(bus_.get(), std::out_ptr(call_slot_), m, NC::on_notify_reply, this, 0);
         }
         sd_bus_message_unref(m);
         if (r >= 0) {

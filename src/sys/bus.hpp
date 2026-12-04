@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <memory>
 
 #include "core/loop.hpp"
 
@@ -9,6 +10,18 @@ struct sd_bus_message;
 struct sd_bus_slot;
 
 namespace lyren {
+
+    namespace detail {
+        void unref_slot(sd_bus_slot *s) noexcept;
+    }
+
+    struct SdBusSlotDeleter {
+        void operator()(sd_bus_slot *s) const noexcept {
+            detail::unref_slot(s);
+        }
+    };
+
+    using SdBusSlot = std::unique_ptr<sd_bus_slot, SdBusSlotDeleter>;
 
     // The session D-Bus connection (sd-bus), served from the loop. get() is null when there is no session bus.
     class Bus {
@@ -33,9 +46,9 @@ namespace lyren {
 
         Loop &loop_;
         sd_bus *bus_ = nullptr;
-        sd_bus_slot *scheme_slot_ = nullptr;
-        sd_bus_slot *portal_owner_slot_ = nullptr;
-        sd_bus_slot *scheme_read_slot_ = nullptr;
+        SdBusSlot scheme_slot_;
+        SdBusSlot portal_owner_slot_;
+        SdBusSlot scheme_read_slot_;
         std::move_only_function<void(bool dark)> on_scheme_;
         int fd_ = -1;
         uint32_t events_ = 0;

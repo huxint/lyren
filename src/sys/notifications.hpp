@@ -8,8 +8,6 @@
 
 #include "sys/bus.hpp"
 
-struct sd_bus_slot;
-
 namespace lyren {
 
     struct NotificationIcon {
@@ -24,7 +22,7 @@ namespace lyren {
         using Icon = NotificationIcon;
 
         explicit Notifier(Bus &bus, std::move_only_function<void(std::string_view)> on_activate = {});
-        ~Notifier();
+        ~Notifier() = default;
         Notifier(const Notifier &) = delete;
         Notifier &operator=(const Notifier &) = delete;
 
@@ -48,11 +46,11 @@ namespace lyren {
         uint32_t pending_token_id_ = 0;
         std::string pending_token_;
         std::optional<Pending> pending_;
-        sd_bus_slot *owner_slot_ = nullptr;
-        sd_bus_slot *call_slot_ = nullptr;
-        sd_bus_slot *closed_slot_ = nullptr;
-        sd_bus_slot *action_slot_ = nullptr;
-        sd_bus_slot *token_slot_ = nullptr;
+        SdBusSlot owner_slot_;
+        SdBusSlot call_slot_;
+        SdBusSlot closed_slot_;
+        SdBusSlot action_slot_;
+        SdBusSlot token_slot_;
     };
 
 } // namespace lyren

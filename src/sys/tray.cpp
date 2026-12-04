@@ -121,7 +121,7 @@ namespace lyren {
 
         static int on_register_reply(sd_bus_message *m, void *u, sd_bus_error *) {
             Tray &t = self(u);
-            t.register_slot_ = sd_bus_slot_unref(t.register_slot_);
+            t.register_slot_.reset();
             if (sd_bus_message_is_method_error(m, nullptr)) {
                 const sd_bus_error *e = sd_bus_message_get_error(m);
                 log::debug("tray: StatusNotifierWatcher unavailable ({})", e && e->message ? e->message : "error");
@@ -178,22 +178,16 @@ namespace lyren {
             return nullptr;
         }
         std::unique_ptr<Tray> tray(new Tray(bus, std::move(h), std::move(icon)));
-        if (sd_bus_add_object_vtable(bus.get(), &tray->sni_slot_, sni_path, sni_iface, sni_vtable, tray.get()) < 0) {
+        if (sd_bus_add_object_vtable(bus.get(), std::out_ptr(tray->sni_slot_), sni_path, sni_iface, sni_vtable, tray.get()) < 0) {
             return nullptr;
         }
-        sd_bus_add_match_async(bus.get(), &tray->watcher_slot_,
+        sd_bus_add_match_async(bus.get(), std::out_ptr(tray->watcher_slot_),
                                "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
                                "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'",
                                TC::on_watcher_owner, nullptr, tray.get());
         tray->register_with_watcher();
         bus.arm();
         return tray;
-    }
-
-    Tray::~Tray() {
-        register_slot_ = sd_bus_slot_unref(register_slot_);
-        watcher_slot_ = sd_bus_slot_unref(watcher_slot_);
-        sni_slot_ = sd_bus_slot_unref(sni_slot_);
     }
 
     void Tray::register_with_watcher() {
@@ -204,8 +198,8 @@ namespace lyren {
         if (sd_bus_get_unique_name(bus_.get(), &unique) < 0 || !unique || !*unique) {
             return;
         }
-        register_slot_ = sd_bus_slot_unref(register_slot_);
-        sd_bus_call_method_async(bus_.get(), &register_slot_, watcher_bus, watcher_path, watcher_iface, "RegisterStatusNotifierItem", TC::on_register_reply, this, "s", unique);
+        sd_bus_call_method_async(bus_.get(), std::out_ptr(register_slot_), watcher_bus, watcher_path, watcher_iface, "RegisterStatusNotifierItem", TC::on_register_reply, this, "s",
+                                 unique);
         bus_.arm();
     }
 

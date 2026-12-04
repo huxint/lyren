@@ -7,8 +7,6 @@
 
 #include "sys/bus.hpp"
 
-struct sd_bus_slot;
-
 namespace lyren {
 
     // StatusNotifierItem tray icon: left-click toggles the window, middle-click toggles playback,
@@ -29,7 +27,7 @@ namespace lyren {
         };
 
         static std::unique_ptr<Tray> create(Bus &bus, Handlers h, Pixmap icon);
-        ~Tray();
+        ~Tray() = default;
         Tray(const Tray &) = delete;
         Tray &operator=(const Tray &) = delete;
 
@@ -49,9 +47,9 @@ namespace lyren {
         Pixmap icon_;
         std::string title_ = "Lyren";
         std::string subtitle_;
-        sd_bus_slot *sni_slot_ = nullptr;
-        sd_bus_slot *watcher_slot_ = nullptr;
-        sd_bus_slot *register_slot_ = nullptr;
+        SdBusSlot sni_slot_;
+        SdBusSlot watcher_slot_;
+        SdBusSlot register_slot_;
     };
 
 } // namespace lyren

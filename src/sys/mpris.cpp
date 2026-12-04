@@ -344,9 +344,9 @@ namespace lyren {
     std::unique_ptr<Mpris> Mpris::create(Bus &bus, Handlers h) {
         std::unique_ptr<Mpris> m(new Mpris(bus, std::move(h)));
         sd_bus *b = bus.get();
-        sd_bus_add_object_vtable(b, &m->slots_[0], path, root_iface, root_vtable, m.get());
-        sd_bus_add_object_vtable(b, &m->slots_[1], path, player_iface, player_vtable, m.get());
-        sd_bus_add_object_vtable(b, &m->slots_[2], path, instance_iface, instance_vtable, m.get());
+        sd_bus_add_object_vtable(b, std::out_ptr(m->slots_[0]), path, root_iface, root_vtable, m.get());
+        sd_bus_add_object_vtable(b, std::out_ptr(m->slots_[1]), path, player_iface, player_vtable, m.get());
+        sd_bus_add_object_vtable(b, std::out_ptr(m->slots_[2]), path, instance_iface, instance_vtable, m.get());
         // The object exists before the name appears, so controls that react to the name find it at once.
         if (int r = sd_bus_request_name(b, name, 0); r < 0) {
             log::warn("{} is taken ({}); running without media controls", name, std::strerror(-r));
@@ -354,12 +354,6 @@ namespace lyren {
         }
         bus.arm();
         return m;
-    }
-
-    Mpris::~Mpris() {
-        for (sd_bus_slot *s : slots_) {
-            sd_bus_slot_unref(s);
-        }
     }
 
     void Mpris::update(const MprisState &s) {

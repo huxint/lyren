@@ -10,6 +10,12 @@
 
 namespace lyren {
 
+    namespace detail {
+        void unref_slot(sd_bus_slot *s) noexcept {
+            sd_bus_slot_unref(s);
+        }
+    } // namespace detail
+
     Bus::Bus(Loop &loop)
     : loop_(loop) {
         if (int r = sd_bus_open_user_with_description(&bus_, "Lyren"); r < 0) {
@@ -24,9 +30,9 @@ namespace lyren {
         if (!bus_) {
             return;
         }
-        scheme_read_slot_ = sd_bus_slot_unref(scheme_read_slot_);
-        portal_owner_slot_ = sd_bus_slot_unref(portal_owner_slot_);
-        scheme_slot_ = sd_bus_slot_unref(scheme_slot_);
+        scheme_read_slot_.reset();
+        portal_owner_slot_.reset();
+        scheme_slot_.reset();
         if (fd_ >= 0) {
             loop_.unwatch(fd_);
             fd_ = -1;
@@ -47,12 +53,11 @@ namespace lyren {
     }
 
     void Bus::read_color_scheme() {
-        scheme_read_slot_ = sd_bus_slot_unref(scheme_read_slot_);
         sd_bus_call_method_async(
-            bus_, &scheme_read_slot_, "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read",
+            bus_, std::out_ptr(scheme_read_slot_), "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop", "org.freedesktop.portal.Settings", "Read",
             [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
                 auto *self = static_cast<Bus *>(u);
-                self->scheme_read_slot_ = sd_bus_slot_unref(self->scheme_read_slot_);
+                self->scheme_read_slot_.reset();
                 self->receive_color_scheme(m);
                 return 0;
             },
@@ -65,23 +70,21 @@ namespace lyren {
             return;
         }
         on_scheme_ = std::move(on_change);
-        scheme_slot_ = sd_bus_slot_unref(scheme_slot_);
-        portal_owner_slot_ = sd_bus_slot_unref(portal_owner_slot_);
         sd_bus_add_match_async(
-            bus_, &scheme_slot_,
+            bus_, std::out_ptr(scheme_slot_),
             "type='signal',sender='org.freedesktop.portal.Desktop',path='/org/freedesktop/portal/desktop',interface='org.freedesktop.portal.Settings',"
             "member='SettingChanged',arg0='org.freedesktop.appearance',arg1='color-scheme'",
             [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
                 if (sd_bus_message_skip(m, "ss") > 0) {
                     auto *self = static_cast<Bus *>(u);
-                    self->scheme_read_slot_ = sd_bus_slot_unref(self->scheme_read_slot_);
+                    self->scheme_read_slot_.reset();
                     self->receive_color_scheme(m);
                 }
                 return 0;
             },
             nullptr, this);
         sd_bus_add_match_async(
-            bus_, &portal_owner_slot_,
+            bus_, std::out_ptr(portal_owner_slot_),
             "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
             "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'",
             [](sd_bus_message *m, void *u, sd_bus_error *) -> int {

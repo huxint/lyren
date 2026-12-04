@@ -7,8 +7,6 @@
 
 #include "sys/bus.hpp"
 
-struct sd_bus_slot;
-
 namespace lyren {
 
     struct GlobalShortcutInfo {
@@ -87,13 +85,13 @@ namespace lyren {
         Binding binding_ = Binding::unrequested;
         bool pending_configure_ = false;
 
-        sd_bus_slot *owner_slot_ = nullptr;
-        sd_bus_slot *version_slot_ = nullptr;
-        sd_bus_slot *call_slot_ = nullptr;
-        sd_bus_slot *response_slot_ = nullptr;
-        sd_bus_slot *activated_slot_ = nullptr;
-        sd_bus_slot *changed_slot_ = nullptr;
-        sd_bus_slot *closed_slot_ = nullptr;
+        SdBusSlot owner_slot_;
+        SdBusSlot version_slot_;
+        SdBusSlot call_slot_;
+        SdBusSlot response_slot_;
+        SdBusSlot activated_slot_;
+        SdBusSlot changed_slot_;
+        SdBusSlot closed_slot_;
     };
 
 } // namespace lyren
