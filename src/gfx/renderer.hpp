@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
 #include <vector>
 
@@ -105,10 +106,25 @@ namespace lyren::gfx {
         }
 
     private:
+        struct DeviceAlloc {
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            VkDeviceSize offset = 0;
+            VkDeviceSize size = 0;
+            uint32_t block = UINT32_MAX; // UINT32_MAX = dedicated allocation
+        };
+        struct MemBlock {
+            struct Range {
+                VkDeviceSize offset = 0, size = 0;
+            };
+            VkDeviceMemory memory = VK_NULL_HANDLE;
+            uint32_t type = 0;
+            VkDeviceSize size = 0;
+            std::vector<Range> free;
+        };
         struct Texture {
             VkImage image = VK_NULL_HANDLE;
             VkImageView view = VK_NULL_HANDLE;
-            VkDeviceMemory memory = VK_NULL_HANDLE;
+            DeviceAlloc alloc;
             VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
             uint32_t texel = 1;
         };
@@ -132,14 +148,18 @@ namespace lyren::gfx {
         void init_slot(Target::Slot &s, VkFenceCreateFlags flags);
         void release_slot(const Target::Slot &s);
         VkResult write_prims(Target::Slot &s, std::span<const Prim> prims);
+        DeviceAlloc alloc_device(const VkMemoryRequirements &req);
+        void free_device(const DeviceAlloc &a);
         Texture create_image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage);
         void release_image(const Texture &t);
         std::pair<VkBuffer, VkDeviceMemory> copy_to_host(VkCommandBuffer cmd, VkImage image, uint32_t width, uint32_t height);
-        std::pair<VkBuffer, VkDeviceMemory> create_buffer(VkDeviceSize size, VkBufferUsageFlags usage);
+        std::pair<VkBuffer, VkDeviceMemory> create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool prefer_device_local = false);
         void record_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr, size_t prim_count,
                          const std::array<float, 4> &clear);
         void record_uploads(VkCommandBuffer cmd);
         size_t live_staging_bytes() const;
+        Staging acquire_staging(size_t want_bytes);
+        void destroy_staging(const Staging &st);
         void compact_staging(size_t extra_bytes = 0);
         void free_staging();
         void poll_completed();
@@ -154,14 +174,17 @@ namespace lyren::gfx {
         VkPipelineLayout layout_ = VK_NULL_HANDLE;
         VkSampler nearest_ = VK_NULL_HANDLE, linear_ = VK_NULL_HANDLE;
         std::vector<std::pair<VkFormat, VkPipeline>> pipelines_;
-        std::vector<Target *> targets_;
+        std::vector<std::unique_ptr<Target>> targets_;
 
+        std::vector<MemBlock> mem_blocks_;
         std::vector<Texture> textures_;
         std::vector<TextureId> free_slots_;
         uint64_t texture_version_ = 0;
         std::vector<Copy> copies_;
         std::vector<VkBufferImageCopy> upload_regions_;
+        std::vector<VkImageMemoryBarrier2> upload_barriers_;
         Staging staging_;
+        std::vector<Staging> staging_pool_;
         std::vector<Retired> retired_;
         uint64_t submitted_ = 0, completed_ = 0;
         std::move_only_function<void(const uint8_t *, uint32_t, uint32_t)> capture_;

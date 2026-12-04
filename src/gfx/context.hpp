@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <optional>
 #include <source_location>
 #define VK_USE_PLATFORM_WAYLAND_KHR
 #include <vulkan/vulkan.h>
@@ -19,6 +20,7 @@ namespace lyren::gfx {
         Context(const Context &) = delete;
         Context &operator=(const Context &) = delete;
 
+        std::optional<uint32_t> try_memory_type(uint32_t bits, VkMemoryPropertyFlags want) const;
         uint32_t memory_type(uint32_t bits, VkMemoryPropertyFlags want) const;
         VkDeviceMemory allocate(const VkMemoryRequirements &req, VkMemoryPropertyFlags flags, bool device_address = false) const;
         unsigned validation_errors() const {

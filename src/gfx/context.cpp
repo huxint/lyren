@@ -172,11 +172,18 @@ namespace lyren::gfx {
         vkDestroyInstance(instance, nullptr);
     }
 
-    uint32_t Context::memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
+    std::optional<uint32_t> Context::try_memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
         for (uint32_t i = 0; i < mem_props_.memoryTypeCount; ++i) {
             if ((bits & (1u << i)) && (mem_props_.memoryTypes[i].propertyFlags & want) == want) {
                 return i;
             }
+        }
+        return std::nullopt;
+    }
+
+    uint32_t Context::memory_type(uint32_t bits, VkMemoryPropertyFlags want) const {
+        if (auto idx = try_memory_type(bits, want)) {
+            return *idx;
         }
         log::error("no Vulkan memory type with flags {:#x}", want);
         std::abort();

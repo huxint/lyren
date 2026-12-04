@@ -94,7 +94,7 @@ namespace lyren::gfx {
         wait_idle();
         VkDevice dev = ctx_.device;
         while (!targets_.empty()) {
-            destroy_target(targets_.back());
+            destroy_target(targets_.back().get());
         }
         completed_ = submitted_;
         for (auto &r : retired_) {
@@ -105,6 +105,17 @@ namespace lyren::gfx {
             release_image(t);
         }
         free_staging();
+        for (const auto &st : staging_pool_) {
+            destroy_staging(st);
+        }
+        staging_pool_.clear();
+        for (auto &b : mem_blocks_) {
+            if (b.memory) {
+                vkFreeMemory(dev, b.memory, nullptr);
+                b.memory = VK_NULL_HANDLE;
+            }
+        }
+        mem_blocks_.clear();
         for (auto &[f, p] : pipelines_) {
             vkDestroyPipeline(dev, p, nullptr);
         }
@@ -174,7 +185,7 @@ namespace lyren::gfx {
     }
 
     Target *Renderer::create_target(wl_display *display, wl_surface *surface) {
-        auto *t = new Target;
+        auto t = std::make_unique<Target>();
         VkWaylandSurfaceCreateInfoKHR ci{.sType = VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR, .display = display, .surface = surface};
         check(vkCreateWaylandSurfaceKHR(ctx_.instance, &ci, nullptr, &t->surface));
         for (auto &s : t->slots) {
@@ -182,8 +193,9 @@ namespace lyren::gfx {
             VkSemaphoreCreateInfo sci{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
             check(vkCreateSemaphore(ctx_.device, &sci, nullptr, &s.acquired));
         }
-        targets_.push_back(t);
-        return t;
+        Target *raw = t.get();
+        targets_.push_back(std::move(t));
+        return raw;
     }
 
     void Renderer::init_slot(Target::Slot &s, VkFenceCreateFlags flags) {
@@ -226,8 +238,9 @@ namespace lyren::gfx {
         for (auto &s : t->slots) {
             release_slot(s);
         }
-        std::erase(targets_, t);
-        delete t;
+        std::erase_if(targets_, [t](const std::unique_ptr<Target> &p) {
+            return p.get() == t;
+        });
     }
 
     void Renderer::resize(Target &t, uint32_t width, uint32_t height) {
@@ -312,14 +325,18 @@ namespace lyren::gfx {
         t.stale = false;
     }
 
-    std::pair<VkBuffer, VkDeviceMemory> Renderer::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage) {
+    std::pair<VkBuffer, VkDeviceMemory> Renderer::create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool prefer_device_local) {
         VkDevice dev = ctx_.device;
         VkBuffer buf = VK_NULL_HANDLE;
         VkBufferCreateInfo bci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size, .usage = usage};
         check(vkCreateBuffer(dev, &bci, nullptr, &buf));
         VkMemoryRequirements req;
         vkGetBufferMemoryRequirements(dev, buf, &req);
-        VkDeviceMemory mem = ctx_.allocate(req, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        constexpr VkMemoryPropertyFlags host_flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+        const VkMemoryPropertyFlags flags = prefer_device_local && ctx_.try_memory_type(req.memoryTypeBits, host_flags | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                                                ? (host_flags | VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)
+                                                : host_flags;
+        VkDeviceMemory mem = ctx_.allocate(req, flags, usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
         check(vkBindBufferMemory(dev, buf, mem, 0));
         return {buf, mem};
     }
@@ -361,7 +378,7 @@ namespace lyren::gfx {
             vkDestroyBuffer(dev, s.prims, nullptr);
             vkFreeMemory(dev, s.prims_mem, nullptr);
             s.capacity = std::max<size_t>(256, std::bit_ceil(prims.size()));
-            std::tie(s.prims, s.prims_mem) = create_buffer(s.capacity * sizeof(Prim), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+            std::tie(s.prims, s.prims_mem) = create_buffer(s.capacity * sizeof(Prim), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, true);
             if (auto r = vkMapMemory(dev, s.prims_mem, 0, VK_WHOLE_SIZE, 0, &s.prims_map); r != VK_SUCCESS) {
                 return r;
             }
@@ -431,10 +448,15 @@ namespace lyren::gfx {
         check(vkQueueSubmit2(ctx_.queue, 1, &si, s.fence));
         s.serial = ++submitted_;
         if (uploaded) {
-            // The staging buffer now belongs to this submission.
+            // The staging buffer now belongs to this submission; recycle moderately sized buffers once the GPU finishes.
             retire([this, st = staging_] {
-                vkDestroyBuffer(ctx_.device, st.buffer, nullptr);
-                vkFreeMemory(ctx_.device, st.memory, nullptr);
+                if (staging_pool_.size() < 2 && st.size <= (2u << 20)) {
+                    Staging recycled = st;
+                    recycled.used = 0;
+                    staging_pool_.push_back(recycled);
+                } else {
+                    destroy_staging(st);
+                }
             });
             staging_ = {};
         } else if (staging_.buffer) {
@@ -531,6 +553,99 @@ namespace lyren::gfx {
         return {width, height, {bytes, bytes + static_cast<size_t>(width) * height * 4}};
     }
 
+    Renderer::DeviceAlloc Renderer::alloc_device(const VkMemoryRequirements &req) {
+        constexpr VkDeviceSize block_size = 8u << 20;
+        if (req.size > block_size / 2) {
+            return {ctx_.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), 0, req.size, UINT32_MAX};
+        }
+        const uint32_t type = ctx_.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        const VkDeviceSize align = std::max<VkDeviceSize>(req.alignment, 1);
+        auto take_from = [&](uint32_t bi) -> std::optional<DeviceAlloc> {
+            auto &b = mem_blocks_[bi];
+            if (!b.memory || b.type != type) {
+                return std::nullopt;
+            }
+            for (size_t i = 0; i < b.free.size(); ++i) {
+                const auto r = b.free[i];
+                const VkDeviceSize aligned = (r.offset + align - 1) & ~(align - 1);
+                if (aligned < r.offset || aligned + req.size > r.offset + r.size) {
+                    continue;
+                }
+                const VkDeviceSize tail_off = aligned + req.size;
+                const VkDeviceSize tail_sz = (r.offset + r.size) - tail_off;
+                const VkDeviceSize head_sz = aligned - r.offset;
+                if (head_sz > 0 && tail_sz > 0) {
+                    b.free[i] = {r.offset, head_sz};
+                    b.free.insert(b.free.begin() + static_cast<ptrdiff_t>(i + 1), {tail_off, tail_sz});
+                } else if (head_sz > 0) {
+                    b.free[i] = {r.offset, head_sz};
+                } else if (tail_sz > 0) {
+                    b.free[i] = {tail_off, tail_sz};
+                } else {
+                    b.free.erase(b.free.begin() + static_cast<ptrdiff_t>(i));
+                }
+                return DeviceAlloc{b.memory, aligned, req.size, bi};
+            }
+            return std::nullopt;
+        };
+        for (uint32_t bi = 0; bi < mem_blocks_.size(); ++bi) {
+            if (auto a = take_from(bi)) {
+                return *a;
+            }
+        }
+        VkMemoryAllocateInfo ai{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = block_size, .memoryTypeIndex = type};
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        check(vkAllocateMemory(ctx_.device, &ai, nullptr, &mem));
+        uint32_t slot = UINT32_MAX;
+        for (uint32_t bi = 0; bi < mem_blocks_.size(); ++bi) {
+            if (!mem_blocks_[bi].memory) {
+                slot = bi;
+                break;
+            }
+        }
+        if (slot == UINT32_MAX) {
+            slot = static_cast<uint32_t>(mem_blocks_.size());
+            mem_blocks_.emplace_back();
+        }
+        mem_blocks_[slot] = {.memory = mem, .type = type, .size = block_size, .free = {{0, block_size}}};
+        return *take_from(slot);
+    }
+
+    void Renderer::free_device(const DeviceAlloc &a) {
+        if (!a.memory) {
+            return;
+        }
+        if (a.block == UINT32_MAX) {
+            vkFreeMemory(ctx_.device, a.memory, nullptr);
+            return;
+        }
+        auto &b = mem_blocks_[a.block];
+        if (!b.memory) {
+            return;
+        }
+        auto it = std::ranges::lower_bound(b.free, a.offset, {}, &MemBlock::Range::offset);
+        it = b.free.insert(it, {a.offset, a.size});
+        if (it + 1 != b.free.end() && it->offset + it->size == (it + 1)->offset) {
+            it->size += (it + 1)->size;
+            b.free.erase(it + 1);
+        }
+        if (it != b.free.begin() && (it - 1)->offset + (it - 1)->size == it->offset) {
+            (it - 1)->size += it->size;
+            b.free.erase(it);
+        }
+        // Release completely empty blocks when another block of the same memory type is still live.
+        if (b.free.size() == 1 && b.free[0].offset == 0 && b.free[0].size == b.size) {
+            const size_t live_same = static_cast<size_t>(std::ranges::count_if(mem_blocks_, [&](const MemBlock &o) {
+                return o.memory && o.type == b.type;
+            }));
+            if (live_same > 1) {
+                vkFreeMemory(ctx_.device, b.memory, nullptr);
+                b.memory = VK_NULL_HANDLE;
+                b.free.clear();
+            }
+        }
+    }
+
     Renderer::Texture Renderer::create_image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage) {
         VkDevice dev = ctx_.device;
         Texture t{.texel = texel_size(format)};
@@ -546,8 +661,8 @@ namespace lyren::gfx {
         check(vkCreateImage(dev, &ici, nullptr, &t.image));
         VkMemoryRequirements req;
         vkGetImageMemoryRequirements(dev, t.image, &req);
-        t.memory = ctx_.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        check(vkBindImageMemory(dev, t.image, t.memory, 0));
+        t.alloc = alloc_device(req);
+        check(vkBindImageMemory(dev, t.image, t.alloc.memory, t.alloc.offset));
         VkImageViewCreateInfo vci{.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
                                   .image = t.image,
                                   .viewType = VK_IMAGE_VIEW_TYPE_2D,
@@ -560,7 +675,7 @@ namespace lyren::gfx {
     void Renderer::release_image(const Texture &t) {
         vkDestroyImageView(ctx_.device, t.view, nullptr);
         vkDestroyImage(ctx_.device, t.image, nullptr);
-        vkFreeMemory(ctx_.device, t.memory, nullptr);
+        free_device(t.alloc);
     }
 
     TextureId Renderer::create_texture(uint32_t width, uint32_t height, VkFormat format, bool smooth) {
@@ -568,11 +683,15 @@ namespace lyren::gfx {
         if (free_slots_.empty()) {
             poll_completed();
         }
+        if (free_slots_.empty() && textures_.size() >= max_textures) {
+            wait_idle();
+        }
         TextureId id;
         if (!free_slots_.empty()) {
             id = free_slots_.back();
             free_slots_.pop_back();
         } else {
+            contract_assert(textures_.size() < max_textures);
             id = TextureId(textures_.size());
             textures_.emplace_back();
         }
@@ -597,12 +716,35 @@ namespace lyren::gfx {
         return total;
     }
 
-    void Renderer::free_staging() {
-        if (staging_.buffer) {
-            vkDestroyBuffer(ctx_.device, staging_.buffer, nullptr);
-            vkFreeMemory(ctx_.device, staging_.memory, nullptr);
-            staging_ = {};
+    void Renderer::destroy_staging(const Staging &st) {
+        if (st.buffer) {
+            vkDestroyBuffer(ctx_.device, st.buffer, nullptr);
+            vkFreeMemory(ctx_.device, st.memory, nullptr);
         }
+    }
+
+    Renderer::Staging Renderer::acquire_staging(size_t want_bytes) {
+        const size_t size = std::max<size_t>(256u << 10, std::bit_ceil(want_bytes));
+        for (auto it = staging_pool_.begin(); it != staging_pool_.end(); ++it) {
+            if (it->size >= want_bytes && it->size <= size * 2) {
+                Staging st = *it;
+                staging_pool_.erase(it);
+                st.used = 0;
+                return st;
+            }
+        }
+        Staging next;
+        std::tie(next.buffer, next.memory) = create_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+        void *map = nullptr;
+        check(vkMapMemory(ctx_.device, next.memory, 0, VK_WHOLE_SIZE, 0, &map));
+        next.map = static_cast<uint8_t *>(map);
+        next.size = size;
+        return next;
+    }
+
+    void Renderer::free_staging() {
+        destroy_staging(staging_);
+        staging_ = {};
     }
 
     void Renderer::compact_staging(size_t extra_bytes) {
@@ -637,13 +779,7 @@ namespace lyren::gfx {
             staging_.used = dst;
             return;
         }
-        const size_t size = std::max<size_t>(256u << 10, std::bit_ceil(want));
-        Staging next;
-        std::tie(next.buffer, next.memory) = create_buffer(size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
-        void *map;
-        check(vkMapMemory(ctx_.device, next.memory, 0, VK_WHOLE_SIZE, 0, &map));
-        next.map = static_cast<uint8_t *>(map);
-        next.size = size;
+        Staging next = acquire_staging(want);
         size_t dst = 0;
         for (auto &c : copies_) {
             dst = (dst + 15) & ~static_cast<size_t>(15);
@@ -687,22 +823,54 @@ namespace lyren::gfx {
             return;
         }
         std::ranges::stable_sort(copies_, {}, &Copy::tex);
+
+        // Batch all pre-copy layout transitions into a single pipeline barrier.
+        upload_barriers_.clear();
         for (size_t i = 0; i < copies_.size();) {
-            TextureId id = copies_[i].tex;
-            size_t j = i;
+            const TextureId id = copies_[i].tex;
+            while (i < copies_.size() && copies_[i].tex == id) {
+                ++i;
+            }
+            const Texture &t = textures_[id];
+            upload_barriers_.push_back({.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                                        .srcStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                        .srcAccessMask = 0,
+                                        .dstStageMask = VK_PIPELINE_STAGE_2_COPY_BIT,
+                                        .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                        .oldLayout = t.layout,
+                                        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                                        .image = t.image,
+                                        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}});
+        }
+        VkDependencyInfo pre_dep{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = static_cast<uint32_t>(upload_barriers_.size()), .pImageMemoryBarriers = upload_barriers_.data()};
+        vkCmdPipelineBarrier2(cmd, &pre_dep);
+
+        for (size_t i = 0; i < copies_.size();) {
+            const TextureId id = copies_[i].tex;
             upload_regions_.clear();
-            while (j < copies_.size() && copies_[j].tex == id) {
-                upload_regions_.push_back(copies_[j++].region);
+            while (i < copies_.size() && copies_[i].tex == id) {
+                upload_regions_.push_back(copies_[i++].region);
             }
             Texture &t = textures_[id];
-            image_barrier(cmd, t.image, t.layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT,
-                          VK_ACCESS_2_TRANSFER_WRITE_BIT);
             vkCmdCopyBufferToImage(cmd, staging_.buffer, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, static_cast<uint32_t>(upload_regions_.size()), upload_regions_.data());
-            image_barrier(cmd, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
-                          VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            i = j;
         }
+
+        // Batch all post-copy transitions to SHADER_READ_ONLY_OPTIMAL into a second barrier.
+        for (auto &b : upload_barriers_) {
+            b.srcStageMask = VK_PIPELINE_STAGE_2_COPY_BIT;
+            b.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            b.dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            b.dstAccessMask = VK_ACCESS_2_SHADER_SAMPLED_READ_BIT;
+            b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        VkDependencyInfo post_dep{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .imageMemoryBarrierCount = static_cast<uint32_t>(upload_barriers_.size()), .pImageMemoryBarriers = upload_barriers_.data()};
+        vkCmdPipelineBarrier2(cmd, &post_dep);
         copies_.clear();
     }
 
@@ -732,7 +900,7 @@ namespace lyren::gfx {
     }
 
     void Renderer::poll_completed() {
-        for (Target *t : targets_) {
+        for (const auto &t : targets_) {
             for (auto &s : t->slots) {
                 if (s.serial > completed_ && vkGetFenceStatus(ctx_.device, s.fence) == VK_SUCCESS) {
                     completed_ = s.serial;
