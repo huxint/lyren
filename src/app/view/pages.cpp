@@ -2338,11 +2338,11 @@ namespace lyren {
                 ui.open_menu(x - height - gap, y + height + 6, std::move(items));
             }
         } else if (browser_.route().page == Page::playlist) {
-            const auto &list = browser_.route().list;
-            const auto *info = list ? list->playlist.get() : nullptr;
+            const auto list = browser_.route().list;
             const auto &caps = provider(c).capabilities;
             const bool editable = c.owned && caps.playlist_edit;
             if (caps.collect_playlists && c.collectable && !c.owned && list) {
+                const auto *info = list->playlist.get();
                 const bool on = library_.kept(c.source, Library::Preference::playlist, c.id, info ? info->collected : std::nullopt).value_or(false);
                 const float w = std::max(ui.button_width(lyren::tr("Saved"), true), ui.button_width(lyren::tr("Save"), true));
                 if (labelled("collect-playlist", on ? lyren::tr("Saved") : lyren::tr("Save"), on ? "star-fill" : "star", w)) {
@@ -2361,6 +2361,7 @@ namespace lyren {
             if (!editable && list && !list->loading && square("playlist-refresh", "refresh-cw", lyren::tr("Refresh"))) {
                 spawn(browser_.load_list(list, Page::playlist, c));
             }
+            const auto *info = list ? list->playlist.get() : nullptr;
             const bool has_about = info && !info->about.empty();
             const bool can_more = editable || (list && !list->tracks.empty()) || has_about;
             if (can_more && square("playlist-more", "ellipsis", lyren::tr("More"))) {

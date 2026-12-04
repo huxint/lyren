@@ -104,7 +104,7 @@ namespace lyren::audio {
                 o->pause_ramp_.store(false, std::memory_order_release);
                 o->stream_active_.store(false, std::memory_order_release);
                 pw_stream_set_active(o->stream_, false);
-                o->publish_timing({});
+                o->invalidate_timing();
             }
             return 0;
         }
@@ -358,20 +358,43 @@ namespace lyren::audio {
         const uint32_t v = timing_ver_.load(std::memory_order_relaxed);
         timing_ver_.store(v + 1, std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_release);
-        timing_ = snap;
+        timing_.epoch.store(snap.epoch, std::memory_order_relaxed);
+        timing_.steady_origin_ns.store(snap.steady_origin_ns, std::memory_order_relaxed);
+        timing_.delay.store(snap.delay, std::memory_order_relaxed);
+        timing_.rate_num.store(snap.rate_num, std::memory_order_relaxed);
+        timing_.rate_denom.store(snap.rate_denom, std::memory_order_relaxed);
+        timing_.queued.store(snap.queued, std::memory_order_relaxed);
+        timing_.buffered.store(snap.buffered, std::memory_order_relaxed);
+        timing_.size.store(snap.size, std::memory_order_relaxed);
+        timing_.stream_rate.store(snap.stream_rate, std::memory_order_relaxed);
+        timing_.valid.store(snap.valid, std::memory_order_relaxed);
         timing_ver_.store(v + 2, std::memory_order_release);
     }
 
     Output::TimingSnapshot Output::read_timing() const {
+        const uint64_t expected_epoch = timing_epoch_.load(std::memory_order_acquire);
         for (int tries = 0; tries < 4; ++tries) {
             const uint32_t v1 = timing_ver_.load(std::memory_order_acquire);
             if ((v1 & 1u) != 0) {
                 continue;
             }
-            const TimingSnapshot snap = timing_;
+            TimingSnapshot snap;
+            snap.epoch = timing_.epoch.load(std::memory_order_relaxed);
+            snap.steady_origin_ns = timing_.steady_origin_ns.load(std::memory_order_relaxed);
+            snap.delay = timing_.delay.load(std::memory_order_relaxed);
+            snap.rate_num = timing_.rate_num.load(std::memory_order_relaxed);
+            snap.rate_denom = timing_.rate_denom.load(std::memory_order_relaxed);
+            snap.queued = timing_.queued.load(std::memory_order_relaxed);
+            snap.buffered = timing_.buffered.load(std::memory_order_relaxed);
+            snap.size = timing_.size.load(std::memory_order_relaxed);
+            snap.stream_rate = timing_.stream_rate.load(std::memory_order_relaxed);
+            snap.valid = timing_.valid.load(std::memory_order_relaxed);
             std::atomic_thread_fence(std::memory_order_acquire);
             if (timing_ver_.load(std::memory_order_relaxed) == v1) {
-                return snap;
+                if (snap.valid && snap.epoch == expected_epoch) {
+                    return snap;
+                }
+                return {};
             }
         }
         return {};
@@ -390,7 +413,7 @@ namespace lyren::audio {
         stream_active_.store(false, std::memory_order_release);
         pause_ramp_.store(false, std::memory_order_release);
         volume_ready_.store(false, std::memory_order_release);
-        publish_timing({});
+        invalidate_timing();
         ring_.reset();
         cap_ = 0;
         fmt_ = {};
@@ -460,7 +483,7 @@ namespace lyren::audio {
         sync_eq();
         meter_.reset(f.rate);
         publish({});
-        publish_timing({});
+        invalidate_timing();
 
         if (auto r = create_stream_locked(); !r) {
             pw_thread_loop_unlock(loop_);
@@ -764,10 +787,12 @@ namespace lyren::audio {
         submit();
 
         if (pw_time t{}; pw_stream_get_time_n(stream_, &t, sizeof t) == 0 && t.rate.denom > 0) {
+            const uint64_t epoch = timing_epoch_.load(std::memory_order_acquire);
             const uint64_t pw_now = pw_stream_get_nsec(stream_);
             const int64_t steady_now = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
             const int64_t age_ns = t.now ? static_cast<int64_t>(pw_now - static_cast<uint64_t>(t.now)) : 0;
             publish_timing({
+                .epoch = epoch,
                 .steady_origin_ns = t.now ? steady_now - age_ns : 0,
                 .delay = t.delay,
                 .rate_num = t.rate.num,
@@ -811,7 +836,7 @@ namespace lyren::audio {
                 if (stream_) {
                     pw_stream_set_active(stream_, false);
                 }
-                publish_timing({});
+                invalidate_timing();
             } else {
                 // Keep the stream running for ~10 ms while process() fades the audio down to silence.
                 pause_ramp_.store(true, std::memory_order_release);

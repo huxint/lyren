@@ -170,6 +170,7 @@ namespace lyren::audio {
             float gain = 1.f;
         };
         struct TimingSnapshot {
+            uint64_t epoch = 0;
             int64_t steady_origin_ns = 0;
             int64_t delay = 0;
             uint32_t rate_num = 0;
@@ -180,6 +181,18 @@ namespace lyren::audio {
             uint32_t stream_rate = 0;
             bool valid = false;
         };
+        struct TimingSlot {
+            std::atomic<uint64_t> epoch{0};
+            std::atomic<int64_t> steady_origin_ns{0};
+            std::atomic<int64_t> delay{0};
+            std::atomic<uint32_t> rate_num{0};
+            std::atomic<uint32_t> rate_denom{0};
+            std::atomic<uint64_t> queued{0};
+            std::atomic<uint64_t> buffered{0};
+            std::atomic<uint64_t> size{0};
+            std::atomic<uint32_t> stream_rate{0};
+            std::atomic<bool> valid{false};
+        };
         static constexpr size_t boundary_slots = 4;
 
         friend struct StreamEvents;
@@ -189,6 +202,9 @@ namespace lyren::audio {
         Result<void> create_stream_locked();
         void reconnect_stream_locked();
         void publish_timing(const TimingSnapshot &snap);
+        void invalidate_timing() {
+            timing_epoch_.fetch_add(1, std::memory_order_release);
+        }
         TimingSnapshot read_timing() const;
         void sync_eq();
         void process();
@@ -264,9 +280,10 @@ namespace lyren::audio {
         Meter meter_;                   // realtime thread
         std::array<std::atomic<float>, 4> level_{};
 
-        // Lock-free timing snapshot published by process() so UI-thread position()/latency_ms()/graph_rate() never take loop_.
+        // Single-writer lock-free timing snapshot published by process() so UI-thread position()/latency_ms()/graph_rate() never take loop_.
+        std::atomic<uint64_t> timing_epoch_{1};
         std::atomic<uint32_t> timing_ver_{0};
-        TimingSnapshot timing_{};
+        TimingSlot timing_{};
     };
 
 } // namespace lyren::audio

@@ -307,7 +307,7 @@ namespace lyren {
         const float cy = bar.y + bar.h * 0.5f;
         p.rect({bar.x, cy - track_h * 0.5f, bar.w, track_h}, t.text.with_alpha(0.14f), track_h * 0.5f);
         const float fill_x = bar.x + bar.w * from;
-        const float fill_w = std::clamp(bar.w * (value - from), 0.f, bar.w * (to - from));
+        const float fill_w = std::clamp(bar.w * (value - from), 0.f, std::max(0.f, bar.w * (to - from)));
         if (fill_w > 0) {
             p.rect({fill_x, cy - track_h * 0.5f, fill_w, track_h}, t.accent, track_h * 0.5f);
         }

@@ -475,7 +475,7 @@ namespace lyren::ui {
             h += m.action ? item_h : sep_h;
         }
         w = std::clamp(w + 68, 176.f, 320.f);
-        float x = std::clamp(menu_x_, 4.f, width - w - 4);
+        float x = std::clamp(menu_x_, 4.f, std::max(4.f, width - w - 4));
         float y = menu_y_ + h > height - 4 ? std::max(4.f, menu_y_ - h) : menu_y_;
         Rect r{x, y, w, h};
         layer_ = Layer::popup;

@@ -358,8 +358,9 @@ namespace lyren {
         const float clock_w = std::ceil(std::max(p.measure(whole, numbers), p.measure("0:00", numbers))) + 2;
         const Rect elapsed = ui::cut_left(r, clock_w), total = ui::cut_right(r, clock_w);
         r = r.inset(10, 0);
+        r.w = std::max(0.f, r.w);
         const auto [from, to] = clock.playable_span();
-        const float sx = r.x + r.w * from, width = r.w * (to - from), cy = r.y + r.h / 2;
+        const float sx = r.x + r.w * from, width = std::max(0.f, r.w * (to - from)), cy = r.y + r.h / 2;
 
         const auto [chorus_from, chorus_to] = playback_.highlight();
         const bool has_chorus = chorus_to > chorus_from && duration > 0;
@@ -372,7 +373,7 @@ namespace lyren {
             ui::Enabled possible(ui, seekable, 1);
             it = ui.interact(id, r);
         }
-        const float pointer = (ui.input().x - r.x) / r.w;
+        const float pointer = r.w > 0 ? (ui.input().x - r.x) / r.w : 0.f;
         if (it.pressed && pointer >= from && pointer <= to) {
             dragging_ = true;
             dragged_ = false;

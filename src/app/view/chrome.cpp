@@ -131,7 +131,7 @@ namespace lyren {
         }
         const float w = std::min(400.f, r.w - 24);
         if (w > 120) {
-            const float x = std::clamp(center_x - w / 2, r.x + 12, r.right() - 12 - w);
+            const float x = std::clamp(center_x - w / 2, r.x + 12, std::max(r.x + 12, r.right() - 12 - w));
             const ui::Id search_id = ui.id("search");
             const Rect search_box{x, bar.y + (bar.h - control::medium) / 2, w, control::medium};
             auto sync_suggestions = [&] {

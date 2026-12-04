@@ -434,7 +434,7 @@ TEST_CASE("Qishui SEO playback follows player info and passes its key to the str
     CHECK(stream->url == base + "/audio");
     auto spool = audio::Spool::url(http, stream->url);
     auto opened = audio::open_decoder(*spool, stream->decrypt_key);
-    REQUIRE_MESSAGE(opened, opened.error());
+    REQUIRE_MESSAGE(opened, (opened ? std::string{} : opened.error()));
     auto &decoder = *opened;
     CHECK(decoder->format == audio::Format{22050, 2});
     std::array<float, 2048> samples;
