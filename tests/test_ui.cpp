@@ -30,9 +30,9 @@ TEST_CASE("bezier curves hit their ends and follow the CSS reference values") {
 
 TEST_CASE("spring motion settles without oscillation and is independent of frame rate") {
     Spring s;
-    float previous = 0;
+    double previous = 0;
     for (int i = 0; i < 120; ++i) {
-        s.advance(1, 1.f / 120, 0.28f);
+        s.advance(1, 1.0 / 120, 0.28);
         CHECK(s.value >= previous);
         CHECK(s.value <= 1);
         previous = s.value;
@@ -55,9 +55,9 @@ TEST_CASE("spring motion settles without oscillation and is independent of frame
 
 TEST_CASE("spring retargeting preserves velocity and handles long frame gaps") {
     Spring s;
-    s.advance(1, 0.07f, 0.28f);
-    float value = s.value, velocity = s.velocity;
-    s.advance(0, 0, 0.28f);
+    s.advance(1, 0.07, 0.28);
+    double value = s.value, velocity = s.velocity;
+    s.advance(0, 0, 0.28);
     CHECK(s.value == value);
     CHECK(s.velocity == velocity);
     // Changing direction decelerates the old motion instead of immediately reversing it.
@@ -69,6 +69,14 @@ TEST_CASE("spring retargeting preserves velocity and handles long frame gaps") {
     s.advance(0, 10, 0.28f);
     CHECK(s.value == doctest::Approx(0));
     CHECK(s.velocity == doctest::Approx(0));
+
+    // Large targets (e.g. follower counts > 2^24 or listening seconds > 65536) advance cleanly by +1 and converge.
+    Spring large{51'098'000.0};
+    for (int i = 0; i < 120; ++i) {
+        large.advance(51'098'001.0, 1.0 / 60.0, 0.26);
+    }
+    CHECK(std::abs(large.value - 51'098'001.0) < 1e-4);
+    CHECK(std::abs(large.velocity) < 1e-3);
 }
 
 TEST_CASE("lyric wave settles through word gaps and sustained notes") {

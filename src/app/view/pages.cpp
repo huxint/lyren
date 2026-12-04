@@ -1231,10 +1231,10 @@ namespace lyren {
 
             const float roll_in = ui.progress(browser_.entered, 540.f, ease::emphasized);
             const float tab_wave = ui.progress(browser_.tab_since, 520.f, ease::standard);
-            const auto shown_secs = static_cast<int64_t>(std::llround(std::max(0.f, ui.spring(ui.id("roll-sec"), static_cast<float>(stats.total_seconds), 340.f) * roll_in)));
-            const int shown_plays = static_cast<int>(std::lround(std::max(0.f, ui.spring(ui.id("roll-plays"), static_cast<float>(stats.total_plays), 320.f) * roll_in)));
-            const int shown_songs = static_cast<int>(std::lround(std::max(0.f, ui.spring(ui.id("roll-songs"), static_cast<float>(stats.unique_tracks), 320.f) * roll_in)));
-            const int shown_artists = static_cast<int>(std::lround(std::max(0.f, ui.spring(ui.id("roll-artists"), static_cast<float>(stats.unique_artists), 320.f) * roll_in)));
+            const auto shown_secs = static_cast<int64_t>(std::llround(std::max(0.0, ui.spring_d(ui.id("roll-sec"), static_cast<double>(stats.total_seconds), 340.f) * roll_in)));
+            const int shown_plays = static_cast<int>(std::lround(std::max(0.0, ui.spring_d(ui.id("roll-plays"), static_cast<double>(stats.total_plays), 320.f) * roll_in)));
+            const int shown_songs = static_cast<int>(std::lround(std::max(0.0, ui.spring_d(ui.id("roll-songs"), static_cast<double>(stats.unique_tracks), 320.f) * roll_in)));
+            const int shown_artists = static_cast<int>(std::lround(std::max(0.0, ui.spring_d(ui.id("roll-artists"), static_cast<double>(stats.unique_artists), 320.f) * roll_in)));
 
             // Acoustic Chronometer hero card: canonical card surface + two-phase L-curve wide <-> narrow morph.
             const float hero_in = ui.cascade(browser_.entered, 0, pace::arrive);

@@ -12,8 +12,8 @@ namespace lyren::ui {
     // Spring motion: response is the time to cover 99% of a step, in seconds. With bounce (0..1) it overshoots a
     // little and settles back; 0 is critically damped.
     struct Spring {
-        float value = 0, velocity = 0;
-        void advance(float target, float dt, float response, float bounce = 0);
+        double value = 0, velocity = 0;
+        void advance(double target, double dt, double response, double bounce = 0);
     };
 
     namespace ease {

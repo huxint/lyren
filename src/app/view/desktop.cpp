@@ -301,15 +301,16 @@ namespace lyren {
             return mix(Rect{center, pill.y + pill_h / 2, 0, 0}, end, open);
         };
         ui.push_clip(panel.inset(1));
-        const float live = ui.anim(ui.id("island-live"), playback_.playing() ? 1 : 0, 420);
+        const bool motion_on = t.motion > 0;
+        const float live = ui.anim(ui.id("island-live"), playback_.playing() && motion_on ? 1 : 0, 420);
         auto meter = [&](float cx, float cy, float alpha) {
             for (int i = 0; i < 4; ++i) {
                 float h = 3 + 11 * live * level(ui.now, i);
                 p.rect({cx - 8.75f + 5 * static_cast<float>(i), cy - h / 2, 2.5f, h}, t.accent.with_alpha(alpha), 1.25f);
             }
         };
-        if (live > 0 && playback_.playing()) {
-            ui.keep_animating();
+        if (live >= 1 && playback_.playing() && motion_on) {
+            ui.wake(ui.now + 0.05);
         }
 
         // The cover travels from the pill into the card's corner, a disc becoming a rounded square.

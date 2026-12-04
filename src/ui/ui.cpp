@@ -232,15 +232,16 @@ namespace lyren::ui {
         return v;
     }
 
-    float Ui::spring(Id id, float target, float response_ms, float bounce) {
+    double Ui::spring_d(Id id, double target, float response_ms, float bounce) {
         auto [it, fresh] = springs_.try_emplace(id, Following{{target}, target, now, frame_});
         Following &s = it->second;
-        float response = response_ms * theme_->motion / 1000;
+        const double response = static_cast<double>(response_ms) * theme_->motion / 1000.0;
         if (response > 0) {
-            s.motion.advance(s.target, static_cast<float>(now - s.time), response, bounce);
+            s.motion.advance(s.target, now - s.time, response, bounce);
         }
         s.target = target, s.time = now, s.frame = frame_;
-        if (response == 0 || (std::abs(s.motion.value - target) < 0.005f && std::abs(s.motion.velocity) < 0.05f)) {
+        const double eps = std::max(0.005, std::abs(target) * 1e-9);
+        if (response == 0 || (std::abs(s.motion.value - target) < eps && std::abs(s.motion.velocity) < eps * 10.0)) {
             s.motion = {target};
         } else {
             animating_ = true;

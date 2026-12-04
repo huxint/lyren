@@ -317,7 +317,7 @@ namespace lyren {
                 animating = true;
             }
         }
-        const float lift = std::clamp(drag_lift_.value, 0.f, 1.f);
+        const float lift = std::clamp(static_cast<float>(drag_lift_.value), 0.f, 1.f);
         const float speed_k = dragging_ ? std::clamp(std::abs(drag_vel_) / 900.f, 0.f, 1.f) : 0.f;
 
         const int sim_first = std::max(0, first - 6);
@@ -409,7 +409,7 @@ namespace lyren {
                 return std::pair{0.f, static_cast<float>(i) * row_h};
             }
             const auto &rm = motion(i);
-            return std::pair{rm.x.value, rm.y.value};
+            return std::pair{static_cast<float>(rm.x.value), static_cast<float>(rm.y.value)};
         };
         // One highlight glides on song changes and rides directly with its row while reordering.
         const float lit = ui.anim(ui.id("queue-lit"), live_current >= 0 ? 1 : 0, pace::steady);
@@ -442,7 +442,7 @@ namespace lyren {
         const int elevated = dragging_ ? drag_from_ : (settle_idx_ >= 0 && lift > 0.001f ? settle_idx_ : -1);
         if (lit > 0 && live_current >= 0 && live_current < live_count && live_current != elevated) {
             const float cur_x = position(live_current).first;
-            p.rect({view.x + cur_x + 2, view.y + current_y_.value - off + 2, view.w - cur_x - 4, row_h - 4}, t.accent.with_alpha(0.12f * lit), t.radius_s());
+            p.rect({view.x + cur_x + 2, view.y + static_cast<float>(current_y_.value) - off + 2, view.w - cur_x - 4, row_h - 4}, t.accent.with_alpha(0.12f * lit), t.radius_s());
         }
 
         auto draw_row = [&](int i, float row_lift, bool interactive) {

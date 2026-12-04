@@ -68,6 +68,8 @@ namespace lyren {
         double entered_at;
         ui::Color card_fill;
         int card_index = 0;
+        float card_dy = 0;
+        float extra_dy = 0;
 
         Rect row(float h, bool first, bool last) {
             auto &p = ui.painter();
@@ -77,12 +79,12 @@ namespace lyren {
                     y += 16;
                 }
                 const float c_in = ui.cascade(entered_at, card_index++, pace::arrive);
-                y += (1 - c_in) * 8;
+                card_dy = (1 - c_in) * 8;
             }
-            const Rect rr{x, y, w, h};
+            const Rect rr{x, y + card_dy + extra_dy, w, h};
             p.rect(rr, card_fill, {first ? radius : 0, first ? radius : 0, last ? radius : 0, last ? radius : 0});
             if (!first) {
-                p.rect({x + 20, y, w - 40, 1}, t.line(0.65f));
+                p.rect({x + 20, rr.y, w - 40, 1}, t.line(0.65f));
             }
             y += h;
             return rr;
@@ -1101,7 +1103,9 @@ namespace lyren {
         const bool norm_now = env_.config.playback.normalize;
 
         const Rect head_row = rows.row(72, true, false);
-        quality_header(ui, head_row.inset(20, 14), quality);
+        if (head_row.bottom() >= ui.clip().y && head_row.y <= ui.clip().bottom()) {
+            quality_header(ui, head_row.inset(20, 14), quality);
+        }
 
         if (rows.segmented("quality", lyren::tr("Audio quality"), {}, names, quality, false, true)) {
             shell_.set_setting("playback", "quality", std::format("\"{}\"", values[static_cast<size_t>(quality)]));
@@ -1389,7 +1393,7 @@ namespace lyren {
         }
         const float mode_in = ui.progress(lyrics_mode_since_, pace::arrive);
         Fade mode_fade(p, mode_in);
-        rows.y += (1 - mode_in) * 8;
+        rows.extra_dy = (1 - mode_in) * 8;
 
         if (mode == 0) {
             const auto &lyric_opts = env_.config.desktop_lyrics;
@@ -1400,13 +1404,15 @@ namespace lyren {
             const float line_count = lyric_opts.lines == 1 ? 1.f : 2.f;
             const Rect stage_r = rows.row(line_count * row_height + 2 * std::round(size * 0.24f) + 28, true, false);
             const Rect wall = stage_r.inset(14);
-            wallpaper(ui, wall, rows.radius - 4);
-            ui.push_clip(wall);
-            {
-                UseTheme on_desktop(ui, shell_.stage_theme());
-                shell_.desktop.floating(ui, wall, false);
+            if (wall.bottom() >= ui.clip().y && wall.y <= ui.clip().bottom()) {
+                wallpaper(ui, wall, rows.radius - 4);
+                ui.push_clip(wall);
+                {
+                    UseTheme on_desktop(ui, shell_.stage_theme());
+                    shell_.desktop.floating(ui, wall, false);
+                }
+                ui.pop_clip();
             }
-            ui.pop_clip();
 
             {
                 const std::array line_labels{lyren::tr("One line"), lyren::tr("Two lines")};
@@ -1475,13 +1481,15 @@ namespace lyren {
             const float expanded_h = island_options.translation && playback_.has_translation() ? 296.f : 272.f;
             const Rect stage_r = rows.row(std::lerp(100.f, expanded_h, open), true, false);
             const Rect wall = stage_r.inset(14);
-            wallpaper(ui, wall, rows.radius - 4);
-            ui.push_clip(wall);
-            {
-                UseTheme on_desktop(ui, shell_.stage_theme());
-                shell_.desktop.island(ui, wall.x + wall.w / 2, wall.y + 18, false);
+            if (wall.bottom() >= ui.clip().y && wall.y <= ui.clip().bottom()) {
+                wallpaper(ui, wall, rows.radius - 4);
+                ui.push_clip(wall);
+                {
+                    UseTheme on_desktop(ui, shell_.stage_theme());
+                    shell_.desktop.island(ui, wall.x + wall.w / 2, wall.y + 18, false);
+                }
+                ui.pop_clip();
             }
-            ui.pop_clip();
             ui.pop_id();
 
             bool cover_on = island_options.cover;
@@ -1873,7 +1881,7 @@ namespace lyren {
         const float rail_x = m.x + m.w * 0.42f, rail_w = m.w * 0.36f;
         const bool wave_on = env_.config.interface.progress == ProgressStyle::wave;
         constexpr float tau = 2 * std::numbers::pi_v<float>;
-        const bool live = playback_.playing() && ui.theme().motion > 0;
+        const bool live = wave_on && playback_.playing() && ui.theme().motion > 0;
         const float speed = live ? 1.f / ui.theme().motion : 0.f;
         const float phase = live ? -static_cast<float>(std::fmod(ui.now * 1.1 * speed, 1.0)) * tau : 0.f;
         const float prog = live ? 0.42f + 0.14f * std::sin(static_cast<float>(ui.now) * 0.7f * speed) : 0.48f;

@@ -209,11 +209,17 @@ namespace lyren::ui {
         float anim(Id id, float target, float ms = 160, Bezier curve = ease::standard);
         // Position and velocity stay continuous when retargeted. response_ms reaches 99% of a step; bounce (0..1)
         // overshoots a little.
-        float spring(Id id, float target, float response_ms = 280, float bounce = 0);
+        double spring_d(Id id, double target, float response_ms = 280, float bounce = 0);
+        float spring(Id id, float target, float response_ms = 280, float bounce = 0) {
+            return static_cast<float>(spring_d(id, static_cast<double>(target), response_ms, bounce));
+        }
         // A spring's value as of its last call, or fallback before the first.
-        float spring_value(Id id, float fallback) const {
+        double spring_value_d(Id id, double fallback) const {
             auto it = springs_.find(id);
             return it == springs_.end() ? fallback : it->second.motion.value;
+        }
+        float spring_value(Id id, float fallback) const {
+            return static_cast<float>(spring_value_d(id, static_cast<double>(fallback)));
         }
         // Hover and press for a widget that interact() just returned it for.
         Feel feel(Id id, const Interaction &it, float hover_ms = 150) {
@@ -360,7 +366,7 @@ namespace lyren::ui {
         };
         struct Following {
             Spring motion;
-            float target;
+            double target;
             double time;
             uint64_t frame;
         };

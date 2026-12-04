@@ -513,11 +513,12 @@ namespace lyren {
     // one arriving slides in after it. Any other change shows at once.
     template <class Text>
     void rolling_count(ui::Ui &ui, ui::Id id, ui::Rect r, int count, Text &&text, const ui::TextStyle &style, ui::Align align = ui::Align::left) {
-        const auto target = static_cast<float>(count);
-        const bool step = std::abs(target - std::round(ui.spring_value(id, target))) <= 1;
-        const float value = ui.spring(id, target, step ? 260 : 0);
-        const float low = std::floor(value), turn = value - low;
-        if (turn == 0) {
+        const auto target = static_cast<double>(count);
+        const bool step = std::abs(target - std::round(ui.spring_value_d(id, target))) <= 1.0;
+        const double value = ui.spring_d(id, target, step ? 260 : 0);
+        const double low = std::floor(value);
+        const float turn = static_cast<float>(value - low);
+        if (turn == 0.f) {
             return ui.label(r, text(static_cast<int>(low)), style, align);
         }
         const std::string from = text(static_cast<int>(low)), to = text(static_cast<int>(std::ceil(value)));
