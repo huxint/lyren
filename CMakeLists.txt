@@ -228,8 +228,17 @@ target_link_libraries(lyren PRIVATE lyren_lib)
 
 include(GNUInstallDirs)
 install(TARGETS lyren RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-install(FILES assets/lyren.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
-install(FILES assets/lyren.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+set(lyren_icon_dir "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps")
+install(FILES assets/lyren.svg DESTINATION "${lyren_icon_dir}")
+# Application menus can load the SVG directly before refreshing the icon theme cache.
+install(CODE "
+    set(lyren_icon_path \"${lyren_icon_dir}/lyren.svg\")
+    set(lyren_desktop_path \"${CMAKE_INSTALL_DATADIR}/applications/lyren.desktop\")
+    cmake_path(ABSOLUTE_PATH lyren_icon_path BASE_DIRECTORY \"\${CMAKE_INSTALL_PREFIX}\")
+    cmake_path(ABSOLUTE_PATH lyren_desktop_path BASE_DIRECTORY \"\${CMAKE_INSTALL_PREFIX}\")
+    configure_file(\"${CMAKE_CURRENT_SOURCE_DIR}/assets/lyren.desktop.in\" \"\$ENV{DESTDIR}\${lyren_desktop_path}\" @ONLY)
+    list(APPEND CMAKE_INSTALL_MANIFEST_FILES \"\${lyren_desktop_path}\")
+")
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/lyren)
 
 add_executable(lyren-probe tools/lyren-probe.cpp)

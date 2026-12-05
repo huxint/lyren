@@ -72,10 +72,10 @@ jobs:
 
       - name: Verify install layout
         run: |
-          cmake --install build --prefix /tmp/lyren-stage/usr
+          DESTDIR=/tmp/lyren-stage cmake --install build --prefix /usr
           test -x /tmp/lyren-stage/usr/bin/lyren
-          test -f /tmp/lyren-stage/usr/share/applications/lyren.desktop
-          test -f /tmp/lyren-stage/usr/share/icons/hicolor/scalable/apps/lyren.svg
+          icon=$(sed -n 's/^Icon=//p' /tmp/lyren-stage/usr/share/applications/lyren.desktop)
+          cmp assets/lyren.svg "/tmp/lyren-stage$icon"
           test -f /tmp/lyren-stage/usr/share/licenses/lyren/LICENSE
 
   asan:

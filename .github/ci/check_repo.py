@@ -59,12 +59,12 @@ def check_deps_cmake() -> list[str]:
 
 
 def check_desktop_file() -> list[str]:
-    path = ROOT / "assets/lyren.desktop"
+    path = ROOT / "assets/lyren.desktop.in"
     if not path.is_file():
         return [f"missing {path.relative_to(ROOT)}"]
     text = path.read_text("utf-8")
     errors: list[str] = []
-    for required in ("Name=Lyren", "Exec=lyren", "Icon=lyren", "StartupWMClass=lyren"):
+    for required in ("Name=Lyren", "Exec=lyren", "StartupWMClass=lyren"):
         if required not in text:
             errors.append(f"{path.relative_to(ROOT)}: missing {required!r}")
     return errors
