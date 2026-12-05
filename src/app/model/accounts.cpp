@@ -133,7 +133,7 @@ namespace lyren {
         }
         if (source == browser_.active()) {
             browser_.ensure();
-            spawn(browser_.warm(source));
+            browser_.warm(source);
         }
         if (env_.signed_in(source)) {
             co_await library_.load(source);
@@ -360,8 +360,8 @@ namespace lyren {
         }
         if (source == browser_.active()) {
             browser_.ensure();
+            browser_.warm(source);
         }
-        spawn(browser_.warm(source));
         env_.redraw();
     }
 

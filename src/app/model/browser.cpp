@@ -310,7 +310,7 @@ namespace lyren {
         }
         ensure();
         if (platform_changed) {
-            spawn(warm(active_.source));
+            warm(active_.source);
         }
         env_.redraw();
     }
@@ -344,7 +344,7 @@ namespace lyren {
             tab_since = env_.now();
             ++navigations_;
             ensure();
-            spawn(warm(active_.source));
+            warm(active_.source);
             if (on_change) {
                 on_change();
             }
@@ -480,15 +480,27 @@ namespace lyren {
         }
     }
 
-    Task<void> Browser::warm(Source source) {
-        if (source == Source::local) {
-            co_return;
+    void Browser::warm(Source source) {
+        const auto index = static_cast<size_t>(source);
+        if (index >= warm_tasks_.size()) {
+            return;
         }
+        auto &task = warm_tasks_[index];
+        if (task.done()) {
+            task = warm_catalog(source);
+            task.await_suspend({}).resume();
+        }
+    }
+
+    Task<void> Browser::warm_catalog(Source source) {
         // Visible work starts first; unvisited platforms must not fill the image budget at startup.
         co_await lyren::sleep{env_.loop, 200ms};
+        if (source != active_.source) {
+            co_return;
+        }
         auto &lib = library_.shelf(source);
         const auto &p = env_.provider(source);
-        if (source == active_.source && !lib.recommended.loaded && !lib.recommended.loading) {
+        if (!lib.recommended.loaded && !lib.recommended.loading) {
             co_await library_.load_recommended(source);
         }
         if (source == active_.source && p.capabilities.toplists && !lib.toplists.loaded && !lib.toplists.loading) {

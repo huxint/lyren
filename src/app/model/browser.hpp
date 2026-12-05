@@ -154,7 +154,7 @@ namespace lyren {
         // Loads what the page on show still lacks.
         void ensure();
         // Fills a platform's browse pages ahead of their first visit.
-        Task<void> warm(Source source);
+        void warm(Source source);
 
         // Search.
         std::string query; // as typed
@@ -266,6 +266,7 @@ namespace lyren {
         std::shared_ptr<TrackList> cached_list(const Card &card, Page page, bool create);
         std::shared_ptr<Artist> cached_artist(const Card &card);
         void enter(Route route, int direction);
+        Task<void> warm_catalog(Source source);
         void on_library(const Library::Event &event);
         template <class F>
         void each_route(F &&visit);
@@ -300,6 +301,7 @@ namespace lyren {
         int empty_tab_ = 0;
         Listing empty_listing_;
         Selection selection_;
+        std::array<Task<void>, platforms.size()> warm_tasks_;
     };
 
 } // namespace lyren

@@ -171,6 +171,9 @@ namespace lyren {
         explicit operator bool() const noexcept {
             return static_cast<bool>(h_);
         }
+        bool done() const noexcept {
+            return !h_ || h_.done();
+        }
         bool await_ready() const noexcept {
             return false;
         }

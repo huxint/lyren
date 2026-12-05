@@ -1004,6 +1004,29 @@ TEST_CASE("ProviderRegistry isolates accountless local and multi-instance subson
     CHECK(same(browser.route().list->tracks.front(), home_track));
 }
 
+TEST_CASE("Browser cancels an in-flight catalog warm-up on destruction") {
+    struct CatalogService : test::Service {
+        test::Gate request;
+        Task<Result<std::vector<Card>>> recommended_playlists() override {
+            co_await request;
+            co_return std::vector<Card>{};
+        }
+    };
+    ModelRig<CatalogService> rig;
+    Library library(rig.env);
+    Social social(rig.env, library);
+    {
+        Browser browser(rig.env, library, social, Source::netease);
+        browser.warm(Source::netease);
+        rig.loop.after(220ms, [&] {
+            rig.loop.quit();
+        });
+        rig.loop.run();
+        REQUIRE(rig.service.request.waiting());
+    }
+    CHECK_FALSE(rig.service.request.waiting());
+}
+
 TEST_CASE("Browser merges search history with debounced provider suggestions and cancels stale lookups") {
     ModelRig rig;
     Store store(":memory:");
