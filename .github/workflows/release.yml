@@ -41,8 +41,6 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
-      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -53,13 +51,10 @@ jobs:
         run: |
           set -euo pipefail
           version="${TAG#v}"
-          pkgdir="/tmp/lyren-pkg"
-          rm -rf "$pkgdir"
-          mkdir -p "$pkgdir"
+          pkgdir="$(mktemp -d)"
 
           tarball="lyren-${version}.tar.gz"
-          url="https://github.com/${{ github.repository }}/archive/refs/tags/${TAG}.tar.gz"
-          curl -fLsS --retry 5 --retry-delay 3 -o "${pkgdir}/${tarball}" "$url"
+          git archive --format=tar.gz --prefix="lyren-${version}/" -o "${pkgdir}/${tarball}" HEAD
           src_sha="$(sha256sum "${pkgdir}/${tarball}" | awk '{print $1}')"
 
           python3 .github/ci/render_pkgbuild.py \
@@ -72,13 +67,15 @@ jobs:
 
           mkdir -p dist aur
           cp "${pkgdir}"/lyren-*.pkg.tar.zst dist/
-          cp "${pkgdir}/PKGBUILD" dist/PKGBUILD
+          cp "${pkgdir}/${tarball}" "${pkgdir}/PKGBUILD" dist/
           cp "${pkgdir}/PKGBUILD" "${pkgdir}/.SRCINFO" aur/
-          (cd dist && sha256sum lyren-*.pkg.tar.zst > SHA256SUMS)
+          (cd dist && sha256sum lyren-*.pkg.tar.zst "$tarball" > SHA256SUMS)
           ls -la dist
 
       - name: Upload assets to GitHub Release
-        run: gh release upload "$TAG" dist/lyren-*.pkg.tar.zst dist/SHA256SUMS dist/PKGBUILD --clobber
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" dist/lyren-*.pkg.tar.zst dist/lyren-*.tar.gz dist/SHA256SUMS dist/PKGBUILD --clobber
 
       - name: Upload AUR metadata artifact
         uses: actions/upload-artifact@v4

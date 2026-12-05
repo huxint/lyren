@@ -102,15 +102,15 @@ jobs:
         id: run
         shell: bash
         run: |
-          set -uo pipefail
+          set -u
           chmod +x ./lyren-probe
           tmp="$(mktemp -d)"
           trap 'rm -rf "$tmp"' EXIT
+          status=0
           XDG_CONFIG_HOME="$tmp/config" \
           XDG_STATE_HOME="$tmp/state" \
           XDG_CACHE_HOME="$tmp/cache" \
-          timeout 90 ./lyren-probe "${{ matrix.platform }}" smoke > probe.log 2>&1
-          status=$?
+          timeout 90 ./lyren-probe "${{ matrix.platform }}" smoke > probe.log 2>&1 || status=$?
           cat probe.log
           {
             echo "### API Probe: \`${{ matrix.platform }}\`"
