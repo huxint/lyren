@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Lyren
+GenericName=Music Player
+Comment=Native Wayland music player
+Exec=lyren %U
+Icon=lyren
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+MimeType=audio/mpeg;audio/flac;audio/mp4;audio/ogg;audio/opus;audio/wav;audio/x-wav;
+StartupNotify=true
+StartupWMClass=lyren

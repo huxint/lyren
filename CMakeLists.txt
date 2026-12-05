@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.0)
-project(lyren LANGUAGES C CXX)
+project(lyren VERSION 0.1.0 LANGUAGES C CXX) # x-release-please-version
 
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -12,6 +12,7 @@ endif()
 
 option(LYREN_LTO "Optimize across translation units in optimized builds" ON)
 option(LYREN_NATIVE "Tune optimized builds for this machine's CPU" OFF)
+option(LYREN_WERROR "Treat project compiler warnings as errors" OFF)
 if(LYREN_LTO)
     include(CheckIPOSupported)
     check_ipo_supported(LANGUAGES C CXX)
@@ -120,6 +121,7 @@ target_compile_options(
     PUBLIC -Wall
            -Wextra
            -Wno-missing-field-initializers
+           $<$<BOOL:${LYREN_WERROR}>:-Werror>
            --embed-dir=${CMAKE_SOURCE_DIR}/assets
            $<$<COMPILE_LANGUAGE:CXX>:-fcontracts>
            $<$<COMPILE_LANGUAGE:CXX>:$<IF:$<CONFIG:Debug>,-fcontract-evaluation-semantic=enforce,-fcontract-evaluation-semantic=ignore>>)
@@ -223,6 +225,12 @@ add_shaders(lyren_ui shaders/ui.vert shaders/ui.frag)
 
 add_executable(lyren src/main.cpp)
 target_link_libraries(lyren PRIVATE lyren_lib)
+
+include(GNUInstallDirs)
+install(TARGETS lyren RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES assets/lyren.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES assets/lyren.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
+install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/lyren)
 
 add_executable(lyren-probe tools/lyren-probe.cpp)
 target_link_libraries(lyren-probe PRIVATE lyren_base PkgConfig::QRENCODE glaze)

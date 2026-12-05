@@ -42,6 +42,7 @@ cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan
 | `-DBUILD_TESTING=OFF` | `ON` | 仅构建 `lyren` 主程序与 `lyren-probe` 命令行工具 |
 | `-DLYREN_LTO=OFF` | `ON` | 关闭 Release / RelWithDebInfo 的链接时优化 (LTO) |
 | `-DLYREN_NATIVE=ON` | `OFF` | 按本机 CPU 优化 (`-march=native`)；产物需兼容架构运行 |
+| `-DLYREN_WERROR=ON` | `OFF` | 将项目编译告警视为错误 (`-Werror`，CI 默认开启) |
 | `-DLYREN_TEST_GRAPHICS=ON` | `OFF` | 启用 Wayland / Vulkan 图形集成测试 (需 `kwin_wayland`) |
 
 ## 配置与数据
