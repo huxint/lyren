@@ -16,6 +16,7 @@
   ],
   "packages": {
     ".": {
+      "initial-version": "0.1.0",
       "changelog-path": "CHANGELOG.md",
       "extra-files": [
         {

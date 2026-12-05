@@ -31,6 +31,8 @@ env:
 jobs:
   build-probe:
     runs-on: ubuntu-latest
+    outputs:
+      platforms: ${{ steps.select.outputs.platforms }}
     container:
       image: ghcr.io/huxint/lyren-ci:latest
       credentials:
@@ -63,6 +65,16 @@ jobs:
             -DFETCHCONTENT_BASE_DIR="$DEPS_DIR"
           cmake --build build --target lyren-probe
 
+      - name: Select target platforms
+        id: select
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.platform }}" != "all" ]; then
+            echo "platforms=[\"${{ inputs.platform }}\"]" >> "$GITHUB_OUTPUT"
+          else
+            echo 'platforms=["ncm","qq","qishui","kugou","bodian"]' >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: lyren-probe
@@ -80,8 +92,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        platform: [ncm, qq, qishui, kugou, bodian]
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == matrix.platform
+        platform: ${{ fromJSON(needs.build-probe.outputs.platforms) }}
     steps:
       - uses: actions/download-artifact@v4
         with:
