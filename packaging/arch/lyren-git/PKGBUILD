@@ -1,0 +1,77 @@
+# Maintainer: huxint <https://github.com/huxint/lyren>
+pkgname=lyren-git
+pkgver=0.1.0.r0.g0000000
+pkgrel=1
+pkgdesc="Native C++26 Wayland music player with Vulkan UI and PipeWire audio (git)"
+arch=('x86_64')
+url="https://github.com/huxint/lyren"
+license=('MIT')
+options=('!debug')
+depends=(
+  'curl'
+  'flac'
+  'fontconfig'
+  'freetype2'
+  'giflib'
+  'harfbuzz'
+  'libfdk-aac'
+  'libjpeg-turbo'
+  'libogg'
+  'libpipewire'
+  'libpng'
+  'libvorbis'
+  'libwebp'
+  'libxkbcommon'
+  'mpg123'
+  'openssl'
+  'opus'
+  'qrencode'
+  'sqlite'
+  'systemd-libs'
+  'taglib'
+  'vulkan-icd-loader'
+  'wayland'
+  'zlib'
+)
+makedepends=(
+  'cmake'
+  'git'
+  'ninja'
+  'shaderc'
+)
+checkdepends=(
+  'dbus'
+  'noto-fonts'
+  'noto-fonts-cjk'
+)
+provides=('lyren')
+conflicts=('lyren')
+source=("lyren::git+${url}.git")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd lyren
+  if git describe --long --tags --abbrev=7 >/dev/null 2>&1; then
+    git describe --long --tags --abbrev=7 | sed 's/^v//;s/\([^-]*-g\)/r\1/;s/-/./g'
+  else
+    printf '0.1.0.r%s.g%s\n' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+  fi
+}
+
+build() {
+  cmake -S lyren -B build -G Ninja \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_PREFIX=/usr \
+    -DLYREN_LTO=OFF \
+    -DLYREN_NATIVE=OFF \
+    -Wno-dev
+  cmake --build build
+}
+
+check() {
+  ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+}

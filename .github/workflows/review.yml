@@ -1,0 +1,62 @@
+name: Review
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: review-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    container:
+      image: ghcr.io/huxint/lyren-ci:latest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check clang-format on changed C/C++ files
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            range="${{ github.event.pull_request.base.sha }}...${{ github.sha }}"
+            mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$range")
+          elif [ "${{ github.event_name }}" = "push" ] && [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ] && git cat-file -e "${{ github.event.before }}^{commit}" 2>/dev/null; then
+            range="${{ github.event.before }}..${{ github.sha }}"
+            mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$range")
+          else
+            mapfile -t files < <(git ls-files src tests tools)
+          fi
+
+          cpp_files=()
+          for f in "${files[@]}"; do
+            case "$f" in
+              *.c|*.cc|*.cpp|*.cxx|*.h|*.hh|*.hpp|*.hxx)
+                [ -f "$f" ] && cpp_files+=("$f")
+                ;;
+            esac
+          done
+
+          if [ "${#cpp_files[@]}" -eq 0 ]; then
+            echo "No C/C++ files to check."
+            exit 0
+          fi
+
+          echo "Checking ${#cpp_files[@]} file(s) with clang-format..."
+          clang-format --style=file --dry-run --Werror "${cpp_files[@]}"
+
+      - name: Check repository hygiene
+        run: python3 .github/ci/check_repo.py

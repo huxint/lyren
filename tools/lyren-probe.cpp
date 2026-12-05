@@ -4,7 +4,7 @@
 //   lyren-probe [ncm|qq|qishui|kugou|bodian] <command> [args...]
 //
 // Common provider commands (default provider is ncm):
-//   search <query> [tracks|albums|artists|playlists] [offset]
+//   smoke | search <query> [tracks|albums|artists|playlists] [offset]
 //   url <id> [standard|higher|exhigh|lossless|hires] | lyrics <id>
 //   album <id> | artist <id> | playlist <id> | top | recommend | guess
 //   new-songs [area] | new-albums [area] [offset] | saved-playlists | categories
@@ -732,6 +732,149 @@ namespace {
         co_return std::unexpected(std::format("unknown command {}", cmd));
     }
 
+    Task<Result<void>> run_smoke(Provider &p, Source source) {
+        int passed = 0, warned = 0, failed = 0;
+        auto report = [&](std::string_view step, bool ok_state, std::string_view detail, bool soft = false) {
+            if (ok_state) {
+                ++passed;
+                std::println("[OK]   {:<10} : {}", step, detail);
+            } else if (soft) {
+                ++warned;
+                std::println("[WARN] {:<10} : {}", step, detail);
+            } else {
+                ++failed;
+                std::println("[FAIL] {:<10} : {}", step, detail);
+            }
+        };
+
+        std::println("smoke {} (anonymous read-only)", platform(source).id);
+        report("init", true, "initialized");
+
+        Card top_card, rec_card;
+        if (p.capabilities.toplists) {
+            if (auto r = co_await p.toplists(); r && !r->empty()) {
+                top_card = r->front();
+                report("toplists", true, std::format("{} charts (first: {})", r->size(), top_card.title));
+            } else {
+                report("toplists", false, r ? "empty chart list" : r.error());
+            }
+        }
+
+        if (auto r = co_await p.recommended_playlists(); r && !r->empty()) {
+            rec_card = r->front();
+            report("recommend", true, std::format("{} playlists (first: {})", r->size(), rec_card.title));
+        } else {
+            report("recommend", false, r ? "empty playlist list" : r.error());
+        }
+
+        std::vector<Track> candidates;
+        if (auto r = co_await p.search("陈奕迅", SearchKind::tracks, 0, 10); r && !r->tracks.empty()) {
+            report("search", true, std::format("{} tracks (total {}, next {})", r->tracks.size(), r->total, r->next_offset));
+            candidates.insert(candidates.end(), r->tracks.begin(), r->tracks.end());
+        } else {
+            report("search", false, r ? "empty search result" : r.error());
+        }
+
+        const Card &list_card = !rec_card.id.empty() ? rec_card : top_card;
+        if (!list_card.id.empty()) {
+            if (auto r = co_await p.tracks(list_card); r && !r->empty()) {
+                report("playlist", true, std::format("{} tracks from {}", r->size(), list_card.id));
+                const size_t take = std::min<size_t>(5, r->size());
+                candidates.insert(candidates.end(), r->begin(), r->begin() + static_cast<std::ptrdiff_t>(take));
+            } else {
+                report("playlist", false, r ? "empty playlist tracks" : r.error());
+            }
+        } else {
+            report("playlist", false, "no playlist card available from discovery");
+        }
+
+        auto pick_track = [&](auto pred) -> const Track * {
+            const auto it = std::ranges::find_if(candidates, pred);
+            return it == candidates.end() ? nullptr : &*it;
+        };
+        const Track *sample = pick_track([](const Track &t) {
+            return !t.id.empty() && !t.paid && !t.album_id.empty() && !t.artist_id.empty();
+        });
+        if (!sample) {
+            sample = pick_track([](const Track &t) {
+                return !t.id.empty();
+            });
+        }
+        const Track *with_album = pick_track([](const Track &t) {
+            return !t.album_id.empty();
+        });
+        const Track *with_artist = pick_track([](const Track &t) {
+            return !t.artist_id.empty();
+        });
+
+        if (with_album) {
+            if (auto r = co_await p.album(with_album->album_id); r && !r->tracks.empty()) {
+                report("album", true, std::format("{} tracks (artist: {})", r->tracks.size(), r->artist));
+            } else {
+                report("album", false, r ? "empty album tracks" : r.error());
+            }
+        } else {
+            report("album", false, "no album_id in candidate tracks", true);
+        }
+
+        if (with_artist) {
+            if (auto r = co_await p.artist(with_artist->artist_id); r && !r->name.empty()) {
+                report("artist", true, std::format("{} (songs {}, albums {})", r->name, r->songs, r->albums));
+            } else {
+                report("artist", false, r ? "empty artist name" : r.error());
+            }
+        } else {
+            report("artist", false, "no artist_id in candidate tracks", true);
+        }
+
+        if (sample) {
+            std::string lyric_err = "empty lyrics";
+            bool lyric_ok = false;
+            const size_t tries = std::min<size_t>(3, candidates.size());
+            for (size_t i = 0; i < tries; ++i) {
+                if (candidates[i].id.empty()) {
+                    continue;
+                }
+                if (auto r = co_await p.lyrics(candidates[i]); r && !r->empty()) {
+                    report("lyrics", true, std::format("{} lines for {}", r->size(), candidates[i].title));
+                    lyric_ok = true;
+                    break;
+                } else if (!r) {
+                    lyric_err = r.error();
+                }
+            }
+            if (!lyric_ok) {
+                report("lyrics", false, lyric_err);
+            }
+
+            if (p.capabilities.comments[0]) {
+                if (auto r = co_await p.comments(Subject::song, sample->id, true, 1, ""); r) {
+                    report("comments", true, std::format("{} items (total {})", r->comments.size(), r->total));
+                } else {
+                    report("comments", false, r.error());
+                }
+            }
+
+            const Track *playable = pick_track([](const Track &t) {
+                return !t.id.empty() && !t.paid;
+            });
+            const Track &target = playable ? *playable : *sample;
+            if (auto r = co_await p.stream(target, Quality::standard); r && !r->url.empty()) {
+                report("stream", true, std::format("level {}{}", r->level, r->trial ? " (trial)" : ""), true);
+            } else {
+                report("stream", false, r ? "empty stream URL" : r.error(), true);
+            }
+        } else {
+            report("lyrics", false, "no candidate track available");
+        }
+
+        std::println("summary: {} passed, {} warned, {} failed", passed, warned, failed);
+        if (failed > 0) {
+            co_return std::unexpected("");
+        }
+        co_return Result<void>{};
+    }
+
     Task<Result<void>> run_qishui_check(qishui::Qishui &qs, std::span<const std::string> args) {
         std::string settings_json;
         const std::string first = read_file_or_value(arg_at(args, 0));
@@ -821,7 +964,7 @@ namespace {
             const std::string_view cmd = args[0];
             const auto rest = args.subspan(1);
             creds::Credentials credentials;
-            const bool load_creds = !(qishui_ptr && cmd == "check" && !rest.empty());
+            const bool load_creds = cmd != "smoke" && !(qishui_ptr && cmd == "check" && !rest.empty());
             if (load_creds) {
                 auto saved = co_await creds::load(loop);
                 if (!saved) {
@@ -849,6 +992,12 @@ namespace {
                 }
             }
 
+            if (cmd == "smoke") {
+                if (auto r = co_await run_smoke(*owned, source); !r) {
+                    fail(r.error());
+                }
+                co_return;
+            }
             if (ncm_ptr && cmd == "call") {
                 if (rest.empty()) {
                     co_return fail("Expected call <uri> [fields] [weapi|clientlog]");
@@ -927,16 +1076,16 @@ int main(int argc, char **argv) {
     }
     if (!args.empty()) {
         for (std::string_view cmd :
-             {"search",       "url",        "lyrics", "login",    "account", "new-songs", "new-albums", "saved-playlists", "comments", "replies", "post-comment",
-              "like-comment", "album",      "artist", "playlist", "top",     "recommend", "guess",      "categories",      "square",   "similar", "collect-playlist",
-              "library",      "collection", "call"}) {
+             {"smoke",        "search", "url",    "lyrics",   "login", "account",   "new-songs", "new-albums", "saved-playlists", "comments", "replies",          "post-comment",
+              "like-comment", "album",  "artist", "playlist", "top",   "recommend", "guess",     "categories", "square",          "similar",  "collect-playlist", "library",
+              "collection",   "call"}) {
             if (args[0] == cmd) {
                 return provider_command(Source::netease, args);
             }
         }
     }
     std::println(stderr, "usage: lyren-probe [--debug] play <url|file> [wait:MS seek:S pause play vol:V open:SRC quit ...]\n"
-                         "       lyren-probe [ncm|qq|qishui|kugou|bodian] search|url|lyrics|album|artist|playlist|top|recommend|guess ...\n"
+                         "       lyren-probe [ncm|qq|qishui|kugou|bodian] smoke|search|url|lyrics|album|artist|playlist|top|recommend|guess ...\n"
                          "       lyren-probe [ncm|qq|qishui|kugou|bodian] new-songs|new-albums|saved-playlists|categories|square|similar|collect-playlist ...\n"
                          "       lyren-probe [ncm|qq|qishui|kugou|bodian] comments|replies|post-comment|like-comment|login|account|library|collection ...\n"
                          "       lyren-probe [ncm] call <uri> [fields] [weapi|clientlog]\n"
