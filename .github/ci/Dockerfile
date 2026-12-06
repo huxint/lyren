@@ -5,39 +5,25 @@ RUN pacman -Syu --noconfirm --needed \
       ccache \
       clang \
       cmake \
-      curl \
       dbus \
-      flac \
       fontconfig \
-      freetype2 \
-      giflib \
       git \
       github-cli \
-      harfbuzz \
-      libfdk-aac \
-      libjpeg-turbo \
-      libogg \
       libpipewire \
-      libpng \
-      libvorbis \
-      libwebp \
       libxkbcommon \
-      mpg123 \
       ninja \
       noto-fonts \
       noto-fonts-cjk \
       openssh \
-      openssl \
-      opus \
       python \
-      qrencode \
+      python-pip \
       shaderc \
-      sqlite \
       systemd-libs \
-      taglib \
       vulkan-icd-loader \
-      wayland \
-      zlib && \
+      wayland && \
+    python -m venv /opt/conan && \
+    /opt/conan/bin/pip install --no-cache-dir conan && \
+    ln -s /opt/conan/bin/conan /usr/local/bin/conan && \
     pacman -Scc --noconfirm && \
     fc-cache -f && \
     useradd -m builder && \

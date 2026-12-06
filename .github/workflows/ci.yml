@@ -27,6 +27,7 @@ concurrency:
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 500M
+  CONAN_HOME: ${{ github.workspace }}/.conan-cache
   DEPS_DIR: ${{ github.workspace }}/.deps-cache
 
 jobs:
@@ -41,6 +42,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Conan packages
+        uses: actions/cache@v4
+        with:
+          path: .conan-cache
+          key: conan-${{ hashFiles('conanfile.py', '.github/ci/Dockerfile') }}
+
       - name: Cache FetchContent dependencies
         uses: actions/cache@v4
         with:
@@ -54,10 +61,14 @@ jobs:
           key: ccache-build-${{ github.sha }}
           restore-keys: ccache-build-
 
+      - name: Install Conan dependencies
+        run: |
+          conan profile detect --exist-ok
+          conan install . --build=missing
+
       - name: Configure
         run: |
-          cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          cmake --preset default \
             -DLYREN_LTO=OFF \
             -DLYREN_WERROR=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
@@ -65,10 +76,10 @@ jobs:
             -DFETCHCONTENT_BASE_DIR="$DEPS_DIR"
 
       - name: Build
-        run: cmake --build build
+        run: cmake --build --preset default
 
       - name: Test
-        run: ctest --test-dir build --output-on-failure
+        run: ctest --preset default
 
       - name: Verify install layout
         run: |
@@ -93,6 +104,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Conan packages
+        uses: actions/cache@v4
+        with:
+          path: .conan-cache
+          key: conan-${{ hashFiles('conanfile.py', '.github/ci/Dockerfile') }}
+
       - name: Cache FetchContent dependencies
         uses: actions/cache@v4
         with:
@@ -105,6 +122,11 @@ jobs:
           path: .ccache
           key: ccache-asan-${{ github.sha }}
           restore-keys: ccache-asan-
+
+      - name: Install Conan dependencies
+        run: |
+          conan profile detect --exist-ok
+          conan install . --build=missing
 
       - name: Configure
         run: |
@@ -134,6 +156,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Cache Conan packages
+        uses: actions/cache@v4
+        with:
+          path: .conan-cache
+          key: conan-${{ hashFiles('conanfile.py', '.github/ci/Dockerfile') }}
+
       - name: Cache FetchContent dependencies
         uses: actions/cache@v4
         with:
@@ -146,6 +174,11 @@ jobs:
           path: .ccache
           key: ccache-tsan-${{ github.sha }}
           restore-keys: ccache-tsan-
+
+      - name: Install Conan dependencies
+        run: |
+          conan profile detect --exist-ok
+          conan install . --build=missing
 
       - name: Configure
         run: |

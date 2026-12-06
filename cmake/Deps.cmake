@@ -1,5 +1,6 @@
 # Build-time-only dependencies (headers, protocol XML) are fetched and pinned
-# here. Runtime libraries come from the system (pkg-config).
+# here. Cross-platform libraries come from Conan (conanfile.py), while Linux
+# desktop system libraries come from the host (pkg-config).
 include(FetchContent)
 
 FetchContent_Declare(
@@ -58,15 +59,64 @@ add_library(nexus INTERFACE)
 target_include_directories(nexus SYSTEM INTERFACE ${nexus_SOURCE_DIR}/include)
 target_link_libraries(nexus INTERFACE Threads::Threads)
 
+# Linux desktop/system libraries come from the host via pkg-config.
 find_package(PkgConfig REQUIRED)
+pkg_check_modules(SDBUS REQUIRED IMPORTED_TARGET libsystemd)
+pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
 pkg_check_modules(
-  SYSLIBS
+  LINUX_UI
   REQUIRED
   IMPORTED_TARGET
   vulkan
   wayland-client
   xkbcommon
-  freetype2
-  harfbuzz
-  fontconfig
-  libpng)
+  fontconfig)
+
+# Cross-platform third-party libraries come from Conan (CMakeDeps).
+find_package(CURL REQUIRED)
+find_package(OpenSSL REQUIRED)
+find_package(ZLIB REQUIRED)
+find_package(mpg123 REQUIRED)
+find_package(flac REQUIRED)
+find_package(fdk-aac REQUIRED)
+find_package(Ogg REQUIRED)
+find_package(Opus REQUIRED)
+find_package(Vorbis REQUIRED)
+find_package(freetype REQUIRED)
+find_package(harfbuzz REQUIRED)
+find_package(PNG REQUIRED)
+find_package(libjpeg-turbo REQUIRED)
+find_package(WebP REQUIRED)
+find_package(GIF REQUIRED)
+find_package(libqrencode REQUIRED)
+find_package(SQLite3 REQUIRED)
+find_package(taglib REQUIRED)
+
+add_library(lyren_deps_media INTERFACE)
+target_link_libraries(
+  lyren_deps_media
+  INTERFACE CURL::libcurl
+            OpenSSL::Crypto
+            ZLIB::ZLIB
+            MPG123::libmpg123
+            FLAC::FLAC
+            FDK-AAC::fdk-aac
+            Ogg::ogg
+            Opus::opus
+            Vorbis::vorbisfile)
+
+add_library(lyren_deps_text INTERFACE)
+target_link_libraries(lyren_deps_text INTERFACE Freetype::Freetype
+                                                harfbuzz::harfbuzz PNG::PNG)
+
+add_library(lyren_deps_image INTERFACE)
+target_link_libraries(
+  lyren_deps_image
+  INTERFACE libjpeg-turbo::libjpeg-turbo WebP::webp WebP::webpdemux GIF::GIF)
+
+add_library(lyren_deps_qrencode INTERFACE)
+target_link_libraries(lyren_deps_qrencode INTERFACE libqrencode::libqrencode)
+
+add_library(lyren_deps_model INTERFACE)
+target_link_libraries(
+  lyren_deps_model INTERFACE lyren_deps_qrencode SQLite::SQLite3 taglib::tag)

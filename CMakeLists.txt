@@ -55,21 +55,6 @@ const std::size_t icon_source_count = std::size(icon_sources);
     @ONLY)
 
 # Headless services, playback and persistence.
-pkg_check_modules(SDBUS REQUIRED IMPORTED_TARGET libsystemd)
-pkg_check_modules(
-    MEDIA
-    REQUIRED
-    IMPORTED_TARGET
-    libcurl
-    libcrypto
-    zlib
-    libmpg123
-    flac
-    fdk-aac
-    ogg
-    opus
-    vorbisfile
-    libpipewire-0.3)
 add_library(
     lyren_base STATIC
     src/core/log.cpp
@@ -115,7 +100,7 @@ add_library(
     src/media/provider.cpp
     src/media/lyrics.cpp)
 target_include_directories(lyren_base PUBLIC src)
-target_link_libraries(lyren_base PUBLIC PkgConfig::MEDIA PRIVATE glaze Threads::Threads PkgConfig::SDBUS)
+target_link_libraries(lyren_base PUBLIC lyren_deps_media PkgConfig::PIPEWIRE PRIVATE glaze Threads::Threads PkgConfig::SDBUS)
 target_compile_options(
     lyren_base
     PUBLIC -Wall
@@ -131,11 +116,6 @@ if(LYREN_NATIVE)
 endif()
 
 # Reusable window, rendering and UI code; tests do not need the application shell.
-pkg_check_modules(UILIBS REQUIRED IMPORTED_TARGET libturbojpeg libwebp libwebpdemux)
-find_package(GIF REQUIRED)
-pkg_check_modules(QRENCODE REQUIRED IMPORTED_TARGET libqrencode)
-pkg_check_modules(SQLITE3 REQUIRED IMPORTED_TARGET sqlite3)
-pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib)
 add_library(
     lyren_ui STATIC
     ${CMAKE_BINARY_DIR}/generated/icon_data.cpp
@@ -161,7 +141,7 @@ add_library(
     src/ui/text_box.cpp
     src/ui/frames.cpp
     src/ui/shortcuts.cpp)
-target_link_libraries(lyren_ui PUBLIC lyren_base PkgConfig::SYSLIBS vulkan_headers PRIVATE glaze PkgConfig::UILIBS GIF::GIF nanosvg)
+target_link_libraries(lyren_ui PUBLIC lyren_base PkgConfig::LINUX_UI lyren_deps_text vulkan_headers PRIVATE glaze lyren_deps_image nanosvg)
 
 # Headless application models (no Wayland, Vulkan, image or UI dependencies).
 add_library(
@@ -184,7 +164,7 @@ add_library(
     src/app/model/comments.cpp
     src/app/model/browser.cpp
     src/app/model/accounts.cpp)
-target_link_libraries(lyren_model PUBLIC lyren_base PkgConfig::SDBUS glaze PRIVATE PkgConfig::QRENCODE PkgConfig::SQLITE3 PkgConfig::TAGLIB)
+target_link_libraries(lyren_model PUBLIC lyren_base PkgConfig::SDBUS glaze PRIVATE lyren_deps_model)
 
 add_library(
     lyren_lib STATIC
@@ -242,7 +222,7 @@ install(CODE "
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/lyren)
 
 add_executable(lyren-probe tools/lyren-probe.cpp)
-target_link_libraries(lyren-probe PRIVATE lyren_base PkgConfig::QRENCODE glaze)
+target_link_libraries(lyren-probe PRIVATE lyren_base lyren_deps_qrencode glaze)
 
 if(BUILD_TESTING)
     add_executable(
@@ -269,7 +249,7 @@ if(BUILD_TESTING)
         tests/test_lyrics.cpp
         tests/test_image.cpp
         tests/test_model.cpp)
-    target_link_libraries(lyren_tests PRIVATE lyren_model lyren_ui doctest glaze)
+    target_link_libraries(lyren_tests PRIVATE lyren_model lyren_ui lyren_deps_image lyren_deps_model doctest glaze)
     target_compile_definitions(lyren_tests PRIVATE LYREN_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
     add_test(NAME unit COMMAND lyren_tests)
     set_tests_properties(unit PROPERTIES ENVIRONMENT "XDG_CACHE_HOME=${CMAKE_BINARY_DIR}/test-cache;NO_PROXY=127.0.0.1;no_proxy=127.0.0.1")

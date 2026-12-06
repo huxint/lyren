@@ -46,6 +46,12 @@ jobs:
         with:
           ref: ${{ env.TAG }}
 
+      - name: Cache Conan packages
+        uses: actions/cache@v4
+        with:
+          path: .conan-cache
+          key: conan-${{ hashFiles('conanfile.py', '.github/ci/Dockerfile') }}
+
       - name: Build Arch package (.pkg.tar.zst)
         shell: bash
         run: |
@@ -62,8 +68,10 @@ jobs:
             --source-sha256 "$src_sha" \
             --output "${pkgdir}/PKGBUILD"
 
-          chown -R builder:builder "$pkgdir"
-          su -s /bin/bash builder -c "cd '${pkgdir}' && makepkg --noconfirm && makepkg --printsrcinfo > .SRCINFO"
+          conan_home="${GITHUB_WORKSPACE}/.conan-cache"
+          mkdir -p "$conan_home"
+          chown -R builder:builder "$pkgdir" "$conan_home"
+          su -s /bin/bash builder -c "cd '${pkgdir}' && CONAN_HOME='${conan_home}' makepkg --noconfirm && makepkg --printsrcinfo > .SRCINFO"
 
           mkdir -p dist aur
           cp "${pkgdir}"/lyren-*.pkg.tar.zst dist/

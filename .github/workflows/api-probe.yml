@@ -26,6 +26,7 @@ permissions:
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
   CCACHE_MAXSIZE: 300M
+  CONAN_HOME: ${{ github.workspace }}/.conan-cache
   DEPS_DIR: ${{ github.workspace }}/.deps-cache
 
 jobs:
@@ -40,6 +41,12 @@ jobs:
         password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
+
+      - name: Cache Conan packages
+        uses: actions/cache@v4
+        with:
+          path: .conan-cache
+          key: conan-${{ hashFiles('conanfile.py', '.github/ci/Dockerfile') }}
 
       - name: Cache FetchContent dependencies
         uses: actions/cache@v4
@@ -56,14 +63,15 @@ jobs:
 
       - name: Build lyren-probe
         run: |
-          cmake -S . -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+          conan profile detect --exist-ok
+          conan install . --build=missing
+          cmake --preset default \
             -DBUILD_TESTING=OFF \
             -DLYREN_LTO=OFF \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DFETCHCONTENT_BASE_DIR="$DEPS_DIR"
-          cmake --build build --target lyren-probe
+          cmake --build --preset default --target lyren-probe
 
       - name: Select target platforms
         id: select

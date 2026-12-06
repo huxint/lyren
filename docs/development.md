@@ -4,33 +4,36 @@
 
 ## 环境与依赖
 
-运行环境需提供 Wayland 会话、Vulkan 驱动与 PipeWire 服务。CMake 通过 `find_package(GIF)` 查找 `giflib`，其余系统库通过 `pkg-config` 检测；构建期拉取的纯头文件与协议依赖版本固定于 [cmake/Deps.cmake](../cmake/Deps.cmake)。
+运行环境需提供 Wayland 会话、Vulkan 驱动与 PipeWire 服务。Linux 桌面系统库由宿主 `pkg-config` 检测，跨平台三方库由 [conanfile.py](../conanfile.py) 通过 Conan 2 管理并静态链接，构建期纯头文件与协议依赖版本固定于 [cmake/Deps.cmake](../cmake/Deps.cmake)。
 
 | 分类 | 依赖项 |
 |---|---|
-| **构建工具链** | 支持 C++26 的 GCC 16、CMake 4.0+、Ninja、`glslc`、`wayland-scanner` |
-| **Wayland 与图形** | `wayland-client`、`vulkan`、`xkbcommon` |
-| **文本与图像** | `freetype2`、`harfbuzz`、`fontconfig`、`libpng`、`libturbojpeg`、`libwebp`、`libwebpdemux`、`giflib` |
-| **音频与媒体** | `libpipewire-0.3`、`libmpg123`、`flac`、`fdk-aac`、`ogg`、`opus`、`vorbisfile`、`taglib` |
-| **网络、存储与系统** | `libcurl`、`libcrypto` (OpenSSL)、`zlib`、`sqlite3`、`libqrencode`、`libsystemd` |
+| **构建工具链** | 支持 C++26 的 GCC 16、CMake 4.0+、Conan 2、Ninja、`glslc`、`wayland-scanner` |
+| **宿主系统库 (`pkg-config`)** | `wayland-client`、`vulkan`、`xkbcommon`、`fontconfig`、`libpipewire-0.3`、`libsystemd` |
+| **Conan 跨平台库 ([conanfile.py](../conanfile.py))** | `libcurl`、`openssl`、`zlib`、`mpg123`、`flac`、`libfdk_aac`、`ogg`、`opus`、`vorbis`、`freetype`、`harfbuzz`、`libpng`、`libjpeg-turbo`、`libwebp`、`giflib`、`libqrencode`、`sqlite3`、`taglib` |
 
 ## 构建与测试
 
+首次构建前初始化 Conan profile 并安装依赖 (生成文件写入 `.cache/conan`，与 `.cache/deps` 一同被所有预设共享):
+
 ```sh
-cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
+conan profile detect --exist-ok
+conan install . --build=missing
+cmake --preset default
+cmake --build --preset default
 ./build/lyren
 ```
 
 执行已启用的测试套:
 
 ```sh
-ctest --test-dir build --output-on-failure
+ctest --preset default
 ```
 
-[CMakePresets.json](../CMakePresets.json) 内置了 AddressSanitizer / UBSan 与 ThreadSanitizer 预设:
+[CMakePresets.json](../CMakePresets.json) 内置了 `default` (`RelWithDebInfo`)、`release`、`asan` (AddressSanitizer / UBSan) 与 `tsan` (ThreadSanitizer) 预设，全部共享 `.cache/conan` 与 `.cache/deps`:
 
 ```sh
+cmake --preset release && cmake --build --preset release && ctest --preset release
 cmake --preset asan && cmake --build --preset asan && ctest --preset asan
 cmake --preset tsan && cmake --build --preset tsan && ctest --preset tsan
 ```

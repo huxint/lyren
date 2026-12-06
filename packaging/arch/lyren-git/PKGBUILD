@@ -8,33 +8,16 @@ url="https://github.com/huxint/lyren"
 license=('MIT')
 options=('!debug')
 depends=(
-  'curl'
-  'flac'
   'fontconfig'
-  'freetype2'
-  'giflib'
-  'harfbuzz'
-  'libfdk-aac'
-  'libjpeg-turbo'
-  'libogg'
   'libpipewire'
-  'libpng'
-  'libvorbis'
-  'libwebp'
   'libxkbcommon'
-  'mpg123'
-  'openssl'
-  'opus'
-  'qrencode'
-  'sqlite'
   'systemd-libs'
-  'taglib'
   'vulkan-icd-loader'
   'wayland'
-  'zlib'
 )
 makedepends=(
   'cmake'
+  'conan'
   'git'
   'ninja'
   'shaderc'
@@ -58,8 +41,14 @@ pkgver() {
   fi
 }
 
+prepare() {
+  conan profile detect --exist-ok
+  conan install lyren -of "$srcdir" --build=missing
+}
+
 build() {
   cmake -S lyren -B build -G Ninja \
+    -DCMAKE_TOOLCHAIN_FILE="$srcdir/.cache/conan/conan_toolchain.cmake" \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DLYREN_LTO=OFF \
