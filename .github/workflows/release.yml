@@ -71,7 +71,7 @@ jobs:
           conan_home="${GITHUB_WORKSPACE}/.conan-cache"
           mkdir -p "$conan_home"
           chown -R builder:builder "$pkgdir" "$conan_home"
-          su -s /bin/bash builder -c "cd '${pkgdir}' && CONAN_HOME='${conan_home}' makepkg --noconfirm && makepkg --printsrcinfo > .SRCINFO"
+          su -s /bin/bash builder -c "cd '${pkgdir}' && CONAN_HOME='${conan_home}' makepkg --nodeps --noconfirm && makepkg --printsrcinfo > .SRCINFO"
 
           mkdir -p dist aur
           cp "${pkgdir}"/lyren-*.pkg.tar.zst dist/

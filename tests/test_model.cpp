@@ -1911,4 +1911,5 @@ TEST_CASE("Browser playlist load backfills share-link cards on fetch and cache h
     library.toggle_like(make_track("l2"));
     CHECK(browser.route().list->tracks.size() == 2);
     CHECK(browser.route().list->playlist->count == 2);
+    rig.service.write.release();
 }
