@@ -21,6 +21,8 @@
   &nbsp;|&nbsp;
   <a href="#平台支持">平台支持</a>
   &nbsp;|&nbsp;
+  <a href="#安装">安装</a>
+  &nbsp;|&nbsp;
   <a href="#系统架构">系统架构</a>
   &nbsp;|&nbsp;
   <a href="#相关文档">相关文档</a>
@@ -104,6 +106,35 @@
 | **本地音乐库** | 文件夹自动扫描、按曲目 / 专辑 / 歌手浏览与即时筛选 | 无需账号 | `TagLib` 元数据解析、`inotify` 增量监听、本地歌单与 SQLite 索引 | 内嵌 / 同目录歌词与 ReplayGain 响度标签读取 |
 
 > 汽水音乐无需账号即可匿名搜索和播放公开曲目；接入个人账号与签名服务的配置与诊断方法见 [汽水账号连接](docs/integrations.md#汽水账号连接)。
+
+---
+
+## 安装
+
+运行需具备 **Wayland** 会话、**Vulkan** 驱动与 **PipeWire** 音频服务。
+
+### Arch Linux (预编译包)
+
+前往 [GitHub Releases](https://github.com/huxint/lyren/releases) 下载对应版本的 `lyren-<version>-1-x86_64.pkg.tar.zst` (可选用同页 `SHA256SUMS` 校验)，直接使用 `pacman` 安装:
+
+```sh
+sudo pacman -U lyren-<version>-1-x86_64.pkg.tar.zst
+```
+
+如需本地打包，也可以下载同页的 `PKGBUILD` 或使用仓库内的 [`packaging/arch/lyren-git/PKGBUILD`](packaging/arch/lyren-git/PKGBUILD) (构建最新 `main` 分支)，执行 `makepkg -si`。
+
+### 从源码构建
+
+其他 Linux 发行版需准备支持 C++26 的 GCC 16、CMake 4.0+、Conan 2、Ninja、`glslc`、`wayland-scanner` 及宿主桌面开发库 (`wayland-client`、`vulkan`、`xkbcommon`、`fontconfig`、`libpipewire-0.3`、`libsystemd`)，完整依赖与构建选项见 [构建、配置与开发](docs/development.md):
+
+```sh
+git clone https://github.com/huxint/lyren.git && cd lyren
+conan profile detect --exist-ok
+conan install . --build=missing
+cmake --preset release -DBUILD_TESTING=OFF
+cmake --build --preset release
+sudo cmake --install build-release --prefix /usr/local
+```
 
 ---
 
