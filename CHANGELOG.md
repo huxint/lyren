@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.1](https://github.com/huxint/lyren/compare/v0.1.0...v0.1.1) (2026-12-07)
+
+
+### Features
+
+* **media:** expand provider APIs, liked songs metadata, and fix API drift ([f4fab5a](https://github.com/huxint/lyren/commit/f4fab5a5bae3a301aa47aabfbafe2c2833924e19)), closes [#16](https://github.com/huxint/lyren/issues/16) [#17](https://github.com/huxint/lyren/issues/17) [#18](https://github.com/huxint/lyren/issues/18)
+* **media:** fill missing capabilities across QQ, KuGou, Bodian, and Qishui ([78a1489](https://github.com/huxint/lyren/commit/78a1489a6ef8149793a99d97076ed0bd95be665a))
+
+
+### Bug Fixes
+
+* **packaging:** use the installed SVG for the launcher icon ([946a0c9](https://github.com/huxint/lyren/commit/946a0c9bbbdca062fbe96ba8e40fd2f453207187))
+
 ## 0.1.0 (2026-12-05)
 
 
