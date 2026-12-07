@@ -140,11 +140,18 @@ namespace lyren::qishui {
         PlaylistInfo playlist_detail(const Json &value, bool owned, bool chart = false) {
             PlaylistInfo info;
             info.title = json::text(value, "title");
+            const auto &style = json::field(value, "style");
             info.cover = image(json::field(value, "url_cover"));
+            if (info.cover.empty()) {
+                info.cover = image(json::field(style, "bg_url"));
+            }
             const auto &owner = json::field(value, "owner");
             info.creator = json::text(owner, "nickname");
             info.creator_id = json::text(owner, "id");
             info.about = std::string(trim(json::text_view(json::field(value, "desc"))));
+            if (info.about.empty()) {
+                info.about = std::string(trim(json::text_view(json::field(style, "desc"))));
+            }
             const auto &stats = json::field(value, "stats");
             if (const auto &v = json::field(stats, "count_played"); v.is_number()) {
                 info.play_count = std::max<int64_t>(0, static_cast<int64_t>(json::number(v)));
@@ -442,6 +449,7 @@ namespace lyren::qishui {
                         .radio = true,
                         .radio_dislike = true,
                         .similar = true,
+                        .artist_intro = true,
                         .library = true,
                         .likes = true,
                         .playlist_edit = true,
@@ -451,6 +459,7 @@ namespace lyren::qishui {
                         .collect_albums = true,
                         .follow_artists = true,
                         .comments = {true, false, true},
+                        .comment_sort = true,
                         .comment_replies = true,
                         .comment_likes = true,
                         .comment_post = true,
@@ -975,7 +984,32 @@ namespace lyren::qishui {
         if (!info.is_object()) {
             co_return std::unexpected("Qishui Music returned no artist");
         }
-        co_return ArtistInfo{.name = json::text(info, "name"), .avatar = image(json::field(info, "url_avatar")), .songs = json::count(json::field(info, "count_tracks"))};
+        const auto &profile = json::field(info, "artist_profile");
+        std::string alias = std::string(trim(json::text_view(json::field(profile, "name_translation"))));
+        if (alias.empty()) {
+            for (const auto &item : json::array(json::field(profile, "alias"))) {
+                if (auto a = trim(json::text_view(item)); !a.empty()) {
+                    alias = std::string(a);
+                    break;
+                }
+            }
+        }
+        co_return ArtistInfo{
+            .name = json::text(info, "name"), .alias = std::move(alias), .avatar = image(json::field(info, "url_avatar")), .songs = json::count(json::field(info, "count_tracks"))};
+    }
+
+    Task<Result<std::vector<std::pair<std::string, std::string>>>> Qishui::artist_intro(std::string id) {
+        auto response = co_await ok(co_await client.call("/luna/pc/artists/" + encoding::url_encode(id), {{"locate_item_id", ""}}));
+        const auto &info = json::field(response, "artist_info");
+        if (!info.is_object()) {
+            co_return std::unexpected("Qishui Music returned no artist");
+        }
+        std::vector<std::pair<std::string, std::string>> out;
+        const auto &profile = json::field(info, "artist_profile");
+        if (auto intro = trim(json::text_view(json::field(profile, "intro"))); !intro.empty()) {
+            out.emplace_back("", std::string(intro));
+        }
+        co_return out;
     }
 
     Task<Result<Batch>> Qishui::artist_page(std::string id, int offset, bool albums) {
@@ -1007,12 +1041,16 @@ namespace lyren::qishui {
         return artist_page(std::move(id), offset, true);
     }
 
-    Task<Result<CommentPage>> Qishui::comments(Subject subject, std::string id, bool, int, std::string cursor) {
+    Task<Result<CommentPage>> Qishui::comments(Subject subject, std::string id, bool hot, int, std::string cursor) {
         if (subject == Subject::album) {
             co_return std::unexpected("Qishui Music does not provide album comments");
         }
-        auto response = co_await ok(co_await client.call(
-            "/luna/pc/comments", {{"group_id", id}, {"group_type", subject == Subject::song ? "0" : "4"}, {"cursor", cursor}, {"count", "20"}, {"image_strategy", "3"}}));
+        auto response = co_await ok(co_await client.call("/luna/pc/comments", {{"group_id", id},
+                                                                               {"group_type", subject == Subject::song ? "0" : "4"},
+                                                                               {"sort_type", hot ? "hot" : "time"},
+                                                                               {"cursor", cursor},
+                                                                               {"count", "20"},
+                                                                               {"image_strategy", "3"}}));
         co_return parse_comments(response, client.get("user_id"));
     }
 

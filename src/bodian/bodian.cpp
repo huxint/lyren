@@ -108,6 +108,11 @@ namespace lyren::bodian {
             uint64_t id = 0;
             Str name, pic, pubStr;
         };
+        struct BangPage {
+            Str name, pic, pub;
+            std::optional<int> total;
+            Vec<Song> musics;
+        };
         struct BangSection {
             Vec<Bang> bangList;
         };
@@ -122,10 +127,20 @@ namespace lyren::bodian {
             std::optional<Number> id;
             Str nickname, headImg;
         };
+        struct SearchUserInfo {
+            Str nickname, headImg, description, bgImg, ipCity;
+            std::optional<int> isVip;
+        };
+        struct SearchUser {
+            uint64_t id = 0, bid = 0;
+            Str ipCity;
+            std::optional<SearchUserInfo> userInfo;
+        };
         struct PubUser {
             std::optional<Number> id;
-            Str nickname, headImg, signature, intro, desc, background, bgImg;
-            std::optional<int> followCount, fansCount, vip;
+            Str nickname, headImg, signature, intro, desc, description, background, bgImg, ipCity;
+            std::optional<int> followCount, fansCount, vip, isVip;
+            std::optional<SearchUserInfo> userInfo;
         };
         struct Login {
             std::optional<Number> id, bid;
@@ -399,6 +414,33 @@ namespace lyren::bodian {
                     .commentable = false};
         }
 
+        std::string strip_ip_prefix(std::string value) {
+            constexpr std::string_view prefix = "IP：";
+            if (value.starts_with(prefix)) {
+                value.erase(0, prefix.size());
+            }
+            return value;
+        }
+
+        Card user_card(SearchUser &&user) {
+            std::string title, subtitle, cover;
+            if (user.userInfo) {
+                title = take(user.userInfo->nickname);
+                subtitle = take(user.userInfo->description, user.userInfo->ipCity);
+                cover = take(user.userInfo->headImg);
+            }
+            if (subtitle.empty()) {
+                subtitle = strip_ip_prefix(take(user.ipCity));
+            }
+            return {.kind = CardKind::user,
+                    .source = Source::bodian,
+                    .id = std::to_string(user.id ? user.id : user.bid),
+                    .title = std::move(title),
+                    .subtitle = std::move(subtitle),
+                    .cover = std::move(cover),
+                    .commentable = false};
+        }
+
         uint64_t resource_id(const Playlist &playlist) {
             return playlist.id;
         }
@@ -411,6 +453,9 @@ namespace lyren::bodian {
         }
         uint64_t resource_id(const Artist &artist) {
             return artist.artistId ? artist.artistId : artist.id;
+        }
+        uint64_t resource_id(const SearchUser &user) {
+            return user.id ? user.id : user.bid;
         }
 
         template <class T, class Convert>
@@ -584,7 +629,7 @@ namespace lyren::bodian {
                     return playlist_card(std::move(p));
                 });
             case SearchKind::users:
-                break;
+                return search_page<SearchUser>(reply, offset, limit, user_card);
         }
         return std::unexpected("Unsupported search category");
     }
@@ -614,13 +659,16 @@ namespace lyren::bodian {
 
     Bodian::Bodian(Loop &loop, net::Http &http, std::string base_url)
     : client(loop, http, std::move(base_url)) {
-        capabilities.toplists = capabilities.square = capabilities.artist_intro = true;
+        capabilities.search[4] = true;
+        capabilities.toplists = capabilities.square = capabilities.radio = capabilities.artist_intro = true;
         capabilities.library = capabilities.likes = capabilities.playlist_edit = capabilities.private_playlists = true;
         capabilities.collect_playlists = capabilities.collect_albums = capabilities.follow_artists = true;
         capabilities.comments = {true, false, false};
         capabilities.comment_sort = capabilities.comment_replies = capabilities.comment_likes = capabilities.comment_post = true;
         capabilities.qr_login = true;
         capabilities.profiles = capabilities.profile_playlists = true;
+        radio_title = "For You";
+        release_categories[0] = {{"17", "All"}};
         reload_after_edit = true;
     }
 
@@ -648,7 +696,7 @@ namespace lyren::bodian {
         if (!capabilities.supports_search(kind)) {
             co_return std::unexpected("Unsupported search category");
         }
-        constexpr std::array names{"music", "album", "artist", "playlist"};
+        constexpr std::array names{"music", "album", "artist", "playlist", "user"};
         Call call{.path = std::format("search/{}/list", names[static_cast<size_t>(kind)]),
                   .query = {{"keyword", std::move(query)}, {"pn", std::to_string(offset / limit)}, {"rn", std::to_string(limit)}}};
         if (kind == SearchKind::tracks) {
@@ -736,8 +784,28 @@ namespace lyren::bodian {
     }
 
     Task<Result<PlaylistInfo>> Bodian::playlist(Card card) {
-        if (card.kind != CardKind::playlist || card.id.starts_with("top:") || card.id.starts_with("ai:") || card.id.starts_with("module:")) {
+        if (card.kind != CardKind::playlist || card.id.starts_with("ai:") || card.id.starts_with("module:")) {
             co_return co_await Provider::playlist(std::move(card));
+        }
+        if (card.id.starts_with("top:")) {
+            const std::string path = "service/bang/" + card.id.substr(4) + "/musics";
+            auto first = co_await ok(parse<BangPage>(co_await client.call({.path = path, .query = {{"pn", "1"}, {"rn", "100"}}})));
+            if (!first.total || *first.total < 0 || (!first.musics && *first.total != 0)) {
+                co_return std::unexpected("Could not parse server response");
+            }
+            PlaylistInfo info{.title = take(first.name),
+                              .cover = take(first.pic),
+                              .count = *first.total,
+                              .commentable = false,
+                              .collectable = false,
+                              .tracks = tracks_of(std::move(first.musics))};
+            for (int offset = !info.tracks.empty() && 100 < *first.total ? 100 : -1; offset >= 0;) {
+                auto page = co_await ok(co_await track_page<"musics">(client, path, {}, offset, 100));
+                info.tracks.insert(info.tracks.end(), std::make_move_iterator(page.tracks.begin()), std::make_move_iterator(page.tracks.end()));
+                offset = page.next_offset;
+            }
+            info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
+            co_return info;
         }
         auto id = co_await ok(playlist_id(card.id));
         auto songs = co_await ok(co_await all_tracks<"list">(client, std::format("service/playlist/{}/musicList", id.id), {{"source", std::to_string(id.source)}}, true));
@@ -848,6 +916,17 @@ namespace lyren::bodian {
             }
             return out;
         });
+    }
+
+    Task<Result<std::vector<Track>>> Bodian::fm() {
+        auto reply = co_await client.call({.path = "service/home/module", .query = {{"moduleId", "3"}}});
+        co_return parse<ModuleData<Group>>(reply).transform([](auto data) {
+            return tracks_of(std::move(data.musicList));
+        });
+    }
+
+    Task<Result<std::vector<Track>>> Bodian::new_songs(std::string area) {
+        co_return co_await all_tracks<"musics">(client, "service/bang/" + (area.empty() ? std::string("17") : std::move(area)) + "/musics");
     }
 
     Task<Result<Categories>> Bodian::categories() {
@@ -1015,20 +1094,41 @@ namespace lyren::bodian {
     Task<Result<Profile>> Bodian::profile(std::string uid) {
         auto u = co_await ok(parse<PubUser>(co_await client.call({.path = "ucenter/users/pub/" + uid, .sign = true})));
         Profile out{.id = uid};
-        out.name = take(u.nickname);
-        out.avatar = take(u.headImg);
-        out.signature = take(u.signature, u.intro);
-        if (out.signature.empty()) {
-            out.signature = take(u.desc);
+        if (u.userInfo) {
+            out.name = take(u.userInfo->nickname);
+            out.avatar = take(u.userInfo->headImg);
+            out.signature = take(u.userInfo->description);
+            out.background = take(u.userInfo->bgImg);
+            out.location = strip_ip_prefix(take(u.userInfo->ipCity));
+            if (u.userInfo->isVip && *u.userInfo->isVip > 0) {
+                out.vip = true;
+            }
         }
-        out.background = take(u.background, u.bgImg);
+        if (out.name.empty()) {
+            out.name = take(u.nickname);
+        }
+        if (out.avatar.empty()) {
+            out.avatar = take(u.headImg);
+        }
+        if (out.signature.empty()) {
+            out.signature = take(u.signature, u.intro);
+        }
+        if (out.signature.empty()) {
+            out.signature = take(u.desc, u.description);
+        }
+        if (out.background.empty()) {
+            out.background = take(u.background, u.bgImg);
+        }
+        if (out.location.empty()) {
+            out.location = strip_ip_prefix(take(u.ipCity));
+        }
         if (u.followCount && *u.followCount >= 0) {
             out.follows = *u.followCount;
         }
         if (u.fansCount && *u.fansCount >= 0) {
             out.fans = *u.fansCount;
         }
-        if (u.vip && *u.vip > 0) {
+        if ((u.vip && *u.vip > 0) || (u.isVip && *u.isVip > 0)) {
             out.vip = true;
         }
         if (uid == client.get("uid")) {

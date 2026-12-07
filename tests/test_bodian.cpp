@@ -581,3 +581,63 @@ TEST_CASE("Bodian playlist detail populates cover, plays, saves, tags, and searc
     REQUIRE(tips);
     CHECK(*tips == std::vector<std::string>{"陈奕迅", "陈奕迅 孤勇者"});
 }
+
+TEST_CASE("Bodian user search, discover FM, new songs, and chart playlist metadata") {
+    auto users = bodian::parse_search(reply(R"({"total":2,"rn":2,"resultList":[
+            {"id":32402911,"ipCity":"山东","userInfo":{"nickname":"听友A","headImg":"https://img/a.jpg","description":"音乐爱好者"}},
+            {"bid":7096749,"ipCity":"北京","userInfo":{"nickname":"听友B","headImg":"https://img/b.jpg","description":""}}
+        ]})"),
+                                      SearchKind::users, 0, 20);
+    REQUIRE(users);
+    REQUIRE(users->cards.size() == 2);
+    CHECK(users->cards[0].kind == CardKind::user);
+    CHECK(users->cards[0].id == "32402911");
+    CHECK(users->cards[0].subtitle == "音乐爱好者");
+    CHECK(users->cards[1].id == "7096749");
+    CHECK(users->cards[1].subtitle == "北京");
+
+    test::Server server([&](std::string_view req) {
+        if (req.starts_with("GET /ucenter/users/pub/7096749?")) {
+            return test::ok(
+                R"({"code":200,"data":{"id":7096749,"userInfo":{"nickname":"周董迷","headImg":"https://img/u.jpg","bgImg":"https://img/bg.jpg","description":"音乐人","ipCity":"IP：大连","isVip":2}}})");
+        }
+        if (req.starts_with("GET /service/home/module?")) {
+            CHECK(req.contains("moduleId=3"));
+            return test::ok(R"({"code":200,"data":{"musicList":[{"id":101,"name":"电台歌","artist":"歌手","duration":200}]}})");
+        }
+        if (req.starts_with("GET /service/bang/17/musics?")) {
+            return test::ok(
+                R"({"code":200,"data":{"id":17,"name":"新歌榜","pic":"https://img/new.jpg","pub":"2026-12-06","total":1,"musics":[{"id":202,"name":"新歌","artist":"歌手","duration":180}]}})");
+        }
+        return test::ok(R"({"code":500,"msg":"unexpected"})");
+    });
+    Loop loop;
+    net::Http http;
+    bodian::Bodian provider(loop, http, server.url() + '/');
+
+    auto prof = run(loop, provider.profile("7096749"));
+    REQUIRE(prof);
+    CHECK(prof->name == "周董迷");
+    CHECK(prof->avatar == "https://img/u.jpg");
+    CHECK(prof->background == "https://img/bg.jpg");
+    CHECK(prof->signature == "音乐人");
+    CHECK(prof->location == "大连");
+    CHECK(prof->vip);
+
+    auto fm_tracks = run(loop, provider.fm());
+    REQUIRE(fm_tracks);
+    REQUIRE(fm_tracks->size() == 1);
+    CHECK(fm_tracks->front().id == "101");
+
+    auto fresh = run(loop, provider.new_songs(""));
+    REQUIRE(fresh);
+    REQUIRE(fresh->size() == 1);
+    CHECK(fresh->front().id == "202");
+
+    auto chart = run(loop, provider.playlist({.source = Source::bodian, .id = "top:17"}));
+    REQUIRE(chart);
+    CHECK(chart->title == "新歌榜");
+    CHECK(chart->cover == "https://img/new.jpg");
+    CHECK(chart->count == 1);
+    REQUIRE(chart->tracks.size() == 1);
+}

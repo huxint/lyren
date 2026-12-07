@@ -799,6 +799,7 @@ Lyren 将 `GetAll` 返回的榜单 ID 作为 `topId`，传 `num: 300` 读取当�
 | `playlist.PlaylistAllCategoriesServer` | `get_all_categories` | `qq:""` | `data.v_group[*].v_item`, 含 `id, name, status, source` |
 | `music.playlist.PlaylistSquare` | `GetRecommendFeed` | `From, Size` | `data.List[*].Playlist.basic`, 含 `HasMore, FromLimit` |
 | `playlist.HotRecommendServer` | `get_new_hot_recommend` | `cmd:0, page, daily_page, size` | 推荐模块，歌单见 `data.modules[*].grids` |
+| `music.recommend.RecommendFeed` | `get_recommend_feed` | `direction:0, page:1, v_cache:[], v_uniq:[], s_num:0` | 每日推荐，`v_shelf[*].v_niche[*].v_card` 中 `type:500, jumptype:10014`（`dirid:"202"` 为每日 30 首，其余为每日推荐歌单） |
 | `music.recommend.TrackRelationServer` | `GetRadarSong` | `Page:1, ReqType:0, FavSongs:[], EntranceSongs:[]` | 雷达推荐，歌曲见 `data.VecSongs[*].Track` |
 | `playlist.PlayListCategoryServer` | `get_category_content` | `caller, category_id, page, use_page:1, size` | 分类歌单 |
 | `newsong.NewSongServer` | `get_new_song_info` | `type` | 新歌列表 |
@@ -982,6 +983,7 @@ Lyren 将 `GetAll` 返回的榜单 ID 作为 `topId`，传 `num: 300` 读取当�
 | --- | --- | --- |
 | `userInfo.BaseUserInfoServer / get_user_baseinfo_v2` | `vec_uin:[音乐账号ID字符串]` | `data.code, data.map_userinfo[uin]`，账号资料含 `headurl, nick` |
 | `music.UnifiedHomepage.UnifiedHomepageSrv / GetHomepageHeader` | `uin:<加密UIN>, IsQueryTabDetail:0`（需 Android `comm`） | `data.Info` 含 `BaseInfo`（名称、头像、背景）、`FansNum`、`FollowNum`、`IP.Location`、`IsFollowed` |
+| `music.UnifiedHomepage.UnifiedHomepageSrv / GetHomepageTabDetail` | `uin:<加密UIN>, TabID:"disc", PageSize:50, PageNum`（需 Android `comm`） | `data.DiscTab.List`（他人公开歌单 `Dissid, Title, Subtitle, Picurl`）与 `data.HasMore` |
 | `music.recommend.UserProfileSettingSvr / GetProfileReport` | `VisitAccount:<加密UIN>` | `data.UserInfoCard` 含 `NickName, HeadUrl, Signature` |
 
 会员状态与歌曲播放授权分别判断，资源可用性由取流响应确定。

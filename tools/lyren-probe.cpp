@@ -387,18 +387,30 @@ namespace {
             print_tracks(r.tracks);
             co_return Result<void>{};
         }
-        if (cmd == "top" || cmd == "recommend") {
+        if (cmd == "top" || cmd == "recommend" || cmd == "daily-playlists") {
             Result<std::vector<Card>> r;
             if (cmd == "top") {
                 r = co_await p.toplists();
-            } else {
+            } else if (cmd == "recommend") {
                 r = co_await p.recommended_playlists();
+            } else if (p.features.daily.playlists) {
+                r = co_await p.features.daily.playlists();
+            } else {
+                co_return std::unexpected("Not supported by this service");
             }
             print_cards(co_await ok(std::move(r)));
             co_return Result<void>{};
         }
-        if (cmd == "guess") {
-            print_tracks(co_await ok(co_await p.fm()));
+        if (cmd == "guess" || cmd == "daily-songs") {
+            Result<std::vector<Track>> r;
+            if (cmd == "guess") {
+                r = co_await p.fm();
+            } else if (p.features.daily.songs) {
+                r = co_await p.features.daily.songs();
+            } else {
+                co_return std::unexpected("Not supported by this service");
+            }
+            print_tracks(co_await ok(std::move(r)));
             co_return Result<void>{};
         }
         if (cmd == "new-songs" || cmd == "new-albums") {
@@ -560,6 +572,20 @@ namespace {
         if (cmd == "account") {
             auto a = co_await ok(co_await p.account());
             std::println("{} ({}) {}", a.name, a.id, a.avatar);
+            co_return Result<void>{};
+        }
+        if (cmd == "profile") {
+            if (args.empty()) {
+                co_return std::unexpected("Expected profile <uid>");
+            }
+            auto prof = co_await ok(co_await p.profile(args[0]));
+            std::println("{} ({}) · follows {} · fans {} · {}\n{}", prof.name, prof.id, prof.follows, prof.fans, prof.location, prof.signature);
+            if (p.capabilities.profile_playlists) {
+                if (auto lists = co_await p.user_playlists(args[0])) {
+                    std::println("{} public playlists", lists->second.size());
+                    print_cards(std::span(lists->second).first(std::min<size_t>(10, lists->second.size())));
+                }
+            }
             co_return Result<void>{};
         }
         if (cmd == "library") {

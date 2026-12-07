@@ -18,8 +18,11 @@ namespace lyren::qq {
         bool more = false;
     };
 
-    Result<std::pair<Card, std::vector<Card>>> parse_user_playlists(const Reply &reply, bool owned = true);
+    Result<std::pair<Card, std::vector<Card>>> parse_user_playlists(const Reply &reply);
     Result<FavoritePlaylistsPage> parse_favorite_playlists(const Reply &reply);
+    Result<FavoritePlaylistsPage> parse_profile_playlists(const Reply &reply);
+    Result<std::vector<Card>> parse_daily_playlists(const Reply &reply);
+    Result<std::string> parse_daily_song_playlist(const Reply &reply);
 
     struct FavoriteAlbumsPage {
         std::vector<Card> albums;
@@ -90,6 +93,8 @@ namespace lyren::qq {
         Task<Result<PlaylistInfo>> playlist(Card card) override;
 
         Task<Result<std::vector<Card>>> recommended_playlists() override;
+        Task<Result<std::vector<Track>>> daily_songs();
+        Task<Result<std::vector<Card>>> daily_playlists();
         Task<Result<std::vector<Card>>> toplists() override;
         Task<Result<std::vector<Track>>> fm() override;
         Task<Result<void>> fm_trash(Track track) override;

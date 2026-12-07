@@ -664,4 +664,47 @@ TEST_CASE("Qishui lenient cookie parsing, signer error attribution, and connecti
         CHECK(qs.client.get("custom_device_id") == "override_d");
         CHECK(qs.client.get("custom_iid").empty());
     }
+
+    SUBCASE("artist alias/intro, comment sort_type, and chart style cover/desc") {
+        std::vector<std::string> comment_reqs;
+        test::Server api([&](std::string_view req) {
+            if (req.starts_with("GET /luna/pc/artists/a1?")) {
+                return test::ok(R"({"artist_info":{"id":"a1","name":"周杰伦","count_tracks":9,
+                    "artist_profile":{"name_translation":"Jay Chou","intro":"  台湾省流行男歌手  "}}})");
+            }
+            if (req.starts_with("GET /luna/pc/comments?")) {
+                comment_reqs.emplace_back(req.substr(0, req.find('\r')));
+                return test::ok(R"({"comments":[],"count":0,"cursor":"","has_more":false})");
+            }
+            if (req.starts_with("GET /luna/pc/charts/7036274230471712007?")) {
+                return test::ok(R"({"chart":{"id":"7036274230471712007","title":"热歌榜","count_tracks":1,
+                    "style":{"desc":"每周四更新","bg_url":{"uri":"bg/hot","urls":["https://img.example/"],"template_prefix":"tplv"}},
+                    "track_ranks":[{"track":{"id":"t1","name":"歌","duration":180000,"artists":[{"id":"a1","name":"歌手"}]}}]}})");
+            }
+            return test::ok(R"({})");
+        });
+        Context c(api.url());
+
+        auto art = run(c.loop, c.service.artist("a1"));
+        REQUIRE(art);
+        CHECK(art->alias == "Jay Chou");
+
+        auto intro = run(c.loop, c.service.artist_intro("a1"));
+        REQUIRE(intro);
+        REQUIRE(intro->size() == 1);
+        CHECK((*intro)[0].second == "台湾省流行男歌手");
+
+        REQUIRE(run(c.loop, c.service.comments(Subject::song, "t1", true, 1, "")));
+        REQUIRE(run(c.loop, c.service.comments(Subject::song, "t1", false, 1, "")));
+        REQUIRE(comment_reqs.size() == 2);
+        CHECK(comment_reqs[0].contains("sort_type=hot"));
+        CHECK(comment_reqs[1].contains("sort_type=time"));
+
+        auto chart = run(c.loop, c.service.playlist({.source = Source::qishui, .id = "top:7036274230471712007"}));
+        REQUIRE(chart);
+        CHECK(chart->title == "热歌榜");
+        CHECK(chart->about == "每周四更新");
+        CHECK(chart->cover == "https://img.example/bg/hot~tplv-resize:{size}:{size}.png");
+        REQUIRE(chart->tracks.size() == 1);
+    }
 }

@@ -535,3 +535,54 @@ TEST_CASE("KuGou initializes cleanly when risk registration returns empty data, 
     REQUIRE(releases->cards.size() == 1);
     CHECK(releases->cards[0].id == "99");
 }
+
+TEST_CASE("KuGou artist search, chart playlist metadata, and artist profile/alias") {
+    constexpr std::string_view hash_a = "FB6C0A7EC637ECFA8438A4B4475F0170";
+    auto artists =
+        kugou::parse_search(R"({"status":1,"error_code":0,"data":{"total":36,"lists":[{"AuthorId":3520,"AuthorName":"周杰伦","Avatar":"http://img/jay.jpg","AudioCount":1904}]}})",
+                            SearchKind::artists, 0, 20);
+    REQUIRE(artists);
+    CHECK(artists->total == 36);
+    CHECK(artists->next_offset == 20);
+    REQUIRE(artists->cards.size() == 1);
+    CHECK(artists->cards[0].kind == CardKind::artist);
+    CHECK(artists->cards[0].id == "3520");
+    CHECK(artists->cards[0].title == "周杰伦");
+    CHECK(artists->cards[0].count == 1904);
+
+    test::Server server([&](std::string_view req) {
+        if (req.starts_with("GET /api/v3/rank/song?")) {
+            return test::ok(std::format(R"json({{"errcode":0,"data":{{"total":1,"info":[{{"hash":"{}"}}]}}}})json", hash_a));
+        }
+        if (req.starts_with("GET /api/v3/rank/info?")) {
+            return test::ok(R"({"status":1,"errcode":0,"data":{"rankname":"飙升榜","imgurl":"http://img/{size}/top.png","intro":"第一行\r\n第二行\r\n"}})");
+        }
+        if (req.starts_with("POST /v3/album_audio/audio")) {
+            return test::ok(std::format(
+                R"({{"error_code":0,"data":[[{{"songname":"Track","author_name":"周杰伦","audio_info":{{"hash":"{}","audio_id":"1","timelength":200000}}}}]]}})", hash_a));
+        }
+        if (req.starts_with("GET /api/v5/singer/info?")) {
+            return test::ok(
+                R"({"status":1,"errcode":0,"data":{"singername":"周杰伦","alias":" Jay Chou ","imgurl":"http://img/a.jpg","songcount":1904,"albumcount":49,"profile":"  完整简介  ","intro":"旧简介"}})");
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+
+    auto chart = test::run(loop, provider.playlist({.source = Source::kugou, .id = "top:6666"}));
+    REQUIRE(chart);
+    CHECK(chart->title == "飙升榜");
+    CHECK(chart->cover == "http://img/{size}/top.png");
+    CHECK(chart->about == "第一行\n第二行");
+    REQUIRE(chart->tracks.size() == 1);
+
+    auto info = test::run(loop, provider.artist("3520"));
+    REQUIRE(info);
+    CHECK(info->alias == "Jay Chou");
+    auto intro = test::run(loop, provider.artist_intro("3520"));
+    REQUIRE(intro);
+    REQUIRE(intro->size() == 1);
+    CHECK((*intro)[0].second == "完整简介");
+}

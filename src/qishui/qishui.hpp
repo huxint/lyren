@@ -59,6 +59,7 @@ namespace lyren::qishui {
         Task<Result<ArtistInfo>> artist(std::string id) override;
         Task<Result<Batch>> artist_songs(std::string id, int offset) override;
         Task<Result<Batch>> artist_albums(std::string id, int offset) override;
+        Task<Result<std::vector<std::pair<std::string, std::string>>>> artist_intro(std::string id) override;
         Task<Result<CommentPage>> comments(Subject subject, std::string id, bool hot, int page, std::string cursor) override;
         Task<Result<CommentPage>> comment_replies(Subject subject, std::string id, std::string root, int page, std::string cursor) override;
         Task<Result<void>> like_comment(Subject subject, std::string resource, std::string id, bool on) override;

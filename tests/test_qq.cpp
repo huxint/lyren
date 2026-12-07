@@ -639,7 +639,7 @@ TEST_CASE("QQ followed artists support relation and legacy schemas") {
     CHECK_FALSE(qq::parse_followed_artists({.body = R"({"req_0":{"code":0,"data":{"Total":1,"List":[{"Name":"no mid"}]}}})"}, 0));
 }
 
-TEST_CASE("QQ other users playlists use public tids and never leak own favorites") {
+TEST_CASE("QQ other users playlists paginate HomepageTabDetail, deduplicate, and never leak own favorites") {
     std::atomic<int> fav_calls = 0;
     test::Server server([&](std::string_view request) {
         const auto body = http_body(request);
@@ -647,11 +647,18 @@ TEST_CASE("QQ other users playlists use public tids and never leak own favorites
             ++fav_calls;
             return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"total":1,"hasmore":0,"v_list":[{"tid":999,"name":"OwnFav","songnum":5,"logo":""}]}}})");
         }
-        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"v_playlist":[
-            {"dirId":201,"dirName":"我喜欢","tid":1001,"songNum":10,"picUrl":"https://example.com/like.jpg"},
-            {"dirId":54,"dirName":"他人的歌单","tid":2002,"songNum":20,"picUrl":"https://example.com/other.jpg"},
-            {"dirId":55,"dirName":"无公开ID","tid":0,"songNum":5,"picUrl":"https://example.com/private.jpg"}
-        ]}}})");
+        CHECK(body.contains("GetHomepageTabDetail"));
+        CHECK(body.contains(R"("TabID":"disc")"));
+        if (body.contains(R"("PageNum":0)")) {
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"HasMore":1,"DiscTab":{"List":[
+                {"Dissid":2002,"Title":"他人的歌单","Subtitle":"20首    1.2万次播放","Picurl":"https://example.com/other.jpg"},
+                {"Dissid":0,"Title":"跳过无效","Subtitle":""}
+            ]}}}})");
+        }
+        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"HasMore":0,"DiscTab":{"List":[
+            {"Dissid":2002,"Title":"重复项","Subtitle":"20首"},
+            {"Dissid":2003,"Title":"第二页歌单","Subtitle":"官方推荐","Picurl":"https://example.com/p2.jpg"}
+        ]}}}})");
     });
     Loop loop;
     net::Http http;
@@ -661,16 +668,21 @@ TEST_CASE("QQ other users playlists use public tids and never leak own favorites
         co_return Result<void>{};
     };
 
-    auto other = run(loop, provider.user_playlists("67890"));
+    auto other = run(loop, provider.user_playlists("enc-other"));
     REQUIRE(other);
     CHECK(fav_calls == 0);
-    CHECK(other->first.id == "1001");
-    CHECK_FALSE(other->first.owned);
-    CHECK(other->first.collectable);
-    REQUIRE(other->second.size() == 1);
+    CHECK(other->first.id.empty());
+    REQUIRE(other->second.size() == 2);
     CHECK(other->second[0].id == "2002");
+    CHECK(other->second[0].count == 20);
+    CHECK(other->second[0].count_kind == Card::Count::songs);
+    CHECK(other->second[0].subtitle.empty());
     CHECK_FALSE(other->second[0].owned);
     CHECK(other->second[0].collectable);
+    CHECK(other->second[1].id == "2003");
+    CHECK(other->second[1].count == 0);
+    CHECK(other->second[1].count_kind == Card::Count::none);
+    CHECK(other->second[1].subtitle == "官方推荐");
 }
 
 TEST_CASE("QQ own user_playlists surfaces favorites failure instead of clearing saved playlists") {
@@ -1084,12 +1096,36 @@ TEST_CASE("QQ playlists load metadata for owned liked directories and toplists, 
     // 2. Owned liked directory (dir:201) preserves public thread when tid != 0 and batches songs + dirinfo cleanly.
     auto dirs = qq::parse_user_playlists({.body = R"({"req_0":{"code":0,"data":{"v_playlist":[
         {"dirId":201,"tid":7582721910,"dirName":"我喜欢","songNum":2,"picUrl":"https://img/love.jpg"}
-    ]}}})"},
-                                         true);
+    ]}}})"});
     REQUIRE(dirs);
     CHECK(dirs->first.id == "dir:201");
     CHECK(dirs->first.thread == "7582721910");
     CHECK(dirs->first.commentable);
+
+    // 3. Daily recommended songs (dirid 202) and playlists (type 500, jumptype 10014, excluding dirid 202 and virtual collections).
+    const qq::Reply feed_reply{.body = R"({"req_0":{"code":0,"data":{"v_shelf":[
+        {"v_niche":[{"v_card":[
+            {"id":"4714021623","type":500,"jumptype":10014,"title":"每日30首","miscellany":{"dirid":"202"}},
+            {"id":"211111","type":500,"jumptype":3003,"title":"虚拟集合"},
+            {"id":"99","type":700,"jumptype":20001,"title":"电台"},
+            {"id":"7668491009","type":500,"jumptype":10014,"title":"私荐一","cover":"https://img/1.jpg"},
+            {"id":"7668491009","type":500,"jumptype":10014,"title":"重复项","cover":"https://img/dup.jpg"},
+            {"id":"8009928605","type":500,"jumptype":10014,"title":"私荐二","sub_title":"治愈","cover":"https://img/2.jpg"}
+        ]}]}
+    ]}}})"};
+    auto daily_id = qq::parse_daily_song_playlist(feed_reply);
+    REQUIRE(daily_id);
+    CHECK(*daily_id == "4714021623");
+    CHECK_FALSE(qq::parse_daily_song_playlist(
+        {.body = R"({"req_0":{"code":0,"data":{"v_shelf":[{"v_niche":[{"v_card":[{"id":"0","type":500,"jumptype":10014,"miscellany":{"dirid":"202"}}]}]}]}}})"}));
+
+    auto daily = qq::parse_daily_playlists(feed_reply);
+    REQUIRE(daily);
+    REQUIRE(daily->size() == 2);
+    CHECK((*daily)[0].id == "7668491009");
+    CHECK((*daily)[0].collectable);
+    CHECK((*daily)[1].id == "8009928605");
+    CHECK((*daily)[1].subtitle == "治愈");
 
     test::Server server([&](std::string_view req) {
         const auto body = http_body(req);

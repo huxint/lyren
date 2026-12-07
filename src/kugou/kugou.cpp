@@ -199,6 +199,18 @@ namespace lyren::kugou {
                     .commentable = false};
         }
 
+        Card artist_card(const Value &row) {
+            const int songs = count(field(row, "AudioCount"));
+            return {.kind = CardKind::artist,
+                    .source = Source::kugou,
+                    .id = text(row, "AuthorId"),
+                    .title = text(row, "AuthorName"),
+                    .cover = text(first(row, {"Avatar", "FirstFrameImage"})),
+                    .count = songs,
+                    .count_kind = songs ? Card::Count::songs : Card::Count::none,
+                    .commentable = false};
+        }
+
         Card playlist_card(const Value &row) {
             return {.kind = CardKind::playlist,
                     .source = Source::kugou,
@@ -284,7 +296,7 @@ namespace lyren::kugou {
     } // namespace
 
     Result<Batch> parse_search(std::string_view body, SearchKind kind, int offset, int limit) {
-        if (kind != SearchKind::tracks && kind != SearchKind::albums && kind != SearchKind::playlists) {
+        if (kind == SearchKind::users) {
             return std::unexpected("Unsupported search category");
         }
         auto parsed = parse_response(body);
@@ -292,7 +304,7 @@ namespace lyren::kugou {
             return std::unexpected(parsed.error());
         }
         const auto &data = response_data(*parsed);
-        const auto &rows = field(data, kind == SearchKind::tracks ? "lists" : "info");
+        const auto &rows = field(data, kind == SearchKind::tracks || kind == SearchKind::artists ? "lists" : "info");
         if (!rows.is_array()) {
             return std::unexpected("KuGou Music returned incomplete search results");
         }
@@ -311,7 +323,7 @@ namespace lyren::kugou {
                 }
                 result.tracks.push_back(std::move(track));
             } else {
-                auto card = kind == SearchKind::albums ? album_card(row) : playlist_card(row);
+                auto card = kind == SearchKind::albums ? album_card(row) : kind == SearchKind::artists ? artist_card(row) : playlist_card(row);
                 if (card.id.empty() || card.title.empty()) {
                     return std::unexpected("KuGou Music returned incomplete search results");
                 }
@@ -380,7 +392,7 @@ namespace lyren::kugou {
 
     Kugou::Kugou(Loop &loop, net::Http &http, std::string base_url)
     : client(loop, http, std::move(base_url)) {
-        capabilities.search = {true, true, false, true};
+        capabilities.search = {true, true, true, true};
         capabilities.toplists = true;
         capabilities.square = true;
         capabilities.artist_intro = true;
@@ -540,6 +552,14 @@ namespace lyren::kugou {
             co_return std::unexpected("Unsupported search category");
         }
         Params params{{"keyword", std::move(query)}, {"page", std::to_string(offset / limit + 1)}, {"pagesize", std::to_string(limit)}};
+        if (kind == SearchKind::artists) {
+            client.ensure_mid();
+            auto signed_params = client.common();
+            signed_params.insert(params.begin(), params.end());
+            co_return parse_search(
+                co_await ok(co_await client.send(request("https://complexsearch.kugou.com/v1/search/author", signed_params, {}, android_salt, client.headers(signed_params)))),
+                kind, offset, limit);
+        }
         std::string url;
         if (kind == SearchKind::tracks) {
             url = "https://songsearch.kugou.com/song_search_v2";
@@ -1110,7 +1130,12 @@ namespace lyren::kugou {
         if (name.empty()) {
             co_return std::unexpected("KuGou Music returned incomplete artist details");
         }
-        co_return ArtistInfo{.name = std::move(name), .avatar = text(data, "imgurl"), .songs = count(field(data, "songcount")), .albums = count(field(data, "albumcount"))};
+        const auto alias = text(data, "alias");
+        co_return ArtistInfo{.name = std::move(name),
+                             .alias = std::string(trim(alias)),
+                             .avatar = text(data, "imgurl"),
+                             .songs = count(field(data, "songcount")),
+                             .albums = count(field(data, "albumcount"))};
     }
 
     Task<Result<Batch>> Kugou::artist_songs(std::string id, int offset) {
@@ -1140,7 +1165,8 @@ namespace lyren::kugou {
 
     Task<Result<std::vector<std::pair<std::string, std::string>>>> Kugou::artist_intro(std::string id) {
         auto parsed = co_await ok(parse_response(co_await ok(co_await client.send(request("http://mobiles.kugou.com/api/v5/singer/info", {{"singerid", std::move(id)}})))));
-        co_return std::vector<std::pair<std::string, std::string>>{{"", text(response_data(parsed), "intro")}};
+        const auto raw = text(first(response_data(parsed), {"profile", "intro"}));
+        co_return std::vector<std::pair<std::string, std::string>>{{"", std::string(trim(raw))}};
     }
 
     Task<Result<CommentPage>> Kugou::comments(Subject subject, std::string id, bool hot, int page, std::string) {
@@ -1251,10 +1277,32 @@ namespace lyren::kugou {
     }
 
     Task<Result<PlaylistInfo>> Kugou::playlist(Card card) {
-        if (card.kind != CardKind::playlist || card.id.starts_with("top:")) {
+        if (card.kind != CardKind::playlist) {
             co_return co_await Provider::playlist(std::move(card));
         }
         PlaylistInfo info;
+        if (card.id.starts_with("top:")) {
+            const std::string rank_id = card.id.substr(4);
+            if (!numeric_id(rank_id)) {
+                co_return std::unexpected("Invalid KuGou Music chart ID");
+            }
+            auto songs = co_await ok(co_await tracks(card));
+            if (auto reply = co_await client.send(request("http://mobilecdnbj.kugou.com/api/v3/rank/info", {{"rankid", rank_id}, {"plat", "0"}, {"version", "9108"}}))) {
+                if (auto parsed = parse_response(*reply)) {
+                    const auto &data = response_data(*parsed);
+                    info.title = text(data, "rankname");
+                    info.cover = text(first(data, {"imgurl", "banner7url", "bannerurl"}));
+                    auto intro = text(data, "intro");
+                    std::erase(intro, '\r');
+                    info.about = std::string(trim(intro));
+                }
+            }
+            info.commentable = false;
+            info.collectable = false;
+            info.tracks = std::move(songs);
+            info.count = static_cast<int>(info.tracks.size());
+            co_return info;
+        }
         if (card.id.starts_with("account:")) {
             const auto listid = co_await ok(account_list_id(card.id));
             auto songs = co_await ok(co_await tracks(card));

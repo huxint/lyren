@@ -405,6 +405,34 @@ namespace lyren::qq {
             Vec<QFavorite> v_list;
             int total = 0, hasmore = 0;
         };
+        struct QDiscItem {
+            uint64_t Dissid = 0;
+            Str Picurl, Title, Subtitle;
+        };
+        struct QDiscTab {
+            Vec<QDiscItem> List;
+        };
+        struct QHomepageTabDetail {
+            int HasMore = 0;
+            std::optional<QDiscTab> DiscTab;
+        };
+        struct QFeedMisc {
+            Str dirid;
+        };
+        struct QFeedCard {
+            Str id, title, sub_title, cover;
+            int type = 0, jumptype = 0;
+            std::optional<QFeedMisc> miscellany;
+        };
+        struct QFeedNiche {
+            Vec<QFeedCard> v_card;
+        };
+        struct QFeedShelf {
+            Vec<QFeedNiche> v_niche;
+        };
+        struct QFeed {
+            Vec<QFeedShelf> v_shelf;
+        };
         struct QAssetSongs {
             Vec<glz::raw_json_view> list; // only used while parse_playlist's reply is alive
             bool hasmore = false;
@@ -1072,13 +1100,20 @@ namespace lyren::qq {
                         .comment_delete = true,
                         .qr_login = true,
                         .profiles = true,
-                        .people = true};
+                        .people = true,
+                        .profile_playlists = true};
         capabilities.search[4] = true;
         client.refresh_session = [this](bool force) {
             return renew(force);
         };
         reload_after_edit = true;
         radio_title = "Your radio";
+        features.daily.songs = [this] {
+            return daily_songs();
+        };
+        features.daily.playlists = [this] {
+            return daily_playlists();
+        };
         features.exclusions.list = [this](DislikeKind kind) {
             return dislikes(kind);
         };
@@ -1584,6 +1619,81 @@ namespace lyren::qq {
             });
     }
 
+    Result<std::string> parse_daily_song_playlist(const Reply &reply) {
+        return parse_data<QFeed>(reply).and_then([](const QFeed &d) -> Result<std::string> {
+            if (d.v_shelf) {
+                for (const auto &shelf : *d.v_shelf) {
+                    if (!shelf.v_niche) {
+                        continue;
+                    }
+                    for (const auto &niche : *shelf.v_niche) {
+                        if (!niche.v_card) {
+                            continue;
+                        }
+                        for (const auto &c : *niche.v_card) {
+                            if (c.type != 500 || c.jumptype != 10014 || !c.miscellany || nonempty(c.miscellany->dirid) != "202") {
+                                continue;
+                            }
+                            const auto id = nonempty(c.id);
+                            if (id.empty() || id == "0") {
+                                return std::unexpected("Sign in to QQ Music and try again");
+                            }
+                            return std::string(id);
+                        }
+                    }
+                }
+            }
+            return std::unexpected("Sign in to QQ Music and try again");
+        });
+    }
+
+    Result<std::vector<Card>> parse_daily_playlists(const Reply &reply) {
+        return parse_data<QFeed>(reply).transform([](auto d) -> std::vector<Card> {
+            std::vector<Card> out;
+            StringHashSet seen;
+            if (!d.v_shelf) {
+                return out;
+            }
+            for (const auto &shelf : *d.v_shelf) {
+                if (!shelf.v_niche) {
+                    continue;
+                }
+                for (const auto &niche : *shelf.v_niche) {
+                    if (!niche.v_card) {
+                        continue;
+                    }
+                    for (const auto &c : *niche.v_card) {
+                        const auto id = nonempty(c.id);
+                        // type 500 with jumptype 10014 identifies playable public playlists (virtual collections use 3003; dirid 202 is daily songs).
+                        if (c.type != 500 || c.jumptype != 10014 || id.empty() || id == "0" || (c.miscellany && nonempty(c.miscellany->dirid) == "202") ||
+                            !seen.insert(std::string(id)).second) {
+                            continue;
+                        }
+                        out.push_back({.kind = CardKind::playlist,
+                                       .source = Source::qq,
+                                       .id = std::string(id),
+                                       .title = std::string(nonempty(c.title)),
+                                       .subtitle = std::string(nonempty(c.sub_title)),
+                                       .cover = std::string(nonempty(c.cover)),
+                                       .collectable = true});
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
+    Task<Result<std::vector<Track>>> Qq::daily_songs() {
+        auto id = co_await ok(parse_daily_song_playlist(
+            co_await client.call({{"music.recommend.RecommendFeed", "get_recommend_feed", R"({"direction":0,"page":1,"v_cache":[],"v_uniq":[],"s_num":0})"}})));
+        co_return co_await tracks({.source = Source::qq, .id = std::move(id)});
+    }
+
+    Task<Result<std::vector<Card>>> Qq::daily_playlists() {
+        co_return parse_daily_playlists(
+            co_await client.call({{"music.recommend.RecommendFeed", "get_recommend_feed", R"({"direction":0,"page":1,"v_cache":[],"v_uniq":[],"s_num":0})"}}));
+    }
+
     Task<Result<std::vector<Card>>> Qq::toplists() {
         co_return parse_data<QToplists>(co_await client.call({{"music.musicToplist.Toplist", "GetAll", "{}"}})).transform([&](auto d) -> std::vector<Card> {
             std::vector<Card> out;
@@ -1904,9 +2014,9 @@ namespace lyren::qq {
         co_return parse_comment_delete(co_await client.call({{"music.globalComment.CommentWriteServer", "DelComment", std::move(param)}}, Comm::app, net::Retry::never));
     }
 
-    Result<std::pair<Card, std::vector<Card>>> parse_user_playlists(const Reply &reply, bool owned) {
-        return parse_data<QDirectories>(reply).transform([owned](auto d) -> std::pair<Card, std::vector<Card>> {
-            std::pair<Card, std::vector<Card>> out{{.source = Source::qq, .id = owned ? "dir:201" : "", .title = "Liked songs", .owned = owned}, {}};
+    Result<std::pair<Card, std::vector<Card>>> parse_user_playlists(const Reply &reply) {
+        return parse_data<QDirectories>(reply).transform([](auto d) -> std::pair<Card, std::vector<Card>> {
+            std::pair<Card, std::vector<Card>> out{{.source = Source::qq, .id = "dir:201", .title = "Liked songs", .owned = true}, {}};
             if (d.v_playlist) {
                 for (const auto &p : *d.v_playlist) {
                     std::string cover = first_nonempty({nonempty(p.picUrl), nonempty(p.bigpicUrl), nonempty(p.albumPicUrl), nonempty(p.dirPicUrl)});
@@ -1914,44 +2024,91 @@ namespace lyren::qq {
                         out.first.count = p.songNum;
                         out.first.count_kind = p.songNum > 0 ? Card::Count::songs : Card::Count::none;
                         out.first.cover = std::move(cover);
-                        if (owned) {
-                            out.first.thread = p.tid ? std::to_string(p.tid) : "";
-                            out.first.commentable = p.tid != 0;
-                        } else if (p.tid) {
-                            out.first.id = std::to_string(p.tid);
-                            out.first.collectable = true;
-                            out.first.commentable = true;
-                        }
+                        out.first.thread = p.tid ? std::to_string(p.tid) : "";
+                        out.first.commentable = p.tid != 0;
                         continue;
                     }
-                    if (p.invalid || !p.dirId || p.dirName.value_or("").empty() || (!owned && !p.tid)) {
+                    if (p.invalid || !p.dirId || p.dirName.value_or("").empty()) {
                         log::debug("qq skipping invalid playlist directory (dirId={})", p.dirId);
                         continue;
                     }
                     out.second.push_back({.source = Source::qq,
-                                          .id = owned ? "dir:" + std::to_string(p.dirId) : std::to_string(p.tid),
+                                          .id = "dir:" + std::to_string(p.dirId),
                                           .title = *p.dirName,
                                           .cover = std::move(cover),
-                                          .thread = owned && p.tid ? std::to_string(p.tid) : "",
+                                          .thread = p.tid ? std::to_string(p.tid) : "",
                                           .count = p.songNum,
                                           .count_kind = Card::Count::songs,
-                                          .owned = owned,
+                                          .owned = true,
                                           .commentable = p.tid != 0,
-                                          .collectable = !owned});
+                                          .collectable = false});
                 }
             }
             return out;
         });
     }
 
+    Result<FavoritePlaylistsPage> parse_profile_playlists(const Reply &reply) {
+        return parse_data<QHomepageTabDetail>(reply).transform([](const QHomepageTabDetail &d) -> FavoritePlaylistsPage {
+            FavoritePlaylistsPage out;
+            if (!d.DiscTab || !d.DiscTab->List) {
+                return out;
+            }
+            out.playlists.reserve(d.DiscTab->List->size());
+            for (const auto &item : *d.DiscTab->List) {
+                if (!item.Dissid) {
+                    continue;
+                }
+                int count = 0;
+                std::string subtitle;
+                const auto raw_sub = trim(nonempty(item.Subtitle));
+                auto [end, ec] = std::from_chars(raw_sub.data(), raw_sub.data() + raw_sub.size(), count);
+                if (ec != std::errc{} || count <= 0 || !raw_sub.substr(static_cast<size_t>(end - raw_sub.data())).starts_with("首")) {
+                    count = 0;
+                    subtitle = std::string(raw_sub);
+                }
+                out.playlists.push_back({.source = Source::qq,
+                                         .id = std::to_string(item.Dissid),
+                                         .title = std::string(nonempty(item.Title)),
+                                         .subtitle = std::move(subtitle),
+                                         .cover = std::string(nonempty(item.Picurl)),
+                                         .count = count,
+                                         .count_kind = count > 0 ? Card::Count::songs : Card::Count::none,
+                                         .owned = false,
+                                         .commentable = true,
+                                         .collectable = true});
+            }
+            out.more = d.HasMore != 0 && !out.playlists.empty();
+            return out;
+        });
+    }
+
     Task<Result<std::pair<Card, std::vector<Card>>>> Qq::user_playlists(std::string uid) {
-        const bool own = uid.empty() || uid == client.get("musicid");
-        const std::string target = uid.empty() ? client.get("musicid") : uid;
-        auto out = co_await ok(parse_user_playlists(
-            co_await client.call({{"music.musicasset.PlaylistBaseRead", "GetPlaylistByUin", std::format(R"({{"uin":{}}})", glz::write_json(target).value())}}), own));
+        const auto &own_id = client.get("musicid"), &own_enc = client.get("encrypt_uin");
+        const bool own = uid.empty() || uid == own_id || (!own_enc.empty() && uid == own_enc);
         if (!own) {
+            std::pair<Card, std::vector<Card>> out{{.source = Source::qq}, {}};
+            StringHashSet seen;
+            const auto quoted = glz::write_json(uid).value();
+            for (int page = 0; page < 4; ++page) {
+                auto batch = co_await ok(parse_profile_playlists(co_await client.call(
+                    {{"music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageTabDetail", std::format(R"({{"uin":{},"TabID":"disc","PageSize":50,"PageNum":{}}})", quoted, page)}},
+                    Comm::android)));
+                size_t added = 0;
+                for (auto &pl : batch.playlists) {
+                    if (seen.insert(pl.id).second) {
+                        out.second.push_back(std::move(pl));
+                        ++added;
+                    }
+                }
+                if (!batch.more || added == 0) {
+                    break;
+                }
+            }
             co_return out;
         }
+        auto out = co_await ok(parse_user_playlists(
+            co_await client.call({{"music.musicasset.PlaylistBaseRead", "GetPlaylistByUin", std::format(R"({{"uin":{}}})", glz::write_json(own_id).value())}})));
         auto favorites = co_await ok(co_await collected_playlists());
         out.second.insert(out.second.end(), std::make_move_iterator(favorites.begin()), std::make_move_iterator(favorites.end()));
         co_return out;
