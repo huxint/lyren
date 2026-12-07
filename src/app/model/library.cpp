@@ -267,41 +267,67 @@ namespace lyren {
         }
     }
 
+    namespace {
+        void prune_edits(StringMap<Library::Edit> &edits, uint64_t revision) {
+            if (edits.size() > 64) {
+                std::erase_if(edits, [revision](const auto &kv) {
+                    return !kv.second.pending && kv.second.revision + 32 < revision;
+                });
+            }
+        }
+    } // namespace
+
+    bool Library::reconcile_one(Source source, Preference kind, Edit &edit, bool value, uint64_t revision) {
+        if (!edit.pending && edit.revision <= revision) {
+            edit.value = edit.confirmed = value;
+        }
+        // Keep the revision so a read begun before the write cannot overwrite a later readback.
+        apply(source, kind, edit);
+        return edit.value;
+    }
+
     bool Library::reconcile(Source source, Preference kind, std::string_view id, bool value, uint64_t revision) {
         auto &edits = shelf(source).preferences[static_cast<size_t>(kind)];
         auto it = edits.find(id);
         if (it == edits.end()) {
             return value;
         }
-        auto &edit = it->second;
-        if (!edit.pending && edit.revision <= revision) {
-            edit.value = edit.confirmed = value;
-        }
-        // Keep the revision so a read begun before the write cannot overwrite a later readback.
-        apply(source, kind, edit);
-        const bool out = edit.value;
-        if (edits.size() > 64) {
-            std::erase_if(edits, [revision](const auto &kv) {
-                return !kv.second.pending && kv.second.revision + 32 < revision;
-            });
-        }
+        const bool out = reconcile_one(source, kind, it->second, value, revision);
+        prune_edits(edits, revision);
         return out;
     }
 
     void Library::reconcile_all(Source source, Preference kind, uint64_t revision) {
         Shelf &lib = shelf(source);
-        for (const auto &[id, edit] : lib.preferences[static_cast<size_t>(kind)]) {
-            bool value;
+        auto &edits = lib.preferences[static_cast<size_t>(kind)];
+        if (edits.empty()) {
+            return;
+        }
+        StringHashSet card_ids;
+        const std::vector<Card> *cards = nullptr;
+        if (kind != Preference::song) {
+            cards = &(kind == Preference::playlist ? lib.playlists : lib.collection[kind == Preference::artist ? 1 : 0].cards);
+            if (edits.size() > 4 && cards->size() > 16) {
+                card_ids.reserve(cards->size());
+                for (const auto &card : *cards) {
+                    card_ids.insert(card.id);
+                }
+            }
+        }
+        for (auto &[id, edit] : edits) {
+            bool value = false;
             if (kind == Preference::song) {
                 value = lib.liked_ids.contains(id);
+            } else if (!card_ids.empty()) {
+                value = card_ids.contains(id);
             } else {
-                const auto &cards = kind == Preference::playlist ? lib.playlists : lib.collection[kind == Preference::artist ? 1 : 0].cards;
-                value = std::ranges::any_of(cards, [&](const Card &card) {
+                value = std::ranges::any_of(*cards, [&](const Card &card) {
                     return card.id == id;
                 });
             }
-            reconcile(source, kind, id, value, revision);
+            reconcile_one(source, kind, edit, value, revision);
         }
+        prune_edits(edits, revision);
     }
 
     void Library::set_liked(Source source, const std::vector<Track> &tracks, uint64_t revision) {

@@ -19,6 +19,7 @@ namespace lyren {
         explicit ProfileView(Shell &shell);
 
         void draw(ui::Ui &ui, ui::Rect r);
+        void release_cache();
         // A follow button for someone: as wide as its widest state, or its icon alone in a rect too narrow for words.
         // prominent: the page's main action rather than one of a list of them.
         void follow_button(ui::Ui &ui, ui::Id id, ui::Rect r, Source source, const Person &person, bool prominent = false);
@@ -76,15 +77,15 @@ namespace lyren {
         // Turns the page to a section, its top in sight.
         void show(ui::Ui &ui, const Listener &page, Section section);
 
-        uint64_t visit_ = 0;                 // the visit the page was last laid out for
-        ui::Id scroll_ = 0;                  // scroll container id for the current visit, outside any nested id scope
-        int section_dir_ = 1;                // -1 or +1 for directional tab slide
-        bool wide_ = true;                   // hysteresis state for two-column studio rail
-        bool compact_ = false;               // hysteresis state for compact header
-        int rail_repeat_rows_ = 0;           // hysteresis state for studio rail "On repeat" row count
-        int rail_follow_rows_ = -1;          // hysteresis state for studio rail "Following" (-1 unset, 0 avatars, 1..4 rows)
-        SharedSlot repeat_slot_;             // shared-element flight for "On repeat" (rail <-> inline)
-        float content_h_ = 0, header_h_ = 0; // as last laid out
+        uint64_t visit_ = 0;                                // the visit the page was last laid out for
+        ui::Id scroll_ = 0;                                 // scroll container id for the current visit, outside any nested id scope
+        int section_dir_ = 1;                               // -1 or +1 for directional tab slide
+        bool wide_ = true;                                  // hysteresis state for two-column studio rail
+        bool compact_ = false;                              // hysteresis state for compact header
+        int rail_repeat_rows_ = 0;                          // hysteresis state for studio rail "On repeat" row count
+        int rail_follow_rows_ = -1;                         // hysteresis state for studio rail "Following" (-1 unset, 0 avatars, 1..4 rows)
+        SharedSlot repeat_slot_;                            // shared-element flight for "On repeat" (rail <-> inline)
+        float content_h_ = 0, header_h_ = 0, header_w_ = 0; // as last laid out
         Source playlists_source_ = Source::netease;
         bool playlists_dirty_ = true;
         std::vector<Card> own_made_, own_saved_, own_preview_;

@@ -670,6 +670,14 @@ namespace lyren::qishui {
         auto &pages = pagination_[name];
         if (offset == 0) {
             pages = {.identity = std::move(identity), .search_id = crypto::random_hex(32), .revision = ++page_revision_};
+            if (pagination_.size() > 16) {
+                auto oldest = std::ranges::min_element(pagination_, {}, [](const auto &kv) {
+                    return kv.second.revision;
+                });
+                if (oldest != pagination_.end() && oldest->first != name) {
+                    pagination_.erase(oldest);
+                }
+            }
         }
         if (offset < 0 || static_cast<size_t>(offset) >= pages.cursors.size() || (offset != 0 && pages.identity != identity)) {
             return std::unexpected("Qishui Music pagination expired; refresh the list");

@@ -562,9 +562,10 @@ namespace lyren::audio {
             });
         };
 
+        std::vector<Cmd> cmds;
         for (;;) {
             uint32_t seen = wake_.load(std::memory_order_acquire);
-            std::vector<Cmd> cmds;
+            cmds.clear();
             {
                 std::lock_guard lk(m_);
                 cmds.swap(cmds_);

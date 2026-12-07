@@ -220,7 +220,11 @@ namespace lyren {
         }
         const Align align = round ? Align::center : Align::left;
         ui.label({r.x, r.y + r.w + 10, r.w, 20}, c.title, t.style(type::body, t.text, text::medium), align);
-        ui.label({r.x, r.y + r.w + 31, r.w, 18}, card_subtitle(c), t.style(type::caption, t.text_dim), align);
+        if (c.count_kind == Card::Count::none) {
+            ui.label({r.x, r.y + r.w + 31, r.w, 18}, c.subtitle, t.style(type::caption, t.text_dim), align);
+        } else {
+            ui.label({r.x, r.y + r.w + 31, r.w, 18}, card_subtitle_text(c), t.style(type::caption, t.text_dim), align);
+        }
         if (it.right_clicked) {
             shell_.dialogs.link_menu(ui, it.px, it.py, c);
         }

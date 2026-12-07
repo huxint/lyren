@@ -70,6 +70,12 @@ namespace lyren {
         size_t cached_count_ = 0;
         const Track *cached_data_ = nullptr;
 
+        uint64_t chosen_all_rev_ = 0;
+        size_t chosen_all_count_ = 0;
+        const Track *chosen_all_data_ = nullptr;
+        size_t chosen_all_size_ = 0;
+        bool chosen_all_ = false;
+
         int playing_selection_ = -1; // single-selected row that was active on the last frame
         const std::vector<Track> *active_tracks_ = nullptr;
         ui::Id active_scroll_id_ = 0;

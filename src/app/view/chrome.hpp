@@ -27,6 +27,7 @@ namespace lyren {
         bool search_pop_history_ = false;
         ui::Rect search_pop_box_{};
         std::vector<Browser::Suggestion> search_pop_items_;
+        uint64_t search_pop_serial_ = 0;
         float search_last_px_ = -1.f, search_last_py_ = -1.f;
     };
 

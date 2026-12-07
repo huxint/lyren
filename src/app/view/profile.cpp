@@ -178,6 +178,8 @@ namespace lyren {
         if (visit_ != browser_.route().serial) {
             visit_ = browser_.route().serial;
             content_h_ = 0;
+            header_h_ = 0;
+            header_w_ = 0;
             rail_repeat_rows_ = 0;
             rail_follow_rows_ = -1;
             repeat_slot_.reset();
@@ -240,9 +242,12 @@ namespace lyren {
         {
             const float prev_latch = header_h_ > 0 ? std::max(0.f, header_h_ - (sticky_h - tabs_h)) : 0.f;
             const float head_a = header_h_ > 0 ? 1 - smooth01((off - (prev_latch - 48.f)) / 42.f) : 1.f;
-            Fade head_fade(p, head_a);
-            ui::Enabled head_live(ui, header_h_ <= 0 || off < prev_latch - 12.f, 1);
-            header_h_ = header(ui, {body.x, r.y - off, body.w, 0}, page, who, self);
+            if (header_h_ <= 0 || header_w_ != body.w || head_a > 0.001f) {
+                Fade head_fade(p, head_a);
+                ui::Enabled head_live(ui, header_h_ <= 0 || off < prev_latch - 12.f, 1);
+                header_h_ = header(ui, {body.x, r.y - off, body.w, 0}, page, who, self);
+                header_w_ = body.w;
+            }
         }
         if (browser_.route().serial != visit_) {
             // A click in the head led elsewhere: the rest of this page takes no more of this frame's input.
@@ -1553,15 +1558,14 @@ namespace lyren {
         const Rect clip = ui.clip();
         const double since = std::max(page->section_since, list.since);
         size_t begin_i = 0, end_i = list.items.size();
-        if (!reflowing) {
-            if (rows == 0 || clip.bottom() < top) {
-                end_i = 0;
-            } else {
-                const auto first_row = static_cast<size_t>(std::max(0, static_cast<int>(std::floor((clip.y - top - 12.f) / step))));
-                const auto last_row = std::min(rows - 1, static_cast<size_t>(std::max(0, static_cast<int>(std::floor((clip.bottom() - top) / step)))));
-                begin_i = first_row <= last_row ? first_row * cols : end_i;
-                end_i = first_row <= last_row ? std::min(list.items.size(), (last_row + 1) * cols) : end_i;
-            }
+        if (rows == 0 || (!reflowing && clip.bottom() < top)) {
+            end_i = 0;
+        } else {
+            const float margin = reflowing ? clip.h * 2.f : 12.f;
+            const auto first_row = static_cast<size_t>(std::max(0, static_cast<int>(std::floor((clip.y - top - margin) / step))));
+            const auto last_row = std::min(rows - 1, static_cast<size_t>(std::max(0, static_cast<int>(std::floor((clip.bottom() + (reflowing ? margin : 0.f) - top) / step)))));
+            begin_i = first_row <= last_row ? first_row * cols : end_i;
+            end_i = first_row <= last_row ? std::min(list.items.size(), (last_row + 1) * cols) : end_i;
         }
         int shown = 0;
         ui.push_id(ui.id(fans ? "fans" : "follows"));
@@ -1597,7 +1601,7 @@ namespace lyren {
         ui.push_id(ui.id(person.id));
         const ui::Id id = ui.id("card");
         // Held on its follow button, the card stays lit.
-        const float hot = ui.anim(id, ui.pointing(r) ? 1 : 0, pace::quick);
+        const float hot = ui.anim_zero(id, ui.pointing(r) ? 1 : 0, pace::quick);
         p.rect(r, t.fill(0.7f + 0.8f * hot), t.radius);
         const Rect face{r.x + 14, r.y + (r.h - 44) / 2, 44, 44};
         cover(ui, face, person.avatar, 22, "user");
@@ -1605,10 +1609,14 @@ namespace lyren {
         const bool followable = provider(source).capabilities.follow_users && !(account && account->id == person.id);
         const float button_w = followable ? follow_width(ui) : 0;
         const float tx = face.right() + 14, tw = r.right() - tx - (followable ? button_w + 26 : 14);
-        std::string about = person.signature.substr(0, person.signature.find('\n'));
+        const std::string_view sig = std::string_view(person.signature).substr(0, person.signature.find('\n'));
+        SmallText<160> about_buf;
+        std::string_view about = sig;
         if (person.fans >= 0) {
-            const std::string fans = lyren::trf("{} fans", short_number(person.fans));
-            about = about.empty() ? fans : fans + " · " + about;
+            const auto fans_num = short_number_text(person.fans);
+            const auto fans_lbl = small_trf<48>("{} fans", std::string_view(fans_num));
+            about_buf = sig.empty() ? small_format<160>("{}", std::string_view(fans_lbl)) : small_format<160>("{} · {}", std::string_view(fans_lbl), sig);
+            about = about_buf;
         }
         p.text(tx, r.y + (about.empty() ? 41.f : 31.f), person.name, t.style(type::body, t.text, text::medium), tw);
         p.text(tx, r.y + 50, about, t.style(type::caption, t.text_dim), tw);
@@ -1623,6 +1631,16 @@ namespace lyren {
             browser_.open_profile(source, person.id, person.name, person.avatar);
         }
         ui.pop_id();
+    }
+
+    void ProfileView::release_cache() {
+        own_made_.clear();
+        own_made_.shrink_to_fit();
+        own_saved_.clear();
+        own_saved_.shrink_to_fit();
+        own_preview_.clear();
+        own_preview_.shrink_to_fit();
+        playlists_dirty_ = true;
     }
 
 } // namespace lyren

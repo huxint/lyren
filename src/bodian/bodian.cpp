@@ -531,7 +531,7 @@ namespace lyren::bodian {
         template <glz::string_literal Key = "resultList">
         Task<Result<std::vector<Track>>> all_tracks(Client &client, std::string path, Query query = {}, bool sign = false) {
             std::vector<Track> out;
-            for (int offset = 0; offset >= 0;) {
+            for (int offset = 0, page_n = 0; offset >= 0 && page_n < 100; ++page_n) {
                 auto page = co_await ok(co_await track_page<Key>(client, path, query, offset, 100, sign));
                 out.insert(out.end(), std::make_move_iterator(page.tracks.begin()), std::make_move_iterator(page.tracks.end()));
                 offset = page.next_offset;
@@ -799,7 +799,7 @@ namespace lyren::bodian {
                               .commentable = false,
                               .collectable = false,
                               .tracks = tracks_of(std::move(first.musics))};
-            for (int offset = !info.tracks.empty() && 100 < *first.total ? 100 : -1; offset >= 0;) {
+            for (int offset = !info.tracks.empty() && 100 < *first.total ? 100 : -1, page_n = 0; offset >= 0 && page_n < 100; ++page_n) {
                 auto page = co_await ok(co_await track_page<"musics">(client, path, {}, offset, 100));
                 info.tracks.insert(info.tracks.end(), std::make_move_iterator(page.tracks.begin()), std::make_move_iterator(page.tracks.end()));
                 offset = page.next_offset;
@@ -849,12 +849,21 @@ namespace lyren::bodian {
         if (!home.moduleList) {
             co_return std::unexpected("Could not parse server response");
         }
-        std::vector<Card> out;
-        for (const auto &module : *home.moduleList) {
+        std::vector<size_t> wanted;
+        std::vector<Task<Reply>> tasks;
+        for (size_t i = 0; i < home.moduleList->size(); ++i) {
+            const auto &module = (*home.moduleList)[i];
             if (module.type != 3 && module.type != 4 && module.type != 5 && module.type != 10 && module.type != 11) {
                 continue;
             }
-            auto reply = co_await client.call({.path = "service/home/module", .query = {{"moduleId", std::to_string(module.id)}}});
+            wanted.push_back(i);
+            tasks.push_back(client.call({.path = "service/home/module", .query = {{"moduleId", std::to_string(module.id)}}}));
+        }
+        auto replies = co_await when_all(std::move(tasks));
+        std::vector<Card> out;
+        for (size_t i = 0; i < wanted.size(); ++i) {
+            const auto &module = (*home.moduleList)[wanted[i]];
+            const auto &reply = replies[i];
             if (module.type == 5) {
                 auto data = co_await ok(parse<ModuleData<Playlist>>(reply));
                 if (data.songList) {
@@ -1144,12 +1153,15 @@ namespace lyren::bodian {
 
     Task<void> Bodian::logout() {
         cancel_login();
+        liked_playlist_id_.clear();
+        liked_uid_.clear();
         client.clear_login();
         co_return;
     }
 
     Task<Result<Card>> Bodian::liked_playlist(std::string uid) {
-        co_return parse<Playlist>(co_await client.call({.path = "service/playlist/fond", .query = {{"userId", std::move(uid)}}, .sign = true})).transform([](Playlist playlist) {
+        const bool own = !uid.empty() && uid == client.get("uid");
+        auto res = parse<Playlist>(co_await client.call({.path = "service/playlist/fond", .query = {{"userId", uid}}, .sign = true})).transform([](Playlist playlist) {
             if (!playlist.id) {
                 return Card{.source = Source::bodian};
             }
@@ -1157,6 +1169,11 @@ namespace lyren::bodian {
             card.collectable = false;
             return card;
         });
+        if (res && own && !res->id.empty()) {
+            liked_playlist_id_ = res->id;
+            liked_uid_ = std::move(uid);
+        }
+        co_return res;
     }
 
     Task<Result<std::pair<Card, std::vector<Card>>>> Bodian::user_playlists(std::string uid) {
@@ -1204,16 +1221,21 @@ namespace lyren::bodian {
     }
 
     Task<Result<void>> Bodian::like(Track track, bool on) {
-        auto liked = co_await ok(co_await liked_playlist(client.get("uid")));
-        if (liked.id.empty()) {
+        const std::string uid = client.get("uid");
+        std::string list_id = !uid.empty() && liked_uid_ == uid ? liked_playlist_id_ : std::string{};
+        if (list_id.empty()) {
+            auto liked = co_await ok(co_await liked_playlist(uid));
+            list_id = std::move(liked.id);
+        }
+        if (list_id.empty()) {
             co_return std::unexpected("The account has no liked-songs playlist");
         }
-        co_return co_await edit_playlist(liked.id, std::move(track), on);
+        co_return co_await edit_playlist(list_id, std::move(track), on);
     }
 
     Task<Result<std::vector<Card>>> Bodian::collections(CardKind kind) {
         std::vector<Card> out;
-        for (int offset = 0; offset >= 0;) {
+        for (int offset = 0, page_n = 0; offset >= 0 && page_n < 100; ++page_n) {
             auto page = co_await ok(parse_page<Collected, "playLists">(
                 co_await client.call({.path = "service/collect/4/list",
                                       .query = {{"userId", client.get("uid")}, {"fromUid", client.get("uid")}, {"pn", std::to_string(offset / 100 + 1)}, {"rn", "100"}},
@@ -1261,7 +1283,7 @@ namespace lyren::bodian {
 
     Task<Result<std::vector<Card>>> Bodian::followed_artists() {
         std::vector<Card> out;
-        for (int offset = 0; offset >= 0;) {
+        for (int offset = 0, page_n = 0; offset >= 0 && page_n < 100; ++page_n) {
             auto reply = co_await client.call({.path = "service/collect/7/list",
                                                .query = {{"userId", client.get("uid")}, {"fromUid", client.get("uid")}, {"pn", std::to_string(offset / 100 + 1)}, {"rn", "100"}},
                                                .sign = true});

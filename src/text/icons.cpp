@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 
 #define NANOSVG_IMPLEMENTATION
@@ -20,6 +21,11 @@ namespace lyren::text {
                 }
             }
             return nullptr;
+        }
+
+        NSVGrasterizer *shared_rasterizer() {
+            static thread_local std::unique_ptr<NSVGrasterizer, decltype(&nsvgDeleteRasterizer)> rast(nsvgCreateRasterizer(), nsvgDeleteRasterizer);
+            return rast.get();
         }
     } // namespace
 
@@ -65,10 +71,9 @@ namespace lyren::text {
         // 2x supersampling gives clean anti-aliased curves and soft duo-tone glazes at small UI sizes.
         const int ss = size <= 64 ? 2 : 1;
         const int hi = size * ss;
-        NSVGrasterizer *rast = nsvgCreateRasterizer();
-        std::vector<uint8_t> rgba(static_cast<size_t>(hi) * hi * 4);
-        nsvgRasterize(rast, image, 0, 0, static_cast<float>(hi) / std::max(image->width, image->height), rgba.data(), hi, hi, hi * 4);
-        nsvgDeleteRasterizer(rast);
+        static thread_local std::vector<uint8_t> rgba;
+        rgba.resize(static_cast<size_t>(hi) * hi * 4);
+        nsvgRasterize(shared_rasterizer(), image, 0, 0, static_cast<float>(hi) / std::max(image->width, image->height), rgba.data(), hi, hi, hi * 4);
         nsvgDelete(image);
 
         coverage.resize(static_cast<size_t>(size) * size);
@@ -104,10 +109,8 @@ namespace lyren::text {
         }
         const int ss = size <= 64 ? 2 : 1;
         const int hi = size * ss;
-        NSVGrasterizer *rast = nsvgCreateRasterizer();
         std::vector<uint8_t> rgba(static_cast<size_t>(hi) * hi * 4);
-        nsvgRasterize(rast, image, 0, 0, static_cast<float>(hi) / std::max(image->width, image->height), rgba.data(), hi, hi, hi * 4);
-        nsvgDeleteRasterizer(rast);
+        nsvgRasterize(shared_rasterizer(), image, 0, 0, static_cast<float>(hi) / std::max(image->width, image->height), rgba.data(), hi, hi, hi * 4);
         nsvgDelete(image);
 
         argb.resize(static_cast<size_t>(size) * size * 4);

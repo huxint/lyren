@@ -1,6 +1,7 @@
 #include "wl/display.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <string_view>
 
@@ -19,24 +20,7 @@ namespace lyren::wl {
     static const wl_output_listener output_listener{
         .geometry =
             [](void *data, wl_output *out, int32_t, int32_t, int32_t, int32_t, int32_t, const char *make, const char *model, int32_t) {
-                auto *d = static_cast<Display *>(data);
-                for (auto &info : const_cast<std::vector<OutputInfo> &>(d->outputs())) {
-                    if (info.output == out && info.description.empty()) {
-                        if (make && *make) {
-                            info.description = make;
-                        }
-                        if (model && *model) {
-                            if (!info.description.empty()) {
-                                info.description += ' ';
-                            }
-                            info.description += model;
-                        }
-                        if (info.name.empty() && !info.description.empty()) {
-                            info.name = info.description;
-                        }
-                        break;
-                    }
-                }
+                static_cast<Display *>(data)->output_geometry(out, make, model);
             },
         .mode = [](void *, wl_output *, uint32_t, int32_t, int32_t, int32_t) {},
         .done =
@@ -46,23 +30,11 @@ namespace lyren::wl {
         .scale = [](void *, wl_output *, int32_t) {},
         .name =
             [](void *data, wl_output *out, const char *name) {
-                auto *d = static_cast<Display *>(data);
-                for (auto &info : const_cast<std::vector<OutputInfo> &>(d->outputs())) {
-                    if (info.output == out && name && *name) {
-                        info.name = name;
-                        break;
-                    }
-                }
+                static_cast<Display *>(data)->output_name(out, name);
             },
         .description =
             [](void *data, wl_output *out, const char *desc) {
-                auto *d = static_cast<Display *>(data);
-                for (auto &info : const_cast<std::vector<OutputInfo> &>(d->outputs())) {
-                    if (info.output == out && desc && *desc) {
-                        info.description = desc;
-                        break;
-                    }
-                }
+                static_cast<Display *>(data)->output_description(out, desc);
             },
     };
 
@@ -133,7 +105,8 @@ namespace lyren::wl {
                     while (wl_display_prepare_read(display) != 0) {
                         wl_display_dispatch_pending(display);
                     }
-                    wl_display_flush(display);
+                    const bool want_write = wl_display_flush(display) < 0 && errno == EAGAIN;
+                    loop.set_poll_hook_write(want_write);
                 },
             .after =
                 [this](bool readable) {
@@ -175,6 +148,46 @@ namespace lyren::wl {
         outputs_.erase(it);
         if (on_outputs_changed) {
             on_outputs_changed();
+        }
+    }
+
+    OutputInfo *Display::find_output_mut(wl_output *out) {
+        auto it = std::ranges::find(outputs_, out, &OutputInfo::output);
+        return it == outputs_.end() ? nullptr : &*it;
+    }
+
+    void Display::output_geometry(wl_output *out, const char *make, const char *model) {
+        auto *info = find_output_mut(out);
+        if (!info || !info->description.empty()) {
+            return;
+        }
+        if (make && *make) {
+            info->description = make;
+        }
+        if (model && *model) {
+            if (!info->description.empty()) {
+                info->description += ' ';
+            }
+            info->description += model;
+        }
+        if (info->name.empty() && !info->description.empty()) {
+            info->name = info->description;
+        }
+    }
+
+    void Display::output_name(wl_output *out, const char *name) {
+        if (name && *name) {
+            if (auto *info = find_output_mut(out)) {
+                info->name = name;
+            }
+        }
+    }
+
+    void Display::output_description(wl_output *out, const char *desc) {
+        if (desc && *desc) {
+            if (auto *info = find_output_mut(out)) {
+                info->description = desc;
+            }
         }
     }
 

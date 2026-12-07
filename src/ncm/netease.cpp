@@ -1073,7 +1073,7 @@ namespace lyren::ncm {
     Task<Result<std::vector<Track>>> Netease::cloud() {
         std::vector<Track> out;
         bool more = true;
-        for (int offset = 0; more; offset += 500) {
+        for (int offset = 0, page = 0; more && page < 100; offset += 500, ++page) {
             auto r = co_await ok(parse<CloudReply>(co_await client.call("/api/v1/cloud/get", std::format(R"("limit":500,"offset":{})", offset), Api::weapi)));
             if (r.data) {
                 for (const auto &c : *r.data) {
@@ -1112,7 +1112,7 @@ namespace lyren::ncm {
         std::pair<Card, std::vector<Card>> out;
         const bool own = uid.empty() || uid == client.get("uid");
         bool more = true;
-        for (int offset = 0; more; offset += 100) {
+        for (int offset = 0, page = 0; more && page < 100; offset += 100, ++page) {
             auto r = co_await ok(parse_user_playlists(
                 co_await client.call("/api/user/playlist", std::format(R"("uid":{},"limit":100,"offset":{},"includeVideo":true)", uid, offset), Api::weapi), uid, own));
             if (!r.liked.id.empty()) {
@@ -1283,7 +1283,7 @@ namespace lyren::ncm {
     Task<Result<std::vector<Card>>> Netease::collected_albums() {
         std::vector<Card> out;
         bool more = true;
-        for (int offset = 0; more; offset += 100) {
+        for (int offset = 0, page = 0; more && page < 100; offset += 100, ++page) {
             auto r = co_await ok(parse<SubAlbumsReply>(co_await client.call("/api/album/sublist", std::format(R"("limit":100,"offset":{},"total":true)", offset), Api::weapi)));
             if (r.data) {
                 for (const auto &a : *r.data) {
@@ -1299,7 +1299,7 @@ namespace lyren::ncm {
     Task<Result<std::vector<Card>>> Netease::followed_artists() {
         std::vector<Card> out;
         bool more = true;
-        for (int offset = 0; more; offset += 100) {
+        for (int offset = 0, page = 0; more && page < 100; offset += 100, ++page) {
             auto r = co_await ok(parse<SubArtistsReply>(co_await client.call("/api/artist/sublist", std::format(R"("limit":100,"offset":{},"total":true)", offset), Api::weapi)));
             if (r.data) {
                 for (const auto &a : *r.data) {

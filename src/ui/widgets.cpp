@@ -40,12 +40,15 @@ namespace lyren::ui {
         }
         p_->rect(r, bg, t.round(r.h));
         const TextStyle st = t.style(type::label, fg, text::medium);
-        const float tw = p_->measure(label, st), iw = icon.empty() ? 0 : label.empty() ? 16 : 22;
+        const auto *sh = label.empty() ? nullptr : &p_->shape(label, st);
+        const float tw = sh ? sh->width * st.size : 0.f, iw = icon.empty() ? 0 : label.empty() ? 16 : 22;
         const float x = r.x + (r.w - tw - iw) / 2;
         if (!icon.empty()) {
             p_->icon(icon, {x, r.y + (r.h - 16) / 2, 16, 16}, fg);
         }
-        p_->text_in({x + iw, r.y, tw + 1, r.h}, label, st);
+        if (sh) {
+            p_->text_in_shaped({x + iw, r.y, tw + 1, r.h}, label, *sh, st);
+        }
         if (it.hovered && !it.held) {
             tooltip(id, r, tip);
         }
@@ -95,8 +98,11 @@ namespace lyren::ui {
         p_->rect(r, t.fill(1 + 0.75f * hot).mix(t.accent.with_alpha(0.16f + 0.05f * hot), on), t.round(r.h));
         const Color fg = t.text_dim.mix(t.text, hot).mix(t.accent, on);
         const TextStyle st = t.style(type::label, fg);
-        const float tw = p_->measure(label, st);
-        p_->text_in({r.x + 14, r.y, tw + 1, r.h}, label, st);
+        const auto *sh = label.empty() ? nullptr : &p_->shape(label, st);
+        const float tw = sh ? sh->width * st.size : 0.f;
+        if (sh) {
+            p_->text_in_shaped({r.x + 14, r.y, tw + 1, r.h}, label, *sh, st);
+        }
         if (!icon.empty()) {
             p_->icon(icon, {r.x + 18 + tw, r.y + (r.h - 14) / 2, 14, 14}, fg);
         }
@@ -105,12 +111,13 @@ namespace lyren::ui {
 
     bool Ui::link(Id id, Rect r, std::string_view s, const TextStyle &style) {
         const Theme &t = *theme_;
-        r.w = std::min(std::ceil(p_->measure(s, style)) + 1, r.w);
+        const auto &sh = p_->shape(s, style);
+        r.w = std::min(std::ceil(sh.width * style.size) + 1, r.w);
         auto it = interact(id, r);
         const float hot = anim_zero(id, it.hovered ? 1 : 0, pace::quick);
         TextStyle st = style;
         st.color = style.color.mix(t.text, 0.6f * hot);
-        const float w = p_->text_in(r, s, st);
+        const float w = p_->text_in_shaped(r, s, sh, st);
         if (hot > 0) {
             const float a = p_->ascent(st.size), d = p_->descent(st.size);
             p_->rect({r.x, std::round(r.y + (r.h - a - d) / 2 + a + 2), w, 1}, st.color.with_alpha(0.55f * hot));
@@ -160,15 +167,13 @@ namespace lyren::ui {
         const TextStyle st = t.style(type::lead, t.text, text::medium);
         constexpr float gap = 28;
 
-        std::array<float, 16> widths{};
-        auto width_of = [&](size_t i) {
-            return i < widths.size() ? widths[i] : p_->measure(labels[i], st);
-        };
+        std::array<const text::Shaped *, 16> shaped{};
         float sel_x = 0, sel_w = 0, cur_x = 0;
         for (size_t i = 0; i < labels.size(); ++i) {
-            const float w = p_->measure(labels[i], st);
-            if (i < widths.size()) {
-                widths[i] = w;
+            const auto &sh = p_->shape(labels[i], st);
+            const float w = sh.width * st.size;
+            if (i < shaped.size()) {
+                shaped[i] = &sh;
             }
             if (static_cast<int>(i) == selected) {
                 sel_x = cur_x;
@@ -185,7 +190,8 @@ namespace lyren::ui {
         bool changed = false;
         float x = r.x;
         for (size_t i = 0; i < labels.size(); ++i) {
-            const float w = width_of(i);
+            const auto &sh = i < shaped.size() ? *shaped[i] : p_->shape(labels[i], st);
+            const float w = sh.width * st.size;
             const Rect c{x, r.y, w, r.h};
             auto it = interact(sub_id(id, 0x100 + i), c.inset(-gap / 2, 0));
             if (it.hovered) {
@@ -197,7 +203,7 @@ namespace lyren::ui {
             const float hot = anim_zero(sub_id(id, 0x100 + i), it.hovered ? 1 : 0, 120);
             const float on = anim(sub_id(id, 0x200 + i), static_cast<int>(i) == selected ? 1.f : 0.f, pace::quick);
             const Color fg = t.text_dim.mix(t.text, std::max(on, hot * 0.6f));
-            p_->text_in(c, labels[i], {.size = st.size, .color = fg, .features = st.features});
+            p_->text_in_shaped(c, labels[i], sh, {.size = st.size, .color = fg, .features = st.features});
             x += w + gap;
         }
         p_->rect({ix, r.bottom() - 2, iw, 2}, t.accent, 1);
@@ -290,6 +296,10 @@ namespace lyren::ui {
     }
 
     void Ui::spinner(Rect r, Color color, float thickness) {
+        const Rect vis = intersect(r, clip());
+        if (vis.w <= 0.f || vis.h <= 0.f || color.a * p_->alpha() <= 1.f / 512.f) {
+            return;
+        }
         constexpr float tau = 2 * std::numbers::pi_v<float>;
         float start = static_cast<float>(std::fmod(now * 1.3, 1.0)) * tau;
         float sweep = tau * (0.18f + 0.16f * static_cast<float>(std::sin(now * 2.4)));
@@ -298,6 +308,10 @@ namespace lyren::ui {
     }
 
     void Ui::skeleton(Rect r, float radius) {
+        const Rect vis = intersect(r, clip());
+        if (vis.w <= 0.f || vis.h <= 0.f || p_->alpha() <= 1.f / 512.f) {
+            return;
+        }
         const Theme &t = *theme_;
         constexpr float tau = 2 * std::numbers::pi_v<float>;
         const float wave = t.motion > 0 ? 0.5f + 0.5f * std::sin(tau * (static_cast<float>(std::fmod(now * 0.7, 1.0)) - (r.x + r.y) / 1200)) : 0.5f;
@@ -308,6 +322,10 @@ namespace lyren::ui {
     }
 
     void Ui::equalizer(Id id, Rect r, Color color, bool playing) {
+        const Rect vis = intersect(r, clip());
+        if (vis.w <= 0.f || vis.h <= 0.f || color.a * p_->alpha() <= 1.f / 512.f) {
+            return;
+        }
         constexpr float tau = 2 * std::numbers::pi_v<float>;
         constexpr std::array<float, 3> speed{1.9f, 2.7f, 2.3f}, offset{0.f, 0.37f, 0.71f};
         const float w = r.w / 5, live = anim(id, playing && theme_->motion > 0 ? 1 : 0, 300);

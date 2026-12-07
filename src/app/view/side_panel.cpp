@@ -465,8 +465,8 @@ namespace lyren {
             const bool on = i == live_current;
             // Held, the row stops counting as hovered, so the button has to keep itself alive until its release lands.
             const bool pointed = interactive && !dragging_ && (ui.hovering(row) || ui.is_active(row_id) || ui.is_active(remove_id));
-            const float hot = ui.anim(row_id, pointed ? 1 : 0, pace::quick);
-            const float on_k = ui.anim(ui::sub_id(row_id, 1), on ? 1.f : 0.f, pace::steady);
+            const float hot = ui.anim_zero(row_id, pointed ? 1 : 0, pace::quick);
+            const float on_k = ui.anim_zero(ui::sub_id(row_id, 1), on ? 1.f : 0.f, pace::steady);
             if (row_lift > 0.001f) {
                 p.shadow({row.x + 2, row.y + 2 + 4 * row_lift, row.w - 4, row.h - 4}, t.radius_s(), 14 * row_lift, t.shadow.with_alpha(0.32f * row_lift));
                 p.rect(row.inset(2), t.elevated.with_alpha(0.96f * row_lift), t.radius_s(), t.line(0.6f * row_lift), 1);

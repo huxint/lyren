@@ -152,8 +152,10 @@ namespace lyren {
                     search_sel_ = -1;
                 }
             };
+            bool synced = false;
             if (ui.focus == search_id && !ui.modal_open() && !ui.menu_open()) {
                 sync_suggestions();
+                synced = true;
                 if (const int count = static_cast<int>(browser_.suggestions().size()); count > 0) {
                     auto &keys = ui.input().keys;
                     for (auto k = keys.begin(); k != keys.end();) {
@@ -188,7 +190,9 @@ namespace lyren {
             }
             bool open_now = false;
             if (ui.focus == search_id && !ui.modal_open() && !ui.menu_open()) {
-                sync_suggestions();
+                if (!synced || browser_.query != last_search_query_) {
+                    sync_suggestions();
+                }
                 const auto &suggestions = browser_.suggestions();
                 const int count = static_cast<int>(suggestions.size());
                 if (count > 0) {
@@ -207,7 +211,8 @@ namespace lyren {
                     const Rect pop_r{search_box.x, search_box.bottom() + 6, search_box.w, cur_h};
                     search_pop_box_ = pop_r;
                     search_pop_history_ = history_header;
-                    if (search_pop_items_ != suggestions) {
+                    if (const uint64_t serial = browser_.suggestions_serial(); search_pop_serial_ != serial) {
+                        search_pop_serial_ = serial;
                         search_pop_items_ = suggestions;
                     }
                     ui.set_popover(

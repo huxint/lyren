@@ -119,19 +119,24 @@ namespace lyren::text {
                 return out;
             }
             FcPattern *pat = FcPatternCreate();
-            FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_COLOR, FC_SYMBOL, FC_SPACING, FC_LANG, FC_CHARSET, nullptr);
+            FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_FILE, FC_INDEX, FC_WEIGHT, FC_SLANT, FC_WIDTH, FC_COLOR, FC_SYMBOL, FC_SPACING, FC_LANG, FC_CHARSET, nullptr);
             FcFontSet *set = FcFontList(cfg, pat, os);
 
-            StringHashMap<FontInfo> by_family;
+            struct Candidate {
+                FontInfo info;
+                int score = INT32_MAX;
+            };
+            StringHashMap<Candidate> by_family;
             for (int i = 0; set && i < set->nfont; ++i) {
                 FcPattern *font = set->fonts[i];
                 FcBool color = FcFalse, symbol = FcFalse;
                 FcPatternGetBool(font, FC_COLOR, 0, &color);
                 FcPatternGetBool(font, FC_SYMBOL, 0, &symbol);
                 FcChar8 *fam = nullptr;
+                FcChar8 *file = nullptr;
                 FcCharSet *cs = nullptr;
                 if (color || symbol || FcPatternGetString(font, FC_FAMILY, 0, &fam) != FcResultMatch || !fam || !*fam ||
-                    FcPatternGetCharSet(font, FC_CHARSET, 0, &cs) != FcResultMatch || !cs) {
+                    FcPatternGetString(font, FC_FILE, 0, &file) != FcResultMatch || !file || !*file || FcPatternGetCharSet(font, FC_CHARSET, 0, &cs) != FcResultMatch || !cs) {
                     continue;
                 }
                 const bool has_latin = FcCharSetHasChar(cs, 'A') && FcCharSetHasChar(cs, 'a') && FcCharSetHasChar(cs, '0') && FcCharSetHasChar(cs, '9');
@@ -142,16 +147,29 @@ namespace lyren::text {
                 if (!has_latin && !has_cjk) {
                     continue;
                 }
-                int spacing = FC_PROPORTIONAL;
+                int spacing = FC_PROPORTIONAL, weight = FC_WEIGHT_REGULAR, slant = FC_SLANT_ROMAN, width = FC_WIDTH_NORMAL, index = 0;
                 FcPatternGetInteger(font, FC_SPACING, 0, &spacing);
-                const std::string family(reinterpret_cast<const char *>(fam));
-                auto &info = by_family[family];
-                if (info.family.empty()) {
-                    info.family = family;
-                    info.serif = looks_serif(family);
+                FcPatternGetInteger(font, FC_WEIGHT, 0, &weight);
+                FcPatternGetInteger(font, FC_SLANT, 0, &slant);
+                FcPatternGetInteger(font, FC_WIDTH, 0, &width);
+                FcPatternGetInteger(font, FC_INDEX, 0, &index);
+                const int score = (slant == FC_SLANT_ROMAN ? 0 : 1000) + std::abs(weight - FC_WEIGHT_REGULAR) * 2 + std::abs(width - FC_WIDTH_NORMAL);
+
+                const std::string_view fam_view(reinterpret_cast<const char *>(fam));
+                auto it = by_family.find(fam_view);
+                if (it == by_family.end()) {
+                    it = by_family.emplace(std::string(fam_view), Candidate{}).first;
+                    it->second.info.family = it->first;
+                    it->second.info.serif = looks_serif(fam_view);
                 }
-                info.cjk |= has_cjk;
-                info.mono |= spacing >= FC_MONO || contains_ci(family, "mono");
+                auto &cand = it->second;
+                cand.info.cjk |= has_cjk;
+                cand.info.mono |= spacing >= FC_MONO || contains_ci(fam_view, "mono");
+                if (score < cand.score) {
+                    cand.score = score;
+                    cand.info.path.assign(reinterpret_cast<const char *>(file));
+                    cand.info.index = index;
+                }
             }
 
             if (set) {
@@ -161,18 +179,9 @@ namespace lyren::text {
             FcPatternDestroy(pat);
 
             out.reserve(by_family.size());
-            for (auto &[family, info] : by_family) {
-                if (auto m = match_font(cfg, family, nullptr, 0)) {
-                    FcBool color = FcFalse;
-                    FcChar8 *file = nullptr;
-                    int index = 0;
-                    FcPatternGetBool(m.get(), FC_COLOR, 0, &color);
-                    if (!color && FcPatternGetString(m.get(), FC_FILE, 0, &file) == FcResultMatch && file && *file) {
-                        FcPatternGetInteger(m.get(), FC_INDEX, 0, &index);
-                        info.path = reinterpret_cast<const char *>(file);
-                        info.index = index;
-                        out.push_back(std::move(info));
-                    }
+            for (auto &[_, cand] : by_family) {
+                if (!cand.info.path.empty()) {
+                    out.push_back(std::move(cand.info));
                 }
             }
             FcConfigDestroy(cfg);
@@ -296,7 +305,14 @@ namespace lyren::text {
             FT_Done_Face(f.ft);
         }
         if (f.size && f.data) {
-            munmap(const_cast<uint8_t *>(f.data), f.size);
+            if (auto it = mappings_.find(f.path); it != mappings_.end()) {
+                if (--it->second.refs == 0) {
+                    munmap(const_cast<uint8_t *>(it->second.data), it->second.size);
+                    mappings_.erase(it);
+                }
+            } else {
+                munmap(const_cast<uint8_t *>(f.data), f.size);
+            }
         }
         f.hb = nullptr, f.ft = nullptr, f.data = nullptr, f.size = 0;
     }
@@ -324,25 +340,33 @@ namespace lyren::text {
                 close(*victim);
             }
         }
-        int fd = ::open(f.path.c_str(), O_RDONLY | O_CLOEXEC);
-        struct stat st{};
-        if (fd < 0 || fstat(fd, &st) < 0 || st.st_size <= 0) {
-            log::warn("cannot open font {}", f.path);
-            if (fd >= 0) {
-                ::close(fd);
+        if (auto it = mappings_.find(f.path); it != mappings_.end()) {
+            ++it->second.refs;
+            f.data = it->second.data;
+            f.size = it->second.size;
+        } else {
+            int fd = ::open(f.path.c_str(), O_RDONLY | O_CLOEXEC);
+            struct stat st{};
+            if (fd < 0 || fstat(fd, &st) < 0 || st.st_size <= 0) {
+                log::warn("cannot open font {}", f.path);
+                if (fd >= 0) {
+                    ::close(fd);
+                }
+                f.size = 0, f.data = &failed_sentinel, f.hb = hb_font_get_empty(), f.upem = 1000;
+                return;
             }
-            f.size = 0, f.data = &failed_sentinel, f.hb = hb_font_get_empty(), f.upem = 1000;
-            return;
+            const auto len = static_cast<size_t>(st.st_size);
+            void *mapped = mmap(nullptr, len, PROT_READ, MAP_PRIVATE, fd, 0);
+            ::close(fd);
+            if (mapped == MAP_FAILED) {
+                log::warn("cannot map font {}", f.path);
+                f.size = 0, f.data = &failed_sentinel, f.hb = hb_font_get_empty(), f.upem = 1000;
+                return;
+            }
+            const auto *ptr = static_cast<const uint8_t *>(mapped);
+            mappings_.emplace(f.path, MappedFile{ptr, len, 1});
+            f.size = len, f.data = ptr;
         }
-        const auto len = static_cast<size_t>(st.st_size);
-        void *mapped = mmap(nullptr, len, PROT_READ, MAP_PRIVATE, fd, 0);
-        ::close(fd);
-        if (mapped == MAP_FAILED) {
-            log::warn("cannot map font {}", f.path);
-            f.size = 0, f.data = &failed_sentinel, f.hb = hb_font_get_empty(), f.upem = 1000;
-            return;
-        }
-        f.size = len, f.data = static_cast<const uint8_t *>(mapped);
         if (FT_New_Memory_Face(ft_, f.data, FT_Long(f.size), f.index, &f.ft) != 0) {
             log::warn("invalid font {}", f.path);
             f.ft = nullptr;
@@ -438,8 +462,11 @@ namespace lyren::text {
         for (auto &f : faces_) {
             if (f.preview && f.size) {
                 close(f);
-            } else if (f.size && f.data) {
-                madvise(const_cast<uint8_t *>(f.data), f.size, MADV_DONTNEED);
+            }
+        }
+        for (const auto &[_, map] : mappings_) {
+            if (map.size && map.data) {
+                madvise(const_cast<uint8_t *>(map.data), map.size, MADV_DONTNEED);
             }
         }
     }

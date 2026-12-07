@@ -258,22 +258,23 @@ namespace lyren {
                                                            : "list-music");
                 const float tx = art.right() + 12, tw = c.right() - tx - 52;
                 const bool on = post.track && playback_.is_active(*post.track);
-                const float on_k = post.track ? ui.anim(ui::sub_id(id, 1), on ? 1.f : 0.f, pace::steady) : 0.f;
+                const float on_k = post.track ? ui.anim_zero(ui::sub_id(id, 1), on ? 1.f : 0.f, pace::steady) : 0.f;
                 p.text(tx, c.y + 28, post.track ? post.track->title : post.card->title, t.style(type::body, t.text.mix(t.accent, on_k), text::medium), tw);
-                std::string sub;
                 if (post.track) {
-                    sub = post.track->artist;
+                    p.text(tx, c.y + 47, post.track->artist, t.style(type::caption, t.text_dim), tw);
                 } else {
-                    sub = lyren::tr(post.card->kind == CardKind::album ? "Album" : "Playlist");
-                    if (const auto more = card_subtitle(*post.card); !more.empty()) {
-                        sub += " · " + more;
+                    const std::string_view kind_lbl = lyren::tr(post.card->kind == CardKind::album ? "Album" : "Playlist");
+                    const auto more = card_subtitle_text(*post.card);
+                    if (more.len > 0) {
+                        p.text(tx, c.y + 47, small_format<160>("{} · {}", kind_lbl, std::string_view(more)), t.style(type::caption, t.text_dim), tw);
+                    } else {
+                        p.text(tx, c.y + 47, kind_lbl, t.style(type::caption, t.text_dim), tw);
                     }
                 }
-                p.text(tx, c.y + 47, sub, t.style(type::caption, t.text_dim), tw);
                 const Rect knob{c.right() - 44, c.y + (c.h - 32) / 2, 32, 32};
                 if (post.track) {
                     p.rect(knob, t.accent.with_alpha(0.14f + 0.12f * hot), 16);
-                    const float eq_k = ui.anim(ui::sub_id(id, 2), on && playback_.playing() ? 1.f : 0.f, pace::quick);
+                    const float eq_k = ui.anim_zero(ui::sub_id(id, 2), on && playback_.playing() ? 1.f : 0.f, pace::quick);
                     if (eq_k > 0.01f) {
                         Fade eq_f(p, eq_k);
                         ui.equalizer(ui.id("eq"), ui::center(knob, 13, 13), t.accent, true);
@@ -324,7 +325,7 @@ namespace lyren {
                     const Rect &box = boxes[i];
                     const ui::Id id = ui.id(static_cast<uint64_t>(i));
                     const auto it = ui.interact(id, box);
-                    const float hot = ui.anim(id, it.hovered ? 1 : 0, pace::steady);
+                    const float hot = ui.anim_zero(id, it.hovered ? 1 : 0, pace::steady);
                     float aspect = picture.w > 0 && picture.h > 0 ? static_cast<float>(picture.w) / static_cast<float>(picture.h) : 1;
                     if (boxes.size() == 1) {
                         // Whole, at its own shape.
@@ -384,7 +385,7 @@ namespace lyren {
                 if (it.clicked) {
                     browser_.open_profile(source, quoted.author.id, quoted.author.name, quoted.author.avatar);
                 }
-                auto marks = highlights(text);
+                auto marks = quoted.text.find_first_of("#@") != std::string::npos ? highlights(text) : std::vector<std::pair<size_t, size_t>>{};
                 std::erase_if(marks, [&](const auto &m) {
                     return m.first < name.size();
                 });
@@ -545,15 +546,18 @@ namespace lyren {
         auto word = [&](std::string_view english) {
             return wordy ? lyren::tr(english) : std::string_view{};
         };
-        auto label = [&](int count, std::string_view english) {
-            return count > 0 ? short_number(count) : std::string(word(english));
+        auto label_width = [&](int count, std::string_view english) {
+            if (count > 0) {
+                return action_width(ui, short_number_text(count));
+            }
+            return action_width(ui, word(english));
         };
         float ax = cx - 8;
         {
             // A like lands with a small swell of its icon. One write at a time: the next click waits for the answer.
             const float pop = ui.spring(ui.id("like-pop"), mark.liked ? 1 : 0, 320, 0.45f);
-            const float like_k = ui.anim(ui.id("like-k"), mark.liked ? 1.f : 0.f, pace::steady);
-            const float aw = action_width(ui, label(mark.likes, "Like"));
+            const float like_k = ui.anim_zero(ui.id("like-k"), mark.liked ? 1.f : 0.f, pace::steady);
+            const float aw = label_width(mark.likes, "Like");
             ui::Enabled settled(ui, !mark.pending, 1);
             if (action(ui, ui.id("like"), {ax, action_y, aw, look::actions}, mark.liked ? "thumbs-up-fill" : "thumbs-up", mark.likes, word("Like"),
                        t.text_dim.mix(t.accent, like_k), 1 + 0.4f * std::abs(pop - (mark.liked ? 1.f : 0.f)))) {
@@ -562,9 +566,9 @@ namespace lyren {
             ax += aw + 6;
         }
         if (caps.comments[3]) {
-            const float aw = action_width(ui, label(post.comments, "Comment"));
+            const float aw = label_width(post.comments, "Comment");
             const bool on = shell_.comments_open(source, Subject::post, post.thread);
-            const float comm_k = ui.anim(ui.id("comments-k"), on ? 1.f : 0.f, pace::steady);
+            const float comm_k = ui.anim_zero(ui.id("comments-k"), on ? 1.f : 0.f, pace::steady);
             if (action(ui, ui.id("comments"), {ax, action_y, aw, look::actions}, "message-square", post.comments, word("Comment"), t.text_dim.mix(t.accent, comm_k))) {
                 const std::string &art = post.track ? post.track->cover : !post.pictures.empty() ? post.pictures.front().url : post.author.avatar;
                 shell_.toggle_comments(source, Subject::post, post.thread, lyren::trf("{}'s post", post.author.name), art);
@@ -572,7 +576,7 @@ namespace lyren {
             ax += aw + 6;
         }
         if (caps.post_write) {
-            const float aw = action_width(ui, label(post.forwards, "Repost"));
+            const float aw = label_width(post.forwards, "Repost");
             if (action(ui, ui.id("forward"), {ax, action_y, aw, look::actions}, "repeat-2", post.forwards, word("Repost"), t.text_dim)) {
                 compose(ui, source, {}, post);
             }

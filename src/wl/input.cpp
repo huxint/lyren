@@ -45,10 +45,13 @@ namespace lyren::wl {
                 self(d)->pointer_axis_source(source);
             },
         .axis_stop =
-            [](void *d, wl_pointer *, uint32_t, uint32_t) {
-                self(d)->pointer_axis_stop();
+            [](void *d, wl_pointer *, uint32_t, uint32_t axis) {
+                self(d)->pointer_axis_stop(axis);
             },
-        .axis_discrete = [](void *, wl_pointer *, uint32_t, int32_t) {},
+        .axis_discrete =
+            [](void *d, wl_pointer *, uint32_t axis, int32_t discrete) {
+                self(d)->pointer_axis_discrete(axis, discrete);
+            },
         .axis_value120 =
             [](void *d, wl_pointer *, uint32_t axis, int32_t v) {
                 self(d)->pointer_axis120(axis, v);
@@ -160,10 +163,25 @@ namespace lyren::wl {
             if (display_.cursor_shape) {
                 cursor_device_ = wp_cursor_shape_manager_v1_get_pointer(display_.cursor_shape, pointer_);
             }
+        } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && pointer_) {
+            if (pointer_focus_) {
+                pointer_focus_->on_pointer({.type = PointerEvent::leave, .x = px_, .y = py_});
+                pointer_focus_ = nullptr;
+            }
+            if (cursor_device_) {
+                wp_cursor_shape_device_v1_destroy(cursor_device_);
+                cursor_device_ = nullptr;
+            }
+            wl_pointer_release(pointer_);
+            pointer_ = nullptr;
         }
         if ((caps & WL_SEAT_CAPABILITY_KEYBOARD) && !keyboard_) {
             keyboard_ = wl_seat_get_keyboard(display_.seat);
             wl_keyboard_add_listener(keyboard_, &keyboard_listener, this);
+        } else if (!(caps & WL_SEAT_CAPABILITY_KEYBOARD) && keyboard_) {
+            key_leave();
+            wl_keyboard_release(keyboard_);
+            keyboard_ = nullptr;
         }
     }
 
@@ -287,6 +305,11 @@ namespace lyren::wl {
 
     void Input::pointer_axis120(uint32_t axis, int v120) {
         axis120_[axis] += v120;
+        has_axis_ = has_axis120_ = true;
+    }
+
+    void Input::pointer_axis_discrete(uint32_t axis, int discrete) {
+        axis_discrete_[axis] += discrete;
         has_axis_ = true;
     }
 
@@ -295,15 +318,18 @@ namespace lyren::wl {
             PointerEvent e{.type = PointerEvent::scroll, .x = px_, .y = py_, .stop = axis_stop_};
             // Wheel notches become a fixed distance; touchpad motion is already in surface pixels.
             constexpr float notch_px = 48;
-            e.wheel = axis_source_ == WL_POINTER_AXIS_SOURCE_WHEEL && (axis120_[0] || axis120_[1]);
-            e.dx = e.wheel ? axis120_[1] / 120.f * notch_px : axis_[1];
-            e.dy = e.wheel ? axis120_[0] / 120.f * notch_px : axis_[0];
+            const int v120_y = has_axis120_ ? axis120_[0] : axis_discrete_[0] * 120;
+            const int v120_x = has_axis120_ ? axis120_[1] : axis_discrete_[1] * 120;
+            e.wheel = axis_source_ == WL_POINTER_AXIS_SOURCE_WHEEL && (v120_y || v120_x);
+            e.dx = e.wheel ? v120_x / 120.f * notch_px : axis_[1];
+            e.dy = e.wheel ? v120_y / 120.f * notch_px : axis_[0];
             pointer_focus_->on_pointer(e);
         }
         axis_[0] = axis_[1] = 0;
         axis120_[0] = axis120_[1] = 0;
+        axis_discrete_[0] = axis_discrete_[1] = 0;
         axis_source_ = 0;
-        axis_stop_ = has_axis_ = false;
+        axis_stop_ = has_axis_ = has_axis120_ = false;
     }
 
     void Input::keymap(int fd, uint32_t size) {
@@ -372,8 +398,17 @@ namespace lyren::wl {
     }
 
     void Input::repeat_tick() {
+        repeat_timer_ = 0;
+        if (!key_focus_ || !repeat_key_ || repeat_rate_ <= 0) {
+            stop_repeat();
+            return;
+        }
         emit_key(repeat_key_, true, true);
-        repeat_timer_ = display_.loop.after(std::chrono::milliseconds(1000 / repeat_rate_), [this] {
+        if (!key_focus_ || !repeat_key_ || repeat_rate_ <= 0) {
+            stop_repeat();
+            return;
+        }
+        repeat_timer_ = display_.loop.after(std::chrono::milliseconds(std::max(1, 1000 / repeat_rate_)), [this] {
             repeat_tick();
         });
     }

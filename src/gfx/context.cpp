@@ -99,42 +99,64 @@ namespace lyren::gfx {
         vkEnumeratePhysicalDevices(instance, &n, nullptr);
         std::vector<VkPhysicalDevice> devices(n);
         vkEnumeratePhysicalDevices(instance, &n, devices.data());
+        auto device_rank = [](VkPhysicalDeviceType type) {
+            switch (type) {
+                case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+                    return 4;
+                case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
+                    return 3;
+                case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
+                    return 2;
+                case VK_PHYSICAL_DEVICE_TYPE_CPU:
+                    return 1;
+                default:
+                    return 0;
+            }
+        };
+        int best_rank = -1;
+        std::string device_name, driver_name;
         for (auto pd : devices) {
             uint32_t qn = 0;
             vkGetPhysicalDeviceQueueFamilyProperties(pd, &qn, nullptr);
             std::vector<VkQueueFamilyProperties> families(qn);
             vkGetPhysicalDeviceQueueFamilyProperties(pd, &qn, families.data());
-            for (uint32_t i = 0; i < qn && !physical; ++i) {
+            std::optional<uint32_t> qfam;
+            for (uint32_t i = 0; i < qn; ++i) {
                 if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && vkGetPhysicalDeviceWaylandPresentationSupportKHR(pd, i, display)) {
-                    physical = pd, queue_family = i;
+                    qfam = i;
+                    break;
                 }
             }
-            if (physical) {
-                break;
+            if (!qfam) {
+                continue;
+            }
+            VkPhysicalDeviceDriverProperties driver{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+            VkPhysicalDeviceProperties2 props{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver};
+            vkGetPhysicalDeviceProperties2(pd, &props);
+            VkPhysicalDeviceVulkan12Features have12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+            VkPhysicalDeviceVulkan13Features have13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &have12};
+            VkPhysicalDeviceFeatures2 have{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have13};
+            vkGetPhysicalDeviceFeatures2(pd, &have);
+            if (props.properties.apiVersion < VK_API_VERSION_1_3 || !have13.dynamicRendering || !have13.synchronization2 || !have13.shaderDemoteToHelperInvocation ||
+                !have12.bufferDeviceAddress || !have12.runtimeDescriptorArray || !have12.descriptorBindingPartiallyBound || !have12.descriptorBindingSampledImageUpdateAfterBind ||
+                !have12.descriptorBindingUpdateUnusedWhilePending || !have12.shaderSampledImageArrayNonUniformIndexing) {
+                log::warn("skipping {}: lacks required Vulkan 1.3 features", props.properties.deviceName);
+                continue;
+            }
+            const int rank = device_rank(props.properties.deviceType);
+            if (rank > best_rank) {
+                best_rank = rank;
+                physical = pd;
+                queue_family = *qfam;
+                device_name = props.properties.deviceName;
+                driver_name = driver.driverName;
             }
         }
         if (!physical) {
-            log::error("no Vulkan device can present to this Wayland display");
+            log::error("no Vulkan 1.3 device can present to this Wayland display with dynamic rendering, shader demote, buffer device address and descriptor indexing");
             std::exit(1);
         }
-
-        VkPhysicalDeviceDriverProperties driver{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-        VkPhysicalDeviceProperties2 props{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &driver};
-        vkGetPhysicalDeviceProperties2(physical, &props);
-        const char *device_name = props.properties.deviceName;
-        const char *driver_name = driver.driverName;
         vkGetPhysicalDeviceMemoryProperties(physical, &mem_props_);
-
-        VkPhysicalDeviceVulkan12Features have12{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-        VkPhysicalDeviceVulkan13Features have13{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, .pNext = &have12};
-        VkPhysicalDeviceFeatures2 have{.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have13};
-        vkGetPhysicalDeviceFeatures2(physical, &have);
-        if (props.properties.apiVersion < VK_API_VERSION_1_3 || !have13.dynamicRendering || !have13.synchronization2 || !have13.shaderDemoteToHelperInvocation ||
-            !have12.bufferDeviceAddress || !have12.runtimeDescriptorArray || !have12.descriptorBindingPartiallyBound || !have12.descriptorBindingSampledImageUpdateAfterBind ||
-            !have12.descriptorBindingUpdateUnusedWhilePending || !have12.shaderSampledImageArrayNonUniformIndexing) {
-            log::error("{} lacks Vulkan 1.3 with dynamic rendering, shader demote, buffer device address and descriptor indexing", device_name);
-            std::exit(1);
-        }
 
         std::array device_exts = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
 

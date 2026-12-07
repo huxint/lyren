@@ -410,12 +410,12 @@ namespace lyren {
                 shell_.tracks.menu(ui, cov_it.px, cov_it.py, playback_.queue(), playback_.index());
             }
             {
-                std::inplace_vector<ArtistRef, 8> linked;
-                for (const auto &a : track_artists(*track)) {
-                    if (!a.id.empty() && linked.size() < linked.capacity()) {
-                        linked.push_back(a);
+                std::inplace_vector<std::pair<std::string_view, std::string_view>, 8> linked;
+                for_each_track_artist(*track, [&](std::string_view id, std::string_view name) {
+                    if (!id.empty() && linked.size() < linked.capacity()) {
+                        linked.emplace_back(id, name);
                     }
-                }
+                });
                 if (!linked.empty()) {
                     const float aw = std::min(p.measure(track->artist, {.size = cap.sub}), cap.w);
                     const Rect ar{cap.x, cap.y + cap.gap - p.ascent(cap.sub) - 2, aw, cap.sub + 6};
@@ -429,15 +429,19 @@ namespace lyren {
                     }
                     if (ait.clicked) {
                         if (linked.size() == 1) {
-                            browser_.open(Page::artist,
-                                          {.kind = CardKind::artist, .source = track->source, .instance = track->instance, .id = linked[0].id, .title = linked[0].name});
+                            browser_.open(Page::artist, {.kind = CardKind::artist,
+                                                         .source = track->source,
+                                                         .instance = track->instance,
+                                                         .id = std::string(linked[0].first),
+                                                         .title = std::string(linked[0].second)});
                         } else {
                             std::vector<ui::MenuItem> items;
                             items.reserve(linked.size());
-                            for (const auto &a : linked) {
-                                items.push_back({"mic-vocal", a.name, [this, source = track->source, inst = track->instance, a] {
-                                                     browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
-                                                 }});
+                            for (const auto &[id, name] : linked) {
+                                items.push_back(
+                                    {"mic-vocal", std::string(name), [this, source = track->source, inst = track->instance, aid = std::string(id), aname = std::string(name)] {
+                                         browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = aid, .title = aname});
+                                     }});
                             }
                             ui.open_menu(ait.px, ait.py, std::move(items));
                         }
@@ -555,10 +559,12 @@ namespace lyren {
             return empty(ui, page, "music", lyren::tr("Nothing playing"), lyren::tr("Play a song to see its lyrics here"));
         }
         // The lyrics move between the column beside the cover and the space under it.
-        lyrics(ui, mix(layout(page, false, fs).lyrics, layout(page, true, fs).lyrics, wide), 1 - wide);
+        const Rect narrow_lyrics = layout(page, false, fs).lyrics;
+        const Rect wide_lyrics = layout(page, true, fs).lyrics;
+        lyrics(ui, mix(narrow_lyrics, wide_lyrics, wide), 1 - wide, wide_ ? wide_lyrics.w : narrow_lyrics.w);
     }
 
-    void Stage::lyrics(ui::Ui &ui, Rect r, float centered) {
+    void Stage::lyrics(ui::Ui &ui, Rect r, float centered, float wrap_w) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &lines = playback_.lyrics();
@@ -600,7 +606,8 @@ namespace lyren {
             const float by = bar.y + (bar.h - ui::control::medium) / 2;
             const Rect make_r{bar.right() - make_w, by, make_w, ui::control::medium};
             const Rect cancel_r{make_r.x - cancel_w - 8, by, cancel_w, ui::control::medium};
-            const std::string status = selected_.empty() ? std::string(lyren::tr("Select lyric lines")) : lyren::trf("{} / {} selected", selected_.size(), selected_.capacity());
+            const auto status =
+                selected_.empty() ? small_format<48>("{}", lyren::tr("Select lyric lines")) : small_trf<48>("{} / {} selected", selected_.size(), selected_.capacity());
             ui.label({bar.x, bar.y, std::max(0.f, cancel_r.x - bar.x - 12), bar.h}, status, t.style(type::label, t.text_dim, text::medium | text::tabular_nums));
             cancel_sel = ui.button(ui.id("lyric-sel-cancel"), cancel_r, cancel_lbl, ui::ButtonKind::ghost);
             {
@@ -612,7 +619,7 @@ namespace lyren {
             p.rect({bar.x, bar.bottom() - 1, bar.w, 1}, t.line(0.55f));
             ui.pop_clip();
         }
-        const float text_w = selecting_ && centered >= 0.5f ? std::max(120.f, r.w - 32.f) : r.w;
+        const float text_w = selecting_ && centered >= 0.5f ? std::max(120.f, wrap_w - 32.f) : wrap_w;
         const bool new_lines = layout_.size() != lines.size();
         if (new_lines || layout_w_ != text_w || layout_size_ != main.size || layout_aux_ != aux_) {
             layout_.resize(lines.size());

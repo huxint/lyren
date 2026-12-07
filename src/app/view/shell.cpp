@@ -119,6 +119,10 @@ namespace lyren {
             });
     }
 
+    Shell::~Shell() {
+        env.loop.cancel(save_timer_);
+    }
+
     void Shell::changed() {
         env.loop.cancel(save_timer_);
         save_timer_ = env.loop.after(2s, [this] {
@@ -139,10 +143,10 @@ namespace lyren {
         stage.save(state);
         desktop.save(state);
         if (flush_accounts) {
-            save_state(state);
+            save_state(state, &state_cache_, playback.queue_version(), playback.recent_version());
             accounts.flush();
         } else {
-            save_state_async(state);
+            save_state_async(state, &state_cache_, playback.queue_version(), playback.recent_version());
         }
     }
 
@@ -442,6 +446,16 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const Page on = browser.route().page;
+        if (last_page_ != on) {
+            if (last_page_ == Page::settings) {
+                settings.release_cache();
+            } else if (last_page_ == Page::profile) {
+                profile.release_cache();
+            } else if (last_page_ == Page::stats || last_page_ == Page::local_playlist) {
+                pages.release_cache(on);
+            }
+            last_page_ = on;
+        }
         // The page is an architectural sheet with a whisper wash of its own colour at the top.
         p.rect(area, t.surface, t.radius_l(), t.surface_edge(1.1f), 1);
         const float enter = ui.progress(browser.entered, ui::pace::glide);

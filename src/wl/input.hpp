@@ -112,11 +112,14 @@ namespace lyren::wl {
         void pointer_button(uint32_t serial, uint32_t time, uint32_t button, bool pressed);
         void pointer_axis(uint32_t axis, float value);
         void pointer_axis120(uint32_t axis, int v120);
+        void pointer_axis_discrete(uint32_t axis, int discrete);
         void pointer_axis_source(uint32_t source) {
             axis_source_ = source;
         }
-        void pointer_axis_stop() {
-            axis_stop_ = true;
+        void pointer_axis_stop(uint32_t axis) {
+            if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+                axis_stop_ = true;
+            }
         }
         void pointer_frame();
         void keymap(int fd, uint32_t size);
@@ -151,8 +154,9 @@ namespace lyren::wl {
         float px_ = 0, py_ = 0;
         std::array<float, 2> axis_{};
         std::array<int, 2> axis120_{};
+        std::array<int, 2> axis_discrete_{};
         uint32_t axis_source_ = 0;
-        bool axis_stop_ = false, has_axis_ = false;
+        bool axis_stop_ = false, has_axis_ = false, has_axis120_ = false;
 
         zwp_text_input_v3 *text_input_ = nullptr;
         SurfaceSink *text_focus_ = nullptr;

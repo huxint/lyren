@@ -182,6 +182,9 @@ namespace lyren {
         const std::vector<Suggestion> &suggestions() const {
             return suggestions_;
         }
+        uint64_t suggestions_serial() const {
+            return suggestions_serial_;
+        }
         void remove_search_history(std::string_view term);
         void clear_search_history();
         // Resolves an @mention on source: opens the matching listener profile if found, otherwise opens search.
@@ -298,6 +301,7 @@ namespace lyren {
         Loop::TimerId suggest_timer_ = 0;
         std::vector<std::string> remote_suggestions_;
         std::vector<Suggestion> suggestions_;
+        uint64_t suggestions_serial_ = 0;
         std::string empty_query_;
         int empty_tab_ = 0;
         Listing empty_listing_;

@@ -97,6 +97,40 @@ namespace lyren {
         return out;
     }
 
+    inline SmallText<16> short_number_text(int64_t n) {
+        if (n >= 1'000'000'000) {
+            return small_format<16>("{:.1f}B", static_cast<double>(n) / 1e9);
+        }
+        if (n >= 1'000'000) {
+            return small_format<16>("{:.1f}M", static_cast<double>(n) / 1e6);
+        }
+        if (n >= 1'000) {
+            return small_format<16>("{:.1f}K", static_cast<double>(n) / 1e3);
+        }
+        SmallText<16> out;
+        const auto res = std::to_chars(out.buf.data(), out.buf.data() + out.buf.size(), n);
+        out.len = static_cast<size_t>(res.ptr - out.buf.data());
+        return out;
+    }
+
+    inline SmallText<128> card_subtitle_text(const Card &card) {
+        static constexpr std::array formats = {"", "{} songs", "{} albums", "{} fans"};
+        if (card.count_kind == Card::Count::none) {
+            SmallText<128> out;
+            const size_t n = std::min(card.subtitle.size(), out.buf.size());
+            std::memcpy(out.buf.data(), card.subtitle.data(), n);
+            out.len = n;
+            return out;
+        }
+        const auto num = card.count_kind == Card::Count::fans ? short_number_text(card.count) : SmallText<16>{};
+        const auto count = card.count_kind == Card::Count::fans ? small_trf<48>(formats[static_cast<size_t>(card.count_kind)], std::string_view(num))
+                                                                : small_trf<48>(formats[static_cast<size_t>(card.count_kind)], card.count);
+        if (card.subtitle.empty()) {
+            return small_format<128>("{}", std::string_view(count));
+        }
+        return small_format<128>("{} · {}", std::string_view(count), card.subtitle);
+    }
+
     inline SmallText<24> format_bytes(uint64_t bytes) {
         if (bytes < 1024) {
             return small_format<24>("{} B", bytes);

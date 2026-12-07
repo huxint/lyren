@@ -494,17 +494,42 @@ namespace lyren::audio {
         return {};
     }
 
+    void Output::apply_flush_state(uint32_t s) {
+        flush_seen_ = s;
+        const uint64_t fb = flush_base_.load(std::memory_order_relaxed);
+        r_.store(drop_to_.load(std::memory_order_relaxed), std::memory_order_release);
+        floor_base_.store(fb, std::memory_order_relaxed);
+        played_fp_.store(fb * played_scale, std::memory_order_release);
+        boundary_read_.store(boundary_write_.load(std::memory_order_acquire), std::memory_order_release);
+        cancel_boundary_gen_.store(0, std::memory_order_relaxed);
+        draining_ = false;
+        drained_state_.store(false, std::memory_order_release);
+        drain_delivered_.store(false, std::memory_order_release);
+        pending_boundary_drain_ = false;
+        pending_boundary_drain_seq_ = 0;
+        flush_fading_ = false;
+        ramp_.value = 0.f;
+        std::ranges::fill(last_frame_, 0.f);
+        eq_.reset();
+        meter_.reset(fmt_.rate);
+        flush_applied_.store(s, std::memory_order_release);
+    }
+
     void Output::flush(uint64_t first_frame) {
         eos_.store(UINT64_MAX, std::memory_order_relaxed);
         session_id_.fetch_add(1, std::memory_order_acq_rel);
         drop_to_.store(w_.load(std::memory_order_relaxed), std::memory_order_relaxed);
         flush_base_.store(first_frame, std::memory_order_relaxed);
-        flush_seq_.fetch_add(1, std::memory_order_release);
+        const uint32_t seq = flush_seq_.fetch_add(1, std::memory_order_release) + 1;
         pw_thread_loop_lock(loop_);
         if (stream_) {
             // While actively streaming, let process() run a short fade-out -> jump -> fade-in to avoid clicks.
-            // When inactive or drained, flush PipeWire directly so playback can resume cleanly.
-            if (!stream_active_.load(std::memory_order_acquire) || drained_state_.load(std::memory_order_acquire)) {
+            // When inactive, process() is stopped so reset the ring immediately and let the decoder prefill before resume.
+            const bool inactive = !stream_active_.load(std::memory_order_acquire);
+            if (inactive || drained_state_.load(std::memory_order_acquire)) {
+                if (inactive) {
+                    apply_flush_state(seq);
+                }
                 drained_state_.store(false, std::memory_order_release);
                 pw_stream_flush(stream_, false);
                 const bool want = active_.load(std::memory_order_acquire);
@@ -613,27 +638,6 @@ namespace lyren::audio {
             return;
         }
 
-        auto apply_flush = [&](uint32_t s) {
-            flush_seen_ = s;
-            const uint64_t fb = flush_base_.load(std::memory_order_relaxed);
-            r_.store(drop_to_.load(std::memory_order_relaxed), std::memory_order_release);
-            floor_base_.store(fb, std::memory_order_relaxed);
-            played_fp_.store(fb * played_scale, std::memory_order_release);
-            boundary_read_.store(boundary_write_.load(std::memory_order_acquire), std::memory_order_release);
-            cancel_boundary_gen_.store(0, std::memory_order_relaxed);
-            draining_ = false;
-            drained_state_.store(false, std::memory_order_release);
-            drain_delivered_.store(false, std::memory_order_release);
-            pending_boundary_drain_ = false;
-            pending_boundary_drain_seq_ = 0;
-            flush_fading_ = false;
-            ramp_.value = 0.f;
-            std::ranges::fill(last_frame_, 0.f);
-            eq_.reset();
-            meter_.reset(fmt_.rate);
-            flush_applied_.store(s, std::memory_order_release);
-        };
-
         auto maybe_wake = [&] {
             std::atomic_thread_fence(std::memory_order_seq_cst);
             const size_t want = waiting_space_.load(std::memory_order_relaxed);
@@ -678,7 +682,7 @@ namespace lyren::audio {
 
         if (const uint32_t s = flush_seq_.load(std::memory_order_acquire); s != flush_seen_) {
             if (ramp_.value <= 0.f || draining_ || !active_.load(std::memory_order_acquire)) {
-                apply_flush(s);
+                apply_flush_state(s);
             } else {
                 flush_fading_ = true;
             }
@@ -709,7 +713,7 @@ namespace lyren::audio {
         if (flush_fading_) {
             fade_out(drop_to_.load(std::memory_order_relaxed));
             if (ramp_.value <= 0.f) {
-                apply_flush(flush_seq_.load(std::memory_order_acquire));
+                apply_flush_state(flush_seq_.load(std::memory_order_acquire));
             }
         }
 

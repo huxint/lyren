@@ -23,6 +23,7 @@ namespace lyren {
 
         // The page the browser is on.
         void draw(ui::Ui &ui, ui::Rect r);
+        void release_cache(Page active);
         // The hue a page washes its top with, 0..1: its cover's; negative for the accent.
         float hue(ui::Ui &ui);
 
@@ -66,6 +67,8 @@ namespace lyren {
         Language caption_language_{};
         int caption_count_ = -1;
         std::string playlist_songs_, playlist_plays_, playlist_saves_, playlist_preview_;
+        std::weak_ptr<const Browser::TrackList> caption_album_;
+        std::string album_preview_;
 
         // Cached listening stats and pinned cache size to avoid per-frame work.
         int stats_range_ = 0;

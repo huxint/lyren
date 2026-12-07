@@ -48,6 +48,14 @@ namespace lyren {
         watches_.insert_or_assign(fd, std::make_shared<FdHandler>(std::move(fn)));
     }
 
+    void Loop::modify_watch(int fd, uint32_t events) {
+        if (!watches_.contains(fd)) {
+            return;
+        }
+        epoll_event ev{.events = events, .data = {.fd = fd}};
+        epoll_ctl(epoll_, EPOLL_CTL_MOD, fd, &ev);
+    }
+
     void Loop::unwatch(int fd) {
         epoll_ctl(epoll_, EPOLL_CTL_DEL, fd, nullptr);
         watches_.erase(fd);
@@ -149,10 +157,20 @@ namespace lyren {
             unwatch(hook_.fd);
         }
         hook_ = std::move(hook);
+        hook_write_ = false;
         if (hook_.fd >= 0) {
             epoll_event ev{.events = EPOLLIN, .data = {.fd = hook_.fd}};
             epoll_ctl(epoll_, EPOLL_CTL_ADD, hook_.fd, &ev);
         }
+    }
+
+    void Loop::set_poll_hook_write(bool want_write) {
+        if (hook_.fd < 0 || hook_write_ == want_write) {
+            return;
+        }
+        hook_write_ = want_write;
+        epoll_event ev{.events = EPOLLIN | (want_write ? EPOLLOUT : 0u), .data = {.fd = hook_.fd}};
+        epoll_ctl(epoll_, EPOLL_CTL_MOD, hook_.fd, &ev);
     }
 
     void Loop::run() {
@@ -183,7 +201,7 @@ namespace lyren {
             if (hook_.after) {
                 bool readable = false;
                 for (int i = 0; i < n; ++i) {
-                    readable |= events_[i].events != 0 && events_[i].data.fd == hook_.fd;
+                    readable |= (events_[i].events & (EPOLLIN | EPOLLERR | EPOLLHUP)) != 0 && events_[i].data.fd == hook_.fd;
                 }
                 hook_.after(readable);
             }

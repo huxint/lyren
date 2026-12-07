@@ -73,8 +73,52 @@ namespace lyren {
         return std::move(*state);
     }
 
-    std::string format_state(const SavedStateView &s) {
+    namespace {
+        void update_track_cache(std::string &buf, uint64_t &cached_ver, uint64_t ver, std::span<const Track> tracks) {
+            if (cached_ver == ver && !buf.empty()) {
+                return;
+            }
+            buf.clear();
+            static_cast<void>(glz::write_json(tracks, buf));
+            if (buf.capacity() > buf.size() * 2 + 16384) {
+                buf.shrink_to_fit();
+            }
+            cached_ver = ver;
+        }
+    } // namespace
+
+    std::string format_state(const SavedStateView &s, StateCache *cache, uint64_t queue_ver, uint64_t recent_ver) {
         std::string text;
+        if (cache && queue_ver != 0 && recent_ver != 0) {
+            update_track_cache(cache->queue_json, cache->queue_ver, queue_ver, s.queue);
+            update_track_cache(cache->recent_json, cache->recent_ver, recent_ver, s.recent);
+            const StateData<glz::raw_json_view> raw{
+                .width = s.width,
+                .height = s.height,
+                .source = s.source,
+                .source_instance = s.source_instance,
+                .volume = s.volume,
+                .muted = s.muted,
+                .mode = s.mode,
+                .queue = glz::raw_json_view{cache->queue_json},
+                .current = s.current,
+                .position = s.position,
+                .recent = glz::raw_json_view{cache->recent_json},
+                .lyrics_x = s.lyrics_x,
+                .lyrics_bottom = s.lyrics_bottom,
+                .island_x = s.island_x,
+                .island_y = s.island_y,
+                .lyrics_snap = s.lyrics_snap,
+                .island_snap = s.island_snap,
+                .lyrics_locked = s.lyrics_locked,
+                .lyrics_enabled = s.lyrics_enabled,
+                .lyrics_island = s.lyrics_island,
+                .lyrics_aux = s.lyrics_aux,
+            };
+            text.reserve(cache->queue_json.size() + cache->recent_json.size() + 384);
+            static_cast<void>(glz::write_json(raw, text));
+            return text;
+        }
         static_cast<void>(glz::write_json(s, text));
         return text;
     }
@@ -176,13 +220,13 @@ namespace lyren {
         }
     } // namespace
 
-    void save_state(const SavedStateView &s) {
-        const std::string text = format_state(s);
+    void save_state(const SavedStateView &s, StateCache *cache, uint64_t queue_ver, uint64_t recent_ver) {
+        const std::string text = format_state(s, cache, queue_ver, recent_ver);
         state_writer().write_sync(paths::state_dir() / "state.json", text);
     }
 
-    void save_state_async(const SavedStateView &s) {
-        state_writer().enqueue(paths::state_dir() / "state.json", format_state(s));
+    void save_state_async(const SavedStateView &s, StateCache *cache, uint64_t queue_ver, uint64_t recent_ver) {
+        state_writer().enqueue(paths::state_dir() / "state.json", format_state(s, cache, queue_ver, recent_ver));
     }
 
 } // namespace lyren

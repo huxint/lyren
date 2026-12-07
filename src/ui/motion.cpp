@@ -1,10 +1,18 @@
 #include "ui/motion.hpp"
 
+#include <algorithm>
 #include <cmath>
 
 namespace lyren::ui {
 
     void Spring::advance(double target, double dt, double response, double bounce) {
+        if (response <= 0 || dt <= 0) {
+            if (response <= 0) {
+                value = target;
+                velocity = 0;
+            }
+            return;
+        }
         const double omega = 6.64 / response;
         const double offset = value - target;
         if (bounce <= 0) {
@@ -15,7 +23,7 @@ namespace lyren::ui {
             return;
         }
         // Underdamped: the same decay rate, ringing at the damped frequency.
-        const double zeta = 1 - bounce, natural = omega / zeta, rate = zeta * natural, freq = natural * std::sqrt(1 - zeta * zeta);
+        const double zeta = 1 - std::min(bounce, 0.999), natural = omega / zeta, rate = zeta * natural, freq = natural * std::sqrt(1 - zeta * zeta);
         const double b = (velocity + rate * offset) / freq;
         const double decay = std::exp(-rate * dt), c = std::cos(freq * dt), s = std::sin(freq * dt);
         value = target + decay * (offset * c + b * s);

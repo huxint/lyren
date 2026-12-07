@@ -128,8 +128,8 @@ namespace lyren {
             return;
         }
         uint32_t events = (ev & POLLIN ? static_cast<uint32_t>(EPOLLIN) : 0) | (ev & POLLOUT ? static_cast<uint32_t>(EPOLLOUT) : 0);
-        if (fd != fd_ || events != events_) {
-            if (fd_ >= 0 && fd_ != fd) {
+        if (fd != fd_) {
+            if (fd_ >= 0) {
                 loop_.unwatch(fd_);
             }
             fd_ = fd;
@@ -137,6 +137,9 @@ namespace lyren {
             loop_.watch(fd_, events, [this](uint32_t) {
                 dispatch();
             });
+        } else if (events != events_) {
+            events_ = events;
+            loop_.modify_watch(fd_, events);
         }
         uint64_t t = UINT64_MAX;
         sd_bus_get_timeout(bus_, &t);

@@ -4,6 +4,7 @@
 #include <optional>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "core/loop.hpp"
 #include "core/result.hpp"
@@ -17,6 +18,7 @@ namespace lyren {
     namespace detail {
         struct PromiseBase {
             std::coroutine_handle<> continuation;
+            bool exited = false;
             struct FinalAwaiter {
                 bool await_ready() noexcept {
                     return false;
@@ -71,6 +73,7 @@ namespace lyren {
             template <class P>
                 requires requires(P &p) { p.value; } && is_result<typename decltype(std::declval<P &>().value)::value_type>::value
             std::coroutine_handle<> await_suspend(std::coroutine_handle<P> h) noexcept {
+                h.promise().exited = true;
                 h.promise().return_value(std::unexpected(std::exchange(result.error(), {})));
                 auto c = h.promise().continuation;
                 return c ? c : std::noop_coroutine();
@@ -172,7 +175,7 @@ namespace lyren {
             return static_cast<bool>(h_);
         }
         bool done() const noexcept {
-            return !h_ || h_.done();
+            return !h_ || h_.done() || h_.promise().exited;
         }
         bool await_ready() const noexcept {
             return false;
@@ -254,6 +257,49 @@ namespace lyren {
         };
         co_await Wait{left, caller, ba, bb};
         co_return std::pair{std::move(*ra), std::move(*rb)};
+    }
+
+    // Runs all tasks concurrently on the loop thread and returns their results in input order.
+    // Destroying the returned task while suspended cancels every in-flight branch together.
+    template <class T>
+    Task<std::vector<T>> when_all(std::vector<Task<T>> tasks) {
+        if (tasks.empty()) {
+            co_return {};
+        }
+        std::vector<std::optional<T>> results(tasks.size());
+        int left = static_cast<int>(tasks.size());
+        std::coroutine_handle<> caller;
+        std::vector<detail::JoinBranch> branches;
+        branches.reserve(tasks.size());
+        for (size_t i = 0; i < tasks.size(); ++i) {
+            branches.push_back(detail::join_branch(std::move(tasks[i]), results[i]));
+        }
+        struct WaitAll {
+            int &left;
+            std::coroutine_handle<> &caller;
+            std::vector<detail::JoinBranch> &branches;
+            bool await_ready() const noexcept {
+                return false;
+            }
+            bool await_suspend(std::coroutine_handle<> h) {
+                for (auto &b : branches) {
+                    b.start(left, caller);
+                }
+                if (left == 0) {
+                    return false;
+                }
+                caller = h;
+                return true;
+            }
+            void await_resume() const noexcept {}
+        };
+        co_await WaitAll{left, caller, branches};
+        std::vector<T> out;
+        out.reserve(results.size());
+        for (auto &r : results) {
+            out.push_back(std::move(*r));
+        }
+        co_return out;
     }
 
     // co_await sleep{loop, 200ms}; destroying the suspended coroutine cancels its timer.

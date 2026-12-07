@@ -555,11 +555,16 @@ namespace lyren {
 
     void DesktopLyrics::floating_text(ui::Ui &ui, float anchor, float baseline, std::string_view text, const LyricLine *live, float size, float max_width, ui::Color color,
                                       ui::Color rest, float focus, LyricAlign align, uint8_t features, float outline_scale) {
+        if (text.empty() || max_width <= 0.f) {
+            return;
+        }
         auto &p = ui.painter();
         const auto &t = ui.theme();
         // Long lines shrink to fit, down to 70%, before they are cut short.
-        const float font = std::max(size * 0.7f, std::min(size, size * max_width / std::max(p.measure(text, {.size = size, .features = features}), 1.f)));
-        const float text_w = std::min(p.measure(text, {.size = font, .features = features}), max_width);
+        const float em_width = p.shape(text, {.size = size, .features = features}).width;
+        const float font = std::max(size * 0.7f, std::min(size, size * max_width / std::max(em_width * size, 1.f)));
+        const float raw_w = em_width * font;
+        const float text_w = std::min(raw_w, max_width);
         const float x = align == LyricAlign::left ? anchor : anchor - text_w / 2;
         // Soft 4-direction halo keeps words readable over bright wallpapers without thick cartoon strokes.
         const float outline = std::max(1.f, font / 24), soft = font * 0.7f;
@@ -573,17 +578,22 @@ namespace lyren {
                 fill_lyric_wave(lyric_lifts_, p.shape(live->text, {.size = font, .features = features}), *live, text, font, now, focus);
             }
         }
+        // Pre-warm ellipsis before borrowing shaped so text_shaped cannot rehash Shaper's map mid-loop.
+        if (raw_w > max_width) {
+            p.shape("…", {.size = font, .features = static_cast<uint8_t>(features & (text::medium | text::semibold | text::lyrics))});
+        }
+        const auto &shaped = p.shape(text, {.size = font, .features = features});
         p.set_lifts(lyric_lifts_);
         if (const ui::Color stroke = t.lyric_outline.with_alpha(0.65f * outline_scale); stroke.a > 0.01f) {
             static constexpr std::array<std::pair<float, float>, 4> dirs{{{-0.707f, -0.707f}, {0.707f, -0.707f}, {-0.707f, 0.707f}, {0.707f, 0.707f}}};
             for (const auto &[dx, dy] : dirs) {
-                p.text(x + outline * dx, baseline + outline * dy, text, {.size = font, .color = stroke, .features = features, .silhouette = true}, max_width);
+                p.text_shaped(x + outline * dx, baseline + outline * dy, text, shaped, {.size = font, .color = stroke, .features = features, .silhouette = true}, max_width);
             }
         }
         if (sung) {
             p.set_wipe(x + front, soft, rest.with_alpha(0.64f));
         }
-        p.text(x, baseline, text, {.size = font, .color = color, .features = features}, max_width);
+        p.text_shaped(x, baseline, text, shaped, {.size = font, .color = color, .features = features}, max_width);
         p.set_lifts({});
         p.clear_wipe();
     }

@@ -183,7 +183,9 @@ namespace lyren {
         }
         if (caps.people) {
             load_people(page, false);
-            load_people(page, true);
+            if (page->section == Section::people && page->people_tab != 0) {
+                load_people(page, true);
+            }
         }
         if (caps.ranking) {
             load_chart(page, 0);

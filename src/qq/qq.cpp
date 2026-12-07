@@ -682,12 +682,17 @@ namespace lyren::qq {
             for (size_t i = 0; i < songs->size(); ++i) {
                 std::string_view json = (*songs)[i].str;
                 std::string_view path = "direct";
-                if (auto view = glz::get_view_json<"/songInfo">(json)) {
-                    json = {view->data(), view->size()};
-                    path = "songInfo";
-                } else if (auto view = glz::get_view_json<"/track">(json)) {
-                    json = {view->data(), view->size()};
-                    path = "track";
+                if (json.contains("\"songInfo\"")) {
+                    if (auto view = glz::get_view_json<"/songInfo">(json)) {
+                        json = {view->data(), view->size()};
+                        path = "songInfo";
+                    }
+                }
+                if (path == "direct" && json.contains("\"track\"")) {
+                    if (auto view = glz::get_view_json<"/track">(json)) {
+                        json = {view->data(), view->size()};
+                        path = "track";
+                    }
                 }
                 QSong s;
                 if (auto e = glz::read<lax>(s, json)) {
@@ -1529,7 +1534,7 @@ namespace lyren::qq {
             info.collectable = false;
             info.tracks = std::move(page0.tracks);
             bool more = !info.tracks.empty() && page0.more;
-            for (int offset = static_cast<int>(info.tracks.size()); more;) {
+            for (int offset = static_cast<int>(info.tracks.size()), page_n = 0; more && page_n < 100; ++page_n) {
                 auto page = co_await ok(
                     parse_playlist(co_await client.call({{"music.musicasset.PlaylistDetailRead", "GetUniformSongDetailInfo",
                                                           std::format(R"({{"uin":{},"dirid":{},"bPaged":true,"offset":{},"size":100}})", uin_json, directory, offset)}})));
@@ -1748,7 +1753,7 @@ namespace lyren::qq {
                         });
                     });
                 });
-        while (result && fetched > 0 && fetched < total_songs) {
+        for (int page_n = 0; result && fetched > 0 && fetched < total_songs && page_n < 100; ++page_n) {
             auto page = co_await ok(parse_data<QSongList>(co_await client.call(
                 {{"music.musichallAlbum.AlbumSongList", "GetAlbumSongList", std::format(R"({{"albumMid":{},"begin":{},"num":500,"order":2}})", mid_json, fetched)}})));
             if (!page.songList || page.songList->empty()) {
@@ -2117,7 +2122,7 @@ namespace lyren::qq {
     Task<Result<std::vector<Card>>> Qq::collected_playlists() {
         std::vector<Card> out;
         bool more = true;
-        for (int offset = 0; more;) {
+        for (int offset = 0, page_n = 0; more && page_n < 100; ++page_n) {
             auto page = co_await ok(parse_favorite_playlists(
                 co_await client.call({{"music.musicasset.PlaylistFavRead", "GetPlaylistFavInfo_v2",
                                        std::format(R"({{"uin":{},"offset":{},"size":100}})", glz::write_json(client.get("encrypt_uin")).value(), offset)}})));
@@ -2262,7 +2267,7 @@ namespace lyren::qq {
         std::vector<Card> out;
         bool more = true;
         const std::string uin = glz::write_json(client.get("musicid")).value();
-        for (int offset = 0; more;) {
+        for (int offset = 0, page_n = 0; more && page_n < 100; ++page_n) {
             auto page = co_await ok(parse_favorite_albums(
                 co_await client.call({{"music.musicasset.AlbumFavRead", "GetAlbumFavInfo", std::format(R"({{"uin":{},"offset":{},"size":100}})", uin, offset)}})));
             offset += static_cast<int>(page.albums.size());

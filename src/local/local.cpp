@@ -2,6 +2,7 @@
 
 #include <sys/epoll.h>
 #include <sys/inotify.h>
+#include <sys/stat.h>
 #include <taglib/audioproperties.h>
 #include <taglib/fileref.h>
 #include <taglib/tag.h>
@@ -120,7 +121,7 @@ namespace lyren::local {
             return value;
         }
 
-        std::string extract_embedded_cover(TagLib::File *file, const std::filesystem::path &cover_dir) {
+        std::string extract_embedded_cover(TagLib::File *file, const std::filesystem::path &cover_dir, bool &cover_dir_ready) {
             if (!file || cover_dir.empty()) {
                 return {};
             }
@@ -146,9 +147,12 @@ namespace lyren::local {
                 const std::string_view data_view{bytes.data(), bytes.size()};
                 const std::string hash = crypto::md5_hex(data_view);
                 std::error_code ec;
-                std::filesystem::create_directories(cover_dir, ec);
                 const std::filesystem::path out_path = cover_dir / (hash + std::string(ext));
-                if (!std::filesystem::exists(out_path, ec)) {
+                if (::access(out_path.c_str(), F_OK) != 0) {
+                    if (!cover_dir_ready) {
+                        std::filesystem::create_directories(cover_dir, ec);
+                        cover_dir_ready = !ec;
+                    }
                     std::ofstream out(out_path, std::ios::binary | std::ios::trunc);
                     if (!out) {
                         return {};
@@ -159,7 +163,7 @@ namespace lyren::local {
                         return {};
                     }
                 }
-                return "file://" + normalize_path(out_path).string();
+                return "file://" + out_path.string();
             }
             return {};
         }
@@ -184,18 +188,21 @@ namespace lyren::local {
             if (!std::filesystem::is_directory(root, ec)) {
                 return;
             }
-            if (!std::filesystem::is_symlink(root, ec)) {
-                visit_dir(root);
+            const bool root_symlink = std::filesystem::is_symlink(root, ec);
+            const std::filesystem::path canon_root = normalize_path(root);
+            if (!root_symlink) {
+                visit_dir(canon_root);
             }
             auto opts = std::filesystem::directory_options::skip_permission_denied;
-            for (std::filesystem::recursive_directory_iterator it(root, opts, ec), end; !ec && it != end; it.increment(ec)) {
+            for (std::filesystem::recursive_directory_iterator it(canon_root, opts, ec), end; !ec && it != end; it.increment(ec)) {
                 if (stop.stop_requested()) {
                     return;
                 }
-                if (it->is_directory(ec) && !it->is_symlink(ec)) {
+                const bool is_link = it->is_symlink(ec);
+                if (it->is_directory(ec) && !is_link) {
                     visit_dir(it->path());
                 } else if (it->is_regular_file(ec) && is_supported_audio_file(it->path())) {
-                    out.push_back(normalize_path(it->path()));
+                    out.push_back(is_link ? normalize_path(it->path()) : it->path());
                 }
             }
         }
@@ -207,7 +214,7 @@ namespace lyren::local {
         return std::ranges::contains(exts, std::string_view{ext});
     }
 
-    static std::optional<Track> read_tags(const std::filesystem::path &path, const std::filesystem::path &cover_cache_dir,
+    static std::optional<Track> read_tags(const std::filesystem::path &path, const std::filesystem::path &cover_cache_dir, bool &cover_dir_ready,
                                           std::function_ref<std::string(const std::filesystem::path &)> sidecar) {
         TagLib::FileRef ref(path.c_str(), true, TagLib::AudioProperties::Fast);
         if (ref.isNull() || !ref.file()) {
@@ -262,7 +269,7 @@ namespace lyren::local {
             t.duration = std::max(0, audio->lengthInSeconds());
         }
 
-        t.cover = extract_embedded_cover(ref.file(), cover_cache_dir);
+        t.cover = extract_embedded_cover(ref.file(), cover_cache_dir, cover_dir_ready);
         if (t.cover.empty()) {
             t.cover = sidecar(path.parent_path());
         }
@@ -274,8 +281,9 @@ namespace lyren::local {
         if (!std::filesystem::is_regular_file(path, ec)) {
             return std::nullopt;
         }
-        const auto dir = cover_cache_dir.empty() ? paths::cache_dir() / "local-covers" : cover_cache_dir;
-        return read_tags(normalize_path(path), dir, find_sidecar_cover);
+        const auto dir = normalize_path(cover_cache_dir.empty() ? paths::cache_dir() / "local-covers" : cover_cache_dir);
+        bool cover_dir_ready = false;
+        return read_tags(normalize_path(path), dir, cover_dir_ready, find_sidecar_cover);
     }
 
     ReplayGain read_local_replaygain(const std::filesystem::path &audio_path) {
@@ -340,7 +348,7 @@ namespace lyren::local {
     LocalProvider::LocalProvider(Loop &loop, Store *store, std::filesystem::path cover_dir)
     : loop_(loop),
       store_(store && store->open() ? store : nullptr),
-      cover_dir_(cover_dir.empty() ? (paths::cache_dir() / "local-covers") : std::move(cover_dir)) {
+      cover_dir_(normalize_path(cover_dir.empty() ? (paths::cache_dir() / "local-covers") : std::move(cover_dir))) {
         capabilities.accounts = false;
         capabilities.search = {true, true, true, false, false};
         if (store_) {
@@ -819,29 +827,35 @@ namespace lyren::local {
                 }
                 return last_cover;
             };
+            bool cover_dir_ready = false;
+            StringHashSet live_covers;
+            const std::string cover_prefix = job.cover_dir.empty() ? std::string{} : ("file://" + (job.cover_dir / "").string());
+            auto note_cover = [&](std::string_view cover) {
+                if (job.full && !cover_prefix.empty() && cover.starts_with(cover_prefix)) {
+                    live_covers.emplace(cover.substr(cover_prefix.size()));
+                }
+            };
             for (const auto &file : files) {
                 if (aborted()) {
                     break;
                 }
-                std::error_code ec;
-                const auto fsize = static_cast<int64_t>(std::filesystem::file_size(file, ec));
-                if (ec) {
+                struct stat st{};
+                if (::stat(file.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
                     continue;
                 }
-                const auto ftime = std::filesystem::last_write_time(file, ec);
-                if (ec) {
-                    continue;
-                }
-                const Store::FileStamp stamp{std::chrono::duration_cast<std::chrono::nanoseconds>(ftime.time_since_epoch()).count(), fsize};
+                const int64_t mtime_ns = static_cast<int64_t>(st.st_mtim.tv_sec) * 1'000'000'000LL + static_cast<int64_t>(st.st_mtim.tv_nsec);
+                const Store::FileStamp stamp{mtime_ns, static_cast<int64_t>(st.st_size)};
                 const auto &path = file.native();
                 auto saved = job.known.extract(path);
                 if (saved && saved.mapped().stamp == stamp) {
                     const auto &cover = saved.mapped().cover;
-                    if (cover.empty() ? sidecar(file.parent_path()).empty() : !cover.starts_with("file://") || std::filesystem::exists(std::string_view(cover).substr(7), ec)) {
+                    if (cover.empty() ? sidecar(file.parent_path()).empty() : !cover.starts_with("file://") || ::access(cover.c_str() + 7, F_OK) == 0) {
+                        note_cover(cover);
                         continue;
                     }
                 }
-                if (auto track = read_tags(file, job.cover_dir, sidecar)) {
+                if (auto track = read_tags(file, job.cover_dir, cover_dir_ready, sidecar)) {
+                    note_cover(track->cover);
                     changed.push_back({std::move(*track), stamp});
                 } else if (saved) {
                     removed.push_back(std::move(saved.key()));
@@ -851,6 +865,23 @@ namespace lyren::local {
                 continue;
             }
             removed.append_range(job.known | std::views::keys);
+            if (job.full && !job.cover_dir.empty()) {
+                std::error_code ec;
+                const auto now_sec = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+                for (const auto &entry : std::filesystem::directory_iterator(job.cover_dir, ec)) {
+                    if (ec || aborted()) {
+                        break;
+                    }
+                    const std::string name = entry.path().filename().string();
+                    if (live_covers.contains(name)) {
+                        continue;
+                    }
+                    struct stat cst{};
+                    if (::stat(entry.path().c_str(), &cst) == 0 && S_ISREG(cst.st_mode) && now_sec - cst.st_mtim.tv_sec > 60) {
+                        std::filesystem::remove(entry.path(), ec);
+                    }
+                }
+            }
             loop_.post([this, gen = job.gen, full = job.full, changed = std::move(changed), removed = std::move(removed)]() mutable {
                 if (gen != scan_gen_) {
                     return;
@@ -902,19 +933,18 @@ namespace lyren::local {
         });
         albums_.clear();
         artists_.clear();
+        album_idx_.clear();
+        artist_idx_.clear();
         album_tracks_.clear();
         artist_tracks_.clear();
         artist_albums_.clear();
-
-        StringMap<size_t> album_idx;
-        StringMap<size_t> artist_idx;
 
         for (size_t i = 0; i < tracks_.size(); ++i) {
             const Track &t = tracks_[i];
             track_by_id_.at(t.id).index = i;
 
             if (!t.album.empty() && !t.album_id.empty()) {
-                auto [it, inserted] = album_idx.try_emplace(t.album_id, albums_.size());
+                auto [it, inserted] = album_idx_.try_emplace(t.album_id, albums_.size());
                 if (inserted) {
                     albums_.push_back(Card{
                         .kind = CardKind::album,
@@ -935,16 +965,15 @@ namespace lyren::local {
                 album_tracks_[t.album_id].push_back(i);
             }
 
-            const auto fallback = t.artists.empty() ? track_artists(t) : std::vector<ArtistRef>{};
-            for (const auto &a : t.artists.empty() ? fallback : t.artists) {
-                const std::string aid = a.id.empty() ? make_artist_id(a.name) : a.id;
-                auto [it, inserted] = artist_idx.try_emplace(aid, artists_.size());
+            for_each_track_artist(t, [&](std::string_view id, std::string_view name) {
+                std::string aid = id.empty() ? make_artist_id(name) : std::string(id);
+                auto [it, inserted] = artist_idx_.try_emplace(aid, artists_.size());
                 if (inserted) {
                     artists_.push_back(Card{
                         .kind = CardKind::artist,
                         .source = Source::local,
                         .id = aid,
-                        .title = a.name,
+                        .title = std::string(name),
                         .cover = t.cover,
                         .count = 0,
                         .count_kind = Card::Count::songs,
@@ -955,23 +984,30 @@ namespace lyren::local {
                 if (art.cover.empty() && !t.cover.empty()) {
                     art.cover = t.cover;
                 }
-                artist_tracks_[aid].push_back(i);
-            }
+                artist_tracks_[std::move(aid)].push_back(i);
+            });
         }
 
         std::ranges::sort(albums_, {}, &Card::title);
         std::ranges::sort(artists_, {}, &Card::title);
-        // Build artist album lists from the final album order.
-        album_idx.clear();
+        // Rebuild O(1) lookup indices from the final sorted order.
+        album_idx_.clear();
+        album_idx_.reserve(albums_.size());
         for (size_t i = 0; i < albums_.size(); ++i) {
-            album_idx[albums_[i].id] = i;
+            album_idx_.emplace(albums_[i].id, i);
         }
+        artist_idx_.clear();
+        artist_idx_.reserve(artists_.size());
+        for (size_t i = 0; i < artists_.size(); ++i) {
+            artist_idx_.emplace(artists_[i].id, i);
+        }
+        std::unordered_set<size_t> seen;
         for (const auto &[aid, indices] : artist_tracks_) {
             auto &albums = artist_albums_[aid];
-            std::unordered_set<size_t> seen;
+            seen.clear();
             for (size_t i : indices) {
-                const auto it = album_idx.find(tracks_[i].album_id);
-                if (it != album_idx.end() && seen.insert(it->second).second) {
+                const auto it = album_idx_.find(tracks_[i].album_id);
+                if (it != album_idx_.end() && seen.insert(it->second).second) {
                     albums.push_back(it->second);
                 }
             }
@@ -1138,8 +1174,7 @@ namespace lyren::local {
     }
 
     Task<Result<AlbumInfo>> LocalProvider::album(std::string id) {
-        auto it = std::ranges::find(albums_, id, &Card::id);
-        if (it == albums_.end()) {
+        if (!album_idx_.contains(id)) {
             co_return std::unexpected("Album not found");
         }
         AlbumInfo info;
@@ -1157,11 +1192,12 @@ namespace lyren::local {
     }
 
     Task<Result<ArtistInfo>> LocalProvider::artist(std::string id) {
-        auto it = std::ranges::find(artists_, id, &Card::id);
-        if (it == artists_.end()) {
+        auto it = artist_idx_.find(id);
+        if (it == artist_idx_.end()) {
             co_return std::unexpected("Artist not found");
         }
-        ArtistInfo info{.name = it->title, .avatar = it->cover};
+        const Card &card = artists_[it->second];
+        ArtistInfo info{.name = card.title, .avatar = card.cover};
         if (auto sit = artist_tracks_.find(id); sit != artist_tracks_.end()) {
             info.songs = static_cast<int>(sit->second.size());
         }

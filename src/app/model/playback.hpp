@@ -57,6 +57,12 @@ namespace lyren {
         const std::vector<Track> &queue() const {
             return queue_;
         }
+        uint64_t queue_version() const {
+            return queue_version_;
+        }
+        uint64_t recent_version() const {
+            return recent_version_;
+        }
         int index() const {
             return current_;
         }
@@ -86,6 +92,7 @@ namespace lyren {
         }
         // Replaces the queue with list and plays its i-th song.
         void play(const std::vector<Track> &list, int i);
+        void play(std::vector<Track> &&list, int i);
         // The whole list: in order from the top, or shuffled from a song picked at random.
         void play_all(const std::vector<Track> &list, bool shuffled);
         // A radio's songs: skipping forward asks on_radio_skip for the next one instead of walking the queue.
@@ -258,7 +265,7 @@ namespace lyren {
         void set_current(int i, bool replacing_queue = false);
         void reset_shuffle(bool clear_failures = true);
         void stop_skip_run(std::string_view reason = {});
-        void replace(const std::vector<Track> &list, int i, bool clear_failures = true);
+        void replace(std::vector<Track> list, int i, bool clear_failures = true);
         void start(double at = 0, bool play = true, int direction = 1);
         void step(int delta, bool automatic);
         // Stops the output and forgets the stream; the song stays current.
@@ -283,6 +290,7 @@ namespace lyren {
         float gain_for(float track_gain, float track_peak) const;
         std::shared_ptr<audio::Spool> make_spool(const Track &t, const Stream &s, std::move_only_function<void(bool)> on_cached = {});
         void sort_history();
+        void record_recent(const Track &track);
         void publish(); // the state the media controls show
         void touch();   // published and saved
         bool skip_trials() const {
@@ -305,6 +313,7 @@ namespace lyren {
         uint64_t rng_ = 0x2545f4914f6cdd1dull;
 
         uint64_t play_gen_ = 0, queue_gen_ = 0;
+        uint64_t queue_version_ = 1, recent_version_ = 1;
         StringMap<uint64_t> source_gen_;
         uint64_t player_event_ = 0;
         State last_state_ = State::idle;

@@ -688,7 +688,7 @@ namespace lyren {
         const auto &caps = provider(source).capabilities;
         const bool owned = c.owned && caps.comment_delete && provider(source).logged_in();
         const int count = mine.likes;
-        const std::string n = count > 0 ? short_number(count) : "";
+        const auto n = count > 0 ? short_number_text(count) : SmallText<16>{};
 
         ui.push_id(ui::sub_id(ui.id(c.id), std::to_underlying(source)));
         float ctx_x = 0, ctx_y = 0;
@@ -699,7 +699,7 @@ namespace lyren {
 
         // Like sits quietly at the top-right of the author row.
         const float pop = ui.spring(ui.id("comment-like-pop"), liked ? 1.f : 0.f, 300, 0.25f);
-        const float liked_k = ui.anim(ui.id("comment-liked-k"), liked ? 1.f : 0.f, pace::steady);
+        const float liked_k = ui.anim_zero(ui.id("comment-liked-k"), liked ? 1.f : 0.f, pace::steady);
         const float like_w = comment_action_width(ui, n);
         const Rect like{x + w - like_w, top, like_w, ident_h};
         {
@@ -730,7 +730,7 @@ namespace lyren {
             auto it = ui.interact(ui.id("comment-author"), who);
             auto pic_it = ui.interact(ui.id("comment-face"), face);
             it.clicked |= pic_it.clicked, it.hovered |= pic_it.hovered;
-            const float hot = ui.anim(ui.id("comment-author"), it.hovered ? 1.f : 0.f, pace::quick);
+            const float hot = ui.anim_zero(ui.id("comment-author"), it.hovered ? 1.f : 0.f, pace::quick);
             if (hot > 0.01f) {
                 p.rect({tx, top + ident_h - 2, name_w, 1}, t.text.with_alpha(0.4f * hot));
                 ui.cursor = wl::Cursor::pointer;
@@ -760,7 +760,7 @@ namespace lyren {
         if (!quoted.empty()) {
             const Rect q{tx, quote_y, tw, quote_h};
             p.rect(q, t.fill(0.72f), t.radius_s());
-            const auto qmarks = highlights(replied);
+            const auto qmarks = replied.find_first_of("#@") != std::string::npos ? highlights(replied) : std::vector<std::pair<size_t, size_t>>{};
             float qy = q.y + 7;
             for (size_t li = 0; li < quoted.size(); ++li) {
                 if (qmarks.empty()) {

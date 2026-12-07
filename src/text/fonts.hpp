@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "core/string_map.hpp"
 #include "text/style.hpp"
 
 namespace lyren::text {
@@ -71,9 +72,16 @@ namespace lyren::text {
         void trim();
 
     private:
+        struct MappedFile {
+            const uint8_t *data = nullptr;
+            size_t size = 0;
+            uint32_t refs = 0;
+        };
+
         void open(Face &f);
         void close(Face &f);
         FT_Library ft_ = nullptr;
+        StringHashMap<MappedFile> mappings_;
         std::vector<Face> faces_;                           // every face once; stable indices for shaper/atlas caches
         std::array<std::vector<uint16_t>, weights> chains_; // full fallback order per weight
         std::array<int, weights> latin_{-1, -1, -1}, cjk_{-1, -1, -1}, numeric_{-1, -1, -1}, mono_{-1, -1, -1}, lyrics_{-1, -1, -1};

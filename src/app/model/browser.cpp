@@ -599,6 +599,7 @@ namespace lyren {
     }
 
     void Browser::rebuild_suggestions(std::string_view input) {
+        ++suggestions_serial_;
         suggestions_.clear();
         const std::string_view trimmed_input = trim(input);
         if (const auto link = parse_share_url(trimmed_input)) {
@@ -907,10 +908,10 @@ namespace lyren {
             spawn(fetch_artist(page, card, 0, 0));
         }
         auto r = co_await env_.provider(card).artist(card.id);
+        page->loading = false;
         if (account_gen != lib.account_gen) {
             co_return;
         }
-        page->loading = false;
         if (r) {
             page->info = std::move(*r);
             if (page->info->followed) {

@@ -28,6 +28,7 @@ namespace lyren {
         Loop &operator=(const Loop &) = delete;
 
         void watch(int fd, uint32_t events, FdHandler fn);
+        void modify_watch(int fd, uint32_t events);
         void unwatch(int fd);
 
         TimerId at(Clock::time_point when, std::move_only_function<void() &> fn);
@@ -49,6 +50,7 @@ namespace lyren {
             std::move_only_function<void(bool readable)> after;
         };
         void set_poll_hook(PollHook hook);
+        void set_poll_hook_write(bool want_write);
 
         void run();
         void quit() {
@@ -85,6 +87,7 @@ namespace lyren {
         std::vector<std::move_only_function<void() &>> posted_scratch_;
         std::array<epoll_event, 16> events_{};
         PollHook hook_;
+        bool hook_write_ = false;
     };
 
 } // namespace lyren

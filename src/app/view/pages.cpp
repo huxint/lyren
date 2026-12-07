@@ -50,28 +50,36 @@ namespace lyren {
             const auto &t = ui.theme();
             const TextStyle body = t.style(type::body, t.text.mix(t.text_dim, 0.25f));
             const float lh = std::round(body.size * 1.75f), w = r.w - 16, head_h = 36, gap = 24;
-            std::vector<std::vector<std::string_view>> wrapped;
+            std::vector<std::string_view> wrapped;
+            std::vector<size_t> ends;
+            ends.reserve(sections.size());
             float content = 0;
             for (size_t i = 0; i < sections.size(); ++i) {
                 const auto &[head, text] = sections[i];
-                wrapped.push_back(p.wrap_lines(text, body.size, w));
-                content += (head.empty() ? 0 : head_h) + static_cast<float>(wrapped.back().size()) * lh;
+                const size_t start = wrapped.size();
+                p.wrap_lines_into(wrapped, text, body.size, w);
+                ends.push_back(wrapped.size());
+                content += (head.empty() ? 0 : head_h) + static_cast<float>(wrapped.size() - start) * lh;
                 content += i + 1 < sections.size() ? gap : tail;
             }
             const float off = ui.begin_scroll(id, r, content);
             float y = r.y - off;
             const Rect clip = ui.clip();
+            size_t begin = 0;
             for (size_t i = 0; i < sections.size(); ++i) {
                 if (!sections[i].first.empty()) {
-                    ui.label({r.x, y + 4, w, 24}, sections[i].first, t.style(type::heading, t.text, text::semibold));
+                    if (y + 28 > clip.y && y < clip.bottom()) {
+                        ui.label({r.x, y + 4, w, 24}, sections[i].first, t.style(type::heading, t.text, text::semibold));
+                    }
                     y += head_h;
                 }
-                for (auto line : wrapped[i]) {
+                for (size_t k = begin; k < ends[i]; ++k) {
                     if (y + lh > clip.y && y < clip.bottom()) {
-                        p.text(r.x, y + lh * 0.72f, line, body, w);
+                        p.text(r.x, y + lh * 0.72f, wrapped[k], body, w);
                     }
                     y += lh;
                 }
+                begin = ends[i];
                 y += gap;
             }
             ui.end_scroll();
@@ -537,6 +545,21 @@ namespace lyren {
             return cover_hue(route.artist->info->avatar, size);
         }
         return -1;
+    }
+
+    void Pages::release_cache(Page active) {
+        if (active != Page::stats) {
+            stats_cache_ = {};
+            stats_tracks_.clear();
+            stats_tracks_.shrink_to_fit();
+            stats_cached_range_ = -1;
+        }
+        if (active != Page::local_playlist) {
+            local_pl_tracks_.clear();
+            local_pl_tracks_.shrink_to_fit();
+            local_pl_id_.clear();
+            local_pl_serial_ = 0;
+        }
     }
 
     void Pages::draw(ui::Ui &ui, Rect r) {
@@ -1620,7 +1643,7 @@ namespace lyren {
                 const auto dur_st = t.style(type::caption, t.faint(), text::tabular_nums);
                 const auto src_st = t.style(type::caption, t.faint());
                 struct RowMeta {
-                    std::string plays;
+                    SmallText<32> plays;
                     SmallText<24> dur;
                     float pw = 0.f, dw = 0.f;
                     std::string_view src;
@@ -1631,7 +1654,7 @@ namespace lyren {
                 for (size_t i = 0; i < n_tracks; ++i) {
                     const auto &item = stats.top_tracks[i];
                     auto &m = rows[i];
-                    m.plays = lyren::trf("{} plays", item.plays);
+                    m.plays = small_trf<32>("{} plays", item.plays);
                     m.dur = format_listen_time(item.seconds);
                     m.pw = p.measure(m.plays, plays_st);
                     m.dw = p.measure(m.dur, dur_st);
@@ -1657,8 +1680,8 @@ namespace lyren {
                     const ui::Id tid = ui.id(static_cast<uint64_t>(i));
                     const ui::Id play_id = ui::sub_id(tid, 1), like_id = ui::sub_id(tid, 3);
                     const bool on = playback_.is_active(track), pointed = ui.hovering(row) || ui.is_active(tid) || ui.is_active(play_id) || ui.is_active(like_id);
-                    const float hot = ui.anim(tid, pointed ? 1.f : 0.f, pace::quick);
-                    const float on_k = ui.anim(ui::sub_id(tid, 4), on ? 1.f : 0.f, pace::steady);
+                    const float hot = ui.anim_zero(tid, pointed ? 1.f : 0.f, pace::quick);
+                    const float on_k = ui.anim_zero(ui::sub_id(tid, 4), on ? 1.f : 0.f, pace::steady);
                     if (hot > 0 || on_k > 0.01f) {
                         p.rect(row.inset(0, 2), t.fill(hot).mix(t.accent.with_alpha(0.065f + 0.045f * hot), on_k), t.radius_s());
                     }
@@ -1756,8 +1779,10 @@ namespace lyren {
                     const float dur_right = row.right() - 10.f, nx = row.x + 80.f;
                     p.text(dur_right - std::min(durs[i].second, dur_col_w), row.y + 25.f, durs[i].first, dur_st, dur_col_w);
                     p.text(nx, row.y + 25.f, art.name, t.style(type::body, t.text, text::medium), std::max(0.f, dur_right - dur_col_w - nx - 10.f));
-                    const auto sub = art.tracks > 1 ? small_format<64>("{}, {}", lyren::trf("{} plays", art.plays), lyren::trf("{} songs", art.tracks))
-                                                    : small_format<64>("{}", lyren::trf("{} plays", art.plays));
+                    const auto plays_t = small_trf<32>("{} plays", art.plays);
+                    const auto songs_t = art.tracks > 1 ? small_trf<32>("{} songs", art.tracks) : SmallText<32>{};
+                    const auto sub =
+                        art.tracks > 1 ? small_format<64>("{}, {}", std::string_view(plays_t), std::string_view(songs_t)) : small_format<64>("{}", std::string_view(plays_t));
                     const float sub_w = p.text(nx, row.y + 43.f, sub, sub_st, std::max(0.f, dur_right - nx));
 
                     if (const float bar_max_w = std::min(96.f, dur_right - (nx + sub_w + 14.f)); bar_max_w >= 28.f) {
@@ -2485,8 +2510,11 @@ namespace lyren {
             if (about_a > 0.01f) {
                 Fade about_fade(p, about_a);
                 ui::Enabled about_live(ui, about_a >= 0.5f, 1.f);
-                const std::string album_preview = album ? collapse_summary(about) : std::string{};
-                const std::string_view preview = album ? std::string_view(album_preview) : std::string_view(playlist_preview_);
+                if (album && !caption_album_.owner_equal(list)) {
+                    caption_album_ = list;
+                    album_preview_ = collapse_summary(about);
+                }
+                const std::string_view preview = album ? std::string_view(album_preview_) : std::string_view(playlist_preview_);
                 if (!preview.empty() && ui.link(ui.id(album ? "album-about" : "playlist-about"), {tx, sub_y + 26.f, tw, 20.f}, preview, t.style(type::caption, t.faint()))) {
                     show_notes(ui, album ? std::string_view(c.title) : display_title, about);
                 }
@@ -2655,12 +2683,20 @@ namespace lyren {
                         browser_.open(Page::stats);
                     };
                 case ActionTag::local_export:
-                    return [this, &ui, anchor, title = c.title, songs = local_pl_tracks_] {
-                        shell_.dialogs.export_playlist_menu(ui, anchor.x, anchor.bottom() + 6.f, title, songs);
+                    return [this, &ui, anchor, title = c.title, id = c.id] {
+                        if (local_pl_id_ == id) {
+                            shell_.dialogs.export_playlist_menu(ui, anchor.x, anchor.bottom() + 6.f, title, local_pl_tracks_);
+                        } else {
+                            shell_.dialogs.export_playlist_menu(ui, anchor.x, anchor.bottom() + 6.f, title, local_playlists_.tracks(id));
+                        }
                     };
                 case ActionTag::local_migrate:
-                    return [this, &ui, title = c.title, songs = local_pl_tracks_] {
-                        shell_.dialogs.migrate_playlist(ui, title, songs);
+                    return [this, &ui, title = c.title, id = c.id] {
+                        if (local_pl_id_ == id) {
+                            shell_.dialogs.migrate_playlist(ui, title, local_pl_tracks_);
+                        } else {
+                            shell_.dialogs.migrate_playlist(ui, title, local_playlists_.tracks(id));
+                        }
                     };
                 case ActionTag::collect_playlist:
                     return [this, c, on = playlist_collected] {
@@ -2870,13 +2906,14 @@ namespace lyren {
         const Rect viewport{r.x, r.y + 46, r.w, r.h - 46};
         const Category *picked = nullptr;
         auto layout = [&](float y, bool draw) {
+            const Rect clip = ui.clip();
             bool first_group = true;
             for (const auto &[heading, categories] : lib.categories.groups) {
-                if (!first_group && draw) {
+                if (!first_group && draw && y - 14 >= clip.y && y - 14 <= clip.bottom()) {
                     p.rect({r.x, y - 14, r.w - 8, 1}, t.line());
                 }
                 first_group = false;
-                if (draw) {
+                if (draw && y + 22 >= clip.y && y <= clip.bottom()) {
                     ui.label({r.x, y, r.w, 22}, heading, t.style(type::label, t.text_dim, text::semibold));
                 }
                 y += 30;
@@ -2887,7 +2924,7 @@ namespace lyren {
                         x = r.x;
                         y += 38;
                     }
-                    if (draw) {
+                    if (draw && y + 30 >= clip.y && y <= clip.bottom()) {
                         if (ui.chip(ui.id(category.id), {x, y, w, 30}, category.name, category.id == lib.category.id)) {
                             picked = &category;
                         }

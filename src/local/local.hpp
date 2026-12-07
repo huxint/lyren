@@ -125,9 +125,11 @@ namespace lyren::local {
         std::vector<Track> tracks_;
         std::vector<Card> albums_;
         std::vector<Card> artists_;
-        StringMap<std::vector<size_t>> album_tracks_;
-        StringMap<std::vector<size_t>> artist_tracks_;
-        StringMap<std::vector<size_t>> artist_albums_;
+        StringHashMap<size_t> album_idx_;
+        StringHashMap<size_t> artist_idx_;
+        StringHashMap<std::vector<size_t>> album_tracks_;
+        StringHashMap<std::vector<size_t>> artist_tracks_;
+        StringHashMap<std::vector<size_t>> artist_albums_;
         struct IndexedFile {
             Store::FileStamp stamp;
             size_t index;

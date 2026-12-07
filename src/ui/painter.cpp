@@ -54,10 +54,6 @@ namespace lyren::ui {
         return p;
     }
 
-    gfx::Prim &Painter::emit_rect(gfx::Kind kind, Rect r) {
-        return emit(kind, (r.x + ox_) * scale_, (r.y + oy_) * scale_, (r.right() + ox_) * scale_, (r.bottom() + oy_) * scale_);
-    }
-
     void Painter::emit_gradient(Rect r, Color a, Color b, float radius, uint32_t flag) {
         if (r.w <= 0 || r.h <= 0 || std::max(a.a, b.a) * alpha_ <= 1.f / 512.f) {
             return;
@@ -139,17 +135,43 @@ namespace lyren::ui {
             return;
         }
         const float sigma = std::max(0.5f, blur * 0.5f * scale_);
+        const float pad = 3.f * sigma;
         const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
-        if (clipped_out(x0, y0, x1, y1, 3.f * sigma)) {
+        if (clipped_out(x0, y0, x1, y1, pad)) {
             return;
         }
-        auto &p = emit(gfx::Kind::shadow, x0, y0, x1, y1);
-        premul(p.color, color);
-        p.radii.fill(radius * scale_);
-        p.params[1] = sigma;
+        const float rad = radius * scale_;
+        auto emit_strip = [&](const std::array<float, 4> &clip) {
+            if (clip[2] <= clip[0] || clip[3] <= clip[1]) {
+                return;
+            }
+            if (x1 + pad <= clip[0] || y1 + pad <= clip[1] || x0 - pad >= clip[2] || y0 - pad >= clip[3]) {
+                return;
+            }
+            auto &p = emit(gfx::Kind::shadow, x0, y0, x1, y1);
+            p.clip = clip;
+            premul(p.color, color);
+            p.radii.fill(rad);
+            p.params[1] = sigma;
+            if (cutout) {
+                p.info[2] = gfx::flag_cutout;
+            }
+        };
         if (cutout) {
-            p.info[2] = gfx::flag_cutout;
+            // Skip rasterizing the opaque interior masked out by FLAG_CUTOUT by splitting into 4 disjoint strips.
+            const float ix0 = std::ceil(x0 + rad + 1.f), iy0 = std::ceil(y0 + rad + 1.f);
+            const float ix1 = std::floor(x1 - rad - 1.f), iy1 = std::floor(y1 - rad - 1.f);
+            if (ix1 > ix0 && iy1 > iy0) {
+                const auto &c = clips_.back();
+                const float mid_y0 = std::max(c[1], iy0), mid_y1 = std::min(c[3], iy1);
+                emit_strip({c[0], c[1], c[2], std::min(c[3], iy0)});
+                emit_strip({c[0], std::max(c[1], iy1), c[2], c[3]});
+                emit_strip({c[0], mid_y0, std::min(c[2], ix0), mid_y1});
+                emit_strip({std::max(c[0], ix1), mid_y0, c[2], mid_y1});
+                return;
+            }
         }
+        emit_strip(clips_.back());
     }
 
     void Painter::icon(std::string_view name, Rect r, Color color) {
@@ -238,7 +260,6 @@ namespace lyren::ui {
             return;
         }
         const bool subpixel = zoom_ == 1.f && px < 24.f;
-        float inv = 1.f / static_cast<float>(atlas_.size());
         for (size_t i = 0; i < count; ++i) {
             const auto &g = shaped.glyphs[i];
             const float pen = bx + g.x * px;
@@ -272,11 +293,12 @@ namespace lyren::ui {
                 // Emoji keep their own colours and take only the text's alpha, unless they are a silhouette.
                 auto &p = emit_zoomed(gfx::Kind::image, x0, y0, gw, gh);
                 premul(p.color, style.silhouette ? color : Color{1, 1, 1, color.a});
-                float cinv = 1.f / static_cast<float>(atlas_.color_size());
+                const float cinv = 1.f / static_cast<float>(atlas_.color_size());
                 p.uv[0] = e.x * cinv, p.uv[1] = e.y * cinv, p.uv[2] = (e.x + e.w) * cinv, p.uv[3] = (e.y + e.h) * cinv;
                 p.info[1] = atlas_.color_texture();
                 continue;
             }
+            const float inv = 1.f / static_cast<float>(atlas_.size());
             auto &p = emit_zoomed(gfx::Kind::glyph, x0, y0, gw, gh);
             premul(p.color, color);
             p.uv[0] = e.x * inv, p.uv[1] = e.y * inv, p.uv[2] = (e.x + e.w) * inv, p.uv[3] = (e.y + e.h) * inv;
@@ -347,11 +369,24 @@ namespace lyren::ui {
     }
 
     float Painter::text(float x, float baseline, std::string_view s, const TextStyle &style, float max_width) {
+        if (s.empty() || max_width <= 0.f) {
+            return 0.f;
+        }
+        if (!recording_ && zoom_ == 1.f && lifts_.empty()) {
+            const float px = style.size * scale_;
+            const float by = snap(baseline + oy_);
+            const auto &c = clips_.back();
+            if (by - px * 1.6f >= c[3] || by + px * 0.8f <= c[1]) {
+                return 0.f;
+            }
+            if (std::max(style.color.a, wipe_ ? wipe_->rest.a : 0.f) * alpha_ == 0.f) {
+                return 0.f;
+            }
+        }
         return text_shaped(x, baseline, s, shaper_.shape(s, style.features, style.face), style, max_width);
     }
 
-    float Painter::text_in(Rect r, std::string_view s, const TextStyle &style, Align align) {
-        const auto &shaped = shaper_.shape(s, style.features, style.face);
+    float Painter::text_in_shaped(Rect r, std::string_view s, const text::Shaped &shaped, const TextStyle &style, Align align) {
         float x = r.x;
         float max_w = r.w;
         if (align != Align::left) {
@@ -363,6 +398,25 @@ namespace lyren::ui {
         }
         const float a = ascent(style.size), d = descent(style.size);
         return text_shaped(x, r.y + (r.h - a - d) / 2 + a, s, shaped, style, max_w);
+    }
+
+    float Painter::text_in(Rect r, std::string_view s, const TextStyle &style, Align align) {
+        if (s.empty() || r.w <= 0.f) {
+            return 0.f;
+        }
+        if (!recording_ && zoom_ == 1.f && lifts_.empty()) {
+            const float px = style.size * scale_;
+            const float a = ascent(style.size), d = descent(style.size);
+            const float by = snap(r.y + (r.h - a - d) / 2 + a + oy_);
+            const auto &c = clips_.back();
+            if (by - px * 1.6f >= c[3] || by + px * 0.8f <= c[1]) {
+                return 0.f;
+            }
+            if (std::max(style.color.a, wipe_ ? wipe_->rest.a : 0.f) * alpha_ == 0.f) {
+                return 0.f;
+            }
+        }
+        return text_in_shaped(r, s, shaper_.shape(s, style.features, style.face), style, align);
     }
 
     float Painter::measure(std::string_view s, const TextStyle &style) {
@@ -389,12 +443,8 @@ namespace lyren::ui {
             size_t i = byte;
             return utf8::decode(s, i);
         };
-        auto wide = [&](uint32_t byte) {
-            return at(byte) >= 0x2e80;
-        };
-        // Closing punctuation stays at the end of the line before.
-        auto closing = [&](uint32_t byte) {
-            return std::u32string_view(U"，。、；：？！）」』》〉】”’…").contains(at(byte));
+        auto is_closing = [](char32_t cp) {
+            return std::u32string_view(U"，。、；：？！）」』》〉】”’…").contains(cp);
         };
         auto emit = [&](size_t from, size_t to) {
             std::string_view v = s.substr(from, to - from);
@@ -410,10 +460,18 @@ namespace lyren::ui {
         };
         const auto &g = sh.glyphs;
         size_t start = 0, candidate = 0;
+        uint32_t prev_cluster = g[0].cluster;
+        bool prev_wide = at(prev_cluster) >= 0x2e80;
         for (size_t i = 1; i < g.size(); ++i) {
-            uint32_t c = g[i].cluster, pc = g[i - 1].cluster;
-            if (c != pc && c > 0 && (s[c - 1] == ' ' || wide(c) || wide(pc)) && !closing(c)) {
-                candidate = i;
+            const uint32_t c = g[i].cluster;
+            if (c != prev_cluster) {
+                const char32_t cp = at(c);
+                const bool cur_wide = cp >= 0x2e80;
+                if (c > 0 && (s[c - 1] == ' ' || cur_wide || prev_wide) && !is_closing(cp)) {
+                    candidate = i;
+                }
+                prev_cluster = c;
+                prev_wide = cur_wide;
             }
             float end = (i + 1 < g.size() ? g[i + 1].x : sh.width) - g[start].x;
             if (end * size > width && candidate > start) {

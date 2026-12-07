@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -87,7 +88,7 @@ namespace lyren::net {
         // Any thread.
         Id stream(Get get, Stream cb);
         // done runs on the network thread.
-        Id request(const Request &req, std::move_only_function<void(Response)> done);
+        Id request(Request req, std::move_only_function<void(Response)> done);
         void cancel(Id id);
 
         struct Transfer;
@@ -103,12 +104,14 @@ namespace lyren::net {
         void *multi_;
         std::thread thread_;
         std::mutex m_;
-        bool quit_ = false;
+        std::atomic<bool> quit_{false};
+        std::atomic<bool> pending_{false};
         Id next_ = 1;
         std::vector<std::unique_ptr<Transfer>> adds_; // waiting for the network thread, some for their start time
         std::vector<Id> cancels_;
         std::unordered_map<Id, std::unique_ptr<Transfer>> live_; // network thread only
         std::vector<void *> easy_pool_;                          // network thread only: recycled CURL* handles
+        std::chrono::steady_clock::time_point next_due_ = std::chrono::steady_clock::time_point::max();
     };
 
 } // namespace lyren::net

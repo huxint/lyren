@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -10,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/string_map.hpp"
 #include "net/http.hpp"
 
 namespace lyren::audio {
@@ -47,6 +49,8 @@ namespace lyren::audio {
         static std::string cache_hash(std::string_view cache_key);
         static void set_pinned_hashes(std::vector<std::string> hashes);
         static bool is_hash_cached(std::string_view hash);
+        // Scans the persistent audio cache directory once and returns all non-empty cached hashes.
+        static StringHashSet cached_hashes();
         static CacheStats cache_stats();
         static void query_cache_stats(std::move_only_function<void(CacheStats)> done); // runs on background cache worker
         static uint64_t cache_usage();                                                 // total bytes in persistent audio cache (pinned + unpinned)
@@ -103,13 +107,70 @@ namespace lyren::audio {
         std::move_only_function<void(bool ok)> on_complete_;
     };
 
+    // Single-threaded 16 KiB read-ahead window over a Spool to avoid per-packet mutex locks and pread() syscalls.
+    class BufferedSpool {
+    public:
+        static constexpr size_t window_size = 16u << 10;
+
+        explicit BufferedSpool(Spool &s) noexcept
+        : spool_(s) {}
+
+        size_t read(uint64_t off, void *dst, size_t n) {
+            if (n == 0) {
+                return 0;
+            }
+            if (off >= buf_off_ && off < buf_off_ + buf_len_) {
+                const size_t take = std::min(n, static_cast<size_t>((buf_off_ + buf_len_) - off));
+                std::memcpy(dst, buf_.get() + (off - buf_off_), take);
+                return take;
+            }
+            if (n >= window_size) {
+                return spool_.read(off, dst, n);
+            }
+            if (!buf_) {
+                buf_ = std::make_unique_for_overwrite<uint8_t[]>(window_size);
+            }
+            const size_t got = spool_.read(off, buf_.get(), window_size);
+            buf_off_ = off;
+            buf_len_ = got;
+            const size_t take = std::min(n, got);
+            if (take > 0) {
+                std::memcpy(dst, buf_.get(), take);
+            }
+            return take;
+        }
+
+        bool read_exact(uint64_t off, void *dst, size_t n) {
+            auto *p = static_cast<uint8_t *>(dst);
+            while (n > 0) {
+                const size_t k = read(off, p, n);
+                if (k == 0) {
+                    return false;
+                }
+                off += k, p += k, n -= k;
+            }
+            return true;
+        }
+
+    private:
+        Spool &spool_;
+        std::unique_ptr<uint8_t[]> buf_;
+        uint64_t buf_off_ = 0;
+        size_t buf_len_ = 0;
+    };
+
     // Sequential cursor over a Spool for C decoder read/seek/tell callbacks.
     struct SpoolCursor {
         Spool &spool;
         uint64_t pos = 0;
+        BufferedSpool reader{spool};
+
+        explicit SpoolCursor(Spool &s) noexcept
+        : spool(s),
+          reader(s) {}
 
         size_t read(void *buf, size_t n) {
-            const size_t got = spool.read(pos, buf, n);
+            const size_t got = reader.read(pos, buf, n);
             pos += got;
             return got;
         }

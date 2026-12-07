@@ -47,7 +47,7 @@ namespace lyren::wl {
     static const wl_data_device_listener device_listener{
         .data_offer =
             [](void *d, wl_data_device *, wl_data_offer *o) {
-                wl_data_offer_add_listener(o, &offer_listener, d);
+                self(d)->data_offer(o);
             },
         .enter =
             [](void *d, wl_data_device *, uint32_t serial, wl_surface *, wl_fixed_t, wl_fixed_t, wl_data_offer *o) {
@@ -97,12 +97,14 @@ namespace lyren::wl {
     }
 
     Clipboard::~Clipboard() {
-        for (auto &[fd, _] : sending_) {
+        for (auto &[fd, out] : sending_) {
+            display_.loop.cancel(out.timer);
             display_.loop.unwatch(fd);
             close(fd);
         }
         sending_.clear();
         for (auto &[fd, in] : reading_) {
+            display_.loop.cancel(in.timer);
             display_.loop.unwatch(fd);
             close(fd);
             if (in.dnd_offer) {
@@ -116,10 +118,34 @@ namespace lyren::wl {
         for (auto &[offer, mime] : mimes_) {
             wl_data_offer_destroy(offer);
         }
+        if (selection_ && !mimes_.contains(selection_)) {
+            wl_data_offer_destroy(selection_);
+        }
+        if (drag_ && drag_ != selection_ && !mimes_.contains(drag_)) {
+            wl_data_offer_destroy(drag_);
+        }
         mimes_.clear();
         uri_offers_.clear();
         if (device_) {
             wl_data_device_release(device_);
+        }
+    }
+
+    void Clipboard::data_offer(wl_data_offer *offer) {
+        wl_data_offer_add_listener(offer, &offer_listener, this);
+        mimes_.try_emplace(offer);
+    }
+
+    void Clipboard::destroy_orphan_offers(wl_data_offer *keep) {
+        for (auto it = mimes_.begin(); it != mimes_.end();) {
+            wl_data_offer *o = it->first;
+            if (o != selection_ && o != drag_ && o != keep) {
+                uri_offers_.erase(o);
+                wl_data_offer_destroy(o);
+                it = mimes_.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
 
@@ -150,11 +176,13 @@ namespace lyren::wl {
             wl_data_offer_destroy(selection_);
         }
         selection_ = offer;
+        destroy_orphan_offers(offer);
     }
 
     void Clipboard::drag_enter(wl_data_offer *offer, uint32_t serial) {
         drag_leave();
         drag_ = offer;
+        destroy_orphan_offers(offer);
         drag_serial_ = serial;
         drag_motion();
     }
@@ -245,6 +273,17 @@ namespace lyren::wl {
         return false;
     }
 
+    void Clipboard::finish_send(int fd) {
+        auto it = sending_.find(fd);
+        if (it == sending_.end()) {
+            return;
+        }
+        display_.loop.cancel(it->second.timer);
+        sending_.erase(it);
+        display_.loop.unwatch(fd);
+        close(fd);
+    }
+
     void Clipboard::send(int fd) {
         const int flags = fcntl(fd, F_GETFL, 0);
         if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) {
@@ -256,14 +295,16 @@ namespace lyren::wl {
             close(fd);
             return;
         }
+        out.timer = display_.loop.after(10s, [this, fd] {
+            finish_send(fd);
+        });
         sending_.emplace(fd, std::move(out));
         display_.loop.watch(fd, EPOLLOUT, [this, fd](uint32_t events) {
-            if (!(events & (EPOLLERR | EPOLLHUP)) && sending_.at(fd).pending(fd)) {
+            auto it = sending_.find(fd);
+            if (it != sending_.end() && !(events & (EPOLLERR | EPOLLHUP)) && it->second.pending(fd)) {
                 return;
             }
-            sending_.erase(fd);
-            display_.loop.unwatch(fd);
-            close(fd);
+            finish_send(fd);
         });
     }
 
@@ -280,6 +321,28 @@ namespace lyren::wl {
             return;
         }
         read_offer(selection_, mime->second.c_str(), std::move(fn));
+    }
+
+    void Clipboard::finish_read(int fd, bool deliver) {
+        auto it = reading_.find(fd);
+        if (it == reading_.end()) {
+            return;
+        }
+        auto incoming = std::move(it->second);
+        reading_.erase(it);
+        display_.loop.cancel(incoming.timer);
+        display_.loop.unwatch(fd);
+        close(fd);
+        if (incoming.dnd_offer) {
+            if (deliver && wl_proxy_get_version(reinterpret_cast<wl_proxy *>(incoming.dnd_offer)) >= 3) {
+                wl_data_offer_finish(incoming.dnd_offer);
+            }
+            wl_data_offer_destroy(incoming.dnd_offer);
+            wl_display_flush(display_.display);
+        }
+        if (incoming.done) {
+            incoming.done(deliver ? std::move(incoming.text) : std::string{});
+        }
     }
 
     bool Clipboard::read_offer(wl_data_offer *offer, const char *mime, std::move_only_function<void(std::string)> fn, wl_data_offer *owned_dnd_offer) {
@@ -299,7 +362,10 @@ namespace lyren::wl {
         wl_display_flush(display_.display);
         // The owner may be this very process, so read from the loop instead of blocking.
         int rfd = fds[0];
-        reading_[rfd] = {{}, std::move(fn), owned_dnd_offer};
+        auto timer = display_.loop.after(10s, [this, rfd] {
+            finish_read(rfd, false);
+        });
+        reading_[rfd] = {{}, std::move(fn), owned_dnd_offer, timer};
         display_.loop.watch(rfd, EPOLLIN, [this, rfd](uint32_t) {
             static constexpr size_t max_paste_bytes = 4u << 20;
             auto it = reading_.find(rfd);
@@ -328,20 +394,7 @@ namespace lyren::wl {
             if (!overflow && n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
                 return;
             }
-            auto incoming = std::move(it->second);
-            reading_.erase(it);
-            display_.loop.unwatch(rfd);
-            close(rfd);
-            if (incoming.dnd_offer) {
-                if (wl_proxy_get_version(reinterpret_cast<wl_proxy *>(incoming.dnd_offer)) >= 3) {
-                    wl_data_offer_finish(incoming.dnd_offer);
-                }
-                wl_data_offer_destroy(incoming.dnd_offer);
-                wl_display_flush(display_.display);
-            }
-            if (incoming.done) {
-                incoming.done(std::move(incoming.text));
-            }
+            finish_read(rfd, true);
         });
         return true;
     }

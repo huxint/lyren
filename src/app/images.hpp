@@ -62,6 +62,10 @@ namespace lyren {
         size_t bytes() const {
             return bytes_;
         }
+        // Valid synchronously inside the redraw callback: URL that just finished loading, or empty on full invalidation.
+        std::string_view last_completed() const {
+            return last_completed_;
+        }
         void clear();
         void end_frame();
 
@@ -77,6 +81,7 @@ namespace lyren {
             foreground
         };
         struct Cached : Entry {
+            uint64_t seq = 0;
             Priority queued = Priority::none;
             net::Http::Id request = 0;
             uint64_t ticket = 0;
@@ -93,6 +98,7 @@ namespace lyren {
         void clear_now();
         void pump();
         void schedule_evict();
+        void evict(bool idle_timer);
         size_t budget() const;
         // transient: the download failed in the network or on the server, not in the image itself.
         void complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const std::string &error,
@@ -117,8 +123,10 @@ namespace lyren {
         Loop::TimerId evict_timer_ = 0;
         uint64_t ticket_ = 0;
         uint64_t frame_ = 1;
+        uint64_t touch_ = 0;
         size_t bytes_ = 0;
         float scale_ = 1.f;
+        std::string_view last_completed_;
     };
 
 } // namespace lyren

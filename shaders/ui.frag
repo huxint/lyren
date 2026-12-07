@@ -52,9 +52,6 @@ float sd_arc(vec2 p, vec2 sc, float ra, float rb) {
 
 void main() {
     Prim p = pc.prims.p[v_index];
-    if (v_pos.x < p.clip.x || v_pos.y < p.clip.y || v_pos.x >= p.clip.z || v_pos.y >= p.clip.w) {
-        discard;
-    }
     vec2 half_size = p.rect.zw * 0.5;
     vec2 local = v_pos - p.rect.xy - half_size;
     uint kind = p.info.x;

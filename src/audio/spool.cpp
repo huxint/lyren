@@ -35,8 +35,23 @@ namespace lyren::audio {
 
         std::filesystem::path audio_cache_dir() {
             auto dir = paths::cache_dir() / "audio";
-            std::error_code ec;
-            std::filesystem::create_directories(dir, ec);
+            static std::mutex dir_mutex;
+            static std::filesystem::path created_dir;
+            bool need_create = false;
+            {
+                std::lock_guard lk(dir_mutex);
+                if (created_dir != dir) {
+                    need_create = true;
+                }
+            }
+            if (need_create) {
+                std::error_code ec;
+                std::filesystem::create_directories(dir, ec);
+                if (!ec) {
+                    std::lock_guard lk(dir_mutex);
+                    created_dir = dir;
+                }
+            }
             return dir;
         }
 
@@ -181,22 +196,20 @@ namespace lyren::audio {
 
             void persist() {
                 bool ok = false;
-                if (::fdatasync(fd) == 0) {
-                    uint64_t limit;
-                    {
-                        std::lock_guard lock(cache_files_mutex);
-                        auto it = pending_files.find(dst);
-                        limit = Spool::cache_limit();
-                        const bool keep_pinned = pinned || pinned_hashes.contains(std::filesystem::path(dst).filename().string());
-                        if (it != pending_files.end() && it->second == fd && (keep_pinned || size <= limit) && std::rename(tmp.c_str(), dst.c_str()) == 0) {
-                            pending_files.erase(it);
-                            tmp.clear();
-                            ok = true;
-                        }
+                uint64_t limit = 0;
+                {
+                    std::lock_guard lock(cache_files_mutex);
+                    auto it = pending_files.find(dst);
+                    limit = Spool::cache_limit();
+                    const bool keep_pinned = pinned || pinned_hashes.contains(std::filesystem::path(dst).filename().string());
+                    if (it != pending_files.end() && it->second == fd && (keep_pinned || size <= limit) && std::rename(tmp.c_str(), dst.c_str()) == 0) {
+                        pending_files.erase(it);
+                        tmp.clear();
+                        ok = true;
                     }
-                    if (ok) {
-                        prune_audio_cache(std::filesystem::path(dst).parent_path(), limit, dst);
-                    }
+                }
+                if (ok) {
+                    prune_audio_cache(std::filesystem::path(dst).parent_path(), limit, dst);
                 }
                 if (on_complete) {
                     auto cb = std::move(on_complete);
@@ -358,8 +371,33 @@ namespace lyren::audio {
                 return true;
             }
         }
+        struct stat st{};
+        return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+    }
+
+    StringHashSet Spool::cached_hashes() {
+        StringHashSet out;
+        const auto dir = paths::cache_dir() / "audio";
+        {
+            std::lock_guard lock(cache_files_mutex);
+            for (const auto &[path, _] : pending_files) {
+                auto name = std::filesystem::path(path).filename().string();
+                if (!name.empty()) {
+                    out.insert(std::move(name));
+                }
+            }
+        }
         std::error_code ec;
-        return std::filesystem::is_regular_file(path, ec) && std::filesystem::file_size(path, ec) > 0 && !ec;
+        for (const auto &de : std::filesystem::directory_iterator(dir, ec)) {
+            if (!de.is_regular_file(ec)) {
+                continue;
+            }
+            const auto name = de.path().filename().string();
+            if (!name.starts_with(".tmp.") && de.file_size(ec) > 0 && !ec) {
+                out.insert(name);
+            }
+        }
+        return out;
     }
 
     Spool::CacheStats Spool::cache_stats() {
@@ -716,8 +754,10 @@ namespace lyren::audio {
             path = std::exchange(cache_path_, {});
         }
         if (!path.empty()) {
-            std::lock_guard lock(cache_files_mutex);
-            pending_files.erase(path);
+            {
+                std::lock_guard lock(cache_files_mutex);
+                pending_files.erase(path);
+            }
             ::unlink(path.c_str());
         }
     }

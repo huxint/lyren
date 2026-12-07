@@ -49,6 +49,8 @@ namespace lyren::text {
             renderer_.destroy_texture(full.texture);
             full.size = full.max;
             full.texture = renderer_.create_texture(full.size, full.size, full.format, true);
+        } else {
+            renderer_.discard_uploads(full.texture);
         }
         full.shelves.clear();
         full.next_y = 0;

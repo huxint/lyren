@@ -48,11 +48,12 @@ namespace lyren {
             sync_spool();
             return;
         }
+        const auto cached_files = audio::Spool::cached_hashes();
         for (auto &pt : env_.store->pinned_tracks()) {
             const std::string k = key(pt.track);
             pinned_keys_.insert(k);
             if (!pt.cache_hash.empty()) {
-                if (audio::Spool::is_hash_cached(pt.cache_hash)) {
+                if (cached_files.contains(pt.cache_hash)) {
                     cached_keys_.insert(k);
                 }
                 cache_hashes_.insert_or_assign(k, std::move(pt.cache_hash));
@@ -75,48 +76,6 @@ namespace lyren {
         }
         audio::Spool::set_pinned_hashes(std::move(hashes));
     }
-
-    namespace {
-        template <class F>
-        auto with_track_key(const Track &t, F &&fn) {
-            const std::string_view base = platform(t.source).id;
-            const size_t need = base.size() + (t.instance.empty() ? 0 : 1 + t.instance.size()) + 1 + t.id.size();
-            if (need <= 256) {
-                std::array<char, 256> buf;
-                char *out = std::ranges::copy(base, buf.data()).out;
-                if (!t.instance.empty()) {
-                    *out++ = '/';
-                    out = std::ranges::copy(t.instance, out).out;
-                }
-                *out++ = ':';
-                out = std::ranges::copy(t.id, out).out;
-                return fn(std::string_view(buf.data(), static_cast<size_t>(out - buf.data())));
-            }
-            const std::string owned = key(t);
-            return fn(std::string_view(owned));
-        }
-
-        template <class F>
-        auto with_card_key(const Card &c, F &&fn) {
-            const std::string_view base = platform(c.source).id;
-            const size_t need = base.size() + (c.instance.empty() ? 0 : 1 + c.instance.size()) + 1 + c.id.size() + 4;
-            if (need <= 256) {
-                std::array<char, 256> buf;
-                char *out = std::ranges::copy(base, buf.data()).out;
-                if (!c.instance.empty()) {
-                    *out++ = '/';
-                    out = std::ranges::copy(c.instance, out).out;
-                }
-                *out++ = ':';
-                out = std::ranges::copy(c.id, out).out;
-                *out++ = ':';
-                out = std::to_chars(out, buf.data() + buf.size(), std::to_underlying(c.kind)).ptr;
-                return fn(std::string_view(buf.data(), static_cast<size_t>(out - buf.data())));
-            }
-            const std::string owned = key(c);
-            return fn(std::string_view(owned));
-        }
-    } // namespace
 
     bool Pins::is_pinned(const Track &track) const {
         return !pinned_keys_.empty() && with_track_key(track, [this](std::string_view k) {
@@ -205,7 +164,8 @@ namespace lyren {
             return;
         }
         const std::string k = key(track);
-        const bool same_hash = cache_hashes_.contains(k) && cache_hashes_.at(k) == hash;
+        const auto it = cache_hashes_.find(k);
+        const bool same_hash = it != cache_hashes_.end() && it->second == hash;
         if (!same_hash) {
             env_.store->update_pinned_cache(track, cache_key, hash);
             cache_hashes_.insert_or_assign(k, hash);
@@ -250,9 +210,14 @@ namespace lyren {
             return;
         }
         for (const auto &t : tracks_) {
-            const std::string k = key(t);
-            if (!is_cached(t) && !queued_keys_.contains(k) && env_.providers.contains(t.source, t.instance)) {
-                queued_keys_.insert(k);
+            if (is_cached(t) || !env_.providers.contains(t.source, t.instance)) {
+                continue;
+            }
+            const bool already = with_track_key(t, [this](std::string_view k) {
+                return queued_keys_.contains(k);
+            });
+            if (!already) {
+                queued_keys_.insert(key(t));
                 pending_.push_back(t);
             }
         }
@@ -278,9 +243,10 @@ namespace lyren {
     }
 
     Task<void> Pins::cache_one(uint64_t gen, Track track) {
+        std::weak_ptr<int> weak = alive_;
         const Quality quality = env_.config.playback.quality;
         auto r = co_await env_.provider(track).stream(track, quality);
-        if (gen != gen_) {
+        if (weak.expired() || gen != gen_) {
             co_return;
         }
         fetching_ = false;
@@ -296,7 +262,6 @@ namespace lyren {
             sync_spool();
         }
         Loop *loop = &env_.loop;
-        std::weak_ptr<int> weak = alive_;
         const std::string track_key = key(track);
         active_spool_ = audio::Spool::url(env_.http, r->url, ckey, [this, loop, weak, gen, track_key, hash](bool ok) {
             if (weak.expired()) {

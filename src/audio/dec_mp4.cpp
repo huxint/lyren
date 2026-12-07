@@ -459,7 +459,7 @@ namespace lyren::audio {
             bool decode_next() {
                 while (next_ < t_.sizes.size()) {
                     packet_.resize(t_.sizes[next_]);
-                    if (!s_.read_exact(t_.offsets[next_], packet_.data(), packet_.size())) {
+                    if (!reader_.read_exact(t_.offsets[next_], packet_.data(), packet_.size())) {
                         bad_ = true;
                         return false;
                     }
@@ -524,6 +524,7 @@ namespace lyren::audio {
             }
 
             Spool &s_;
+            BufferedSpool reader_{s_};
             Track t_;
             HANDLE_AACDECODER h_ = nullptr;
             EVP_CIPHER_CTX *cipher_ = nullptr;

@@ -88,16 +88,14 @@ namespace lyren::gfx {
         // Bindless textures. Uploads are staged now and copied at the start of the next draw.
         TextureId create_texture(uint32_t width, uint32_t height, VkFormat format, bool smooth);
         void upload(TextureId tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *pixels, uint32_t pitch);
+        // Drops pending staged uploads for tex before a draw (used when resetting an atlas sheet mid-frame).
+        void discard_uploads(TextureId tex);
         void destroy_texture(TextureId tex);
         uint64_t texture_version() const {
             return texture_version_;
         }
 
-        void wait_idle() {
-            vkDeviceWaitIdle(ctx_.device);
-            completed_ = submitted_;
-            poll_completed();
-        }
+        void wait_idle();
 
         // The next draw of t also reads the image back and hands fn premultiplied BGRA rows, tightly packed.
         void capture_next(const Target &t, std::move_only_function<void(const uint8_t *bgra, uint32_t width, uint32_t height)> fn) {
@@ -130,6 +128,7 @@ namespace lyren::gfx {
         };
         struct Copy {
             TextureId tex;
+            uint32_t chunk;
             VkBufferImageCopy region;
         };
         struct Staging {
@@ -137,6 +136,11 @@ namespace lyren::gfx {
             VkDeviceMemory memory = VK_NULL_HANDLE;
             uint8_t *map = nullptr;
             size_t size = 0, used = 0;
+        };
+        enum class BufferMem : uint8_t {
+            host_write,
+            device_host_write,
+            host_read
         };
         struct Retired {
             uint64_t serial;
@@ -153,15 +157,15 @@ namespace lyren::gfx {
         Texture create_image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage);
         void release_image(const Texture &t);
         std::pair<VkBuffer, VkDeviceMemory> copy_to_host(VkCommandBuffer cmd, VkImage image, uint32_t width, uint32_t height);
-        std::pair<VkBuffer, VkDeviceMemory> create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, bool prefer_device_local = false);
+        std::pair<VkBuffer, VkDeviceMemory> create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, BufferMem mem = BufferMem::host_write);
         void record_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr, size_t prim_count,
                          const std::array<float, 4> &clear);
         void record_uploads(VkCommandBuffer cmd);
-        size_t live_staging_bytes() const;
         Staging acquire_staging(size_t want_bytes);
         void destroy_staging(const Staging &st);
-        void compact_staging(size_t extra_bytes = 0);
-        void free_staging();
+        void recycle_staging(Staging st);
+        void release_staging_chunks();
+        void mark_all_completed();
         void poll_completed();
         void retire(std::move_only_function<void()> release);
         VkPipeline pipeline_for(VkFormat format);
@@ -183,7 +187,7 @@ namespace lyren::gfx {
         std::vector<Copy> copies_;
         std::vector<VkBufferImageCopy> upload_regions_;
         std::vector<VkImageMemoryBarrier2> upload_barriers_;
-        Staging staging_;
+        std::vector<Staging> staging_chunks_;
         std::vector<Staging> staging_pool_;
         std::vector<Retired> retired_;
         uint64_t submitted_ = 0, completed_ = 0;

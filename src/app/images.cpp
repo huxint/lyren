@@ -79,7 +79,7 @@ namespace lyren {
                 img = gfx::downscale(img, blur_px, blur_px);
                 gfx::blur(img, 5);
             } else if (img.w) {
-                hue = img.w > 64 ? gfx::dominant_hue(gfx::downscale(img, blur_px, blur_px)) : gfx::dominant_hue(img);
+                hue = gfx::dominant_hue(img);
             }
             return img;
         }
@@ -147,6 +147,7 @@ namespace lyren {
         Cached &e = it->second;
         if (inserted || priority == Priority::foreground) {
             e.used = frame_;
+            e.seq = ++touch_;
         }
         if (e.failed && now_() >= e.ready_at) {
             e.failed = false;
@@ -182,6 +183,7 @@ namespace lyren {
             if (larger ? size > px : size < px) {
                 if (auto it = entries_.find(CacheKey::View{url, size | flags}); it != entries_.end() && it->second.ready) {
                     it->second.used = frame_;
+                    it->second.seq = ++touch_;
                     return &it->second;
                 }
             }
@@ -211,6 +213,7 @@ namespace lyren {
         const CacheKey::View key{url, px | flags};
         if (auto it = entries_.find(key); it != entries_.end() && it->second.ready) {
             it->second.used = frame_;
+            it->second.seq = ++touch_;
             return {it->second, false};
         }
         if (const Entry *larger = tiers ? other_tier(url, px, flags, true) : nullptr) {
@@ -242,6 +245,7 @@ namespace lyren {
         const CacheKey::View key{url, blurred ? 0 : px};
         if (auto it = entries_.find(key); it != entries_.end() && it->second.ready) {
             it->second.used = frame_;
+            it->second.seq = ++touch_;
             return;
         }
         if (!blurred && other_tier(url, px, 0, true)) {
@@ -296,6 +300,7 @@ namespace lyren {
             // its stale ticket is ignored and bytes_ drops to 0 cleanly.
             erase(it++);
         }
+        last_completed_ = {};
         redraw_();
     }
 
@@ -311,6 +316,7 @@ namespace lyren {
         e.w = img.w, e.h = img.h;
         e.bytes = img.px.size();
         e.used = frame_;
+        e.seq = ++touch_;
         e.tex = renderer_.create_texture(img.w, img.h, VK_FORMAT_R8G8B8A8_UNORM, false);
         renderer_.upload(e.tex, 0, 0, img.w, img.h, img.px.data(), img.w * 4);
         bytes_ += e.bytes;
@@ -339,7 +345,11 @@ namespace lyren {
                 });
             });
             if (!submitted && submitted.error() != submit_error::stopped) {
-                std::terminate();
+                loader_->loop.post([loader = loader_, id] {
+                    if (loader->owner) {
+                        loader->owner->complete_rgba(id, {});
+                    }
+                });
             }
             return id;
         }
@@ -396,7 +406,11 @@ namespace lyren {
                 });
             });
             if (!submitted && submitted.error() != submit_error::stopped) {
-                std::terminate();
+                loader->loop.post([loader, id] {
+                    if (loader->owner) {
+                        loader->owner->complete_rgba(id, {});
+                    }
+                });
             }
         });
     }
@@ -467,7 +481,11 @@ namespace lyren {
                         });
                     });
                 if (!submitted && submitted.error() != submit_error::stopped) {
-                    std::terminate();
+                    loader_->loop.post([loader = loader_, key = CacheKey(it->first), ticket, background] {
+                        if (loader->owner) {
+                            loader->owner->complete(key, ticket, background, false, false, {}, -1.f, "Image decode queue busy", true);
+                        }
+                    });
                 }
                 continue;
             }
@@ -480,28 +498,37 @@ namespace lyren {
             }
             e.request =
                 http_.request({.url = std::move(url), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, background, upgraded](net::Response r) mutable {
-                    using namespace huxint::nexus;
-                    auto submitted = loader->pool.execute(background ? task_priority::low : task_priority::high, [loader, key = std::move(key), ticket, background, upgraded,
-                                                                                                                  r = std::move(r)]() mutable noexcept {
-                        gfx::Image img;
-                        std::string error = std::move(r.error);
+                    if (!r.error.empty() || r.status != 200) {
+                        const bool transient = !r.error.empty() || r.status >= 500;
                         const bool tls_error = r.tls_error;
-                        const bool transient = !error.empty() || r.status >= 500;
-                        float hue = -1;
-                        if (error.empty() && r.status == 200) {
-                            const std::span<const uint8_t> body{reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size()};
-                            img = decode_cached_image(body, key.variant, hue, error);
-                        } else if (error.empty()) {
-                            error = "HTTP " + std::to_string(r.status);
-                        }
-                        loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, tls_error, img = std::move(img), hue, error = std::move(error), transient] {
+                        std::string error = r.error.empty() ? "HTTP " + std::to_string(r.status) : std::move(r.error);
+                        loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, tls_error, error = std::move(error), transient] {
                             if (loader->owner) {
-                                loader->owner->complete(key, ticket, background, upgraded, tls_error, img, hue, error, transient);
+                                loader->owner->complete(key, ticket, background, upgraded, tls_error, {}, -1.f, error, transient);
+                            }
+                        });
+                        return;
+                    }
+                    using namespace huxint::nexus;
+                    CacheKey fallback_key = key;
+                    auto submitted = loader->pool.execute(background ? task_priority::low : task_priority::high, [loader, key = std::move(key), ticket, background, upgraded,
+                                                                                                                  body = std::move(r.body)]() mutable noexcept {
+                        std::string error;
+                        float hue = -1;
+                        const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(body.data()), body.size()};
+                        gfx::Image img = decode_cached_image(bytes, key.variant, hue, error);
+                        loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, img = std::move(img), hue, error = std::move(error)] {
+                            if (loader->owner) {
+                                loader->owner->complete(key, ticket, background, upgraded, false, img, hue, error, false);
                             }
                         });
                     });
                     if (!submitted && submitted.error() != submit_error::stopped) {
-                        std::terminate();
+                        loader->loop.post([loader, key = std::move(fallback_key), ticket, background, upgraded] {
+                            if (loader->owner) {
+                                loader->owner->complete(key, ticket, background, upgraded, false, {}, -1.f, "Image decode queue busy", true);
+                            }
+                        });
                     }
                 });
         }
@@ -552,6 +579,7 @@ namespace lyren {
                 log::debug("cover {}: {}, retrying", key.text.substr(0, 80), error);
                 loop_.after(std::chrono::milliseconds(800 * e.retries), [loader = loader_] {
                     if (loader->owner) {
+                        loader->owner->last_completed_ = {};
                         loader->owner->redraw_();
                     }
                 });
@@ -561,7 +589,9 @@ namespace lyren {
                 e.retries = 0;
                 e.ready_at = now_() + 30;
             }
+            last_completed_ = key.text;
             redraw_();
+            last_completed_ = {};
         }
         schedule_evict();
         pump();
@@ -572,10 +602,10 @@ namespace lyren {
             return;
         }
         // When the main window is hidden or occluded, Wayland withholds frame callbacks while desktop lyrics or
-        // track changes can still load art; sweep on a short timer so the cache never outgrows its budget.
+        // track changes can still load art; sweep on a short timer without advancing frame_.
         evict_timer_ = loop_.after(60ms, [this] {
             evict_timer_ = 0;
-            end_frame();
+            evict(true);
         });
     }
 
@@ -583,20 +613,35 @@ namespace lyren {
         loop_.cancel(evict_timer_);
         evict_timer_ = 0;
         ++frame_;
+        evict(false);
+    }
+
+    void Images::evict(bool idle_timer) {
         const size_t cap = budget();
         if (bytes_ <= cap && entries_.size() <= max_entries) {
             return;
         }
         const double now = now_();
+        const bool over_count = entries_.size() > max_entries;
         std::vector<decltype(entries_)::iterator> old;
         for (auto it = entries_.begin(); it != entries_.end(); ++it) {
             const Cached &e = it->second;
-            if (e.used + 1 < frame_ && (e.ready || e.queued != Priority::none || (e.failed && now >= e.ready_at))) {
+            if (e.ticket != 0) {
+                continue;
+            }
+            const bool evictable_state = e.ready || e.queued != Priority::none || (e.failed && (over_count || now >= e.ready_at));
+            if (!evictable_state) {
+                continue;
+            }
+            if (idle_timer ? (e.used <= frame_) : (e.used + 1 < frame_)) {
                 old.push_back(it);
             }
         }
-        std::ranges::sort(old, {}, [](auto it) {
-            return it->second.used;
+        std::ranges::sort(old, [](auto a, auto b) {
+            if (a->second.used != b->second.used) {
+                return a->second.used < b->second.used;
+            }
+            return a->second.seq < b->second.seq;
         });
         for (auto it : old) {
             if (bytes_ <= cap * 7 / 8 && entries_.size() <= max_entries * 7 / 8) {
@@ -604,7 +649,6 @@ namespace lyren {
             }
             erase(it);
         }
-        schedule_evict();
     }
 
 } // namespace lyren

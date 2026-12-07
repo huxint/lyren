@@ -53,7 +53,7 @@ namespace lyren::ncm {
         Task<Reply> call_xeapi(std::string uri, std::vector<std::pair<std::string, std::string>> fields);
 
     private:
-        void apply_set_cookie(std::string_view raw);
+        bool apply_set_cookie(std::string_view raw);
         Task<Reply> exchange(std::string uri, net::Request request, net::Retry retry, bool encrypted, std::span<const int> accepted = {});
         std::string endpoint(std::string url) const;
         std::optional<XeapiKey> xeapi_key_;

@@ -207,6 +207,7 @@ namespace lyren::audio {
         }
         TimingSnapshot read_timing() const;
         void sync_eq();
+        void apply_flush_state(uint32_t s);
         void process();
         void apply_volume();
         void publish(Levels l);

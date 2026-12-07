@@ -77,6 +77,8 @@ namespace lyren::kugou {
         Task<Result<Batch>> song_page(std::string url, Params query, int offset, int limit, std::string album_id = {});
         std::string liked_list_id_;
         uint64_t liked_session_gen_ = 0;
+        std::string square_category_;
+        int square_page_size_ = 0, square_total_ = 0;
         std::string qr_key_;
         Clock::time_point qr_expires_{};
         uint64_t qr_gen_ = 0;

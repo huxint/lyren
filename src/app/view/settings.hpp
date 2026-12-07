@@ -25,6 +25,7 @@ namespace lyren {
         }
 
         void draw(ui::Ui &ui, ui::Rect r);
+        void release_cache();
 
     private:
         struct FontSlot;
@@ -61,7 +62,8 @@ namespace lyren {
         std::jthread font_scan_thread_;
 
         audio::Follower meter_{};
-        double meter_time_ = 0, cache_checked_ = -100;
+        double meter_time_ = 0, cache_checked_ = -100, outputs_checked_ = -100;
+        std::vector<std::pair<std::string, std::string>> cached_outputs_;
         uint64_t audio_cache_bytes_ = 0, pinned_cache_bytes_ = 0;
         bool cache_query_pending_ = false;
         std::shared_ptr<LoopGate> cache_gate_;

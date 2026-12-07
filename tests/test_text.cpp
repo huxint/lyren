@@ -55,7 +55,10 @@ TEST_CASE("overlay frames preserve the window's last shaped text under cache pre
     text::Shaper shaper(fonts);
     using Surface = text::Shaper::Surface;
     shaper.begin_frame(Surface::window);
+    const float old_width = shaper.shape("Old").width;
+    shaper.begin_frame(Surface::window);
     const float width = shaper.shape("W").width;
+    REQUIRE(old_width > 0);
     REQUIRE(width > 0);
 
     // Changed advances make a cache miss observable without relying on allocator addresses.
@@ -68,14 +71,14 @@ TEST_CASE("overlay frames preserve the window's last shaped text under cache pre
         shaper.begin_frame(Surface::overlay);
         shaper.shape(lyrics);
     }
-    shaper.begin_frame(Surface::window);
-    CHECK(shaper.shape("W").width == width);
+    // Window's most recent frame survives overlay churn, while strings from older window frames are evicted.
     for (char next : {'b', 'c', 'd'}) {
         shaper.begin_frame(Surface::overlay);
         shaper.shape(std::string(30'000, next));
     }
     shaper.begin_frame(Surface::window);
-    CHECK(shaper.shape("W").width == doctest::Approx(2 * width));
+    CHECK(shaper.shape("W").width == width);
+    CHECK(shaper.shape("Old").width == doctest::Approx(2 * old_width));
 
     shaper.begin_frame(Surface::overlay);
     shaper.shape("W"); // Shared with the window.
@@ -83,7 +86,7 @@ TEST_CASE("overlay frames preserve the window's last shaped text under cache pre
     hb_font_set_scale(font, x, y);
     shaper.release_surface(Surface::overlay);
     shaper.begin_frame(Surface::window);
-    CHECK(shaper.shape("W").width == doctest::Approx(2 * width));
+    CHECK(shaper.shape("W").width == width);
     CHECK(shaper.shape("M").width < overlay_only);
 }
 

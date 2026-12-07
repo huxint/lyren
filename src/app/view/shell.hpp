@@ -83,6 +83,7 @@ namespace lyren {
     class Shell {
     public:
         Shell(ShellDeps deps, SavedState saved);
+        ~Shell();
         Shell(const Shell &) = delete;
         Shell &operator=(const Shell &) = delete;
 
@@ -204,7 +205,9 @@ namespace lyren {
         bool reset_mini_ui_ = false;
         bool recording_shortcut_ = false;
         uint64_t visit_ = 0; // the page visit on show last frame
+        Page last_page_ = Page::recommend;
         Loop::TimerId save_timer_ = 0;
+        StateCache state_cache_;
         std::optional<std::pair<int, int>> window_;
 
         // The accent: the hue it follows, and where a change set off from, on light and on dark backgrounds.

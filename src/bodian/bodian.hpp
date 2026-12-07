@@ -80,6 +80,8 @@ namespace lyren::bodian {
         Task<Result<void>> set_collection(std::string id, int source, bool on);
         std::string qr_key_;
         uint64_t qr_gen_ = 0;
+        std::string liked_playlist_id_;
+        std::string liked_uid_;
     };
 
 } // namespace lyren::bodian

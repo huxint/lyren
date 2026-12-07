@@ -172,24 +172,38 @@ namespace lyren {
         return {};
     }
 
-    std::vector<ArtistRef> track_artists(const Track &track) {
+    void for_each_track_artist(const Track &track, std::function_ref<void(std::string_view id, std::string_view name)> fn) {
         if (!track.artists.empty()) {
-            return track.artists;
+            for (const auto &a : track.artists) {
+                fn(a.id, a.name);
+            }
+            return;
         }
-        std::vector<ArtistRef> out;
         std::string_view raw = trim(track.artist);
         size_t pos = 0;
+        bool first = true;
         while (pos < raw.size()) {
             const size_t sep = raw.find(" / ", pos);
             const std::string_view part = trim(sep == raw.npos ? raw.substr(pos) : raw.substr(pos, sep - pos));
             if (!part.empty()) {
-                out.push_back({out.empty() ? track.artist_id : std::string{}, std::string(part)});
+                fn(first ? std::string_view(track.artist_id) : std::string_view{}, part);
+                first = false;
             }
             if (sep == raw.npos) {
                 break;
             }
             pos = sep + 3;
         }
+    }
+
+    std::vector<ArtistRef> track_artists(const Track &track) {
+        if (!track.artists.empty()) {
+            return track.artists;
+        }
+        std::vector<ArtistRef> out;
+        for_each_track_artist(track, [&](std::string_view id, std::string_view name) {
+            out.push_back({std::string(id), std::string(name)});
+        });
         return out;
     }
 

@@ -9,6 +9,31 @@ namespace lyren::ui {
 
     constexpr double blink_half = 0.53, blink_for = 10;
 
+    // Populates text_input.surrounding with a UTF-8 aligned window under Wayland's 4000-byte limit.
+    static void fill_surrounding(wl::TextInputState &dst, std::string_view text, size_t cursor, size_t anchor) {
+        constexpr size_t max_bytes = 3800;
+        if (text.size() <= max_bytes) {
+            dst.surrounding.assign(text);
+            dst.cursor = static_cast<int>(cursor);
+            dst.anchor = static_cast<int>(anchor);
+            return;
+        }
+        size_t start = cursor > max_bytes / 2 ? cursor - max_bytes / 2 : 0;
+        if (start + max_bytes > text.size()) {
+            start = text.size() - max_bytes;
+        }
+        while (start < text.size() && (static_cast<unsigned char>(text[start]) & 0xc0u) == 0x80u) {
+            ++start;
+        }
+        size_t end = std::min(text.size(), start + max_bytes);
+        while (end > start && end < text.size() && (static_cast<unsigned char>(text[end]) & 0xc0u) == 0x80u) {
+            --end;
+        }
+        dst.surrounding.assign(text.substr(start, end - start));
+        dst.cursor = static_cast<int>(std::clamp(cursor, start, end) - start);
+        dst.anchor = static_cast<int>(std::clamp(anchor, start, end) - start);
+    }
+
     // Pen x (em) where the cluster containing byte b starts.
     static float x_at(const text::Shaped &sh, size_t size, size_t b) {
         if (b >= size) {
@@ -259,7 +284,7 @@ namespace lyren::ui {
         focused = focus == id;
         box.edit.clamp(text);
 
-        float hot = anim(id, it.hovered ? 1 : 0, pace::quick), f = anim(sub_id(id, 0xf0), focused ? 1 : 0, pace::quick);
+        float hot = anim_zero(id, it.hovered ? 1 : 0, pace::quick), f = anim_zero(sub_id(id, 0xf0), focused ? 1 : 0, pace::quick);
         Color fill = t.fill(1 + 0.5f * hot * (1 - f));
         if (f > 0.01f) {
             p_->rect(r, fill, t.round(r.h), t.accent.with_alpha(0.75f * f), 1);
@@ -312,7 +337,7 @@ namespace lyren::ui {
                 float x0 = x_of(e.lo() + sel_shift), x1 = x_of(e.hi() + sel_shift);
                 p_->rect({ox + x0, line_y, x1 - x0, line_h}, t.accent.with_alpha(0.35f), 2);
             }
-            p_->text(ox, baseline, shown, st);
+            p_->text_shaped(ox, baseline, shown, sh, st);
             if (pre_end > pre_begin) {
                 p_->rect({ox + x_of(pre_begin), baseline + 3, x_of(pre_end) - x_of(pre_begin), 1}, t.text);
             }
@@ -329,8 +354,7 @@ namespace lyren::ui {
             text_input.enabled = true;
             text_input.x = static_cast<int>(cx), text_input.y = static_cast<int>(line_y);
             text_input.w = 1, text_input.h = static_cast<int>(line_h);
-            text_input.surrounding.assign(text);
-            text_input.cursor = static_cast<int>(e.cursor), text_input.anchor = static_cast<int>(e.anchor);
+            fill_surrounding(text_input, text, e.cursor, e.anchor);
         }
         pop_clip();
 
@@ -391,7 +415,7 @@ namespace lyren::ui {
         focused = focus == id && !disabled;
         box.edit.clamp(text);
         if (framed) {
-            float f = anim(sub_id(id, 0xf0), focused ? 1 : 0, pace::quick);
+            float f = anim_zero(sub_id(id, 0xf0), focused ? 1 : 0, pace::quick);
             if (f > 0.01f) {
                 p_->rect(r, t.fill(0.9f), t.radius_s(), t.accent.with_alpha(0.75f * f), 1);
             } else {
@@ -453,7 +477,7 @@ namespace lyren::ui {
                 float left = x_of(pre_begin), right = x_of(pre_end);
                 p_->rect({left, y + baseline + 3, right - left, 1}, t.text);
             }
-            p_->text(inner.x, y + baseline, part, st);
+            p_->text_shaped(inner.x, y + baseline, part, sh, st);
         }
         if (shown.empty()) {
             p_->text(inner.x, inner.y + baseline, placeholder, {.size = st.size, .color = t.faint()}, inner.w);
@@ -474,8 +498,7 @@ namespace lyren::ui {
             text_input.x = static_cast<int>(cx);
             text_input.y = static_cast<int>(std::clamp(cy, inner.y, std::max(inner.y, inner.bottom() - line_h)));
             text_input.w = 1, text_input.h = static_cast<int>(line_h);
-            text_input.surrounding.assign(text);
-            text_input.cursor = static_cast<int>(e.cursor), text_input.anchor = static_cast<int>(e.anchor);
+            fill_surrounding(text_input, text, e.cursor, e.anchor);
         }
         pop_clip();
     }

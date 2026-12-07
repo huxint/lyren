@@ -82,20 +82,31 @@ namespace lyren::ncm {
         }
     }
 
-    void Client::apply_set_cookie(std::string_view raw) {
+    bool Client::apply_set_cookie(std::string_view raw) {
         std::string_view first = raw.substr(0, raw.find(';'));
         auto eq = first.find('=');
         if (eq == first.npos) {
-            return;
+            return false;
         }
         std::string_view key = trim(first.substr(0, eq)), value = trim(first.substr(eq + 1));
         const auto lower = ascii_lower(raw);
         bool expired = lower.contains("max-age=0") || lower.contains("max-age=-");
         if (expired || value.empty()) {
-            cookies.erase(key);
-        } else {
-            cookies.insert_or_assign(key, value);
+            if (auto it = cookies.find(key); it != cookies.end()) {
+                cookies.erase(it);
+                return true;
+            }
+            return false;
         }
+        if (auto it = cookies.find(key); it != cookies.end()) {
+            if (it->second == value) {
+                return false;
+            }
+            it->second.assign(value);
+            return true;
+        }
+        cookies.emplace(std::string(key), std::string(value));
+        return true;
     }
 
     namespace {
@@ -213,11 +224,11 @@ namespace lyren::ncm {
             co_return Reply{.error = "NetEase Music session changed; retry the action"};
         }
         if (!res.cookies.empty()) {
-            auto before = cookies;
+            bool changed = false;
             for (auto &c : res.cookies) {
-                apply_set_cookie(c);
+                changed |= apply_set_cookie(c);
             }
-            if (cookies != before && on_cookies) {
+            if (changed && on_cookies) {
                 on_cookies();
             }
         }

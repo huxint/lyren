@@ -21,10 +21,10 @@ namespace lyren::net {
             bool cancelled = false; // loop thread only
         };
 
-        inline Http::Id start_fetch(Loop &loop, Http &http, const Request &req, std::shared_ptr<FetchState> &state, std::coroutine_handle<> h) {
+        inline Http::Id start_fetch(Loop &loop, Http &http, Request req, std::shared_ptr<FetchState> &state, std::coroutine_handle<> h) {
             state = std::make_shared<FetchState>();
             state->h = h;
-            return http.request(req, [&loop, st = state](Response r) {
+            return http.request(std::move(req), [&loop, st = state](Response r) {
                 st->res = std::move(r);
                 loop.post([st = std::move(st)] {
                     if (st->cancelled) {
@@ -67,7 +67,7 @@ namespace lyren::net {
             return false;
         }
         void await_suspend(std::coroutine_handle<> h) {
-            id = detail::start_fetch(loop, http, req, state, h);
+            id = detail::start_fetch(loop, http, std::move(req), state, h);
         }
         Response await_resume() {
             id = 0;

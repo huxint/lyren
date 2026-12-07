@@ -151,21 +151,25 @@ namespace lyren::net {
     }
 
     void CookieJar::merge(const CookieJar &before, const CookieJar &after) {
-        std::unordered_map<std::string, std::string_view> prev, next;
+        if (before.entries_ == after.entries_) {
+            return;
+        }
+        StringHashMap<std::string_view> prev;
         prev.reserve(before.entries_.size());
-        next.reserve(after.entries_.size());
         for (const auto &entry : before.entries_) {
             prev.emplace(cookie_key(entry), entry);
         }
+        StringHashSet next_keys;
+        next_keys.reserve(after.entries_.size());
         for (const auto &entry : after.entries_) {
-            next.emplace(cookie_key(entry), entry);
+            next_keys.insert(cookie_key(entry));
         }
         // Remove cookies that existed before this request and were cleared by the response.
         std::erase_if(entries_, [&](const std::string &entry) {
             const std::string key = cookie_key(entry);
-            return prev.contains(key) && !next.contains(key);
+            return prev.contains(key) && !next_keys.contains(key);
         });
-        std::unordered_map<std::string, size_t> index;
+        StringHashMap<size_t> index;
         index.reserve(entries_.size() + after.entries_.size());
         for (size_t i = 0; i < entries_.size(); ++i) {
             index.emplace(cookie_key(entries_[i]), i);
@@ -323,10 +327,7 @@ namespace lyren::net {
     }
 
     Http::~Http() {
-        {
-            std::lock_guard lk(m_);
-            quit_ = true;
-        }
+        quit_.store(true, std::memory_order_release);
         curl_multi_wakeup(multi_);
         thread_.join();
         for (auto &[id, t] : live_) {
@@ -426,22 +427,22 @@ namespace lyren::net {
         return add(std::move(t), get.delay);
     }
 
-    Http::Id Http::request(const Request &req, std::move_only_function<void(Response)> done) {
+    Http::Id Http::request(Request req, std::move_only_function<void(Response)> done) {
         auto t = std::make_unique<Transfer>();
         t->done = std::move(done);
-        t->url = req.url;
-        t->req_headers = req.headers;
+        t->url = std::move(req.url);
+        t->req_headers = std::move(req.headers);
         t->follow_redirects = req.follow_redirects;
         t->max_bytes = req.max_bytes;
         if (req.cookie_jar) {
             t->keep_cookies = true;
-            t->req_cookies = *req.cookie_jar;
+            t->req_cookies = std::move(*req.cookie_jar);
         }
         if (req.body) {
             t->has_body = true;
-            t->post = *req.body;
+            t->post = std::move(*req.body);
         }
-        t->method = req.method;
+        t->method = std::move(req.method);
         log::debug("http: {} {}", t->method.empty() ? (t->has_body ? "POST" : "GET") : t->method, std::string_view(t->url).substr(0, t->url.find('?')));
         return add(std::move(t), {});
     }
@@ -453,6 +454,7 @@ namespace lyren::net {
             std::lock_guard lk(m_);
             id = t->id = next_++;
             adds_.push_back(std::move(t));
+            pending_.store(true, std::memory_order_release);
         }
         curl_multi_wakeup(multi_);
         return id;
@@ -462,17 +464,25 @@ namespace lyren::net {
         {
             std::lock_guard lk(m_);
             cancels_.push_back(id);
+            pending_.store(true, std::memory_order_release);
         }
         curl_multi_wakeup(multi_);
     }
 
     // Returns how long the next delayed request still waits.
     std::chrono::milliseconds Http::apply() {
-        auto now = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
         // Curl supplies transfer deadlines; idle waits end when add(), cancel() or shutdown wakes the poll.
         auto wait = std::chrono::milliseconds(std::numeric_limits<int>::max());
+        if (!pending_.exchange(false, std::memory_order_acq_rel) && now < next_due_) {
+            if (next_due_ != std::chrono::steady_clock::time_point::max()) {
+                wait = std::chrono::ceil<std::chrono::milliseconds>(next_due_ - now);
+            }
+            return wait;
+        }
         std::vector<std::unique_ptr<Transfer>> due, dropped;
         std::vector<Id> cancels;
+        next_due_ = std::chrono::steady_clock::time_point::max();
         {
             std::lock_guard lk(m_);
             cancels.swap(cancels_);
@@ -495,6 +505,7 @@ namespace lyren::net {
                 if (adds_[i]->due <= now) {
                     due.push_back(std::move(adds_[i]));
                 } else {
+                    next_due_ = std::min(next_due_, adds_[i]->due);
                     wait = std::min(wait, std::chrono::ceil<std::chrono::milliseconds>(adds_[i]->due - now));
                     if (keep != i) {
                         adds_[keep] = std::move(adds_[i]);
@@ -523,11 +534,8 @@ namespace lyren::net {
 
     void Http::run() {
         for (;;) {
-            {
-                std::lock_guard lk(m_);
-                if (quit_) {
-                    return;
-                }
+            if (quit_.load(std::memory_order_acquire)) {
+                return;
             }
             auto wait = apply();
             int running = 0, left = 0;

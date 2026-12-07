@@ -238,13 +238,10 @@ namespace lyren {
     }
 
     const SourceEntry *ProviderRegistry::entry(Source source, std::string_view instance) const {
-        if (instance.empty()) {
-            auto it = std::ranges::find_if(entries_, [&](const SourceEntry &e) {
-                return e.source == source && e.instance.empty();
-            });
-            return it == entries_.end() ? nullptr : &*it;
-        }
-        return entry(source_id(source, instance));
+        auto it = std::ranges::find_if(entries_, [&](const SourceEntry &e) {
+            return e.source == source && e.instance == instance;
+        });
+        return it == entries_.end() ? nullptr : &*it;
     }
 
     Provider *ProviderRegistry::find(std::string_view id) const {

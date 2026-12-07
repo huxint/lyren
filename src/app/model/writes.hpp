@@ -18,6 +18,7 @@ namespace lyren {
             bool liked = false;
             int likes = 0;
             uint64_t pending = 0; // the write under way, or zero once it has settled
+            uint64_t seq = 0;
         };
         struct Write {
             bool liked = false;
@@ -42,7 +43,7 @@ namespace lyren {
                 liked = it->second.liked, likes = it->second.likes;
             }
             write.liked = !liked;
-            marks_.insert_or_assign(CacheKey(key(source, id)), Mark{write.liked, std::max(0, likes + (write.liked ? 1 : -1)), write.ticket});
+            marks_.insert_or_assign(CacheKey(key(source, id)), Mark{write.liked, std::max(0, likes + (write.liked ? 1 : -1)), write.ticket, write.ticket});
             return write;
         }
         // The write returned: the mark stays, or what was there before comes back. False when the mark is no longer
@@ -54,6 +55,13 @@ namespace lyren {
             }
             if (ok) {
                 it->second.pending = 0;
+                it->second.seq = ++tickets_;
+                if (marks_.size() > 512) {
+                    const uint64_t cutoff = tickets_ > 256 ? tickets_ - 256 : 0;
+                    std::erase_if(marks_, [cutoff](const auto &kv) {
+                        return kv.second.pending == 0 && kv.second.seq < cutoff;
+                    });
+                }
             } else if (write.previous) {
                 it->second = *write.previous;
             } else {

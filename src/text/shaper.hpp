@@ -50,7 +50,7 @@ namespace lyren::text {
         CacheMap<Entry> cache_;
         static constexpr size_t glyph_budget = 60'000;
         size_t glyphs_ = 0, next_sweep_ = glyph_budget;
-        uint32_t generation_ = 1;
+        std::array<uint32_t, 3> frame_{};
         size_t surface_ = 0;
     };
 

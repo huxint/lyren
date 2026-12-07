@@ -61,9 +61,13 @@ namespace lyren::wl {
         // Registry plumbing.
         void add_output(uint32_t global_name, uint32_t ver);
         void remove_output(uint32_t global_name);
+        void output_geometry(wl_output *out, const char *make, const char *model);
+        void output_name(wl_output *out, const char *name);
+        void output_description(wl_output *out, const char *desc);
         void output_done(wl_output *out);
 
     private:
+        OutputInfo *find_output_mut(wl_output *out);
         std::vector<OutputInfo> outputs_;
     };
 

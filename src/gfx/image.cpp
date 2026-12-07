@@ -757,6 +757,9 @@ namespace lyren::gfx {
     }
 
     void blur(Image &img, int radius) {
+        if (!img.w || !img.h || radius <= 0 || img.px.size() < static_cast<size_t>(img.w) * img.h * 4) {
+            return;
+        }
         std::vector<float> a(img.px.begin(), img.px.end());
         int w = static_cast<int>(img.w), h = static_cast<int>(img.h);
         std::vector<float> line(static_cast<size_t>(std::max(w, h)) * 4);
@@ -796,35 +799,71 @@ namespace lyren::gfx {
     }
 
     float dominant_hue(const Image &img) {
-        // Hue histogram weighted by saturation and brightness, so grey and dark areas count little.
-        constexpr int bins = 36;
-        std::array<double, bins> weight{}, sx{}, sy{};
-        double total = 0;
-        for (size_t i = 0; i < img.px.size(); i += 4) {
-            float r = img.px[i] / 255.f, g = img.px[i + 1] / 255.f, b = img.px[i + 2] / 255.f;
-            float mx = std::max({r, g, b}), mn = std::min({r, g, b}), d = mx - mn;
-            if (d < 1e-3f) {
-                continue;
-            }
-            float h = mx == r ? std::fmod((g - b) / d + 6, 6.f) : mx == g ? (b - r) / d + 2 : (r - g) / d + 4;
-            h /= 6;
-            double wgt = static_cast<double>(d) * mx;
-            int bin = std::min(bins - 1, static_cast<int>(h * bins));
-            weight[bin] += wgt, total += wgt;
-            sx[bin] += wgt * std::cos(h * 2 * std::numbers::pi), sy[bin] += wgt * std::sin(h * 2 * std::numbers::pi);
+        if (!img.w || !img.h || img.px.size() < static_cast<size_t>(img.w) * img.h * 4) {
+            return -1;
         }
-        if (total < 0.04 * static_cast<double>(img.w * img.h)) {
+        // Hue histogram weighted by saturation and brightness, so grey and dark areas count little.
+        // Strided sampling directly over img avoids allocating a temporary downscaled buffer.
+        constexpr int bins = 36;
+        std::array<double, bins> weight{}, wh{};
+        double total = 0;
+        const uint32_t sx = std::max(1u, img.w / 48u), sy = std::max(1u, img.h / 48u);
+        size_t sampled = 0;
+        for (uint32_t y = 0; y < img.h; y += sy) {
+            const uint8_t *row = img.px.data() + static_cast<size_t>(y) * img.w * 4;
+            for (uint32_t x = 0; x < img.w; x += sx) {
+                ++sampled;
+                const uint8_t *p = row + static_cast<size_t>(x) * 4;
+                const float r = p[0] * (1.f / 255.f), g = p[1] * (1.f / 255.f), b = p[2] * (1.f / 255.f);
+                const float mx = std::max({r, g, b}), mn = std::min({r, g, b}), d = mx - mn;
+                if (d < 1e-3f) {
+                    continue;
+                }
+                float h = mx == r ? (g - b) / d : mx == g ? (b - r) / d + 2.f : (r - g) / d + 4.f;
+                if (h < 0.f) {
+                    h += 6.f;
+                }
+                h *= (1.f / 6.f);
+                const double wgt = static_cast<double>(d) * mx;
+                const int bin = std::min(bins - 1, static_cast<int>(h * bins));
+                weight[bin] += wgt;
+                wh[bin] += wgt * h;
+                total += wgt;
+            }
+        }
+        if (total < 0.04 * static_cast<double>(sampled)) {
             return -1;
         }
         // The heaviest bin with its neighbours.
-        int best = static_cast<int>(std::ranges::max_element(weight) - weight.begin());
+        const int best = static_cast<int>(std::ranges::max_element(weight) - weight.begin());
         double x = 0, y = 0;
         for (int k = -1; k <= 1; ++k) {
-            x += sx[(best + k + bins) % bins], y += sy[(best + k + bins) % bins];
+            const int b = (best + k + bins) % bins;
+            if (weight[b] > 0) {
+                const double angle = (wh[b] / weight[b]) * (2 * std::numbers::pi);
+                x += weight[b] * std::cos(angle);
+                y += weight[b] * std::sin(angle);
+            }
         }
-        double h = std::atan2(y, x) / (2 * std::numbers::pi);
+        const double h = std::atan2(y, x) / (2 * std::numbers::pi);
         return static_cast<float>(h < 0 ? h + 1 : h);
     }
+
+    namespace {
+        bool write_png_rows(png_structp png, png_infop info, uint32_t w, uint32_t h, const uint8_t *rgba) {
+            if (setjmp(png_jmpbuf(png))) {
+                return false;
+            }
+            png_set_IHDR(png, info, w, h, 8, PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+            png_write_info(png, info);
+            const size_t stride = static_cast<size_t>(w) * 4;
+            for (uint32_t y = 0; y < h; ++y) {
+                png_write_row(png, const_cast<png_bytep>(rgba + static_cast<size_t>(y) * stride));
+            }
+            png_write_end(png, info);
+            return true;
+        }
+    } // namespace
 
     std::string encode_png(const Image &img) {
         if (!img.w || !img.h || img.px.size() < static_cast<size_t>(img.w) * img.h * 4) {
@@ -832,21 +871,26 @@ namespace lyren::gfx {
         }
         std::vector<uint8_t> rgba(img.px.begin(), img.px.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(img.w) * img.h * 4));
         unpremultiply_rgba(rgba);
-        png_image out{};
-        out.version = PNG_IMAGE_VERSION;
-        out.width = img.w;
-        out.height = img.h;
-        out.format = PNG_FORMAT_RGBA;
-        png_alloc_size_t bytes = 0;
-        if (!png_image_write_to_memory(&out, nullptr, &bytes, 0, rgba.data(), 0, nullptr) || !bytes) {
+        png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+        if (!png) {
             return {};
         }
-        std::string png(bytes, '\0');
-        if (!png_image_write_to_memory(&out, png.data(), &bytes, 0, rgba.data(), 0, nullptr)) {
+        png_infop info = png_create_info_struct(png);
+        if (!info) {
+            png_destroy_write_struct(&png, nullptr);
             return {};
         }
-        png.resize(bytes);
-        return png;
+        std::string out;
+        out.reserve(static_cast<size_t>(img.w) * img.h);
+        png_set_write_fn(
+            png, &out,
+            [](png_structp p, png_bytep data, png_size_t len) {
+                static_cast<std::string *>(png_get_io_ptr(p))->append(reinterpret_cast<const char *>(data), len);
+            },
+            nullptr);
+        const bool ok = write_png_rows(png, info, img.w, img.h, rgba.data());
+        png_destroy_write_struct(&png, &info);
+        return ok ? std::move(out) : std::string{};
     }
 
     std::string_view image_extension(std::span<const uint8_t> data) {

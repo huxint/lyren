@@ -92,19 +92,41 @@ namespace lyren {
 
     static size_t value_size(std::string_view text) {
         char quote = 0;
+        int brackets = 0;
+        bool in_comment = false;
         size_t end = 0;
         for (; end < text.size(); ++end) {
-            char c = text[end];
+            const char c = text[end];
+            if (in_comment) {
+                if (c == '\n') {
+                    in_comment = false;
+                    if (brackets == 0) {
+                        break;
+                    }
+                }
+                continue;
+            }
             if (quote) {
                 if (c == quote) {
                     quote = 0;
-                } else if (quote == '"' && c == '\\') {
+                } else if (quote == '"' && c == '\\' && end + 1 < text.size()) {
                     ++end;
                 }
-            } else if (c == '#') {
-                break;
+                continue;
+            }
+            if (c == '#') {
+                if (brackets == 0) {
+                    break;
+                }
+                in_comment = true;
             } else if (c == '"' || c == '\'') {
                 quote = c;
+            } else if (c == '[') {
+                ++brackets;
+            } else if (c == ']' && brackets > 0) {
+                --brackets;
+            } else if (c == '\n' && brackets == 0) {
+                break;
             }
         }
         return trim(text.substr(0, end)).size();
@@ -124,13 +146,23 @@ namespace lyren {
                 }
             } else if (current == section && !l.empty() && !l.starts_with('#')) {
                 if (l.starts_with(key) && trim(l.substr(key.size())).starts_with('=')) {
-                    if (value.empty()) {
-                        return std::string(toml.substr(0, pos)) + std::string(toml.substr(std::min(end + 1, toml.size())));
-                    }
                     auto old = l.substr(l.find('=') + 1);
                     old.remove_prefix(std::min(old.find_first_not_of(" \t"), old.size()));
-                    size_t begin = static_cast<size_t>(old.data() - toml.data());
-                    return std::format("{}{}{}", toml.substr(0, begin), value, toml.substr(begin + value_size(old)));
+                    const size_t begin = static_cast<size_t>(old.data() - toml.data());
+                    const size_t span = value_size(toml.substr(begin));
+                    if (value.empty()) {
+                        const size_t del_end = std::min(toml.find('\n', begin + span), toml.size());
+                        return std::string(toml.substr(0, pos)) + std::string(toml.substr(std::min(del_end + 1, toml.size())));
+                    }
+                    return std::format("{}{}{}", toml.substr(0, begin), value, toml.substr(begin + span));
+                }
+                // Advance past multiline array values so lines inside [...] aren't misread as headers or keys.
+                if (const size_t eq = l.find('='); eq != std::string_view::npos) {
+                    auto rhs = l.substr(eq + 1);
+                    rhs.remove_prefix(std::min(rhs.find_first_not_of(" \t"), rhs.size()));
+                    const size_t begin = static_cast<size_t>(rhs.data() - toml.data());
+                    const size_t span = value_size(toml.substr(begin));
+                    end = std::min(toml.find('\n', begin + span), toml.size());
                 }
                 insert = end;
             }

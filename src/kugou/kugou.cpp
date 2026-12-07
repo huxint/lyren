@@ -361,33 +361,43 @@ namespace lyren::kugou {
         return result;
     }
 
+    namespace {
+        Result<Stream> parse_stream_value(json::Value parsed, bool preview, std::string_view quality) {
+            auto checked = check_response(std::move(parsed), true);
+            if (!checked) {
+                return std::unexpected(checked.error());
+            }
+            const auto urls = array(field(*checked, "url"));
+            if (urls.empty()) {
+                return std::unexpected("This song is unavailable from KuGou Music");
+            }
+            const auto url = text(urls.front());
+            if (!url.starts_with("http://") && !url.starts_with("https://")) {
+                return std::unexpected("KuGou Music returned an invalid audio URL");
+            }
+            const auto extension = text(*checked, "extName");
+            if (extension != "mp3" && extension != "flac" && extension != "ogg" && extension != "m4a") {
+                return std::unexpected("KuGou Music returned an unsupported audio format");
+            }
+            Stream result;
+            result.url = url;
+            result.level = quality == "high" ? "hires" : quality == "flac" ? "lossless" : quality == "320" ? "exhigh" : "standard";
+            result.trial = preview;
+            if (preview) {
+                result.trial_start = std::max(0.0, json::number(field(field(*checked, "hash_offset"), "start_ms"))) / 1000.0;
+            }
+            result.gain = static_cast<float>(json::number(field(*checked, "volume_gain")));
+            result.peak = static_cast<float>(std::max(0.0, json::number(field(*checked, "volume_peak"))));
+            return result;
+        }
+    } // namespace
+
     Result<Stream> parse_stream(std::string_view body, bool preview, std::string_view quality) {
-        auto parsed = parse_response(body, true);
+        auto parsed = parse_json(body);
         if (!parsed) {
             return std::unexpected(parsed.error());
         }
-        const auto urls = array(field(*parsed, "url"));
-        if (urls.empty()) {
-            return std::unexpected("This song is unavailable from KuGou Music");
-        }
-        const auto url = text(urls.front());
-        if (!url.starts_with("http://") && !url.starts_with("https://")) {
-            return std::unexpected("KuGou Music returned an invalid audio URL");
-        }
-        const auto extension = text(*parsed, "extName");
-        if (extension != "mp3" && extension != "flac" && extension != "ogg" && extension != "m4a") {
-            return std::unexpected("KuGou Music returned an unsupported audio format");
-        }
-        Stream result;
-        result.url = url;
-        result.level = quality == "high" ? "hires" : quality == "flac" ? "lossless" : quality == "320" ? "exhigh" : "standard";
-        result.trial = preview;
-        if (preview) {
-            result.trial_start = std::max(0.0, json::number(field(field(*parsed, "hash_offset"), "start_ms"))) / 1000.0;
-        }
-        result.gain = static_cast<float>(json::number(field(*parsed, "volume_gain")));
-        result.peak = static_cast<float>(std::max(0.0, json::number(field(*parsed, "volume_peak"))));
-        return result;
+        return parse_stream_value(std::move(*parsed), preview, quality);
     }
 
     Kugou::Kugou(Loop &loop, net::Http &http, std::string base_url)
@@ -741,7 +751,7 @@ namespace lyren::kugou {
         auto reply = co_await ok(co_await client.send(request(std::move(url), query, {}, android_salt, client.headers(query, router))));
         auto full = co_await ok(parse_json(reply));
         if (json::number(field(full, "status")) != 2) {
-            co_return parse_stream(reply, false, granted);
+            co_return parse_stream_value(std::move(full), false, granted);
         }
         // The service uses status=2 for a denied full track. Only request a preview
         // when the service actually supplies its playable interval; this does not grant full playback.
@@ -834,7 +844,7 @@ namespace lyren::kugou {
         std::vector<PlaylistEntry> entries;
         std::unordered_set<std::string> seen_pages;
         int received = 0, total = -1;
-        for (int page = 1;; ++page) {
+        for (int page = 1; page <= 100; ++page) {
             auto query = client.common();
             query.insert({{"userid", client.get("userid")}, {"token", client.get("token")}});
             Value body{{"listid", std::string(listid)},
@@ -930,12 +940,12 @@ namespace lyren::kugou {
                 query.insert({{"rankid", card.id.substr(4)}, {"ranktype", "1"}, {"show_portrait_mv", "1"}});
             }
             std::vector<Track> result;
-            int offset = 0;
+            int offset = 0, page_n = 0;
             do {
                 auto page = co_await ok(co_await song_page(url, query, offset, 100, album_id));
                 result.insert(result.end(), std::make_move_iterator(page.tracks.begin()), std::make_move_iterator(page.tracks.end()));
                 offset = page.next_offset;
-            } while (offset >= 0);
+            } while (offset >= 0 && ++page_n < 100);
             co_return result;
         }
         if (card.id.starts_with("account:")) {
@@ -954,7 +964,7 @@ namespace lyren::kugou {
         std::vector<std::string> hashes;
         std::unordered_set<std::string> seen_pages;
         int total = -1;
-        for (int page = 1;; ++page) {
+        for (int page = 1; page <= 100; ++page) {
             Params query{{"srcappid", "2919"},   {"clientver", "20000"},         {"appid", "1058"},   {"type", "0"},
                          {"module", "playlist"}, {"page", std::to_string(page)}, {"pagesize", "100"}, {"specialid", card.id}};
             auto parsed = co_await ok(parse_response(co_await ok(co_await client.send(request(
@@ -1039,16 +1049,23 @@ namespace lyren::kugou {
     }
 
     Task<Result<Batch>> Kugou::square(std::string category, int offset) {
-        Params query{{"is_smarty", "1"}};
-        if (!category.empty()) {
-            query.insert({{"cdn", "cdn"}, {"t", "5"}, {"c", category}});
+        if (offset == 0 || square_page_size_ <= 0 || square_category_ != category) {
+            Params query{{"is_smarty", "1"}};
+            if (!category.empty()) {
+                query.insert({{"cdn", "cdn"}, {"t", "5"}, {"c", category}});
+            }
+            auto parsed_info = co_await ok(parse_response(co_await ok(co_await client.send(request(std::string(square_url), std::move(query))))));
+            const auto &params = field(field(parsed_info, "data"), "params");
+            const auto page_size = count(field(params, "pagesize"));
+            if (!page_size) {
+                co_return std::unexpected("KuGou Music returned invalid playlist pagination");
+            }
+            square_category_ = category;
+            square_page_size_ = page_size;
+            square_total_ = count(field(params, "total"));
         }
-        auto parsed_info = co_await ok(parse_response(co_await ok(co_await client.send(request(std::string(square_url), std::move(query))))));
-        const auto &params = field(field(parsed_info, "data"), "params");
-        const auto page_size = count(field(params, "pagesize"));
-        if (!page_size) {
-            co_return std::unexpected("KuGou Music returned invalid playlist pagination");
-        }
+        const int page_size = square_page_size_;
+        const int total = square_total_;
         auto parsed = co_await ok(parse_response(co_await ok(co_await client.send(
             request(std::string(square_url), {{"is_ajax", "1"}, {"cdn", "cdn"}, {"t", "5"}, {"c", category}, {"p", std::to_string(offset / page_size + 1)}})))));
         const auto &rows = field(parsed, "special_db");
@@ -1056,7 +1073,7 @@ namespace lyren::kugou {
             co_return std::unexpected("KuGou Music returned an incomplete playlist page");
         }
         Batch result;
-        result.total = count(field(params, "total"));
+        result.total = total;
         for (const auto &row : array(rows)) {
             auto card = playlist_card(row);
             if (card.id.empty() || card.title.empty()) {
@@ -1221,7 +1238,7 @@ namespace lyren::kugou {
         co_await ok(co_await client.ensure_account());
         StringHashSet ids;
         int total = -1, version = 0;
-        for (int page = 1;; ++page) {
+        for (int page = 1; page <= 100; ++page) {
             auto parsed = co_await ok(co_await playlist_page(client, page, 100));
             const auto &data = field(parsed, "data"), &rows = first(data, {"info", "list"});
             const int current_total = count(first(data, {"total", "count"}), -1);
@@ -1249,6 +1266,7 @@ namespace lyren::kugou {
                 co_return false;
             }
         }
+        co_return false;
     }
 
     Task<Result<std::pair<Card, std::vector<Card>>>> Kugou::user_playlists(std::string) {

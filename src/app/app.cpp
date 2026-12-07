@@ -123,7 +123,16 @@ namespace lyren {
       images_(
           loop, http_, renderer_,
           [this] {
-              request_redraw();
+              if (window_) {
+                  main_.frames.request();
+              }
+              if (lyrics_) {
+                  const std::string_view url = images_.last_completed();
+                  const Track *cur = shell_.playback.current();
+                  if (url.empty() || !cur || cur->cover == url) {
+                      overlay_.frames.request();
+                  }
+              }
           },
           [this] {
               return now();

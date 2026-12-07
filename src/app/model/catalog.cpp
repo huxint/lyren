@@ -22,18 +22,39 @@ namespace lyren {
         env_.prefetch(batch->tracks);
         env_.prefetch(batch->cards);
         listing.next_offset = batch->next_offset;
-        auto append_unique = [](auto &dst, auto &src) {
+        auto append_unique = [](auto &dst, auto &src, auto key_fn) {
+            if (src.empty()) {
+                return;
+            }
+            if (dst.size() + src.size() <= 32) {
+                for (auto &item : src) {
+                    const bool dup = std::ranges::any_of(dst, [&](const auto &existing) {
+                        return same(existing, item);
+                    });
+                    if (!dup) {
+                        dst.push_back(std::move(item));
+                    }
+                }
+                return;
+            }
+            StringHashSet seen;
+            seen.reserve(dst.size() + src.size());
+            for (const auto &existing : dst) {
+                seen.insert(key_fn(existing));
+            }
+            dst.reserve(dst.size() + src.size());
             for (auto &item : src) {
-                const bool dup = std::ranges::any_of(dst, [&](const auto &existing) {
-                    return same(existing, item);
-                });
-                if (!dup) {
+                if (seen.insert(key_fn(item)).second) {
                     dst.push_back(std::move(item));
                 }
             }
         };
-        append_unique(listing.tracks, batch->tracks);
-        append_unique(listing.cards, batch->cards);
+        append_unique(listing.tracks, batch->tracks, [](const Track &t) {
+            return key(t);
+        });
+        append_unique(listing.cards, batch->cards, [](const Card &c) {
+            return key(c);
+        });
         listing.total = listing.more() ? std::max(batch->total, static_cast<int>(listing.size())) : static_cast<int>(listing.size());
     }
 
@@ -367,8 +388,15 @@ namespace lyren {
         const int count = static_cast<int>(lib.radio.size());
         if (lib.radio_pos + 1 < count) {
             ++lib.radio_pos;
+            constexpr int max_radio_behind = 64;
+            constexpr int keep_radio_behind = 32;
+            if (lib.radio_pos > max_radio_behind) {
+                const int drop = lib.radio_pos - keep_radio_behind;
+                lib.radio.erase(lib.radio.begin(), lib.radio.begin() + drop);
+                lib.radio_pos -= drop;
+            }
             lib.radio_pending = false;
-            if (lib.radio_pos + 2 >= count && !lib.radio_loading) {
+            if (lib.radio_pos + 2 >= static_cast<int>(lib.radio.size()) && !lib.radio_loading) {
                 spawn(load_radio(source));
             }
             lib.radio_since = env_.now();

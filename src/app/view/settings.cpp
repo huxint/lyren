@@ -71,6 +71,11 @@ namespace lyren {
         float card_dy = 0;
         float extra_dy = 0;
 
+        bool visible(Rect rr) const {
+            const Rect clip = ui.clip();
+            return rr.bottom() >= clip.y && rr.y <= clip.bottom();
+        }
+
         Rect row(float h, bool first, bool last) {
             auto &p = ui.painter();
             const auto &t = ui.theme();
@@ -82,9 +87,11 @@ namespace lyren {
                 card_dy = (1 - c_in) * 8;
             }
             const Rect rr{x, y + card_dy + extra_dy, w, h};
-            p.rect(rr, card_fill, {first ? radius : 0, first ? radius : 0, last ? radius : 0, last ? radius : 0});
-            if (!first) {
-                p.rect({x + 20, rr.y, w - 40, 1}, t.line(0.65f));
+            if (visible(rr)) {
+                p.rect(rr, card_fill, {first ? radius : 0, first ? radius : 0, last ? radius : 0, last ? radius : 0});
+                if (!first) {
+                    p.rect({x + 20, rr.y, w - 40, 1}, t.line(0.65f));
+                }
             }
             y += h;
             return rr;
@@ -105,6 +112,9 @@ namespace lyren {
 
         bool toggle(std::string_view id, std::string_view title, std::string_view hint, bool &on, bool first, bool last, bool enabled = true) {
             const Rect rr = row(hint.empty() ? 56 : 68, first, last);
+            if (!visible(rr)) {
+                return false;
+            }
             const ui::Id tid = ui.id(id);
             const float a = ui.anim(ui::sub_id(tid, 0xe1), enabled ? 1 : 0.4f, pace::steady);
             caption(rr, title, hint, 44, a);
@@ -126,11 +136,17 @@ namespace lyren {
             if (stacked) {
                 const float head_h = hint.empty() ? 42.f : 56.f;
                 const Rect rr = row(head_h + 48, first, last);
+                if (!visible(rr)) {
+                    return false;
+                }
                 caption({rr.x, rr.y + 4, rr.w, head_h}, title, hint, 0);
                 return ui.segmented(ui.id(id), {rr.x + 20, rr.y + head_h + 4, rr.w - 40, 32}, labels, selected);
             }
             const float cw = std::min(ideal, w * 0.62f);
             const Rect rr = row(hint.empty() ? 58 : 68, first, last);
+            if (!visible(rr)) {
+                return false;
+            }
             caption(rr, title, hint, cw);
             return ui.segmented(ui.id(id), {rr.right() - 20 - cw, rr.y + (rr.h - 32) / 2, cw, 32}, labels, selected);
         }
@@ -140,11 +156,15 @@ namespace lyren {
                     std::string_view section, std::string_view key, bool first, bool last) {
             const auto &t = ui.theme();
             const Rect rr = row(64, first, last);
+            const ui::Id slider_id = ui.id(id);
+            const bool active_or_draft = ui.is_active(slider_id) || page.sliders_.contains(id);
+            if (!visible(rr) && !active_or_draft) {
+                return;
+            }
             const float cw = std::min(260.f, w * 0.48f);
             caption(rr, title, hint, cw);
             auto draft = page.sliders_.find(id);
             float value = draft == page.sliders_.end() ? static_cast<float>((current - low) / (high - low)) : draft->second;
-            const ui::Id slider_id = ui.id(id);
             if (ui.slider(slider_id, {rr.right() - 20 - cw, rr.y + (rr.h - 18) / 2, cw - 52, 18}, value)) {
                 page.sliders_[id] = value;
             }
@@ -158,6 +178,9 @@ namespace lyren {
 
         bool button(std::string_view id, std::string_view title, std::string_view hint, std::string_view label, std::string_view icon, bool first, bool last) {
             const Rect rr = row(68, first, last);
+            if (!visible(rr)) {
+                return false;
+            }
             const float bw = ui.button_width(label, !icon.empty());
             caption(rr, title, hint, bw);
             return ui.button(ui.id(id), {rr.right() - 20 - bw, rr.y + (rr.h - control::medium) / 2, bw, control::medium}, label, ui::ButtonKind::secondary, icon);
@@ -169,6 +192,9 @@ namespace lyren {
             const auto &t = ui.theme();
             const float cw = std::min(max_cw, w * 0.42f);
             const Rect rr = row(hint.empty() ? 58 : 68, first, last);
+            if (!visible(rr)) {
+                return std::nullopt;
+            }
             caption(rr, title, hint, cw);
             const Rect pill{rr.right() - 20 - cw, rr.y + (rr.h - control::medium) / 2, cw, control::medium};
             const ui::Id pid = ui.id(id);
@@ -194,6 +220,9 @@ namespace lyren {
             const bool stacked = w - 40 - std::min(label_w, w * 0.4f) - 24 < n * 22 + (n - 1) * 6;
             const float head_h = hint.empty() ? 42.f : 56.f;
             const Rect rr = row(stacked ? head_h + 44 : (hint.empty() ? 60 : 68), first, last);
+            if (!visible(rr)) {
+                return -1;
+            }
             const float avail = rr.w - 40 - (stacked ? 0 : std::min(label_w, rr.w * 0.42f) + 24);
             const float d = std::clamp((avail - 6 * (n - 1)) / n, 18.f, 24.f);
             const float gap = std::clamp((avail - d * n) / std::max(n - 1, 1.f), 6.f, 12.f);
@@ -1541,24 +1570,29 @@ namespace lyren {
             },
             "desktop_lyrics", "opacity", true, false);
         {
-            const auto outputs = shell_.list_outputs();
+            if (ui.now - outputs_checked_ >= 1.0) {
+                cached_outputs_ = shell_.list_outputs();
+                outputs_checked_ = ui.now;
+            }
             const std::string &current_out = env_.config.desktop_lyrics.output;
             auto output_label = [](const std::string &name, const std::string &desc) {
                 return desc.empty() ? name : std::format("{} ({})", name, desc);
             };
             std::string display_label = current_out.empty() ? std::string(lyren::tr("Auto")) : current_out;
-            for (const auto &[name, desc] : outputs) {
+            for (const auto &[name, desc] : cached_outputs_) {
                 if (name == current_out) {
                     display_label = output_label(name, desc);
                     break;
                 }
             }
             if (auto pill = rows.picker("lyric-output", lyren::tr("Display"), lyren::tr("Monitor where desktop lyrics appear"), display_label, false, true, 180.f)) {
+                cached_outputs_ = shell_.list_outputs();
+                outputs_checked_ = ui.now;
                 std::vector<ui::MenuItem> menu;
                 menu.push_back({current_out.empty() ? "check" : "", std::string(lyren::tr("Auto")), [this] {
                                     shell_.set_setting("desktop_lyrics", "output", "\"\"");
                                 }});
-                for (const auto &[name, desc] : outputs) {
+                for (const auto &[name, desc] : cached_outputs_) {
                     menu.push_back({current_out == name ? "check" : "", output_label(name, desc), [this, name] {
                                         shell_.set_setting("desktop_lyrics", "output", toml_quote(name));
                                     }});
@@ -1566,6 +1600,21 @@ namespace lyren {
                 ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
             }
         }
+    }
+
+    void SettingsPage::release_cache() {
+        system_fonts_.reset();
+        if (font_scan_ready_.load(std::memory_order_acquire)) {
+            if (font_scan_thread_.joinable()) {
+                font_scan_thread_.join();
+            }
+            scanned_fonts_.reset();
+            font_scan_started_ = false;
+            font_scan_ready_.store(false, std::memory_order_relaxed);
+        }
+        cached_outputs_.clear();
+        cached_outputs_.shrink_to_fit();
+        outputs_checked_ = -100;
     }
 
     void SettingsPage::services_tab(ui::Ui &ui, Rows &rows) {

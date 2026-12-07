@@ -49,12 +49,37 @@ namespace lyren::kugou {
         }
 
         std::string random_secret() {
-            constexpr std::string_view alphabet = "0123456789abcdefghijklmnopqrstuvwxyz";
-            std::string secret(6, '0');
-            for (auto &ch : secret) {
-                ch = alphabet[::arc4random_uniform(alphabet.size())];
+            return crypto::random_string(6, "0123456789abcdefghijklmnopqrstuvwxyz");
+        }
+
+        Result<json::Value> decrypt_cloud_json(std::string_view body, std::string_view secret) {
+            // Service errors may be plain JSON; successful encrypted replies are raw or Base64 AES-CBC JSON bytes.
+            if (auto plain = parse_json(body)) {
+                return plain;
             }
-            return secret;
+            const auto digest = crypto::md5_hex(secret);
+            const std::string_view view(digest);
+            if (auto decoded = crypto::aes_cbc_decrypt(view.substr(0, 16), view.substr(16, 16), body)) {
+                if (auto parsed = parse_json(*decoded)) {
+                    return parsed;
+                }
+            }
+            if (const auto raw = encoding::unbase64(body); !raw.empty()) {
+                if (auto decoded = crypto::aes_cbc_decrypt(view.substr(0, 16), view.substr(16, 16), raw)) {
+                    if (auto parsed = parse_json(*decoded)) {
+                        return parsed;
+                    }
+                }
+            }
+            return std::unexpected(std::string(tr("KuGou Music returned an unreadable encrypted response")));
+        }
+
+        Result<std::string> extract_dfid(const json::Value &value) {
+            const auto *dfid = json::field(json::field(value, "data"), "dfid").get_if<std::string>();
+            if (!dfid || dfid->empty() || *dfid == "-") {
+                return std::unexpected(std::string(tr("KuGou Music returned an invalid device registration")));
+            }
+            return *dfid;
         }
     } // namespace
 
@@ -171,25 +196,19 @@ namespace lyren::kugou {
     }
 
     Result<std::string> parse_device_response(std::string_view body, std::string_view secret) {
-        auto plain = decrypt_cloud_response(body, secret);
-        if (!plain) {
+        auto parsed = decrypt_cloud_json(body, secret);
+        if (!parsed) {
             return std::unexpected(std::string(tr("KuGou Music returned an invalid device registration")));
         }
-        return parse_response(*plain, true).and_then([](const json::Value &value) -> Result<std::string> {
-            const auto *dfid = json::field(json::field(value, "data"), "dfid").get_if<std::string>();
-            if (!dfid || dfid->empty() || *dfid == "-") {
-                return std::unexpected(std::string(tr("KuGou Music returned an invalid device registration")));
-            }
-            return *dfid;
-        });
+        return check_response(std::move(*parsed), true).and_then(extract_dfid);
     }
 
     Task<Result<void>> Client::write_cloud(std::string url, std::string body, bool signed_base64) {
         const auto secret = random_secret();
         auto req = co_await ok(cloud_request(std::move(url), body, secret, signed_base64));
         auto reply = co_await ok(co_await send(std::move(req), net::Retry::never));
-        auto plain = co_await ok(decrypt_cloud_response(reply, secret));
-        co_return parse_response(plain, true).transform([](const auto &) {});
+        auto parsed = co_await ok(decrypt_cloud_json(reply, secret));
+        co_return check_response(std::move(parsed), true).transform([](const auto &) {});
     }
 
     void Client::ensure_mid() {
@@ -217,7 +236,15 @@ namespace lyren::kugou {
             const std::string secret = random_secret();
             auto req = co_await ok(device_request(secret));
             auto reply = co_await ok(co_await send(std::move(req), net::Retry::never));
-            if (auto dfid = parse_device_response(reply, secret)) {
+            auto raw = decrypt_cloud_json(reply, secret);
+            if (!raw) {
+                co_return std::unexpected(std::string(tr("KuGou Music returned an invalid device registration")));
+            }
+            auto checked = check_response(std::move(*raw), true);
+            if (!checked) {
+                co_return std::unexpected(std::move(checked).error());
+            }
+            if (auto dfid = extract_dfid(*checked)) {
                 session["dfid"] = std::move(*dfid);
                 if (on_session) {
                     on_session();
@@ -225,9 +252,7 @@ namespace lyren::kugou {
                 co_return Result<void>{};
             } else {
                 // Retry once when KuGou returns status=1, error_code=0 with empty data (transient risk-cluster drop).
-                const auto plain = decrypt_cloud_response(reply, secret);
-                const auto parsed = plain ? parse_response(*plain, true) : Result<json::Value>{std::unexpected("")};
-                const bool empty_data = parsed && json::field(*parsed, "data").is_array() && json::field(*parsed, "data").empty();
+                const bool empty_data = json::field(*checked, "data").is_array() && json::field(*checked, "data").empty();
                 if (attempt == 0 && empty_data) {
                     continue;
                 }

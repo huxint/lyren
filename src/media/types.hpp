@@ -1,11 +1,14 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <cstdint>
 #include <format>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "core/crypto.hpp"
@@ -106,6 +109,8 @@ namespace lyren {
 
     // Returns the track's artists (falling back to splitting Track::artist on " / " when Track::artists is empty).
     std::vector<ArtistRef> track_artists(const Track &track);
+    // Iterates the track's artists without allocating a vector or strings.
+    void for_each_track_artist(const Track &track, std::function_ref<void(std::string_view id, std::string_view name)> fn);
 
     inline bool same(const Track &a, const Track &b) {
         return a.source == b.source && a.instance == b.instance && a.id == b.id;
@@ -117,6 +122,25 @@ namespace lyren {
     inline std::string key(const Track &t) {
         return key(t.source, t.id, t.instance);
     }
+    // Calls fn with key(t) as a string_view, using a stack buffer when it fits.
+    template <class F>
+    auto with_track_key(const Track &t, F &&fn) {
+        const std::string_view base = platform(t.source).id;
+        const size_t need = base.size() + (t.instance.empty() ? 0 : 1 + t.instance.size()) + 1 + t.id.size();
+        if (need <= 256) {
+            std::array<char, 256> buf;
+            char *out = std::ranges::copy(base, buf.data()).out;
+            if (!t.instance.empty()) {
+                *out++ = ':';
+                out = std::ranges::copy(t.instance, out).out;
+            }
+            *out++ = ':';
+            out = std::ranges::copy(t.id, out).out;
+            return fn(std::string_view(buf.data(), static_cast<size_t>(out - buf.data())));
+        }
+        const std::string owned = key(t);
+        return fn(std::string_view(owned));
+    }
     // Compares a stored key(track) string against track without allocating.
     inline bool same_track_key(std::string_view k, const Track &t) {
         const std::string_view base = platform(t.source).id;
@@ -125,7 +149,7 @@ namespace lyren {
         }
         k.remove_prefix(base.size());
         if (!t.instance.empty()) {
-            if (!k.starts_with('/') || !k.substr(1).starts_with(t.instance)) {
+            if (!k.starts_with(':') || !k.substr(1).starts_with(t.instance)) {
                 return false;
             }
             k.remove_prefix(1 + t.instance.size());
@@ -193,6 +217,27 @@ namespace lyren {
     }
     inline std::string key(const Card &c) {
         return std::format("{}:{}:{}", source_id(c.source, c.instance), c.id, static_cast<int>(c.kind));
+    }
+    // Calls fn with key(c) as a string_view, using a stack buffer when it fits.
+    template <class F>
+    auto with_card_key(const Card &c, F &&fn) {
+        const std::string_view base = platform(c.source).id;
+        const size_t need = base.size() + (c.instance.empty() ? 0 : 1 + c.instance.size()) + 1 + c.id.size() + 4;
+        if (need <= 256) {
+            std::array<char, 256> buf;
+            char *out = std::ranges::copy(base, buf.data()).out;
+            if (!c.instance.empty()) {
+                *out++ = ':';
+                out = std::ranges::copy(c.instance, out).out;
+            }
+            *out++ = ':';
+            out = std::ranges::copy(c.id, out).out;
+            *out++ = ':';
+            out = std::to_chars(out, buf.data() + buf.size(), std::to_underlying(c.kind)).ptr;
+            return fn(std::string_view(buf.data(), static_cast<size_t>(out - buf.data())));
+        }
+        const std::string owned = key(c);
+        return fn(std::string_view(owned));
     }
 
     enum class SearchKind : uint8_t {

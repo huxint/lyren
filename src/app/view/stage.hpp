@@ -79,8 +79,8 @@ namespace lyren {
             stage
         };
 
-        // centered: 0 lines start at the left, 1 they are centred.
-        void lyrics(ui::Ui &ui, ui::Rect r, float centered);
+        // centered: 0 lines start at the left, 1 they are centred. wrap_w: settled column width for lyric wrapping.
+        void lyrics(ui::Ui &ui, ui::Rect r, float centered, float wrap_w);
         void show_audio_info(ui::Ui &ui);
         void show_lyric_card(ui::Ui &ui);
         void export_lyric_card(std::shared_ptr<LyricCard> card, bool copy, uint32_t serial);

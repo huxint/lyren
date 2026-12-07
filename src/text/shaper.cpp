@@ -23,12 +23,13 @@ namespace lyren::text {
     const Shaped &Shaper::shape(std::string_view text, uint8_t features, uint16_t override_face) {
         const uint32_t variant = static_cast<uint32_t>(features) | (override_face == no_face ? 0u : (static_cast<uint32_t>(override_face) + 1u) << 8);
         const CacheKey::View key{text, variant};
+        const uint32_t cur_frame = std::max<uint32_t>(frame_[surface_], 1);
         if (auto it = cache_.find(key); it != cache_.end()) {
-            it->second.used[surface_] = generation_;
+            it->second.used[surface_] = cur_frame;
             return it->second.shaped;
         }
         auto &entry = cache_.emplace(CacheKey(key), Entry{}).first->second;
-        entry.used[surface_] = generation_;
+        entry.used[surface_] = cur_frame;
         Shaped &out = entry.shaped;
 
         constexpr hb_feature_t tnum{HB_TAG('t', 'n', 'u', 'm'), 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END};
@@ -57,6 +58,9 @@ namespace lyren::text {
                 }
                 j = k;
             }
+            if (!chosen) {
+                face = override_face != no_face ? override_face : fonts_.face_for(' ', features, false);
+            }
             Face &fc = fonts_.face(face);
             hb_buffer_clear_contents(buf_);
             hb_buffer_add_utf8(buf_, text.data(), static_cast<int>(text.size()), static_cast<unsigned>(start), static_cast<int>(j - start));
@@ -65,6 +69,7 @@ namespace lyren::text {
             unsigned n;
             hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf_, &n);
             hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf_, &n);
+            out.glyphs.reserve(out.glyphs.size() + n);
             for (unsigned g = 0; g < n; ++g) {
                 out.glyphs.push_back({pen + pos[g].x_offset / fc.upem, pos[g].y_offset / fc.upem, info[g].cluster, static_cast<uint16_t>(info[g].codepoint), face});
                 pen += pos[g].x_advance / fc.upem;
@@ -78,23 +83,30 @@ namespace lyren::text {
 
     void Shaper::begin_frame(Surface surface) {
         surface_ = static_cast<size_t>(surface);
-        if (glyphs_ < next_sweep_) {
-            return;
+        if (glyphs_ >= next_sweep_) {
+            // Keep only what each surface shaped on its most recent completed frame; evict all older strings.
+            std::erase_if(cache_, [this](auto &kv) {
+                for (size_t s = 0; s < frame_.size(); ++s) {
+                    if (frame_[s] != 0 && kv.second.used[s] == frame_[s]) {
+                        return false;
+                    }
+                }
+                glyphs_ -= kv.second.shaped.glyphs.size();
+                return true;
+            });
+            next_sweep_ = std::max(glyph_budget, glyphs_ + glyph_budget / 4);
         }
-        // Age on cache growth. Redrawing the same lyrics never ages the resting window's text.
-        std::erase_if(cache_, [this](auto &kv) {
-            if (std::ranges::contains(kv.second.used, generation_)) {
-                return false;
+        if (++frame_[surface_] == 0) {
+            frame_[surface_] = 1;
+            for (auto &[_, entry] : cache_) {
+                entry.used[surface_] = 0;
             }
-            glyphs_ -= kv.second.shaped.glyphs.size();
-            return true;
-        });
-        ++generation_;
-        next_sweep_ = std::max(glyph_budget, glyphs_ + glyph_budget / 4);
+        }
     }
 
     void Shaper::release_surface(Surface surface) {
         const auto index = static_cast<size_t>(surface);
+        frame_[index] = 0;
         for (auto it = cache_.begin(); it != cache_.end();) {
             it->second.used[index] = 0;
             if (std::ranges::any_of(it->second.used, [](uint32_t g) {

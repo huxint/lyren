@@ -31,6 +31,7 @@ namespace lyren::wl {
         void get_text(std::move_only_function<void(std::string)> fn);
 
         // Listener plumbing.
+        void data_offer(wl_data_offer *offer);
         void offer_mime(wl_data_offer *offer, const char *mime);
         void new_selection(wl_data_offer *offer);
         void drag_enter(wl_data_offer *offer, uint32_t serial);
@@ -43,6 +44,9 @@ namespace lyren::wl {
     private:
         bool set_data(std::string data, std::span<const char *const> types, uint32_t serial);
         bool read_offer(wl_data_offer *offer, const char *mime, std::move_only_function<void(std::string)> fn, wl_data_offer *owned_dnd_offer = nullptr);
+        void destroy_orphan_offers(wl_data_offer *keep);
+        void finish_send(int fd);
+        void finish_read(int fd, bool deliver);
 
         Display &display_;
         wl_data_device *device_ = nullptr;
@@ -57,10 +61,12 @@ namespace lyren::wl {
             std::string text;
             std::move_only_function<void(std::string)> done;
             wl_data_offer *dnd_offer = nullptr; // finished and destroyed when this DnD read completes or Clipboard destructs
+            uint64_t timer = 0;
         };
         struct Outgoing {
             std::shared_ptr<const std::string> bytes;
             size_t offset = 0;
+            uint64_t timer = 0;
             bool pending(int fd);
         };
         std::unordered_map<int, Outgoing> sending_;

@@ -38,10 +38,20 @@ namespace lyren {
     using SavedState = StateData<>;
     using SavedStateView = StateData<std::span<const Track>>;
 
+    // Caches serialized queue and recent JSON between periodic saves when their versions have not changed.
+    struct StateCache {
+        uint64_t queue_ver = 0;
+        uint64_t recent_ver = 0;
+        std::string queue_json;
+        std::string recent_json;
+    };
+
     Result<SavedState> parse_state(std::string_view text); // validates and normalizes persisted input
-    std::string format_state(const SavedStateView &s);
+    std::string format_state(const SavedStateView &s, StateCache *cache = nullptr, uint64_t queue_ver = 0, uint64_t recent_ver = 0);
     SavedState load_state();
-    void save_state(const SavedStateView &s);       // synchronous atomic replace (flushes any queued async write first)
-    void save_state_async(const SavedStateView &s); // coalesced background atomic replace (never blocks UI thread)
+    // synchronous atomic replace (flushes any queued async write first)
+    void save_state(const SavedStateView &s, StateCache *cache = nullptr, uint64_t queue_ver = 0, uint64_t recent_ver = 0);
+    // coalesced background atomic replace (never blocks UI thread)
+    void save_state_async(const SavedStateView &s, StateCache *cache = nullptr, uint64_t queue_ver = 0, uint64_t recent_ver = 0);
 
 } // namespace lyren

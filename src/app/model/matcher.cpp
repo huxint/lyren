@@ -4,6 +4,7 @@
 #include <cmath>
 #include <coroutine>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -144,12 +145,12 @@ namespace lyren {
 
         std::vector<std::string> normalized_artists(const Track &t) {
             std::vector<std::string> out;
-            for (const auto &a : track_artists(t)) {
-                auto norm = normalize_key(strip_brackets(a.name));
+            for_each_track_artist(t, [&](std::string_view, std::string_view name) {
+                auto norm = normalize_key(strip_brackets(name));
                 if (!norm.empty() && !std::ranges::contains(out, norm)) {
                     out.push_back(std::move(norm));
                 }
-            }
+            });
             if (out.empty()) {
                 if (auto norm = normalize_key(strip_brackets(t.artist)); !norm.empty()) {
                     out.push_back(std::move(norm));
@@ -157,126 +158,263 @@ namespace lyren {
             }
             return out;
         }
+
+        // Pre-normalized target metadata reused across all candidates in a search result.
+        struct NormalizedTarget {
+            uint8_t flags = 0;
+            uint32_t duration = 0;
+            std::string full_title;
+            std::string title_key;
+            std::vector<std::string> artists;
+            std::string joined_artist;
+            std::string album_key;
+
+            explicit NormalizedTarget(const Track &t)
+            : flags(version_flags(t.title, t.alias)),
+              duration(t.duration),
+              full_title(normalize_key(t.title)),
+              artists(normalized_artists(t)),
+              joined_artist(normalize_key(t.artist)),
+              album_key(t.album.empty() ? std::string{} : normalize_key(strip_brackets(t.album))) {
+                std::string base = normalize_key(strip_brackets(t.title));
+                title_key = base.empty() ? full_title : std::move(base);
+            }
+        };
+
+        MatchScore score_against(const NormalizedTarget &target, const Track &candidate) {
+            // Never cross studio tracks with live, remix, instrumental, cover, or sped-up variants.
+            if (target.flags != version_flags(candidate.title, candidate.alias)) {
+                return {};
+            }
+
+            int duration_diff = 0;
+            if (target.duration > 0 && candidate.duration > 0) {
+                duration_diff = std::abs(static_cast<int>(target.duration) - static_cast<int>(candidate.duration));
+                if (duration_diff > 6) {
+                    return {.acceptable = false, .score = 0, .duration_diff = duration_diff};
+                }
+            }
+
+            if (target.title_key.empty()) {
+                return {};
+            }
+            const std::string c_full = normalize_key(candidate.title);
+            const std::string c_base = normalize_key(strip_brackets(candidate.title));
+            const std::string &c_key = c_base.empty() ? c_full : c_base;
+            if (c_key.empty()) {
+                return {};
+            }
+
+            int score = 0;
+            bool exact_title = false;
+            if (!target.full_title.empty() && target.full_title == c_full) {
+                score += 60;
+                exact_title = true;
+            } else if (target.title_key == c_key) {
+                score += 52;
+                exact_title = true;
+            } else if (loose_contains(target.title_key, c_key)) {
+                score += 34;
+            } else {
+                return {};
+            }
+
+            const auto c_artists = normalized_artists(candidate);
+            if (target.artists.empty()) {
+                if (!exact_title) {
+                    return {};
+                }
+                score += 10;
+            } else {
+                if (c_artists.empty()) {
+                    return {};
+                }
+                const std::string c_joined = normalize_key(candidate.artist);
+                size_t matched = 0;
+                bool primary_matched = false;
+                for (size_t i = 0; i < target.artists.size(); ++i) {
+                    const std::string &ta = target.artists[i];
+                    const bool hit = std::ranges::any_of(c_artists,
+                                                         [&](const std::string &ca) {
+                                                             return ta == ca || loose_contains(ta, ca);
+                                                         }) ||
+                                     (!c_joined.empty() && ta.size() >= 2 && c_joined.contains(ta));
+                    if (hit) {
+                        ++matched;
+                        if (i == 0) {
+                            primary_matched = true;
+                        }
+                    }
+                }
+                if (matched == 0 && !target.joined_artist.empty()) {
+                    const bool reverse_hit = std::ranges::any_of(c_artists, [&](const std::string &ca) {
+                        return ca.size() >= 2 && target.joined_artist.contains(ca);
+                    });
+                    if (reverse_hit) {
+                        matched = 1;
+                    }
+                }
+                if (matched == 0) {
+                    return {};
+                }
+                if (matched == target.artists.size() && target.artists.size() == c_artists.size()) {
+                    score += 40;
+                } else if (primary_matched || matched * 2 >= target.artists.size()) {
+                    score += 30;
+                } else {
+                    score += 20;
+                }
+            }
+
+            if (!target.album_key.empty() && !candidate.album.empty()) {
+                const std::string c_alb = normalize_key(strip_brackets(candidate.album));
+                if (target.album_key == c_alb) {
+                    score += 8;
+                }
+            }
+            if (target.duration > 0 && candidate.duration > 0) {
+                score += (6 - duration_diff) * 2;
+            }
+            if (!candidate.paid) {
+                score += 4;
+            }
+            return {.acceptable = true, .score = score, .duration_diff = duration_diff};
+        }
+
+        // Races N platform lookup tasks concurrently; stops early as soon as on_slot sets done.
+        template <class Slot, class Winner, class OnSlot>
+        struct RaceState {
+            std::vector<std::optional<Slot>> slots;
+            size_t remaining = 0;
+            std::optional<Winner> winner;
+            bool done = false;
+            std::coroutine_handle<> caller;
+            OnSlot on_slot;
+
+            std::coroutine_handle<> finish(size_t index, Slot res) {
+                slots[index] = std::move(res);
+                --remaining;
+                if (!done) {
+                    on_slot(*this, index);
+                }
+                return done && caller ? std::exchange(caller, {}) : std::noop_coroutine();
+            }
+        };
+
+        template <class Slot, class State>
+        struct RaceBranch {
+            struct promise_type {
+                State *state = nullptr;
+                size_t index = 0;
+                Slot result{};
+                RaceBranch get_return_object() {
+                    return RaceBranch{std::coroutine_handle<promise_type>::from_promise(*this)};
+                }
+                std::suspend_always initial_suspend() noexcept {
+                    return {};
+                }
+                struct Final {
+                    bool await_ready() noexcept {
+                        return false;
+                    }
+                    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> h) noexcept {
+                        auto &p = h.promise();
+                        return p.state->finish(p.index, std::move(p.result));
+                    }
+                    void await_resume() noexcept {}
+                };
+                Final final_suspend() noexcept {
+                    return {};
+                }
+                void return_value(Slot v) noexcept {
+                    result = std::move(v);
+                }
+                void unhandled_exception() {
+                    std::terminate();
+                }
+            };
+
+            std::coroutine_handle<promise_type> h;
+            explicit RaceBranch(std::coroutine_handle<promise_type> handle) noexcept
+            : h(handle) {}
+            RaceBranch(RaceBranch &&o) noexcept
+            : h(std::exchange(o.h, {})) {}
+            RaceBranch(const RaceBranch &) = delete;
+            RaceBranch &operator=(const RaceBranch &) = delete;
+            ~RaceBranch() {
+                if (h) {
+                    h.destroy();
+                }
+            }
+            void start(State &state, size_t index) {
+                h.promise().state = &state;
+                h.promise().index = index;
+                h.resume();
+            }
+        };
+
+        template <class Slot, class State>
+        RaceBranch<Slot, State> run_race_branch(Task<Slot> task) {
+            co_return co_await std::move(task);
+        }
+
+        template <class Winner, class Slot, class OnSlot>
+        Task<std::optional<Winner>> race_tasks(std::vector<Task<Slot>> tasks, OnSlot on_slot) {
+            if (tasks.empty()) {
+                co_return std::nullopt;
+            }
+            using State = RaceState<Slot, Winner, OnSlot>;
+            State state{.slots = std::vector<std::optional<Slot>>(tasks.size()), .remaining = tasks.size(), .on_slot = std::move(on_slot)};
+            std::vector<RaceBranch<Slot, State>> branches;
+            branches.reserve(tasks.size());
+            for (auto &task : tasks) {
+                branches.push_back(run_race_branch<Slot, State>(std::move(task)));
+            }
+            struct Wait {
+                State &state;
+                std::vector<RaceBranch<Slot, State>> &branches;
+                bool await_ready() const noexcept {
+                    return false;
+                }
+                bool await_suspend(std::coroutine_handle<> h) {
+                    for (size_t i = 0; i < branches.size() && !state.done; ++i) {
+                        branches[i].start(state, i);
+                    }
+                    if (state.done) {
+                        return false;
+                    }
+                    state.caller = h;
+                    return true;
+                }
+                void await_resume() const noexcept {}
+            };
+            co_await Wait{state, branches};
+            co_return std::move(state.winner);
+        }
     } // namespace
 
     std::string match_query(const Track &target) {
         std::string q(trim(target.title));
-        const auto artists = track_artists(target);
-        if (!artists.empty() && !trim(artists.front().name).empty()) {
+        std::string_view first_artist;
+        for_each_track_artist(target, [&](std::string_view, std::string_view name) {
+            if (first_artist.empty()) {
+                first_artist = trim(name);
+            }
+        });
+        if (first_artist.empty()) {
+            first_artist = trim(target.artist);
+        }
+        if (!first_artist.empty()) {
             if (!q.empty()) {
                 q += ' ';
             }
-            q += trim(artists.front().name);
-        } else if (const auto a = trim(target.artist); !a.empty()) {
-            if (!q.empty()) {
-                q += ' ';
-            }
-            q += a;
+            q += first_artist;
         }
         return q;
     }
 
     MatchScore score_match(const Track &target, const Track &candidate) {
-        // Never cross studio tracks with live, remix, instrumental, cover, or sped-up variants.
-        if (version_flags(target.title, target.alias) != version_flags(candidate.title, candidate.alias)) {
-            return {};
-        }
-
-        int duration_diff = 0;
-        if (target.duration > 0 && candidate.duration > 0) {
-            duration_diff = std::abs(static_cast<int>(target.duration) - static_cast<int>(candidate.duration));
-            if (duration_diff > 6) {
-                return {.acceptable = false, .score = 0, .duration_diff = duration_diff};
-            }
-        }
-
-        const std::string t_full = normalize_key(target.title);
-        const std::string c_full = normalize_key(candidate.title);
-        const std::string t_base = normalize_key(strip_brackets(target.title));
-        const std::string c_base = normalize_key(strip_brackets(candidate.title));
-        const std::string t_key = t_base.empty() ? t_full : t_base;
-        const std::string c_key = c_base.empty() ? c_full : c_base;
-        if (t_key.empty() || c_key.empty()) {
-            return {};
-        }
-
-        int score = 0;
-        bool exact_title = false;
-        if (!t_full.empty() && t_full == c_full) {
-            score += 60;
-            exact_title = true;
-        } else if (t_key == c_key) {
-            score += 52;
-            exact_title = true;
-        } else if (loose_contains(t_key, c_key)) {
-            score += 34;
-        } else {
-            return {};
-        }
-
-        const auto t_artists = normalized_artists(target);
-        const auto c_artists = normalized_artists(candidate);
-        if (t_artists.empty()) {
-            if (!exact_title) {
-                return {};
-            }
-            score += 10;
-        } else {
-            if (c_artists.empty()) {
-                return {};
-            }
-            const std::string c_joined = normalize_key(candidate.artist);
-            const std::string t_joined = normalize_key(target.artist);
-            size_t matched = 0;
-            bool primary_matched = false;
-            for (size_t i = 0; i < t_artists.size(); ++i) {
-                const std::string &ta = t_artists[i];
-                const bool hit = std::ranges::any_of(c_artists,
-                                                     [&](const std::string &ca) {
-                                                         return ta == ca || loose_contains(ta, ca);
-                                                     }) ||
-                                 (!c_joined.empty() && ta.size() >= 2 && c_joined.contains(ta));
-                if (hit) {
-                    ++matched;
-                    if (i == 0) {
-                        primary_matched = true;
-                    }
-                }
-            }
-            if (matched == 0 && !t_joined.empty()) {
-                const bool reverse_hit = std::ranges::any_of(c_artists, [&](const std::string &ca) {
-                    return ca.size() >= 2 && t_joined.contains(ca);
-                });
-                if (reverse_hit) {
-                    matched = 1;
-                }
-            }
-            if (matched == 0) {
-                return {};
-            }
-            if (matched == t_artists.size() && t_artists.size() == c_artists.size()) {
-                score += 40;
-            } else if (primary_matched || matched * 2 >= t_artists.size()) {
-                score += 30;
-            } else {
-                score += 20;
-            }
-        }
-
-        if (!target.album.empty() && !candidate.album.empty()) {
-            const std::string t_alb = normalize_key(strip_brackets(target.album));
-            const std::string c_alb = normalize_key(strip_brackets(candidate.album));
-            if (!t_alb.empty() && t_alb == c_alb) {
-                score += 8;
-            }
-        }
-        if (target.duration > 0 && candidate.duration > 0) {
-            score += (6 - duration_diff) * 2;
-        }
-        if (!candidate.paid) {
-            score += 4;
-        }
-        return {.acceptable = true, .score = score, .duration_diff = duration_diff};
+        return score_against(NormalizedTarget(target), candidate);
     }
 
     Task<std::optional<Track>> find_best_match(Env &env, const Track &target, SourceKey target_source) {
@@ -292,10 +430,11 @@ namespace lyren {
         if (!res || res->tracks.empty()) {
             co_return std::nullopt;
         }
+        const NormalizedTarget norm(target);
         int best_score = -1;
         std::optional<Track> best;
         for (const auto &cand : res->tracks) {
-            if (const auto m = score_match(target, cand); m.acceptable && m.score > best_score) {
+            if (const auto m = score_against(norm, cand); m.acceptable && m.score > best_score) {
                 best_score = m.score;
                 best = cand;
             }
@@ -303,35 +442,23 @@ namespace lyren {
         co_return best;
     }
 
-    Task<std::optional<FallbackMatch>> find_fallback_stream(Env &env, const Track &target, Quality quality, bool skip_trials) {
-        const std::string query = match_query(target);
-        if (query.empty()) {
-            co_return std::nullopt;
-        }
-        std::vector<SourceKey> order;
-        for (const auto &entry : env.providers.entries()) {
-            if (entry.source == target.source && entry.instance == target.instance) {
-                continue;
-            }
-            if (!entry.provider->capabilities.supports_search(SearchKind::tracks)) {
-                continue;
-            }
-            order.push_back({entry.source, entry.instance});
-        }
-        std::ranges::stable_partition(order, [&](const SourceKey &k) {
-            return env.signed_in(k.source, k.instance);
-        });
+    namespace {
+        struct PlatformStream {
+            std::optional<FallbackMatch> match;
+            bool signed_in = false;
+        };
 
-        for (const auto &key : order) {
+        Task<PlatformStream> lookup_platform_stream(Env &env, SourceKey key, const std::string &query, const NormalizedTarget &norm, Quality quality, bool skip_trials,
+                                                    bool signed_in) {
             Provider &provider = env.provider(key.source, key.instance);
             auto res = co_await provider.search(query, SearchKind::tracks, 0, 10);
             if (!res || res->tracks.empty()) {
-                continue;
+                co_return PlatformStream{.signed_in = signed_in};
             }
             std::vector<std::pair<int, size_t>> ranked;
             ranked.reserve(res->tracks.size());
             for (size_t i = 0; i < res->tracks.size(); ++i) {
-                if (const auto m = score_match(target, res->tracks[i]); m.acceptable) {
+                if (const auto m = score_against(norm, res->tracks[i]); m.acceptable) {
                     ranked.emplace_back(m.score, i);
                 }
             }
@@ -343,21 +470,19 @@ namespace lyren {
                 Track cand = res->tracks[ranked[k].second];
                 auto stream = co_await provider.stream(cand, quality);
                 if (stream && !(stream->trial && skip_trials)) {
-                    co_return FallbackMatch{std::move(cand), std::move(*stream)};
+                    co_return PlatformStream{.match = FallbackMatch{std::move(cand), std::move(*stream)}, .signed_in = signed_in};
                 }
             }
+            co_return PlatformStream{.signed_in = signed_in};
         }
-        co_return std::nullopt;
-    }
 
-    namespace {
         struct PlatformLyrics {
             std::optional<FallbackLyrics> match;
             bool word_timed = false;
             int quality = -1;
         };
 
-        Task<PlatformLyrics> lookup_platform_lyrics(Env &env, SourceKey key, const std::string &query, const Track &target, bool need_word_timing) {
+        Task<PlatformLyrics> lookup_platform_lyrics(Env &env, SourceKey key, const std::string &query, const NormalizedTarget &norm, bool need_word_timing) {
             Provider &provider = env.provider(key.source, key.instance);
             auto res = co_await provider.search(query, SearchKind::tracks, 0, 10);
             if (!res || res->tracks.empty()) {
@@ -366,7 +491,7 @@ namespace lyren {
             std::vector<std::pair<int, size_t>> ranked;
             ranked.reserve(res->tracks.size());
             for (size_t i = 0; i < res->tracks.size(); ++i) {
-                const auto m = score_match(target, res->tracks[i]);
+                const auto m = score_against(norm, res->tracks[i]);
                 // Strict matching so cross-platform lyrics stay synchronized with the playing track.
                 if (m.acceptable && m.score >= 70 && m.duration_diff <= 4) {
                     ranked.emplace_back(m.score, i);
@@ -396,89 +521,61 @@ namespace lyren {
             }
             co_return best;
         }
-
-        struct LyricFanOut {
-            std::vector<std::optional<PlatformLyrics>> slots;
-            size_t remaining = 0;
-            std::optional<FallbackLyrics> winner;
-            bool done = false;
-            std::coroutine_handle<> caller;
-
-            std::coroutine_handle<> finish(size_t index, PlatformLyrics res) {
-                slots[index] = std::move(res);
-                --remaining;
-                if (!done && slots[index]->word_timed && slots[index]->match) {
-                    winner = std::move(slots[index]->match);
-                    done = true;
-                } else if (!done && remaining == 0) {
-                    int best_q = -1;
-                    for (auto &slot : slots) {
-                        if (slot && slot->match && slot->quality > best_q) {
-                            best_q = slot->quality;
-                            winner = std::move(slot->match);
-                        }
-                    }
-                    done = true;
-                }
-                return done && caller ? std::exchange(caller, {}) : std::noop_coroutine();
-            }
-        };
-
-        struct LyricBranch {
-            struct promise_type {
-                LyricFanOut *state = nullptr;
-                size_t index = 0;
-                PlatformLyrics result;
-                LyricBranch get_return_object() {
-                    return LyricBranch{std::coroutine_handle<promise_type>::from_promise(*this)};
-                }
-                std::suspend_always initial_suspend() noexcept {
-                    return {};
-                }
-                struct Final {
-                    bool await_ready() noexcept {
-                        return false;
-                    }
-                    std::coroutine_handle<> await_suspend(std::coroutine_handle<promise_type> h) noexcept {
-                        auto &p = h.promise();
-                        return p.state->finish(p.index, std::move(p.result));
-                    }
-                    void await_resume() noexcept {}
-                };
-                Final final_suspend() noexcept {
-                    return {};
-                }
-                void return_value(PlatformLyrics v) noexcept {
-                    result = std::move(v);
-                }
-                void unhandled_exception() {
-                    std::terminate();
-                }
-            };
-
-            std::coroutine_handle<promise_type> h;
-            explicit LyricBranch(std::coroutine_handle<promise_type> handle) noexcept
-            : h(handle) {}
-            LyricBranch(LyricBranch &&o) noexcept
-            : h(std::exchange(o.h, {})) {}
-            LyricBranch(const LyricBranch &) = delete;
-            LyricBranch &operator=(const LyricBranch &) = delete;
-            ~LyricBranch() {
-                if (h) {
-                    h.destroy();
-                }
-            }
-            void start(LyricFanOut &state, size_t index) {
-                h.promise().state = &state;
-                h.promise().index = index;
-                h.resume();
-            }
-        };
-
-        LyricBranch run_lyric_branch(Task<PlatformLyrics> task) {
-            co_return co_await std::move(task);
-        }
     } // namespace
+
+    Task<std::optional<FallbackMatch>> find_fallback_stream(Env &env, const Track &target, Quality quality, bool skip_trials) {
+        const std::string query = match_query(target);
+        if (query.empty()) {
+            co_return std::nullopt;
+        }
+        std::vector<SourceKey> order;
+        for (const auto &entry : env.providers.entries()) {
+            if (entry.source == target.source && entry.instance == target.instance) {
+                continue;
+            }
+            if (!entry.provider->capabilities.supports_search(SearchKind::tracks)) {
+                continue;
+            }
+            order.push_back({entry.source, entry.instance});
+        }
+        if (order.empty()) {
+            co_return std::nullopt;
+        }
+        auto signed_in_end = std::ranges::stable_partition(order, [&](const SourceKey &k) {
+                                 return env.signed_in(k.source, k.instance);
+                             }).begin();
+        const size_t signed_in_count = static_cast<size_t>(signed_in_end - order.begin());
+
+        const NormalizedTarget norm(target);
+        std::vector<Task<PlatformStream>> tasks;
+        tasks.reserve(order.size());
+        for (size_t i = 0; i < order.size(); ++i) {
+            tasks.push_back(lookup_platform_stream(env, order[i], query, norm, quality, skip_trials, i < signed_in_count));
+        }
+        co_return co_await race_tasks<FallbackMatch>(std::move(tasks), [signed_in_count](auto &state, size_t index) {
+            auto &slot = *state.slots[index];
+            if (slot.match && slot.signed_in) {
+                state.winner = std::move(slot.match);
+                state.done = true;
+                return;
+            }
+            const bool signed_in_done = std::ranges::all_of(std::span(state.slots).first(signed_in_count), [](const auto &s) {
+                return s.has_value();
+            });
+            if (signed_in_done) {
+                for (auto &s : state.slots) {
+                    if (s && s->match) {
+                        state.winner = std::move(s->match);
+                        state.done = true;
+                        return;
+                    }
+                }
+            }
+            if (state.remaining == 0) {
+                state.done = true;
+            }
+        });
+    }
 
     Task<std::optional<FallbackLyrics>> find_fallback_lyrics(Env &env, const Track &target, bool need_word_timing) {
         const std::string query = match_query(target);
@@ -524,35 +621,28 @@ namespace lyren {
             return platform_rank(a.source) < platform_rank(b.source);
         });
 
-        LyricFanOut state;
-        state.slots.resize(order.size());
-        state.remaining = order.size();
-        std::vector<LyricBranch> branches;
-        branches.reserve(order.size());
+        const NormalizedTarget norm(target);
+        std::vector<Task<PlatformLyrics>> tasks;
+        tasks.reserve(order.size());
         for (const auto &key : order) {
-            branches.push_back(run_lyric_branch(lookup_platform_lyrics(env, key, query, target, need_word_timing)));
+            tasks.push_back(lookup_platform_lyrics(env, key, query, norm, need_word_timing));
         }
-
-        struct Wait {
-            LyricFanOut &state;
-            std::vector<LyricBranch> &branches;
-            bool await_ready() const noexcept {
-                return false;
-            }
-            bool await_suspend(std::coroutine_handle<> h) {
-                for (size_t i = 0; i < branches.size() && !state.done; ++i) {
-                    branches[i].start(state, i);
+        co_return co_await race_tasks<FallbackLyrics>(std::move(tasks), [](auto &state, size_t index) {
+            auto &slot = *state.slots[index];
+            if (slot.word_timed && slot.match) {
+                state.winner = std::move(slot.match);
+                state.done = true;
+            } else if (state.remaining == 0) {
+                int best_q = -1;
+                for (auto &s : state.slots) {
+                    if (s && s->match && s->quality > best_q) {
+                        best_q = s->quality;
+                        state.winner = std::move(s->match);
+                    }
                 }
-                if (state.done) {
-                    return false;
-                }
-                state.caller = h;
-                return true;
+                state.done = true;
             }
-            void await_resume() const noexcept {}
-        };
-        co_await Wait{state, branches};
-        co_return std::move(state.winner);
+        });
     }
 
 } // namespace lyren

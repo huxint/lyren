@@ -429,10 +429,11 @@ namespace lyren {
         stop();
     }
 
-    void Playback::replace(const std::vector<Track> &list, int i, bool clear_failures) {
+    void Playback::replace(std::vector<Track> list, int i, bool clear_failures) {
         ++queue_gen_;
+        ++queue_version_;
         set_current(i, true);
-        queue_ = list;
+        queue_ = std::move(list);
         reset_shuffle(clear_failures);
         start();
     }
@@ -443,6 +444,14 @@ namespace lyren {
         }
         radio_ = false;
         replace(list, i);
+    }
+
+    void Playback::play(std::vector<Track> &&list, int i) {
+        if (i < 0 || i >= static_cast<int>(list.size())) {
+            return;
+        }
+        radio_ = false;
+        replace(std::move(list), i);
     }
 
     void Playback::play_all(const std::vector<Track> &list, bool shuffled) {
@@ -488,6 +497,7 @@ namespace lyren {
         }
         const int at = current_ < 0 ? 0 : current_ + 1;
         queue_.insert(queue_.begin() + at, std::move(track));
+        ++queue_version_;
         reset_shuffle();
         radio_ = false;
         set_current(at);
@@ -506,12 +516,14 @@ namespace lyren {
         if (!current()) {
             // Nothing is on: the first song becomes the current one, ready to play.
             queue_.insert(queue_.begin(), tracks.begin(), tracks.end());
+            ++queue_version_;
             set_current(0);
             halt();
             drop_lyrics();
             start_lyrics(*current());
         } else {
             queue_.insert(queue_.begin() + (current_ + 1), tracks.begin(), tracks.end());
+            ++queue_version_;
             if (mode_ == Mode::shuffle) {
                 shuffle_next_ = current_ + 1;
             }
@@ -531,6 +543,7 @@ namespace lyren {
         reset_shuffle(false);
         const bool empty_before = !current();
         queue_.insert(queue_.end(), tracks.begin(), tracks.end());
+        ++queue_version_;
         if (empty_before) {
             set_current(0);
             halt();
@@ -553,6 +566,7 @@ namespace lyren {
         } else {
             std::rotate(first + to, first + from, first + from + 1);
         }
+        ++queue_version_;
         auto remap = [from, to](int idx) {
             if (idx == from) {
                 return to;
@@ -589,6 +603,7 @@ namespace lyren {
         Track cur = std::move(queue_[static_cast<size_t>(current_)]);
         queue_.clear();
         queue_.push_back(std::move(cur));
+        ++queue_version_;
         current_ = 0;
         radio_ = false;
         reset_shuffle(false);
@@ -609,6 +624,7 @@ namespace lyren {
             return;
         }
         ++queue_gen_;
+        ++queue_version_;
         const int idx = snap.current >= 0 && snap.current < static_cast<int>(snap.queue.size()) ? snap.current : -1;
         set_current(idx, true);
         queue_ = std::move(snap.queue);
@@ -643,6 +659,7 @@ namespace lyren {
             changed_at_ = env_.now();
         }
         queue_.erase(queue_.begin() + i);
+        ++queue_version_;
         reset_shuffle(false);
         if (i < current_) {
             --current_;
@@ -672,6 +689,7 @@ namespace lyren {
         }
         set_current(-1, true);
         queue_.clear();
+        ++queue_version_;
         radio_ = false;
         reset_shuffle();
         halt();
@@ -1184,14 +1202,7 @@ namespace lyren {
         track_peak_ = s.peak;
         if (const Track *cur = current()) {
             player_.set_title(cur->title + " - " + cur->artist);
-            std::erase_if(recent_, [&](const Track &x) {
-                return same(x, *cur);
-            });
-            recent_.insert(recent_.begin(), *cur);
-            if (recent_.size() > 200) {
-                recent_.pop_back();
-            }
-            sort_history();
+            record_recent(*cur);
             if (!trial_) {
                 local_listen_ = *cur;
                 local_listen_started_ = player_.played_seconds();
@@ -1347,9 +1358,28 @@ namespace lyren {
         for (const auto &track : recent_) {
             history_[source_id(track.source, track.instance)].push_back(track);
         }
-        for (const auto &[_, songs] : history_) {
-            env_.prefetch(songs);
+    }
+
+    void Playback::record_recent(const Track &track) {
+        std::erase_if(recent_, [&](const Track &x) {
+            return same(x, track);
+        });
+        recent_.insert(recent_.begin(), track);
+        if (recent_.size() > 200) {
+            const Track dropped = std::move(recent_.back());
+            recent_.pop_back();
+            if (auto it = history_.find(source_id(dropped.source, dropped.instance)); it != history_.end()) {
+                std::erase_if(it->second, [&](const Track &x) {
+                    return same(x, dropped);
+                });
+            }
         }
+        auto &bucket = history_[source_id(track.source, track.instance)];
+        std::erase_if(bucket, [&](const Track &x) {
+            return same(x, track);
+        });
+        bucket.insert(bucket.begin(), track);
+        ++recent_version_;
     }
 
     Task<void> Playback::report_start(Track track) {
@@ -1374,14 +1404,7 @@ namespace lyren {
                 failures_ = 0;
                 failed_.clear();
                 skip_direction_ = 1;
-                std::erase_if(recent_, [&](const Track &x) {
-                    return same(x, *current());
-                });
-                recent_.insert(recent_.begin(), *current());
-                if (recent_.size() > 200) {
-                    recent_.pop_back();
-                }
-                sort_history();
+                record_recent(*current());
                 if (on_change) {
                     on_change();
                 }

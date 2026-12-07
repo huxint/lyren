@@ -433,11 +433,11 @@ namespace lyren::ui {
         if (recent) {
             wake(s.last_move + 1.0);
         }
-        float shown = anim(sub_id(id, 0x5d), hot || recent ? 1 : 0, hot || recent ? 100 : 400);
+        float shown = anim_zero(sub_id(id, 0x5d), hot || recent ? 1 : 0, hot || recent ? 100 : 400);
         if (shown <= 0.01f) {
             return;
         }
-        float wide = anim(sub_id(id, 0x5e), hot ? 1 : 0, 120);
+        float wide = anim_zero(sub_id(id, 0x5e), hot ? 1 : 0, 120);
         float w = 4 + 3 * wide;
         Rect thumb = thumb_rect(s.view, s.offset, s.content, max_offset(s));
         p_->rect({thumb.right() - w - 2, thumb.y + 2, w, thumb.h - 4}, t.text.with_alpha((0.25f + 0.2f * wide) * shown), w / 2);
@@ -446,7 +446,8 @@ namespace lyren::ui {
     void Ui::scroll_to(Id id, float offset, bool smooth) {
         Scroll &s = scrolls_[id];
         s.seen = now;
-        s.target = std::clamp(offset, 0.f, max_offset(s));
+        const bool laid_out = s.content > 0.f || s.view.h > 0.f;
+        s.target = laid_out ? std::clamp(offset, 0.f, max_offset(s)) : std::max(0.f, offset);
         const bool glide = smooth && theme_->motion > 0;
         if (!glide) {
             s.offset = s.target;
@@ -539,7 +540,7 @@ namespace lyren::ui {
                 if (it.hovered) {
                     cursor = wl::Cursor::pointer;
                 }
-                if (const float hot = anim(item, it.hovered ? 1 : 0, pace::snap); hot > 0) {
+                if (const float hot = anim_zero(item, it.hovered ? 1 : 0, pace::snap); hot > 0) {
                     p_->rect(row, (m.danger ? t.danger.with_alpha(0.12f) : t.fill(1.35f)).with_alpha(hot), t.radius_s());
                 }
                 Color fg = m.danger ? t.danger : t.text;
@@ -768,9 +769,13 @@ namespace lyren::ui {
             wake(tip_.since + wait);
         }
         if (due) {
-            tip_shown_ = tip_;
+            if (tip_shown_.id != tip_.id) {
+                tip_shown_ = tip_;
+            } else {
+                tip_shown_.anchor = tip_.anchor;
+            }
         }
-        const float shown = anim(id("tooltip"), due ? 1 : 0, due ? 140 : 100);
+        const float shown = anim_zero(id("tooltip"), due ? 1 : 0, due ? 140 : 100);
         if (shown <= 0 || !tip_shown_.id) {
             tip_shown_ = {};
             tip_was_shown_ = false;
