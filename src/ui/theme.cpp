@@ -222,8 +222,8 @@ namespace lyren::ui {
 
     Theme Theme::mix(const Theme &o, float k) const {
         Theme t = *this;
-        for (auto member : {&Theme::bg, &Theme::surface, &Theme::elevated, &Theme::border, &Theme::text, &Theme::text_dim, &Theme::accent, &Theme::danger, &Theme::hover,
-                            &Theme::press, &Theme::shadow}) {
+        for (auto member : {&Theme::bg, &Theme::surface, &Theme::elevated, &Theme::border, &Theme::text, &Theme::text_dim, &Theme::accent, &Theme::stage_accent, &Theme::danger,
+                            &Theme::hover, &Theme::press, &Theme::shadow}) {
             t.*member = (this->*member).mix(o.*member, k);
         }
         t.dark = k < 0.5f ? dark : o.dark;

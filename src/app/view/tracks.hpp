@@ -49,7 +49,7 @@ namespace lyren {
 
         bool is_picked_list(const std::vector<Track> &tracks) const;
         const std::vector<Track> &displayed_tracks(const std::vector<Track> &tracks);
-        void row(ui::Ui &ui, ui::Rect r, ui::Id row_key, const std::vector<Track> &tracks, int i, int display_i, std::optional<Track> &toggled_like, bool draggable);
+        void row(ui::Ui &ui, ui::Rect r, ui::Id row_key, const std::vector<Track> &tracks, int i, int display_i, std::optional<Track> &toggled_like, bool draggable, float album_k);
 
         ui::Id view_id_ = 0;
         const std::vector<Track> *view_source_ = nullptr;

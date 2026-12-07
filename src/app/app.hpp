@@ -95,7 +95,7 @@ namespace lyren {
         void build(double now);
         // stage: how far the now-playing stage is up; the title bar keeps only the window buttons on it.
         void titlebar(ui::Rect bar, float stage);
-        bool window_button(ui::Id id, ui::Rect r, std::string_view icon, float size, bool close);
+        bool window_button(ui::Id id, ui::Rect r, std::string_view icon, float size, bool close, float active);
         void caption_press(const ui::PointerAction &a);
         void after_frame(Clock::time_point frame_start);
         // Desktop lyrics: a remembered playback control, on a surface with its own frames, so they
@@ -128,7 +128,9 @@ namespace lyren {
         Loop &loop_;
         ConfigFile config_;
         Clock::time_point start_ = Clock::now(), last_input_ = start_;
-        ui::Theme theme_, frame_theme_, stage_theme_, lyrics_theme_, tray_theme_;
+        ui::Theme theme_, theme_from_, frame_theme_, stage_theme_, lyrics_theme_, tray_theme_;
+        double theme_time_ = -10;
+        bool theme_ready_ = false;
         wl::Display display_;
         gfx::Context gpu_;
         gfx::Renderer renderer_;

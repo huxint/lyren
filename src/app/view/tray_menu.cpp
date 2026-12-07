@@ -22,6 +22,8 @@ namespace lyren {
         anchor_y_ = anchor_y;
         has_anchor_ = has_anchor;
         opened_at_ = now;
+        closed_at_ = -1.0;
+        dismissed_ = false;
         seek_.dragging = false;
         card_ = {};
     }
@@ -63,11 +65,19 @@ namespace lyren {
         cy = std::round(cy);
         card_ = {cx, cy, cw, ch};
 
-        const float in = ui.progress(opened_at_, pace::steady);
-        const Rect card{cx, cy + (open_above ? 8.f : -8.f) * (1.f - in), cw, ch};
+        const bool closing = closed_at_ >= 0.0;
+        const float open_k = ui.progress(opened_at_, pace::steady);
+        const float close_k = closing ? ui.progress(closed_at_, 110.f, ui::ease::exit) : 0.f;
+        if (closing && close_k >= 1.f) {
+            dismissed_ = true;
+            return Action::none;
+        }
+        const float vis = std::clamp(open_k * (1.f - close_k), 0.f, 1.f);
+        const Rect card{cx, cy + (open_above ? 8.f : -8.f) * (1.f - vis), cw, ch};
         const float card_r = t.radius + 4.f;
 
-        Fade fade(p, in);
+        Fade fade(p, vis);
+        ui::Enabled reachable(ui, !closing, 1.f);
         p.shadow({card.x, card.y + 8, card.w, card.h}, card_r, 28, t.shadow.with_alpha(t.shadow.a * 0.88f));
         p.rect(card, t.elevated, card_r, t.surface_edge(1.45f), 1);
 
@@ -221,6 +231,9 @@ namespace lyren {
             }
         }
 
+        if (closing) {
+            return Action::none;
+        }
         // Keyboard shortcuts: Esc dismisses, Space toggles playback.
         for (const auto &k : ui.input().keys) {
             if (k.keysym == XKB_KEY_Escape) {

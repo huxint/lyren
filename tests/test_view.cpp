@@ -2813,3 +2813,293 @@ TEST_CASE("text_area wraps mixed ASCII and CJK cleanly and IME preedit stays out
     REQUIRE(sel_left > 0.f);
     CHECK(sel_left >= preedit_right - 0.5f);
 }
+
+TEST_CASE("context menu fades out non-interactively on close and replaces cleanly on submenu open") {
+    test::Scene scene({.motion = 1});
+    scene.draw_dt(1180, 760, 0.016);
+
+    bool main_fired = false, sub_fired = false;
+    auto open_root = [&] {
+        std::vector<ui::MenuItem> items;
+        items.push_back({"music", "Open submenu", [&] {
+                             main_fired = true;
+                             std::vector<ui::MenuItem> sub;
+                             sub.push_back({"check", "Submenu action", [&] {
+                                                sub_fired = true;
+                                            }});
+                             scene.ui.open_menu(300, 240, std::move(sub));
+                         }});
+        items.push_back({});
+        items.push_back({"trash", "Second action", [] {}});
+        scene.ui.open_menu(240, 220, std::move(items));
+    };
+
+    // 1. Escape sets menu_open() false immediately while keeping items fading out non-interactively over ~120ms.
+    open_root();
+    scene.draw_dt(1180, 760, 0.25);
+    REQUIRE(scene.ui.menu_open());
+    REQUIRE(scene.find("Second action") != nullptr);
+
+    {
+        ui::FrameInput esc;
+        esc.keys.push_back({.keysym = XKB_KEY_Escape, .pressed = true});
+        scene.step(1180, 760, esc, 0.016);
+    }
+    CHECK_FALSE(scene.ui.menu_open());
+    scene.draw_dt(1180, 760, 0.05);
+    // Mid-exit: menu text is still rendered (fading out), and clicking an underlying button is NOT blocked by it.
+    CHECK(scene.find("Second action") != nullptr);
+    CHECK(scene.ui.animating());
+    // After 120ms exit completes, menu items vanish cleanly.
+    scene.draw_dt(1180, 760, 0.12);
+    CHECK(scene.find("Second action") == nullptr);
+
+    // 2. Clicking a menu item that opens a submenu replaces the menu cleanly instead of fading it away.
+    open_root();
+    scene.draw_dt(1180, 760, 0.25);
+    const auto *sub_item = scene.find("Open submenu");
+    REQUIRE(sub_item != nullptr);
+    {
+        const float cx = sub_item->box.x + sub_item->box.w * 0.5f, cy = sub_item->box.y + sub_item->box.h * 0.5f;
+        ui::FrameInput click{.x = cx, .y = cy, .inside = true};
+        click.actions = {{.x = cx, .y = cy, .button = BTN_LEFT, .press = true}, {.x = cx, .y = cy, .button = BTN_LEFT, .press = false}};
+        scene.step(1180, 760, click, 0.016);
+    }
+    CHECK(main_fired);
+    CHECK(scene.ui.menu_open());
+    scene.draw_dt(1180, 760, 0.25);
+    const auto *leaf = scene.find("Submenu action");
+    REQUIRE(leaf != nullptr);
+    {
+        const float cx = leaf->box.x + leaf->box.w * 0.5f, cy = leaf->box.y + leaf->box.h * 0.5f;
+        ui::FrameInput click{.x = cx, .y = cy, .inside = true};
+        click.actions = {{.x = cx, .y = cy, .button = BTN_LEFT, .press = true}, {.x = cx, .y = cy, .button = BTN_LEFT, .press = false}};
+        scene.step(1180, 760, click, 0.016);
+    }
+    CHECK(sub_fired);
+    CHECK_FALSE(scene.ui.menu_open());
+    // Clicked row still renders during its exit fade (not collapsed into a separator after moving action).
+    scene.draw_dt(1180, 760, 0.05);
+    CHECK(scene.find("Submenu action") != nullptr);
+    scene.draw_dt(1180, 760, 0.12);
+    CHECK(scene.find("Submenu action") == nullptr);
+}
+
+TEST_CASE("slider springs on external jump while tracking drags immediately, and icon_button animates active color") {
+    test::Scene scene({.motion = 1});
+    ui::Ui wui;
+    double now = 1.0;
+    float val = 0.8f;
+    bool active = false;
+
+    auto draw_widgets = [&](ui::FrameInput in, double dt) {
+        now += dt;
+        scene.painter.begin(1, 0, 0);
+        wui.begin(scene.painter, scene.theme(), 400, 200, now, in);
+        wui.slider(wui.id("vol"), {20, 40, 200, 20}, val, true);
+        wui.icon_button(wui.id("tog"), {260, 34, 32, 32}, "list-music", 18, active);
+        wui.end();
+    };
+    auto slider_fill_w = [&] {
+        for (const auto &pr : scene.painter.prims()) {
+            if (pr.info[0] == std::to_underlying(gfx::Kind::wave) && std::abs(pr.rect[0] - 20.f) < 0.5f && pr.rect[1] >= 30.f && pr.rect[1] <= 60.f) {
+                return pr.uv[0];
+            }
+        }
+        return -1.f;
+    };
+    auto icon_color = [&] {
+        for (const auto &pr : scene.painter.prims()) {
+            if (pr.info[0] == std::to_underlying(gfx::Kind::glyph) && pr.rect[0] >= 260.f && pr.rect[0] <= 292.f) {
+                return ui::Color{pr.color[0], pr.color[1], pr.color[2], pr.color[3]};
+            }
+        }
+        return ui::Color{};
+    };
+
+    draw_widgets({}, 0.016);
+    CHECK(slider_fill_w() == doctest::Approx(160.f).epsilon(1.f));
+    const ui::Color rest_col = icon_color();
+
+    // 1. External jump (e.g. Mute) springs smoothly instead of snapping to 0 in one frame.
+    val = 0.0f;
+    active = true;
+    draw_widgets({}, 0.016); // initiates target change
+    draw_widgets({}, 0.048); // mid-transition
+    const float mid_w = slider_fill_w();
+    CHECK(mid_w > 10.f);
+    CHECK(mid_w < 150.f);
+    const ui::Color mid_col = icon_color();
+    const auto acc = scene.theme().accent;
+    CHECK(mid_col != rest_col);
+    CHECK(mid_col != acc);
+
+    // After settling, slider reaches 0 and icon_button reaches accent.
+    for (int i = 0; i < 20; ++i) {
+        draw_widgets({}, 0.032);
+    }
+    CHECK(slider_fill_w() < 1.f);
+    const ui::Color end_col = icon_color();
+    CHECK(end_col.r == doctest::Approx(acc.r).epsilon(0.02f));
+    CHECK(end_col.g == doctest::Approx(acc.g).epsilon(0.02f));
+    CHECK(end_col.b == doctest::Approx(acc.b).epsilon(0.02f));
+
+    // 2. Direct drag tracks pointer immediately with zero lag.
+    {
+        ui::FrameInput press{.x = 120, .y = 50, .inside = true, .left_down = true};
+        press.actions = {{.x = 120, .y = 50, .button = BTN_LEFT, .press = true}};
+        draw_widgets(press, 0.016);
+    }
+    {
+        ui::FrameInput drag{.x = 180, .y = 50, .inside = true, .left_down = true};
+        draw_widgets(drag, 0.016);
+    }
+    CHECK(val == doctest::Approx(0.8f).epsilon(0.01f));
+    CHECK(slider_fill_w() == doctest::Approx(160.f).epsilon(1.5f));
+}
+
+TEST_CASE("toast action dismissal fades out cleanly without firing twice") {
+    test::Scene scene({.motion = 1});
+    int undo_count = 0;
+    scene.draw_dt(1180, 760, 0.016);
+    scene.ui.toast("Queue cleared", "trash", false, "Undo", [&] {
+        ++undo_count;
+    });
+    scene.draw_dt(1180, 760, 0.016); // stamps toast start time
+    scene.draw_dt(1180, 760, 0.35);  // settled fully visible
+    const auto *undo = scene.find("Undo");
+    REQUIRE(undo != nullptr);
+    const float ux = undo->box.x + undo->box.w * 0.5f, uy = undo->box.y + undo->box.h * 0.5f;
+
+    // First click invokes Undo once and begins exit fade rather than popping out in 1 frame.
+    {
+        ui::FrameInput click{.x = ux, .y = uy, .inside = true};
+        click.actions = {{.x = ux, .y = uy, .button = BTN_LEFT, .press = true}, {.x = ux, .y = uy, .button = BTN_LEFT, .press = false}};
+        scene.step(1180, 760, click, 0.016);
+    }
+    CHECK(undo_count == 1);
+    scene.draw_dt(1180, 760, 0.08);
+    CHECK(scene.find("Queue cleared") != nullptr);
+
+    // Second click on the fading toast must be ignored (non-interactive during exit fade).
+    {
+        ui::FrameInput click{.x = ux, .y = uy, .inside = true};
+        click.actions = {{.x = ux, .y = uy, .button = BTN_LEFT, .press = true}, {.x = ux, .y = uy, .button = BTN_LEFT, .press = false}};
+        scene.step(1180, 760, click, 0.016);
+    }
+    CHECK(undo_count == 1);
+
+    // After fade finishes (~220ms), the toast is gone.
+    scene.draw_dt(1180, 760, 0.25);
+    CHECK(scene.find("Queue cleared") == nullptr);
+}
+
+TEST_CASE("track multi-select header and search popover crossfade out cleanly on exit") {
+    test::Scene scene({.motion = 1});
+    scene.shell.browser.open(Page::playlist, scene.shell.library.shelf(Source::netease).playlists.front());
+    scene.draw_dt(1180, 760, 0.5);
+
+    // 1. Multi-select tray crossfades out when exiting selection mode instead of snapping away.
+    scene.shell.tracks.select_all();
+    scene.draw_dt(1180, 760, 0.016); // starts enter fade
+    scene.draw_dt(1180, 760, 0.25);  // settled visible
+    REQUIRE(scene.find("Done selecting") != nullptr);
+    const auto *done = scene.find("Done selecting");
+    {
+        const float dx = done->box.x + done->box.w * 0.5f, dy = done->box.y + done->box.h * 0.5f;
+        ui::FrameInput click{.x = dx, .y = dy, .inside = true};
+        click.actions = {{.x = dx, .y = dy, .button = BTN_LEFT, .press = true}, {.x = dx, .y = dy, .button = BTN_LEFT, .press = false}};
+        scene.step(1180, 760, click, 0.016);
+    }
+    CHECK_FALSE(scene.shell.browser.selection().choosing);
+    // Split-phase exit: first half fades out the selection bar without ghosting column labels; second half fades column labels in.
+    scene.draw_dt(1180, 760, 0.016); // starts exit fade
+    scene.draw_dt(1180, 760, 0.02);  // first half: tray fading out, header not ghosting
+    CHECK(scene.find("Done selecting") != nullptr);
+    CHECK(scene.find("Title") == nullptr);
+    scene.draw_dt(1180, 760, 0.06); // second half: tray gone, header fading in
+    CHECK(scene.find("Done selecting") == nullptr);
+    CHECK(scene.find("Title") != nullptr);
+    scene.draw_dt(1180, 760, 0.20);
+    CHECK(scene.find("Done selecting") == nullptr);
+    CHECK(scene.find("Title") != nullptr);
+
+    // 2. Search suggestions popover fades out when search box loses focus.
+    scene.shell.browser.query = "Aurora";
+    scene.shell.browser.search();
+    scene.shell.browser.query.clear();
+    scene.draw_dt(1180, 760, 0.3);
+    const auto *search = scene.find("Search music");
+    REQUIRE(search != nullptr);
+    {
+        const float sx = search->box.x + search->box.w * 0.5f, sy = search->box.y + search->box.h * 0.5f;
+        ui::FrameInput click{.x = sx, .y = sy, .inside = true};
+        click.actions = {{.x = sx, .y = sy, .button = BTN_LEFT, .press = true}, {.x = sx, .y = sy, .button = BTN_LEFT, .press = false}};
+        scene.step(1180, 760, click, 0.016);
+    }
+    scene.draw_dt(1180, 760, 0.016); // opens popover
+    scene.draw_dt(1180, 760, 0.25);  // settled visible
+    REQUIRE(scene.find("Recent searches") != nullptr);
+
+    // Unfocus search box -> popover fades out over ~110ms instead of vanishing on the first frame.
+    scene.ui.focus = 0;
+    scene.draw_dt(1180, 760, 0.016); // starts exit fade
+    scene.draw_dt(1180, 760, 0.04);  // mid-exit
+    CHECK(scene.find("Recent searches") != nullptr);
+    scene.draw_dt(1180, 760, 0.15);
+    CHECK(scene.find("Recent searches") == nullptr);
+}
+
+TEST_CASE("desktop lyrics and tray menu fade out click-through on close") {
+    test::Scene scene({.motion = 1, .queue = {test::Service::song(0)}, .current = 0});
+    scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return std::vector<LyricLine>{{.time = 0.0, .text = "Overlay lyric line"}};
+    };
+    scene.shell.playback.play({test::Service::song(0)}, 0);
+
+    // 1. Desktop lyrics fade in when enabled, then fade out click-through when disabled.
+    scene.shell.desktop.set_island(true);
+    scene.shell.desktop.set_enabled(true);
+    scene.draw_desktop(1280, 720, {}, 0.016);
+    const ui::Rect live_hit = scene.draw_desktop(1280, 720, {}, 0.25);
+    CHECK(live_hit.w > 0.f);
+    CHECK_FALSE(scene.shell.desktop.overlay_closed());
+
+    scene.shell.desktop.set_enabled(false);
+    const ui::Rect closing_hit = scene.draw_desktop(1280, 720, {}, 0.05);
+    CHECK(closing_hit.w == 0.f);
+    CHECK(closing_hit.h == 0.f);
+    CHECK_FALSE(scene.shell.desktop.overlay_closed());
+    CHECK_FALSE(scene.painter.prims().empty());
+    scene.draw_desktop(1280, 720, {}, 0.20);
+    CHECK(scene.shell.desktop.overlay_closed());
+
+    // 2. TrayMenu fades out non-interactively after close() and reports dismissed() once finished.
+    TrayMenu menu(scene.shell);
+    ui::Ui tui;
+    double now = 1.0;
+    auto frame = [&](ui::FrameInput in, double dt) {
+        now += dt;
+        scene.painter.begin(1, 0, 0);
+        tui.begin(scene.painter, scene.theme(), 1920, 1080, now, in);
+        const auto act = menu.draw(tui, 1920, 1080);
+        tui.end();
+        return act;
+    };
+    menu.open(1860, 1060, true, now);
+    frame({}, 0.25);
+    CHECK_FALSE(menu.closing());
+    CHECK_FALSE(menu.dismissed());
+
+    menu.close(now);
+    CHECK(menu.closing());
+    {
+        ui::FrameInput esc;
+        esc.keys.push_back({.keysym = XKB_KEY_Escape, .pressed = true});
+        CHECK(frame(esc, 0.04) == TrayMenu::Action::none);
+    }
+    CHECK_FALSE(menu.dismissed());
+    CHECK_FALSE(scene.painter.prims().empty());
+    CHECK(frame({}, 0.15) == TrayMenu::Action::none);
+    CHECK(menu.dismissed());
+}

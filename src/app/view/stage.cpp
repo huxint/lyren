@@ -419,10 +419,13 @@ namespace lyren {
                 if (!linked.empty()) {
                     const float aw = std::min(p.measure(track->artist, {.size = cap.sub}), cap.w);
                     const Rect ar{cap.x, cap.y + cap.gap - p.ascent(cap.sub) - 2, aw, cap.sub + 6};
-                    const auto ait = ui.interact(ui.id("stage-artist"), ar);
+                    const ui::Id aid = ui.id("stage-artist");
+                    const auto ait = ui.interact(aid, ar);
                     if (ait.hovered) {
                         ui.cursor = wl::Cursor::pointer;
-                        p.rect({ar.x, cap.y + cap.gap + 3, aw, 1}, t.text_dim.with_alpha(0.6f));
+                    }
+                    if (const float ahot = ui.anim_zero(aid, ait.hovered ? 1.f : 0.f, ui::pace::quick); ahot > 0.01f) {
+                        p.rect({ar.x, cap.y + cap.gap + 3, aw, 1}, t.text_dim.with_alpha(0.6f * ahot));
                     }
                     if (ait.clicked) {
                         if (linked.size() == 1) {
@@ -448,10 +451,13 @@ namespace lyren {
                 if (const float rem = cap.x + cap.w - alb_x; rem > 16) {
                     const float alb_w = std::min(p.measure(track->album, {.size = cap.sub}), rem);
                     const Rect alr{alb_x, cap.y + cap.gap - p.ascent(cap.sub) - 2, alb_w, cap.sub + 6};
-                    const auto bit = ui.interact(ui.id("stage-album"), alr);
+                    const ui::Id bid = ui.id("stage-album");
+                    const auto bit = ui.interact(bid, alr);
                     if (bit.hovered) {
                         ui.cursor = wl::Cursor::pointer;
-                        p.rect({alr.x, cap.y + cap.gap + 3, alb_w, 1}, t.text_dim.with_alpha(0.6f));
+                    }
+                    if (const float bhot = ui.anim_zero(bid, bit.hovered ? 1.f : 0.f, ui::pace::quick); bhot > 0.01f) {
+                        p.rect({alr.x, cap.y + cap.gap + 3, alb_w, 1}, t.text_dim.with_alpha(0.6f * bhot));
                     }
                     if (bit.clicked) {
                         browser_.open(Page::album, {.kind = CardKind::album,
@@ -580,9 +586,15 @@ namespace lyren {
             return ui.label({r.x + (r.w - w) / 2 * centered, r.y, w + 1, r.h}, lyren::tr("No lyrics available"), style);
         }
         bool cancel_sel = false;
-        if (selecting_ && r.h > 88) {
-            const Rect bar = ui::cut_top(r, 46);
-            ui::cut_top(r, 8);
+        const float sel_k = ui.spring(ui.id("lyric-sel-bar"), selecting_ && r.h > 88 ? 1.f : 0.f, 240);
+        const float sel_clamped = std::clamp(sel_k, 0.f, 1.f);
+        if (sel_clamped > 0.01f && r.h > 88) {
+            const float bar_slot = std::round(54.f * sel_clamped);
+            const Rect slot = ui::cut_top(r, bar_slot);
+            const Rect bar{slot.x, slot.y - (54.f - bar_slot) * 0.5f, slot.w, 46.f};
+            Fade fade(p, sel_clamped);
+            ui::Enabled live(ui, selecting_ && sel_clamped >= 0.5f, 1.f);
+            ui.push_clip({slot.x - 4, slot.y, slot.w + 8, slot.h});
             const auto make_lbl = lyren::tr("Create card"), cancel_lbl = lyren::tr("Cancel");
             const float make_w = ui.button_width(make_lbl, true), cancel_w = ui.button_width(cancel_lbl);
             const float by = bar.y + (bar.h - ui::control::medium) / 2;
@@ -598,6 +610,7 @@ namespace lyren {
                 }
             }
             p.rect({bar.x, bar.bottom() - 1, bar.w, 1}, t.line(0.55f));
+            ui.pop_clip();
         }
         const float text_w = selecting_ && centered >= 0.5f ? std::max(120.f, r.w - 32.f) : r.w;
         const bool new_lines = layout_.size() != lines.size();
@@ -740,6 +753,7 @@ namespace lyren {
         auto edge = [&](float top, float h) {
             return smooth01(std::min(top - r.y, r.bottom() - top - h) / fade_band);
         };
+        const float sel_mode = ui.anim(ui.id("lyric-sel-mode"), selecting_ ? 1.f : 0.f, ui::pace::steady);
         // Settled rows stay in layout order. During a ripple their springs can move independently.
         const auto above_view = [](const Block &b) {
             return b.y + b.h < b.scroll.value;
@@ -784,6 +798,7 @@ namespace lyren {
             }
             const float hot = ui.anim(id, it.hovered ? 1 : 0, 150);
             const bool picked = selecting_ && std::ranges::binary_search(selected_, i);
+            const float picked_k = ui.anim_zero(ui::sub_id(id, 3), picked ? 1.f : 0.f, ui::pace::quick);
             const bool sung = !selecting_ && static_cast<int>(i) == current && pause < 0;
             const float on = ui.anim(ui::sub_id(id, 1), sung ? 1 : 0, 420, ease::standard);
             // The current line stands a little larger than the rest.
@@ -792,28 +807,33 @@ namespace lyren {
             const auto distance = static_cast<float>(std::abs(static_cast<int>(i) - (focus + 1) / 2));
             const float base = std::max(0.2f, 0.5f - 0.06f * (distance - 1));
             const float loose_fade = smooth01(std::min(top - r.y + 12.f, r.bottom() - top - block.h + 12.f) / 24.f);
-            const float row_fade = selecting_ ? loose_fade : std::max(edge(top, block.h), on * loose_fade);
-            const float alpha = (selecting_ ? (picked ? 1.f : 0.46f + 0.24f * hot) : (base + (1 - base) * on)) * row_fade * in;
+            const float row_fade = std::lerp(std::max(edge(top, block.h), on * loose_fade), loose_fade, sel_mode);
+            const float normal_a = base + (1 - base) * on;
+            const float select_a = std::lerp(0.46f + 0.24f * hot, 1.f, picked_k);
+            const float alpha = std::lerp(normal_a, select_a, sel_mode) * row_fade * in;
             // A word-timed current line lights up as it is sung, and each word rises a little as it starts.
             const LyricLine &l = lines[i];
-            const bool wipe = sung && !l.words.empty();
+            const bool wipe = on > 0.01f && !l.words.empty();
             const ui::Color unsung = t.text.with_alpha((base + (1 - base) * 0.25f * on) * row_fade * in);
-            if (selecting_) {
-                if (picked || hot > 0) {
-                    p.rect(hit, t.fill(picked ? 1.35f + 0.35f * hot : hot), t.radius_s());
+            if (sel_mode > 0.01f) {
+                if (const float fill_k = std::max(picked_k * (1.35f + 0.35f * hot), hot); fill_k > 0.01f) {
+                    p.rect(hit, t.fill(fill_k * sel_mode), t.radius_s());
                 }
                 const float indicator_x = hit.right() - 28;
                 const float indicator_y = top + (main_lh - 16) / 2;
-                if (picked) {
-                    p.icon("check", {indicator_x, indicator_y, 16, 16}, t.accent.with_alpha(in));
-                } else if (hot > 0) {
-                    p.rect({indicator_x + 1, indicator_y + 1, 14, 14}, {}, 4, t.text.with_alpha(0.32f * hot * in), 1.2f);
+                if (picked_k > 0.01f) {
+                    p.icon("check", {indicator_x, indicator_y, 16, 16}, t.accent.with_alpha(picked_k * sel_mode * in));
                 }
-            } else if (hot > 0) {
-                p.rect(hit, t.fill(hot), t.radius_s());
+                if (picked_k < 0.99f && hot > 0.01f) {
+                    p.rect({indicator_x + 1, indicator_y + 1, 14, 14}, {}, 4, t.text.with_alpha(0.32f * hot * (1.f - picked_k) * sel_mode * in), 1.2f);
+                }
+            }
+            if (sel_mode < 0.99f && hot > 0.01f) {
+                const float norm_hot = hot * (1.f - sel_mode);
+                p.rect(hit, t.fill(norm_hot), t.radius_s());
                 if (time_gutter > 0) {
                     ui.label({hit.right() - 52, top + (main_lh - 18) / 2, 40, 18}, mmss(l.time),
-                             t.style(type::micro, t.faint().with_alpha(hot * (1 - centered)), text::tabular_nums), Align::right);
+                             t.style(type::micro, t.faint().with_alpha(norm_hot * (1 - centered)), text::tabular_nums), Align::right);
                 }
             }
             p.set_zoom(scale, r.x + text_w / 2 * centered, top + block.h / 2);

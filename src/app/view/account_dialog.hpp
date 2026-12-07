@@ -20,6 +20,7 @@ namespace lyren {
 
         float import_h_ = 360;
         bool had_feedback_ = false;
+        bool scroll_feedback_ = false;
         uint64_t qr_gen_ = 0;
         bool qr_ready_ = false;
         std::string qr_error_;

@@ -16,6 +16,8 @@ namespace lyren {
 
     private:
         SeekState seek_;
+        std::string lyric_cur_, lyric_prev_;
+        double lyric_since_ = -10;
     };
 
 } // namespace lyren

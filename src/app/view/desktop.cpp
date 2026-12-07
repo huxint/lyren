@@ -61,13 +61,14 @@ namespace lyren {
                 ui.cursor = wl::Cursor::pointer;
             }
             const auto [hot, down] = ui.feel(id, it);
+            const float on_k = ui.anim(ui::sub_id(id, 0x5a), on ? 1.f : 0.f, ui::pace::steady);
             const Rect face = rect.inset(down * 1.5f * scale);
-            const ui::Color bg = primary ? white.with_alpha(0.95f) : white.with_alpha((on ? 0.16f : 0.f) + (scale < 1.f ? 0.10f : 0.12f) * hot);
+            const ui::Color bg = primary ? white.with_alpha(0.95f) : white.with_alpha(0.16f * on_k + (scale < 1.f ? 0.10f : 0.12f) * hot);
             p.rect(face, bg, face.h / 2);
             if (scale != 1.f) {
                 p.set_zoom(scale, face.x + face.w / 2, face.y + face.h / 2);
             }
-            p.icon(icon, ui::center(face, icon_size, icon_size), primary ? ink : white.with_alpha(on ? 1.f : 0.72f + 0.28f * hot));
+            p.icon(icon, ui::center(face, icon_size, icon_size), primary ? ink : white.with_alpha(std::lerp(0.72f + 0.28f * hot, 1.f, on_k)));
             if (scale != 1.f) {
                 p.set_zoom(1);
             }
@@ -104,8 +105,12 @@ namespace lyren {
     }
 
     void DesktopLyrics::set_enabled(bool enabled) {
+        const bool was = enabled_;
         enabled_ = enabled;
-        if (!enabled_) {
+        if (enabled_) {
+            overlay_closing_ = false;
+        } else {
+            overlay_closing_ = was && overlay_alpha_ > 0.005f;
             floating_.visible = false;
             floating_.dragging = false;
             island_.moving = false;
@@ -142,6 +147,9 @@ namespace lyren {
         const float step = ui.input().wheel ? (dy < 0 ? 0.05f : -0.05f) : (-dy * 0.002f);
         playback_.set_volume(playback_.volume() + step);
         dy = 0;
+        if (volume_shown_at_ < 0 || ui.now - volume_shown_at_ >= 1.25) {
+            volume_first_at_ = ui.now;
+        }
         volume_shown_at_ = ui.now;
         ui.redraw();
     }
@@ -151,7 +159,9 @@ namespace lyren {
         if (age < 0 || age >= 1.25) {
             return;
         }
-        const float alpha = age < 0.85 ? 1.f : smooth01(static_cast<float>((1.25 - age) / 0.40));
+        const float fade_in = ui.progress(volume_first_at_, 120.f, ease::standard);
+        const float fade_out = age < 0.85 ? 1.f : smooth01(static_cast<float>((1.25 - age) / 0.40));
+        const float alpha = fade_in * fade_out;
         if (alpha <= 0.01f) {
             return;
         }
@@ -187,8 +197,21 @@ namespace lyren {
     }
 
     Rect DesktopLyrics::draw(ui::Ui &ui, float width, float height) {
+        const bool closing = overlay_closing_;
+        const float alpha = ui.anim_zero(ui.id("desktop-overlay"), closing ? 0.f : 1.f, closing ? 150.f : 200.f, closing ? ease::exit : ease::standard);
+        overlay_alpha_ = alpha;
+        if (closing && alpha <= 0.005f) {
+            overlay_closing_ = false;
+            return {};
+        }
+        if (alpha <= 0.005f) {
+            return {};
+        }
+        Fade fade(ui.painter(), alpha);
+        ui::Enabled reachable(ui, !closing, 1.f);
         if (!is_island_) {
-            return floating(ui, {0, 0, width, height}, true);
+            const Rect input = floating(ui, {0, 0, width, height}, true);
+            return closing ? Rect{} : input;
         }
         // Move inside a fixed surface so dragging never changes the pointer's coordinate origin.
         if (island_.moving) {
@@ -198,6 +221,9 @@ namespace lyren {
             island_.y = island_.from_y + dy;
         }
         const Rect input = island(ui, width / 2 + island_.x, desktop_edge + island_.y, true);
+        if (closing) {
+            return {};
+        }
         // Being dragged, the whole surface takes the pointer, so the island cannot slip out from under it.
         return island_.moving ? Rect{0, 0, width, height} : input;
     }
@@ -334,11 +360,14 @@ namespace lyren {
                 p.arc(a.inset(-4), 2, 0, tau, white.with_alpha(0.14f));
                 p.arc(a.inset(-4), 2, 0, tau * shown, t.accent);
             }
-            const auto press = ui.interact(ui.id("island-artwork"), a.inset(-4));
+            const ui::Id art_id = ui.id("island-artwork");
+            const auto press = ui.interact(art_id, a.inset(-4));
             if (press.hovered && track && open < 0.5f) {
                 ui.cursor = wl::Cursor::pointer;
-                p.rect(a, {0, 0, 0, 0.35f}, r);
-                p.icon(playback_.playing() ? "pause-fill" : "play-fill", ui::center(a, 12, 12), white);
+            }
+            if (const float ahot = ui.anim_zero(art_id, press.hovered && track && open < 0.5f ? 1.f : 0.f, ui::pace::quick); ahot > 0.01f) {
+                p.rect(a, {0, 0, 0, 0.35f * ahot}, r);
+                p.icon(playback_.playing() ? "pause-fill" : "play-fill", ui::center(a, 12, 12), white.with_alpha(ahot));
             }
             drag_island(press);
             if (press.clicked && track && open < 0.5f && !island_.dragged) {
@@ -765,23 +794,30 @@ namespace lyren {
 
         Rect input = panel;
         const Rect lock{align == LyricAlign::left ? panel.x + 24.f : center - 16.f, panel.y + 2, 32, 32};
-        if (movable && floating_.locked) {
-            // Locked, clicks fall through everywhere but the unlock button, which shows when pointed at.
-            input = lock;
-            Fade visible(p, ui.anim(ui.id("floating-unlock"), ui.pointing(lock) ? 1 : 0, 150));
-            p.rect(lock, ink.with_alpha(0.8f), 16);
-            if (button("floating-unlock-button", lock, "lock-open")) {
-                floating_.locked = false;
-                shell_.changed();
+        if (movable) {
+            const float unlock_vis = ui.anim_zero(ui.id("floating-unlock"), floating_.locked && ui.pointing(lock) ? 1.f : 0.f, 150);
+            const float tools_vis = ui.anim_zero(ui.id("floating-tools"), !floating_.locked && (ui.pointing(panel) || floating_.dragging) ? 1.f : 0.f, 180);
+            if (floating_.locked) {
+                // Locked, clicks fall through everywhere but the unlock button, which shows when pointed at.
+                input = lock;
+            } else {
+                handle_scroll_volume(ui, panel, true);
             }
-        } else if (movable) {
-            handle_scroll_volume(ui, panel, true);
-            const float visible = ui.anim(ui.id("floating-tools"), ui.pointing(panel) || floating_.dragging ? 1 : 0, 180);
+            if (unlock_vis > 0.01f) {
+                Fade visible(p, unlock_vis);
+                ui::Enabled live(ui, floating_.locked, 1.f);
+                p.rect(lock, ink.with_alpha(0.8f), 16);
+                if (button("floating-unlock-button", lock, "lock-open")) {
+                    floating_.locked = false;
+                    shell_.changed();
+                }
+            }
             const float n = has_aux ? 7 : 6, bar_w = n * 34 + 26;
             const float bar_x = align == LyricAlign::left ? std::min(panel.x + 24.f, panel.right() - bar_w) : center - bar_w / 2;
-            if (visible > 0) {
+            if (tools_vis > 0.01f) {
                 // The toolbar: the transport, then secondary lyric track, the island, locking and hiding.
-                Fade tools(p, visible);
+                Fade tools(p, tools_vis);
+                ui::Enabled live(ui, !floating_.locked, 1.f);
                 const Rect bar{bar_x, panel.y, bar_w, 36};
                 p.rect(bar, ink.with_alpha(0.82f), 18);
                 float x = bar.x + 8;
@@ -819,20 +855,22 @@ namespace lyren {
                     set_enabled(false);
                 }
             }
-            const float pill_y = panel.y - 32 >= 4.f ? panel.y - 32 : panel.bottom() + 8;
-            draw_volume_pill(ui, bar_x + bar_w / 2, pill_y);
-            const auto drag = ui.interact(ui.id("floating-drag"), panel);
-            const float x = ui.input().x, y = ui.input().y;
-            if (drag.pressed) {
-                floating_.dragging = true;
-                floating_.grab_x = x - center;
-                floating_.grab_y = y - panel.y;
-            }
-            if (floating_.dragging && drag.held) {
-                ui.cursor = wl::Cursor::grabbing;
-            } else if (floating_.dragging) {
-                floating_.dragging = false;
-                shell_.changed();
+            if (!floating_.locked) {
+                const float pill_y = panel.y - 32 >= 4.f ? panel.y - 32 : panel.bottom() + 8;
+                draw_volume_pill(ui, bar_x + bar_w / 2, pill_y);
+                const auto drag = ui.interact(ui.id("floating-drag"), panel);
+                const float x = ui.input().x, y = ui.input().y;
+                if (drag.pressed) {
+                    floating_.dragging = true;
+                    floating_.grab_x = x - center;
+                    floating_.grab_y = y - panel.y;
+                }
+                if (floating_.dragging && drag.held) {
+                    ui.cursor = wl::Cursor::grabbing;
+                } else if (floating_.dragging) {
+                    floating_.dragging = false;
+                    shell_.changed();
+                }
             }
         }
 

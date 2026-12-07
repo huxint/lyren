@@ -77,6 +77,7 @@ namespace lyren {
             std::string label;
             bool from_history = false;
             bool is_link = false;
+            bool operator==(const Suggestion &) const = default;
         };
         struct Route {
             Page page = Page::recommend;

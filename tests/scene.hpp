@@ -84,6 +84,9 @@ namespace lyren::test {
         std::span<const ui::Painter::Run> draw_dt(float w, float h, double dt) {
             return draw(w, h, pointer_, dt);
         }
+        std::span<const ui::Painter::Run> step(float w, float h, ui::FrameInput input, double dt) {
+            return draw(w, h, input, dt);
+        }
         // The pointer comes to rest at (x, y).
         void point(float x, float y) {
             pointer_ = {.x = x, .y = y, .inside = true};

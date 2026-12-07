@@ -250,7 +250,7 @@ namespace lyren {
                 p.rect(badge, t.accent, sz / 2);
                 p.icon("check", ui::center(badge, sz * 0.56f, sz * 0.56f), t.on_accent());
             }
-            ui.label(label, name, t.style(type::label, selected ? t.text : t.text_dim, selected ? text::medium : 0), Align::center);
+            ui.label(label, name, t.style(type::label, t.text_dim.mix(t.text, std::max(lit, 0.5f * hot)), selected ? text::medium : 0), Align::center);
             return it.clicked;
         }
     };
@@ -566,10 +566,12 @@ namespace lyren {
             u.pop_id();
             const ui::Color list_bg = t.elevated.mix(t.text, (t.dark ? 0.06f : 0.045f) * 0.45f);
             if (off > 0.5f) {
-                p.gradient({view.x, view.y, view.w, 12.f}, list_bg.with_alpha(0.95f), list_bg.with_alpha(0));
+                const float g = std::clamp(off / 16.f, 0.f, 1.f);
+                p.gradient({view.x, view.y, view.w, 12.f}, list_bg.with_alpha(0.95f * g), list_bg.with_alpha(0));
             }
-            if (off + view.h < content_h - 0.5f) {
-                p.gradient({view.x, view.bottom() - 12.f, view.w, 12.f}, list_bg.with_alpha(0), list_bg.with_alpha(0.95f));
+            if (const float rem = content_h - (off + view.h); rem > 0.5f) {
+                const float g = std::clamp(rem / 16.f, 0.f, 1.f);
+                p.gradient({view.x, view.bottom() - 12.f, view.w, 12.f}, list_bg.with_alpha(0), list_bg.with_alpha(0.95f * g));
             }
             u.end_scroll();
 
@@ -832,11 +834,11 @@ namespace lyren {
                 const auto [hot, down] = ui.feel(id, it, pace::quick);
                 const bool on = static_cast<int>(i) == tab_;
                 const float active_k = ui.anim(ui::sub_id(id, 0xa1), on ? 1 : 0, pace::steady);
-                if (hot > 0 && !on) {
-                    p.rect(item.inset(down), t.fill(hot), t.radius_s());
+                if (hot > 0 && active_k < 1.f) {
+                    p.rect(item.inset(down), t.fill(hot * (1.f - active_k)), t.radius_s());
                 }
                 p.icon(categories[i].icon, {item.x + 14, item.y + (item.h - 16) / 2, 16, 16}, t.text_dim.mix(t.text, hot * 0.7f).mix(t.accent, active_k));
-                const ui::Color ink_color = on ? t.text : t.text_dim.mix(t.text, 0.45f + 0.55f * hot);
+                const ui::Color ink_color = t.text_dim.mix(t.text, 0.45f + 0.55f * std::max(hot, active_k));
                 ui.label({item.x + 40, item.y, item.w - 48, item.h}, tab_labels[i], t.style(type::body, ink_color, on ? text::medium : 0));
                 if (it.clicked) {
                     select_tab(static_cast<int>(i));
@@ -918,7 +920,8 @@ namespace lyren {
             ui.redraw();
         }
         if (off > 0.5f && t.surface.a > 0.9f) {
-            p.gradient({viewport.x, viewport.y, viewport.w, 14}, t.surface.with_alpha(0.95f), t.surface.with_alpha(0));
+            const float g = std::clamp(off / 16.f, 0.f, 1.f);
+            p.gradient({viewport.x, viewport.y, viewport.w, 14}, t.surface.with_alpha(0.95f * g), t.surface.with_alpha(0));
         }
         ui.end_scroll();
     }
@@ -1316,8 +1319,10 @@ namespace lyren {
                 }
 
                 const float hot = ui.anim(bid, (it.hovered || it.held) ? 1.f : 0.f, pace::quick);
+                const bool dragging = !it.pressed && it.held;
                 const float val = active_eq.bands[i];
-                const float norm = (val - audio::eq_min_db) / (audio::eq_max_db - audio::eq_min_db);
+                const float shown_val = ui.spring(ui::sub_id(bid, 1), val, dragging ? 0.f : 220.f);
+                const float norm = std::clamp((shown_val - audio::eq_min_db) / (audio::eq_max_db - audio::eq_min_db), 0.f, 1.f);
                 const float knob_y = rail_top + (1.f - norm) * rail_h;
 
                 p.rect({cx - 2.f, rail_top, 4.f, rail_h}, t.text.with_alpha(0.14f), 2.f);
@@ -1329,12 +1334,11 @@ namespace lyren {
                 const float r_knob = 4.8f + 1.4f * hot;
                 p.rect({cx - r_knob, knob_y - r_knob, r_knob * 2.f, r_knob * 2.f}, t.accent.mix(white, 0.25f * hot), r_knob);
 
-                if (it.hovered || it.held || std::abs(val) >= 0.05f) {
+                if (const float db_a = ui.anim(ui::sub_id(bid, 2), (it.hovered || it.held || std::abs(val) >= 0.05f) ? 1.f : 0.f, pace::quick); db_a > 0.01f) {
                     const auto db_txt = small_format<12>("{:+.1f}", val);
-                    ui.label({hit.x, rr.y + 4, hit.w, 16}, db_txt, t.style(type::micro, (it.hovered || it.held) ? t.text : t.text_dim, text::tabular_nums), Align::center);
+                    ui.label({hit.x, rr.y + 4, hit.w, 16}, db_txt, t.style(type::micro, t.text_dim.mix(t.text, hot).with_alpha(db_a), text::tabular_nums), Align::center);
                 }
-                ui.label({hit.x, rail_top + rail_h + 6, hit.w, 16}, audio::eq_band_labels[i],
-                         t.style(type::micro, (it.hovered || it.held) ? t.text : t.faint(), text::tabular_nums), Align::center);
+                ui.label({hit.x, rail_top + rail_h + 6, hit.w, 16}, audio::eq_band_labels[i], t.style(type::micro, t.faint().mix(t.text, hot), text::tabular_nums), Align::center);
             }
             ui.pop_id();
 
@@ -1423,8 +1427,8 @@ namespace lyren {
             const auto aux = shell_.stage.aux();
             const int aux_rows = (wants_translation(aux) && playback_.has_translation() ? 1 : 0) + (wants_romanization(aux) && playback_.has_romanization() ? 1 : 0);
             const float row_height = std::round(size * 1.35f) + static_cast<float>(aux_rows) * std::round(sub * 1.35f) + 10;
-            const float line_count = lyric_opts.lines == 1 ? 1.f : 2.f;
-            const Rect stage_r = rows.row(line_count * row_height + 2 * std::round(size * 0.24f) + 28, true, false);
+            const float target_stage_h = (lyric_opts.lines == 1 ? 1.f : 2.f) * row_height + 2 * std::round(size * 0.24f) + 28;
+            const Rect stage_r = rows.row(std::round(ui.spring(ui.id("lyric-preview-h"), target_stage_h, 240.f)), true, false);
             const Rect wall = stage_r.inset(14);
             if (wall.bottom() >= ui.clip().y && wall.y <= ui.clip().bottom()) {
                 wallpaper(ui, wall, rows.radius - 4);

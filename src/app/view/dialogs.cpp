@@ -195,9 +195,9 @@ namespace lyren {
             if (it.hovered) {
                 ui.cursor = wl::Cursor::pointer;
             }
-            const float hot = ui.anim(id, it.hovered ? 1 : 0, pace::quick);
+            const auto [hot, down] = ui.feel(id, it, pace::quick);
             if (hot > 0) {
-                p.rect(row.inset(2), t.fill(hot), t.radius_s());
+                p.rect(row.inset(2 + down * 0.5f), t.fill(hot), t.radius_s());
             }
             const Rect art_box{row.x + 10, row.y + 8, 40, 40};
             if (art) {
@@ -486,10 +486,11 @@ namespace lyren {
 
         if (busy) {
             const float ratio = job->progress.total > 0 ? static_cast<float>(job->progress.done) / static_cast<float>(job->progress.total) : 0.f;
+            const float shown_ratio = std::clamp(ui.spring_zero(ui.id("import-progress"), ratio, 220.f), 0.f, 1.f);
             const Rect track_r{r.x, y + 6, r.w, 4};
             p.rect(track_r, t.fill(1.4f), 2);
-            if (ratio > 0) {
-                p.rect({track_r.x, track_r.y, track_r.w * std::clamp(ratio, 0.f, 1.f), 4}, t.accent, 2);
+            if (shown_ratio > 0.002f) {
+                p.rect({track_r.x, track_r.y, track_r.w * shown_ratio, 4}, t.accent, 2);
             }
             ui.label({r.x, y + 16, r.w, 18}, lyren::trf("Matching {}/{} ({} matched)", job->progress.done, job->progress.total, job->progress.matched),
                      t.style(type::caption, t.text_dim, text::tabular_nums));
@@ -690,10 +691,11 @@ namespace lyren {
 
         if (busy) {
             const float ratio = job->progress.total > 0 ? static_cast<float>(job->progress.done) / static_cast<float>(job->progress.total) : 0.f;
+            const float shown_ratio = std::clamp(ui.spring_zero(ui.id("migrate-progress"), ratio, 220.f), 0.f, 1.f);
             const Rect track_r{r.x, y + 4, r.w, 4};
             p.rect(track_r, t.fill(1.4f), 2);
-            if (ratio > 0) {
-                p.rect({track_r.x, track_r.y, track_r.w * std::clamp(ratio, 0.f, 1.f), 4}, t.accent, 2);
+            if (shown_ratio > 0.002f) {
+                p.rect({track_r.x, track_r.y, track_r.w * shown_ratio, 4}, t.accent, 2);
             }
             ui.label({r.x, y + 14, r.w, 18}, lyren::trf("Matching {}/{} ({} matched)", job->progress.done, job->progress.total, job->progress.matched),
                      t.style(type::caption, t.text_dim, text::tabular_nums));
@@ -911,6 +913,11 @@ namespace lyren {
                 u.resize_modal(mw, mh);
                 p.shadow({r.x, r.y + 12, r.w, r.h}, t.radius_l(), 48, t.shadow);
                 if (e.ready) {
+                    const float a = u.progress(e.ready_at, 260, ui::ease::standard);
+                    if (a < 1.f) {
+                        p.rect(r, t.elevated, t.radius_l());
+                    }
+                    Fade fade(p, a);
                     p.image(r, e.tex, t.radius_l(), white, cover_uv(static_cast<float>(e.w) / static_cast<float>(std::max(e.h, 1u)), r.w / r.h));
                 } else if (e.failed || url.empty()) {
                     p.rect(r, t.elevated, t.radius_l());

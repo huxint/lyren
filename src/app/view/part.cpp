@@ -314,7 +314,8 @@ namespace lyren {
         }
         const float hot = ui.anim(ui::sub_id(id, 1), reaching ? 1.f : 0.f, ui::pace::quick);
         const bool held = state.dragging || released;
-        const float value = held ? state.value : clock.progress(position);
+        const bool direct = !pit.pressed && state.dragging;
+        const float value = ui.spring(ui::sub_id(id, 2), held ? state.value : clock.progress(position), direct ? 0.f : 200.f);
         const float track_h = 2.5f + 1.f * hot;
         const float cy = bar.y + bar.h * 0.5f;
         p.rect({bar.x, cy - track_h * 0.5f, bar.w, track_h}, t.text.with_alpha(0.14f), track_h * 0.5f);

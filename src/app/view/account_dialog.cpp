@@ -25,6 +25,7 @@ namespace lyren {
 
     void AccountDialog::open(ui::Ui &ui) {
         had_feedback_ = false;
+        scroll_feedback_ = false;
         clear_qr();
         accounts_.cancel();
         ui.open_modal(460, std::min(540.f, ui.height - 40), [this](ui::Ui &u, Rect r) {
@@ -145,7 +146,11 @@ namespace lyren {
 
         const Rect view{r.x, r.y + 42, r.w, std::max(0.f, r.h - 42 - control::large - 14)};
         const ui::Id scroll_id = ui.id("account-import-scroll");
-        const float off = ui.begin_scroll(scroll_id, view, std::max(import_h_, view.h));
+        float off = ui.begin_scroll(scroll_id, view, std::max(import_h_, view.h));
+        if (std::exchange(scroll_feedback_, false) && import_h_ > view.h) {
+            ui.scroll_to(scroll_id, import_h_ - view.h, true);
+            off = ui.scroll_offset(scroll_id);
+        }
         const float x = view.x, w = std::max(120.f, view.w - 6);
         float y = view.y - off;
 
@@ -207,23 +212,32 @@ namespace lyren {
             if (it.clicked) {
                 open = !open;
             }
-            p.icon(open ? "chevron-down" : "chevron-right", {bar.x + 2, bar.y + 7, 14, 14}, it.hovered ? t.text : t.text_dim);
-            ui.label({bar.x + 20, bar.y, bar.w - 20, bar.h}, label, t.style(type::caption, it.hovered ? t.text : t.text_dim, text::medium));
+            const float hot = ui.anim(tid, it.hovered ? 1.f : 0.f, pace::quick);
+            const ui::Color ink = t.text_dim.mix(t.text, hot);
+            p.icon(open ? "chevron-down" : "chevron-right", {bar.x + 2, bar.y + 7, 14, 14}, ink);
+            ui.label({bar.x + 20, bar.y, bar.w - 20, bar.h}, label, t.style(type::caption, ink, text::medium));
             y += 30;
         };
 
         // 4. Collapsible advanced device identity overrides.
         section_toggle("qs-adv-toggle", lyren::tr("Advanced device identity (optional)"), sign_in.show_advanced);
-        if (sign_in.show_advanced) {
+        if (const float adv_k = std::clamp(ui.spring(ui.id("qs-adv-open"), sign_in.show_advanced ? 1.f : 0.f, 220.f), 0.f, 1.f); adv_k > 0.01f) {
+            const float adv_full = 20.f + (control::small + 8.f) + (control::small + 10.f);
+            const float adv_h = std::round(adv_full * adv_k);
+            ui.push_clip({x, y, w, adv_h});
+            Fade adv_fade(p, adv_k);
+            ui::Enabled adv_live(ui, sign_in.show_advanced && adv_k >= 0.5f, 1.f);
             ui::Enabled editable(ui, !busy, 0.6f);
-            ui.label({x + 20, y, w - 20, 16}, lyren::tr("Overrides GET /config when set; leave blank to use the signing service's identity"), t.style(type::micro, t.faint()));
-            y += 20;
+            float ay = y;
+            ui.label({x + 20, ay, w - 20, 16}, lyren::tr("Overrides GET /config when set; leave blank to use the signing service's identity"), t.style(type::micro, t.faint()));
+            ay += 20;
             const float half = std::floor((w - 20 - 8) / 2);
-            ui.text_box(ui.id("qs-did"), {x + 20, y, half, control::small}, sign_in.device_id, "device_id");
-            ui.text_box(ui.id("qs-iid"), {x + 20 + half + 8, y, w - 20 - half - 8, control::small}, sign_in.iid, "iid");
-            y += control::small + 8;
-            ui.text_box(ui.id("qs-fp"), {x + 20, y, w - 20, control::small}, sign_in.fp, "fp (optional)");
-            y += control::small + 10;
+            ui.text_box(ui.id("qs-did"), {x + 20, ay, half, control::small}, sign_in.device_id, "device_id");
+            ui.text_box(ui.id("qs-iid"), {x + 20 + half + 8, ay, w - 20 - half - 8, control::small}, sign_in.iid, "iid");
+            ay += control::small + 8;
+            ui.text_box(ui.id("qs-fp"), {x + 20, ay, w - 20, control::small}, sign_in.fp, "fp (optional)");
+            ui.pop_clip();
+            y += adv_h;
         }
         if (snapshot && field_hashes() != *snapshot) {
             sign_in.error.clear();
@@ -232,26 +246,38 @@ namespace lyren {
 
         // 5. Collapsible 3-step connection guide + protocol snippet copy.
         section_toggle("qs-guide-toggle", lyren::tr("How to connect (3 steps)"), sign_in.show_guide);
-        if (sign_in.show_guide) {
+        if (const float guide_k = std::clamp(ui.spring(ui.id("qs-guide-open"), sign_in.show_guide ? 1.f : 0.f, 220.f), 0.f, 1.f); guide_k > 0.01f) {
             constexpr std::array<std::string_view, 3> steps{
                 "1. Run a signing service that serves GET /config and POST /sign.",
                 "2. Sign in on Qishui web/app and copy Cookie from DevTools Network (optional).",
                 "3. Click Test connection to check each step, then click Connect.",
             };
-            for (const auto step_key : steps) {
-                for (const auto &line : p.wrap_lines(lyren::tr(step_key), t.fs(type::caption), w - 24)) {
-                    ui.label({x + 20, y, w - 24, 18}, line, t.style(type::caption, t.text_dim));
-                    y += 18;
+            std::array<std::vector<std::string_view>, 3> wrapped;
+            float guide_full = control::small + 12.f;
+            for (size_t i = 0; i < steps.size(); ++i) {
+                wrapped[i] = p.wrap_lines(lyren::tr(steps[i]), t.fs(type::caption), w - 24);
+                guide_full += static_cast<float>(wrapped[i].size()) * 18.f + 2.f;
+            }
+            const float guide_h = std::round(guide_full * guide_k);
+            ui.push_clip({x, y, w, guide_h});
+            Fade guide_fade(p, guide_k);
+            ui::Enabled guide_live(ui, sign_in.show_guide && guide_k >= 0.5f, 1.f);
+            float gy = y;
+            for (const auto &lines : wrapped) {
+                for (const auto &line : lines) {
+                    ui.label({x + 20, gy, w - 24, 18}, line, t.style(type::caption, t.text_dim));
+                    gy += 18;
                 }
-                y += 2;
+                gy += 2;
             }
             const auto copy_lbl = lyren::tr("Copy protocol example");
             const float cbw = ui.button_width(copy_lbl, true);
-            if (ui.button(ui.id("qs-copy-proto"), {x + 20, y + 4, cbw, control::small}, copy_lbl, ui::ButtonKind::ghost, "copy")) {
+            if (ui.button(ui.id("qs-copy-proto"), {x + 20, gy + 4, cbw, control::small}, copy_lbl, ui::ButtonKind::ghost, "copy")) {
                 ui.copy = "{\n  \"signer_url\": \"http://127.0.0.1:8000\",\n  \"signer_token\": \"\",\n  \"cookie\": \"sessionid=...; sid_tt=...\"\n}\n";
                 ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
             }
-            y += control::small + 12;
+            ui.pop_clip();
+            y += guide_h;
         }
 
         // 6. Diagnostic 3-step result card.
@@ -304,7 +330,7 @@ namespace lyren {
             ui.redraw();
         }
         if (has_feedback && !had_feedback_ && total_h > view.h) {
-            ui.scroll_by(scroll_id, total_h - view.h - off);
+            scroll_feedback_ = true;
             ui.redraw();
         }
         had_feedback_ = has_feedback;
@@ -364,7 +390,13 @@ namespace lyren {
         const std::string_view error_text = !sign_in.error.empty() ? std::string_view(sign_in.error) : std::string_view(qr_error_);
         const bool failed = !error_text.empty();
         const bool has_code = !sign_in.image_bytes.empty() ? qr_ready_ : sign_in.has_code();
+        const float qr_a = ui.anim_zero(ui.id("qr-code-a"), has_code ? 1.f : 0.f, 240.f);
+        if (qr_a < 0.99f && !failed) {
+            Fade sp_fade(p, 1.f - qr_a);
+            ui.spinner(ui::center(card, 28, 28), ink.with_alpha(0.6f), 2.5f);
+        }
         if (has_code) {
+            Fade qr_fade(p, qr_a);
             const Rect code = card.inset(14);
             if (!sign_in.image_bytes.empty()) {
                 p.image(code, images_.get("qr", 512).tex, 0);
@@ -407,8 +439,6 @@ namespace lyren {
                     p.icon(state == QrState::expired ? "rotate-ccw" : "circle-check", ui::center(card, 48, 48), ink.with_alpha(0.7f));
                 }
             }
-        } else if (!failed) {
-            ui.spinner(ui::center(card, 28, 28), ink.with_alpha(0.6f), 2.5f);
         }
 
         std::string_view headline;

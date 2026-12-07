@@ -159,7 +159,7 @@ namespace lyren {
         }
         social_.show(page, section);
         const float latch = std::max(0.f, header_h_ - (sticky_h - tabs_h));
-        ui.scroll_to(scroll_, std::min(ui.scroll_offset(scroll_), latch));
+        ui.scroll_to(scroll_, std::min(ui.scroll_offset(scroll_), latch), true);
     }
 
     void ProfileView::draw(ui::Ui &ui, Rect r) {
@@ -1132,21 +1132,26 @@ namespace lyren {
         }
         const Rect art{row.x + (rank > 0 ? 26.f : 8.f), row.y + (row.h - 38) / 2, 38, 38};
         const bool on = playback_.is_active(track);
-        const float veil = std::max(hot, on ? 1.f : 0.f);
+        const float on_k = ui.anim(ui::sub_id(id, 2), on ? 1.f : 0.f, pace::steady);
+        const float eq_k = ui.anim(ui::sub_id(id, 3), on && playback_.playing() ? 1.f : 0.f, pace::quick);
+        const float veil = std::max(hot, on_k);
         cover(ui, art, track.cover, t.radius_s(), veil > 0.5f ? "" : "music");
-        if (veil > 0) {
+        if (veil > 0.01f) {
             p.rect(art, ui::Color{0, 0, 0, 0.42f * veil}, t.radius_s());
-            if (on && playback_.playing() && hot < 0.5f) {
+            const float eq_a = eq_k * (1.f - hot);
+            if (eq_a > 0.01f) {
+                Fade fade(p, eq_a);
                 ui.equalizer(ui::sub_id(id, 1), ui::center(art, 13, 13), white, true);
-            } else {
+            }
+            if (const float icon_a = veil * (1.f - eq_a); icon_a > 0.01f) {
                 Rect glyph = ui::center(art, 13, 13);
                 glyph.x += on && playback_.playing() ? 0 : 1;
-                p.icon(on && playback_.playing() ? "pause-fill" : "play-fill", glyph, white.with_alpha(veil));
+                p.icon(on && playback_.playing() ? "pause-fill" : "play-fill", glyph, white.with_alpha(icon_a));
             }
         }
         const float time_w = show_time && track.duration > 0 ? 48.f : 0.f;
         const float tx = art.right() + 12, tw = std::max(0.f, row.right() - tx - time_w - (time_w > 0 ? 12.f : 8.f));
-        p.text(tx, row.y + (rank > 0 ? 23.f : 22.f), track.title, t.style(type::label, on ? t.accent : t.text, text::medium), tw);
+        p.text(tx, row.y + (rank > 0 ? 23.f : 22.f), track.title, t.style(type::label, t.text.mix(t.accent, on_k), text::medium), tw);
         p.text(tx, row.y + (rank > 0 ? 41.f : 40.f), track.artist, t.style(type::caption, t.text_dim), tw);
         if (time_w > 0) {
             ui.label({row.right() - time_w - 8, row.y, time_w, row.h}, mmss(track.duration), t.style(type::caption, t.faint(), text::tabular_nums), Align::right);
@@ -1345,30 +1350,40 @@ namespace lyren {
             ui.push_id(item_id(ui, track));
             const ui::Id row_id = ui.id("row"), play_id = ui.id("play");
             const bool pointed = ui.hovering(row) || ui.is_active(row_id) || ui.is_active(play_id), on = playback_.is_active(track);
-            if (const float hot = ui.anim(row_id, pointed ? 1 : 0, pace::quick); hot > 0) {
-                p.rect(row.inset(0, 2), t.fill(hot), t.radius_s());
+            const float hot = ui.anim(row_id, pointed ? 1.f : 0.f, pace::quick);
+            const float on_k = ui.anim(ui::sub_id(row_id, 1), on ? 1.f : 0.f, pace::steady);
+            if (hot > 0 || on_k > 0.01f) {
+                p.rect(row.inset(0, 2), t.fill(hot).mix(t.accent.with_alpha(0.065f + 0.045f * hot), on_k), t.radius_s());
             }
             const Rect rank{row.x + 4, row.y, 40, row.h};
-            if (pointed) {
-                if (ui.icon_button(ui.id("play"), ui::center(rank, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
+            if (hot > 0.01f) {
+                Fade fade(p, hot);
+                ui::Enabled live(ui, pointed, 1.f);
+                if (ui.icon_button(play_id, ui::center(rank, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
                     if (playback_.is_current(track)) {
                         playback_.toggle();
                     } else {
                         playback_.play(tracks, i);
                     }
                 }
-            } else if (on) {
-                ui.equalizer(ui.id("playing"), ui::center(rank, 14, 14), t.accent, playback_.playing());
-            } else {
-                // The first three stand out.
-                ui.label(rank, int_text(i + 1), i < 3 ? t.style(type::lead, t.accent, text::semibold | text::tabular_nums) : numbers, Align::center);
+            }
+            if (const float rest_a = 1.f - hot; rest_a > 0.01f) {
+                if (on_k > 0.01f) {
+                    Fade fade(p, rest_a * on_k);
+                    ui.equalizer(ui.id("playing"), ui::center(rank, 14, 14), t.accent, playback_.playing());
+                }
+                if (on_k < 0.99f) {
+                    Fade fade(p, rest_a * (1.f - on_k));
+                    // The first three stand out.
+                    ui.label(rank, int_text(i + 1), i < 3 ? t.style(type::lead, t.accent, text::semibold | text::tabular_nums) : numbers, Align::center);
+                }
             }
             const Rect art{rank.right() + 6, row.y + 8, 40, 40};
             cover(ui, art, track.cover, t.radius_s());
             // How often it is played, against the most played; the bars grow in with their rows.
             const float meter_w = std::min(180.f, std::round(row.w * 0.24f));
             const float tx = art.right() + 14, tw = row.right() - tx - meter_w - 36;
-            p.text(tx, row.y + 25, track.title, t.style(type::body, on ? t.accent : t.text, on ? text::medium : 0), tw);
+            p.text(tx, row.y + 25, track.title, t.style(type::body, t.text.mix(t.accent, on_k), on ? text::medium : 0), tw);
             p.text(tx, row.y + 43, track.artist, t.style(type::caption, t.text_dim), tw);
             const int played = k < plays.size() ? plays[k] : 0;
             const float share = most > 0 && played > 0 ? static_cast<float>(played) / static_cast<float>(most) : k < scores.size() ? static_cast<float>(scores[k]) / 100 : 0;

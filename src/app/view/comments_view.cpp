@@ -58,9 +58,9 @@ namespace lyren {
             if (it.hovered) {
                 ui.cursor = wl::Cursor::pointer;
             }
-            const float hot = ui.anim(id, it.hovered ? 1 : 0, pace::quick);
+            const auto [hot, down] = ui.feel(id, it, pace::quick);
             color = color.mix(t.text, hot * 0.65f);
-            const float s = C::small_icon * icon_scale;
+            const float s = C::small_icon * icon_scale * (1.f - 0.1f * down);
             p.icon(icon, {r.x + (C::small_icon - s) / 2, r.y + (r.h - s) / 2, s, s}, color);
             if (!label.empty()) {
                 ui.label({r.x + C::small_icon + C::small_gap + 2, r.y, std::max(0.f, r.w - C::small_icon - C::small_gap - 2), r.h}, label,
@@ -188,6 +188,8 @@ namespace lyren {
         const Rect bar{r.x + C::inset, r.y + C::padding - 4, std::max(0.f, r.w - C::inset * 2), C::btn};
         if (ui.icon_button(ui.id("replies-back"), {bar.x - 6, bar.y, C::btn, C::btn}, "chevron-left", C::icon + 2, false, lyren::tr("Back"))) {
             thread().replies.reset();
+            thread().tab_since = ui.now;
+            back_slide_at_ = ui.now;
             ui.redraw();
             return -1;
         }
@@ -519,7 +521,8 @@ namespace lyren {
         const Rect view{body.x, body.y, body.w, std::max(0.f, body.h - composer_h)};
 
         const float enter = ui.progress(reply ? reply->opened : thread().tab_since, pace::glide);
-        const float x = r.x + C::inset + (1 - enter) * 10 * (reply || thread().tab ? 1 : -1);
+        const float dir = reply ? 1.f : (thread().tab_since == back_slide_at_ ? -1.f : (thread().tab ? 1.f : -1.f));
+        const float x = r.x + C::inset + (1 - enter) * 10 * dir;
         const float w = std::max(0.f, r.w - C::inset * 2);
         {
             Fade fade(p, enter * ui.progress(f.since, pace::steady));
@@ -583,7 +586,8 @@ namespace lyren {
                     ui.label({view.x, end_y + 12, view.w, 32}, lyren::tr("No more comments"), t.style(type::caption, t.faint()), Align::center);
                 }
                 if (t.surface.a > 0.9f && off > 0.5f) {
-                    p.gradient({view.x + 1, view.y, std::max(0.f, view.w - 2), 14}, t.surface, t.surface.with_alpha(0));
+                    const float g = std::clamp(off / 16.f, 0.f, 1.f);
+                    p.gradient({view.x + 1, view.y, std::max(0.f, view.w - 2), 14}, t.surface.with_alpha(g), t.surface.with_alpha(0));
                 }
                 ui.end_scroll();
             }
@@ -695,11 +699,12 @@ namespace lyren {
 
         // Like sits quietly at the top-right of the author row.
         const float pop = ui.spring(ui.id("comment-like-pop"), liked ? 1.f : 0.f, 300, 0.25f);
+        const float liked_k = ui.anim(ui.id("comment-liked-k"), liked ? 1.f : 0.f, pace::steady);
         const float like_w = comment_action_width(ui, n);
         const Rect like{x + w - like_w, top, like_w, ident_h};
         {
             ui::Enabled live(ui, caps.comment_likes && !mine.pending);
-            if (comment_action(ui, ui.id("comment-like"), like, n, liked ? "thumbs-up-fill" : "thumbs-up", liked ? t.accent : t.text_dim,
+            if (comment_action(ui, ui.id("comment-like"), like, n, liked ? "thumbs-up-fill" : "thumbs-up", t.text_dim.mix(t.accent, liked_k),
                                1 + 0.25f * std::abs(pop - (liked ? 1.f : 0.f)))) {
                 comments_.toggle_like(c);
             }

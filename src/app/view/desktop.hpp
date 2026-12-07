@@ -24,6 +24,10 @@ namespace lyren {
         }
         // True when desktop lyrics are actually visible on screen (accounting for floating auto-hide).
         bool visible() const;
+        // True once disabled and the exit fade has finished.
+        bool overlay_closed() const {
+            return !enabled_ && !overlay_closing_;
+        }
         void set_enabled(bool enabled);
         void set_island(bool island);
         void save(SavedStateView &to) const;
@@ -90,10 +94,11 @@ namespace lyren {
         void floating_text(ui::Ui &ui, float anchor, float baseline, std::string_view text, const LyricLine *live, float size, float max_width, ui::Color color, ui::Color rest,
                            float focus, LyricAlign align = LyricAlign::center, uint8_t features = 0, float outline_scale = 1.f);
 
-        bool enabled_ = false, is_island_ = false;
+        bool enabled_ = false, is_island_ = false, overlay_closing_ = false;
+        float overlay_alpha_ = 0.f;
         FloatingState floating_;
         IslandState island_;
-        double volume_shown_at_ = -10;
+        double volume_shown_at_ = -10, volume_first_at_ = -10;
         std::vector<ui::Painter::Lift> lyric_lifts_; // the wave under a word-timed line
     };
 

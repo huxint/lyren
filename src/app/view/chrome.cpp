@@ -27,6 +27,9 @@ namespace lyren {
         // The stage keeps only the window buttons in its title strip.
         const float covered = shell_.stage.raised(ui);
         if (covered >= 1) {
+            search_was_open_ = false;
+            search_pop_closed_ = -1;
+            search_pop_items_.clear();
             return;
         }
         Fade under_stage(p, std::clamp(1.f - covered * 2.5f, 0.f, 1.f));
@@ -34,13 +37,17 @@ namespace lyren {
         Rect r = bar;
         const Rect nav = ui::cut_left(r, 64);
         {
-            ui::Enabled possible(ui, browser_.can_go_back() || shell_.stage.open(), 0.28f);
+            const bool can = browser_.can_go_back() || shell_.stage.open();
+            Fade fade(p, ui.anim(ui.id("back-en"), can ? 1.f : 0.28f, pace::quick));
+            ui::Enabled possible(ui, can, 1.f);
             if (ui.icon_button(ui.id("back"), {nav.x + 2, bar.y + (bar.h - 28) / 2, 28, 28}, "chevron-left", 18, false, lyren::tr("Back"))) {
                 shell_.back();
             }
         }
         {
-            ui::Enabled possible(ui, browser_.can_go_forward() && !shell_.stage.open(), 0.28f);
+            const bool can = browser_.can_go_forward() && !shell_.stage.open();
+            Fade fade(p, ui.anim(ui.id("forward-en"), can ? 1.f : 0.28f, pace::quick));
+            ui::Enabled possible(ui, can, 1.f);
             if (ui.icon_button(ui.id("forward"), {nav.x + 32, bar.y + (bar.h - 28) / 2, 28, 28}, "chevron-right", 18, false, lyren::tr("Forward"))) {
                 shell_.forward();
             }
@@ -67,7 +74,8 @@ namespace lyren {
         const auto [hot, down] = ui.feel(platform_id, picked);
         const Rect pill = selector.inset(down);
         p.rect(pill, t.fill(1 + 0.85f * hot), t.round(pill.h));
-        p.rect({pill.x + 13, pill.y + pill.h / 2 - 3, 6, 6}, signed_in() ? t.accent : t.text.with_alpha(0.26f), 3);
+        const float dot_on = ui.anim(ui::sub_id(platform_id, 1), signed_in() ? 1.f : 0.f, pace::steady);
+        p.rect({pill.x + 13, pill.y + pill.h / 2 - 3, 6, 6}, t.text.with_alpha(0.26f).mix(t.accent, dot_on), 3);
         ui.label({pill.x + 26, pill.y, platform_w + 1, pill.h}, active_short, name_style);
         p.icon("chevron-down", {pill.right() - 20, pill.y + (pill.h - 10) / 2, 10, 10}, t.text_dim.mix(t.text, hot));
         if (picked.clicked) {
@@ -178,170 +186,215 @@ namespace lyren {
                 ui.focus = 0;
                 search_sel_ = -1;
             }
+            bool open_now = false;
             if (ui.focus == search_id && !ui.modal_open() && !ui.menu_open()) {
                 sync_suggestions();
                 const auto &suggestions = browser_.suggestions();
                 const int count = static_cast<int>(suggestions.size());
                 if (count > 0) {
+                    open_now = true;
+                    const bool fresh = !search_was_open_ && search_pop_closed_ < 0;
                     if (!search_was_open_) {
                         search_pop_since_ = ui.now;
+                        search_pop_closed_ = -1;
                     }
                     search_was_open_ = true;
                     const bool history_header = trim(browser_.query).empty();
                     constexpr float pad = 6.f, row_h = 34.f, head_h = 28.f;
                     const float pop_h = pad * 2 + (history_header ? head_h : 0.f) + static_cast<float>(count) * row_h;
-                    const Rect pop_r{search_box.x, search_box.bottom() + 6, search_box.w, std::min(pop_h, std::max(row_h + pad * 2, ui.height - search_box.bottom() - 16))};
-                    ui.set_popover(pop_r, [this, search_id, history_header, since = search_pop_since_](ui::Ui &u, Rect box) {
-                        auto &pp = u.painter();
-                        const auto &th = u.theme();
-                        const float in = u.progress(since, pace::steady);
-                        Fade fade(pp, in);
-                        box.y -= (1 - in) * 4;
-                        pp.shadow({box.x, box.y + 6, box.w, box.h}, th.radius + 2, 24, th.shadow.with_alpha(th.shadow.a * 0.78f));
-                        pp.rect(box, th.elevated, th.radius + 2, th.surface_edge(1.3f), 1);
-
-                        u.push_clip(box);
-                        constexpr float kpad = 6.f, krow_h = 34.f, khead_h = 28.f;
-                        float y = box.y + kpad;
-                        bool clear_all = false;
-                        std::optional<std::string> remove_term, pick_term;
-
-                        if (history_header) {
-                            const Rect hdr{box.x + kpad, y, box.w - kpad * 2, khead_h};
-                            const auto clear_lbl = lyren::tr("Clear");
-                            const float cw = u.button_width(clear_lbl);
-                            const Rect clear_r{hdr.right() - cw, hdr.y + (hdr.h - 22) / 2, cw, 22};
-                            const ui::Id clear_id = u.id("search-clear-history");
-                            if (u.button(clear_id, clear_r, clear_lbl, ui::ButtonKind::ghost)) {
-                                clear_all = true;
-                            }
-                            if (u.is_active(clear_id)) {
-                                u.keep_focus(search_id);
-                            }
-                            u.label({hdr.x + 8, hdr.y, std::max(0.f, clear_r.x - hdr.x - 12), hdr.h}, lyren::tr("Recent searches"),
-                                    th.style(type::micro, th.faint(), text::semibold));
-                            y += khead_h;
-                        }
-
-                        const auto &items = browser_.suggestions();
-                        const bool ptr_moved = search_last_px_ >= 0.f && (std::abs(u.input().x - search_last_px_) > 0.5f || std::abs(u.input().y - search_last_py_) > 0.5f);
-                        search_last_px_ = u.input().x;
-                        search_last_py_ = u.input().y;
-                        const Rect list_view{box.x, y, box.w, std::max(0.f, box.bottom() - kpad - y)};
-                        if (ptr_moved && list_view.contains(u.input().x, u.input().y)) {
-                            search_sel_ = -1;
-                        }
-                        const float content_h = static_cast<float>(items.size()) * krow_h;
-                        const bool scrollable = content_h > list_view.h + 1.f;
-                        const ui::Id list_scroll_id = u.id("search-suggest-scroll");
-                        float off = 0.f;
-                        if (scrollable) {
-                            off = u.begin_scroll(list_scroll_id, list_view, content_h);
-                            if (std::exchange(search_scroll_to_sel_, false) && search_sel_ >= 0) {
-                                const float sel_top = static_cast<float>(search_sel_) * krow_h;
-                                if (sel_top < off) {
-                                    u.scroll_to(list_scroll_id, sel_top, false);
-                                    off = sel_top;
-                                } else if (sel_top + krow_h > off + list_view.h) {
-                                    const float target = std::max(0.f, sel_top + krow_h - list_view.h);
-                                    u.scroll_to(list_scroll_id, target, false);
-                                    off = target;
-                                }
-                            }
-                        } else {
-                            search_scroll_to_sel_ = false;
-                        }
-                        const float row_right_pad = kpad + (scrollable ? 6.f : 0.f);
-                        u.push_id(u.id("search-suggest"));
-                        for (size_t i = 0; i < items.size(); ++i) {
-                            const Rect row{box.x + kpad, y + static_cast<float>(i) * krow_h - off, box.w - kpad - row_right_pad, krow_h};
-                            if (row.bottom() < list_view.y || row.y > list_view.bottom()) {
-                                continue;
-                            }
-                            const auto &entry = items[i];
-                            const ui::Id rid = u.id(static_cast<uint64_t>(i));
-                            const ui::Id del_id = ui::sub_id(rid, 0xde);
-                            const bool kb_sel = static_cast<int>(i) == search_sel_;
-                            const bool active_row = u.is_active(rid) || (entry.from_history && u.is_active(del_id));
-                            const bool hovering_row = active_row || (search_sel_ < 0 && u.hovering(row));
-                            const float hot = u.anim(rid, hovering_row ? 1.f : 0.f, pace::quick);
-                            if (kb_sel || hot > 0) {
-                                pp.rect(row, th.fill(kb_sel ? 1.35f : hot), th.radius_s());
-                            }
-                            float right_pad = 10.f;
-                            if (entry.from_history) {
-                                right_pad = 34.f;
-                                if (hovering_row || kb_sel) {
-                                    const Rect del_r{row.right() - 28, row.y + (row.h - 24) / 2, 24, 24};
-                                    const auto dit = u.interact(del_id, del_r);
-                                    if (dit.hovered) {
-                                        u.cursor = wl::Cursor::pointer;
-                                    }
-                                    if (dit.pressed) {
-                                        u.keep_focus(search_id);
-                                    }
-                                    const float dhot = u.anim(del_id, dit.hovered ? 1.f : 0.f, pace::quick);
-                                    if (dhot > 0) {
-                                        pp.rect(del_r, th.fill(1.2f * dhot), th.radius_s());
-                                    }
-                                    pp.icon("x", ui::center(del_r, 12, 12), th.text_dim.mix(th.text, dhot));
-                                    if (dit.clicked) {
-                                        remove_term = entry.text;
-                                    }
-                                }
-                            }
-                            const auto it = u.interact(rid, row);
-                            if (it.hovered) {
-                                u.cursor = wl::Cursor::pointer;
-                            }
-                            if (it.pressed) {
-                                u.keep_focus(search_id);
-                            }
-                            if (it.clicked) {
-                                pick_term = entry.text;
-                            }
-                            const std::string_view icon = entry.is_link ? "link" : entry.from_history ? "history" : "search";
-                            pp.icon(icon, {row.x + 10, row.y + (row.h - 14) / 2, 14, 14}, kb_sel || entry.is_link ? th.accent : th.text_dim.mix(th.text, hot * 0.5f));
-                            const std::string_view shown_label = entry.label.empty() ? std::string_view(entry.text) : std::string_view(entry.label);
-                            u.label({row.x + 32, row.y, std::max(0.f, row.w - 32 - right_pad), row.h}, shown_label,
-                                    th.style(type::label, kb_sel || entry.is_link ? th.text : th.text.with_alpha(0.92f), kb_sel || entry.is_link ? text::medium : 0));
-                        }
-                        u.pop_id();
-                        if (scrollable) {
-                            u.end_scroll();
-                        }
-                        u.pop_clip();
-
-                        // Keep focus alive if the user clicks empty chrome inside the popover (e.g. its header).
-                        if (const auto bg = u.interact(u.id("search-pop-bg"), box); bg.pressed) {
-                            u.keep_focus(search_id);
-                        }
-                        if (clear_all) {
-                            browser_.clear_search_history();
-                            search_sel_ = -1;
-                            u.keep_focus(search_id);
-                        } else if (remove_term) {
-                            browser_.remove_search_history(*remove_term);
-                            search_sel_ = -1;
-                            u.keep_focus(search_id);
-                        } else if (pick_term) {
-                            if (shell_.open_uri(*pick_term)) {
-                                browser_.query.clear();
-                            } else {
-                                browser_.query = std::move(*pick_term);
-                                browser_.search();
-                            }
-                            u.focus = 0;
-                            search_sel_ = -1;
-                        }
-                    });
-                } else {
-                    search_was_open_ = false;
+                    const float target_h = std::min(pop_h, std::max(row_h + pad * 2, ui.height - search_box.bottom() - 16));
+                    const float cur_h = std::round(ui.spring(ui.id("search-pop-h"), target_h, fresh ? 0.f : 180.f));
+                    const Rect pop_r{search_box.x, search_box.bottom() + 6, search_box.w, cur_h};
+                    search_pop_box_ = pop_r;
+                    search_pop_history_ = history_header;
+                    if (search_pop_items_ != suggestions) {
+                        search_pop_items_ = suggestions;
+                    }
+                    ui.set_popover(
+                        pop_r,
+                        [this, search_id](ui::Ui &u, Rect box) {
+                            draw_search_popover(u, box, search_id, false, u.progress(search_pop_since_, pace::steady));
+                        },
+                        true);
                 }
-            } else {
-                search_was_open_ = false;
+            }
+            if (!open_now) {
+                if (search_was_open_) {
+                    search_was_open_ = false;
+                    search_sel_ = -1;
+                    search_pop_closed_ = ui.now;
+                }
+                if (search_pop_closed_ >= 0) {
+                    const float out = ui.progress(search_pop_closed_, 110.f, ui::ease::exit);
+                    if (out >= 1.f || search_pop_items_.empty()) {
+                        search_pop_closed_ = -1;
+                        search_pop_items_.clear();
+                    } else {
+                        const float vis = ui.progress(search_pop_since_, pace::steady) * (1.f - out);
+                        ui.set_popover(
+                            search_pop_box_,
+                            [this, search_id, vis](ui::Ui &u, Rect box) {
+                                draw_search_popover(u, box, search_id, true, vis);
+                            },
+                            false);
+                    }
+                } else {
+                    search_sel_ = -1;
+                }
+            }
+        }
+    }
+
+    void Chrome::draw_search_popover(ui::Ui &u, Rect box, ui::Id search_id, bool closing, float vis) {
+        auto &pp = u.painter();
+        const auto &th = u.theme();
+        Fade fade(pp, vis);
+        box.y -= (1.f - vis) * 4.f;
+        pp.shadow({box.x, box.y + 6, box.w, box.h}, th.radius + 2, 24, th.shadow.with_alpha(th.shadow.a * 0.78f));
+        pp.rect(box, th.elevated, th.radius + 2, th.surface_edge(1.3f), 1);
+
+        u.push_clip(box);
+        constexpr float kpad = 6.f, krow_h = 34.f, khead_h = 28.f;
+        float y = box.y + kpad;
+        bool clear_all = false;
+        std::optional<std::string> remove_term, pick_term;
+        const bool history_header = closing ? search_pop_history_ : trim(browser_.query).empty();
+
+        if (history_header) {
+            const Rect hdr{box.x + kpad, y, box.w - kpad * 2, khead_h};
+            const auto clear_lbl = lyren::tr("Clear");
+            const float cw = u.button_width(clear_lbl);
+            const Rect clear_r{hdr.right() - cw, hdr.y + (hdr.h - 22) / 2, cw, 22};
+            const ui::Id clear_id = u.id("search-clear-history");
+            if (u.button(clear_id, clear_r, clear_lbl, ui::ButtonKind::ghost)) {
+                clear_all = true;
+            }
+            if (!closing && u.is_active(clear_id)) {
+                u.keep_focus(search_id);
+            }
+            u.label({hdr.x + 8, hdr.y, std::max(0.f, clear_r.x - hdr.x - 12), hdr.h}, lyren::tr("Recent searches"), th.style(type::micro, th.faint(), text::semibold));
+            y += khead_h;
+        }
+
+        const auto &items = closing ? search_pop_items_ : browser_.suggestions();
+        if (!closing) {
+            const bool ptr_moved = search_last_px_ >= 0.f && (std::abs(u.input().x - search_last_px_) > 0.5f || std::abs(u.input().y - search_last_py_) > 0.5f);
+            search_last_px_ = u.input().x;
+            search_last_py_ = u.input().y;
+            const Rect list_view_probe{box.x, y, box.w, std::max(0.f, box.bottom() - kpad - y)};
+            if (ptr_moved && list_view_probe.contains(u.input().x, u.input().y)) {
                 search_sel_ = -1;
             }
+        }
+        const Rect list_view{box.x, y, box.w, std::max(0.f, box.bottom() - kpad - y)};
+        const float content_h = static_cast<float>(items.size()) * krow_h;
+        const bool scrollable = content_h > list_view.h + 1.f;
+        const ui::Id list_scroll_id = u.id("search-suggest-scroll");
+        float off = 0.f;
+        if (scrollable) {
+            off = u.begin_scroll(list_scroll_id, list_view, content_h);
+            if (!closing && std::exchange(search_scroll_to_sel_, false) && search_sel_ >= 0) {
+                const float sel_top = static_cast<float>(search_sel_) * krow_h;
+                if (sel_top < off) {
+                    u.scroll_to(list_scroll_id, sel_top, false);
+                    off = sel_top;
+                } else if (sel_top + krow_h > off + list_view.h) {
+                    const float target = std::max(0.f, sel_top + krow_h - list_view.h);
+                    u.scroll_to(list_scroll_id, target, false);
+                    off = target;
+                }
+            }
+        } else {
+            search_scroll_to_sel_ = false;
+        }
+        const float row_right_pad = kpad + (scrollable ? 6.f : 0.f);
+        u.push_id(u.id("search-suggest"));
+        for (size_t i = 0; i < items.size(); ++i) {
+            const Rect row{box.x + kpad, y + static_cast<float>(i) * krow_h - off, box.w - kpad - row_right_pad, krow_h};
+            if (row.bottom() < list_view.y || row.y > list_view.bottom()) {
+                continue;
+            }
+            const auto &entry = items[i];
+            const ui::Id rid = u.id(static_cast<uint64_t>(i));
+            const ui::Id del_id = ui::sub_id(rid, 0xde);
+            const bool kb_sel = !closing && static_cast<int>(i) == search_sel_;
+            const bool active_row = !closing && (u.is_active(rid) || (entry.from_history && u.is_active(del_id)));
+            const bool hovering_row = !closing && (active_row || (search_sel_ < 0 && u.hovering(row)));
+            const float hot = u.anim(rid, hovering_row ? 1.f : 0.f, pace::quick);
+            if (kb_sel || hot > 0) {
+                pp.rect(row, th.fill(kb_sel ? 1.35f : hot), th.radius_s());
+            }
+            float right_pad = 10.f;
+            if (entry.from_history) {
+                right_pad = 34.f;
+                const float x_a = kb_sel ? 1.f : hot;
+                if (x_a > 0.01f) {
+                    Fade x_fade(pp, x_a);
+                    ui::Enabled x_en(u, hovering_row || kb_sel, 1.f);
+                    const Rect del_r{row.right() - 28, row.y + (row.h - 24) / 2, 24, 24};
+                    const auto dit = u.interact(del_id, del_r);
+                    if (dit.hovered) {
+                        u.cursor = wl::Cursor::pointer;
+                    }
+                    if (dit.pressed) {
+                        u.keep_focus(search_id);
+                    }
+                    const float dhot = u.anim(del_id, dit.hovered ? 1.f : 0.f, pace::quick);
+                    if (dhot > 0) {
+                        pp.rect(del_r, th.fill(1.2f * dhot), th.radius_s());
+                    }
+                    pp.icon("x", ui::center(del_r, 12, 12), th.text_dim.mix(th.text, dhot));
+                    if (dit.clicked) {
+                        remove_term = entry.text;
+                    }
+                }
+            }
+            const auto it = u.interact(rid, row);
+            if (it.hovered) {
+                u.cursor = wl::Cursor::pointer;
+            }
+            if (it.pressed) {
+                u.keep_focus(search_id);
+            }
+            if (it.clicked) {
+                pick_term = entry.text;
+            }
+            const std::string_view icon = entry.is_link ? "link" : entry.from_history ? "history" : "search";
+            pp.icon(icon, {row.x + 10, row.y + (row.h - 14) / 2, 14, 14}, kb_sel || entry.is_link ? th.accent : th.text_dim.mix(th.text, hot * 0.5f));
+            const std::string_view shown_label = entry.label.empty() ? std::string_view(entry.text) : std::string_view(entry.label);
+            u.label({row.x + 32, row.y, std::max(0.f, row.w - 32 - right_pad), row.h}, shown_label,
+                    th.style(type::label, kb_sel || entry.is_link ? th.text : th.text.with_alpha(0.92f), kb_sel || entry.is_link ? text::medium : 0));
+        }
+        u.pop_id();
+        if (scrollable) {
+            u.end_scroll();
+        }
+        u.pop_clip();
+
+        if (closing) {
+            return;
+        }
+        // Keep focus alive if the user clicks empty chrome inside the popover (e.g. its header).
+        if (const auto bg = u.interact(u.id("search-pop-bg"), box); bg.pressed) {
+            u.keep_focus(search_id);
+        }
+        if (clear_all) {
+            browser_.clear_search_history();
+            search_sel_ = -1;
+            u.keep_focus(search_id);
+        } else if (remove_term) {
+            browser_.remove_search_history(*remove_term);
+            search_sel_ = -1;
+            u.keep_focus(search_id);
+        } else if (pick_term) {
+            if (shell_.open_uri(*pick_term)) {
+                browser_.query.clear();
+            } else {
+                browser_.query = std::move(*pick_term);
+                browser_.search();
+            }
+            u.focus = 0;
+            search_sel_ = -1;
         }
     }
 
@@ -461,8 +514,9 @@ namespace lyren {
             }
             const auto [hot, down] = ui.feel(id, it, pace::quick);
             const bool on = selected == static_cast<int>(k);
-            if (hot > 0 && !on) {
-                p.rect(row.inset(down), t.fill(hot), t.radius_s());
+            const float active_k = ui.anim(ui::sub_id(id, 0xa1), on ? 1.f : 0.f, pace::steady);
+            if (hot > 0 && active_k < 1.f) {
+                p.rect(row.inset(down), t.fill(hot * (1.f - active_k)), t.radius_s());
             }
             const float ix = row.x + 11 + ((row.w - 22) / 2 - 8.5f) * (1 - labels);
             const Rect glyph{ix, row.y + (row.h - 17) / 2, 17, 17};
@@ -470,10 +524,10 @@ namespace lyren {
                 const Rect art_r = glyph.inset(-3.5f);
                 cover(ui, art_r, playlist->cover, 5, "list-music");
             } else {
-                p.icon(icon, glyph, on ? t.accent : t.text_dim.mix(t.text, hot * 0.7f));
+                p.icon(icon, glyph, t.text_dim.mix(t.text, hot * 0.7f).mix(t.accent, active_k));
             }
             if (labels > 0.01f) {
-                const ui::Color color = on ? t.text : t.text_dim.mix(t.text, 0.45f + 0.55f * hot);
+                const ui::Color color = t.text_dim.mix(t.text, 0.45f + 0.55f * std::max(hot, active_k));
                 ui.label({row.x + 39, row.y, row.w - 47, row.h}, label, t.style(type::body, color.with_alpha(labels), on ? text::medium : 0));
             } else if (it.hovered && !it.held) {
                 ui.tooltip(id, row, label);
@@ -533,8 +587,10 @@ namespace lyren {
         heading_at(y_discover, false, lyren::tr("Discover"));
         heading_at(y_mine, true, lyren::tr("My music"));
         heading_at(y_local, true, lyren::tr("Local playlists"));
-        if (labels > 0.5f) {
-            Fade fade(p, labels);
+        const float action_a = smooth01((labels - 0.5f) / 0.5f);
+        if (action_a > 0.01f) {
+            Fade fade(p, action_a);
+            ui::Enabled reachable(ui, action_a > 0.5f, 1.f);
             const float y = r.y + y_local - head_h - off;
             if (ui.icon_button(ui.id("import-playlist"), {r.right() - 66, y + 8, 26, 26}, "upload", 15, false, lyren::tr("Import playlist"))) {
                 shell_.dialogs.import_playlist(ui);
@@ -545,8 +601,9 @@ namespace lyren {
         }
         if (show_online_lists) {
             heading_at(y_online, true, lyren::tr("Playlists"));
-            if (signed_in() && labels > 0.5f && provider().capabilities.playlist_edit) {
-                Fade fade(p, labels);
+            if (signed_in() && action_a > 0.01f && provider().capabilities.playlist_edit) {
+                Fade fade(p, action_a);
+                ui::Enabled reachable(ui, action_a > 0.5f, 1.f);
                 const float y = r.y + y_online - head_h - off;
                 ui::Enabled idle(ui, !library_.writing(browser_.active(), "") && shelf().account.has_value());
                 if (ui.icon_button(ui.id("new-playlist"), {r.right() - 38, y + 8, 26, 26}, "plus", 15, false, lyren::tr("New playlist"))) {

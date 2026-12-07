@@ -68,7 +68,7 @@ namespace lyren::ui {
         popover_ = nullptr;
 
         // A press outside an open menu closes it; a left press stops there, a right press may open the next menu.
-        if (!menu_.empty()) {
+        if (menu_open()) {
             bool close = take_escape(in_->keys);
             for (auto &a : in_->actions) {
                 if (a.press && !close && layer_at(a.x, a.y) != Layer::popup) {
@@ -77,10 +77,7 @@ namespace lyren::ui {
                 }
             }
             if (close) {
-                menu_.clear();
-                std::erase_if(prev_layer_rects_, [](auto &lr) {
-                    return lr.first == Layer::popup;
-                });
+                close_menu();
                 consumed_ = true;
             }
         }
@@ -94,9 +91,14 @@ namespace lyren::ui {
         }
         if (popover_) {
             layer_ = Layer::popup;
-            layer_rects_.push_back({Layer::popup, popover_rect_});
+            if (popover_interactive_) {
+                layer_rects_.push_back({Layer::popup, popover_rect_});
+            }
             auto body = std::move(popover_);
-            body(*this, popover_rect_);
+            {
+                Enabled live(*this, popover_interactive_, 1.f);
+                body(*this, popover_rect_);
+            }
             layer_ = Layer::base;
         }
         draw_menu();
@@ -459,22 +461,45 @@ namespace lyren::ui {
 
     void Ui::open_menu(float x, float y, std::vector<MenuItem> items) {
         menu_ = std::move(items);
-        menu_x_ = x, menu_y_ = y, menu_time_ = now;
+        menu_x_ = x, menu_y_ = y, menu_time_ = now, menu_closed_ = -1;
         scroll_to(id("menu-scroll"), 0, false);
         redraw_ = true;
+    }
+
+    void Ui::close_menu() {
+        if (!menu_.empty() && menu_closed_ < 0) {
+            menu_closed_ = now;
+            std::erase_if(prev_layer_rects_, [](auto &lr) {
+                return lr.first == Layer::popup;
+            });
+            redraw_ = true;
+        }
     }
 
     void Ui::draw_menu() {
         if (menu_.empty()) {
             return;
         }
+        float shown = progress(menu_time_, pace::steady);
+        if (menu_closed_ >= 0) {
+            shown = std::min(shown, 1.f - progress(menu_closed_, 120, ease::exit));
+            if (shown <= 0) {
+                menu_.clear();
+                menu_closed_ = -1;
+                redraw_ = true;
+                return;
+            }
+        }
         const Theme &t = *theme_;
         const TextStyle st = t.style(type::label, t.text);
         constexpr float item_h = 34, sep_h = 9, pad = 6;
+        auto is_sep = [](const MenuItem &m) {
+            return m.label.empty() && !m.action;
+        };
         float w = 0, h = pad * 2;
         for (auto &m : menu_) {
             w = std::max(w, p_->measure(m.label, st) + (m.submenu ? 18.f : 0.f));
-            h += m.action ? item_h : sep_h;
+            h += is_sep(m) ? sep_h : item_h;
         }
         const float max_h = std::max(item_h + pad * 2, height - 8.f);
         const bool scrollable = h > max_h;
@@ -484,56 +509,63 @@ namespace lyren::ui {
         float y = menu_y_ + box_h > height - 4 ? std::max(4.f, menu_y_ - box_h) : menu_y_;
         y = std::clamp(y, 4.f, std::max(4.f, height - box_h - 4));
         Rect r{x, y, w, box_h};
+        const bool open = menu_closed_ < 0;
         layer_ = Layer::popup;
-        layer_rects_.push_back({Layer::popup, r});
+        if (open) {
+            layer_rects_.push_back({Layer::popup, r});
+        }
 
-        float in = progress(menu_time_, pace::steady);
-        p_->set_alpha(in);
-        r.y += (menu_y_ > y ? 6 : -6) * (1 - in);
+        p_->set_alpha(shown);
+        r.y += (menu_y_ > y ? 6 : -6) * (1 - shown);
         p_->shadow({r.x, r.y + 6, r.w, r.h}, t.radius + 2, 24, t.shadow.with_alpha(t.shadow.a * 0.8f));
         p_->rect(r, t.elevated, t.radius + 2, t.surface_edge(1.3f), 1);
         const Rect view{r.x, r.y + pad, r.w, std::max(0.f, r.h - pad * 2)};
-        const float off = scrollable ? begin_scroll(id("menu-scroll"), view, h - pad * 2) : 0.f;
-        const float right_inset = pad + (scrollable ? 6.f : 0.f);
         std::move_only_function<void()> chosen;
-        float iy = view.y - off;
-        for (size_t i = 0; i < menu_.size(); ++i) {
-            auto &m = menu_[i];
-            if (!m.action) {
-                p_->rect({r.x + 10, iy + 4, r.w - 20 - (scrollable ? 6.f : 0.f), 1}, t.line());
-                iy += sep_h;
-                continue;
+        {
+            Enabled live(*this, open, 1.f);
+            const float off = scrollable ? begin_scroll(id("menu-scroll"), view, h - pad * 2) : 0.f;
+            const float right_inset = pad + (scrollable ? 6.f : 0.f);
+            float iy = view.y - off;
+            for (size_t i = 0; i < menu_.size(); ++i) {
+                auto &m = menu_[i];
+                if (is_sep(m)) {
+                    p_->rect({r.x + 10, iy + 4, r.w - 20 - (scrollable ? 6.f : 0.f), 1}, t.line());
+                    iy += sep_h;
+                    continue;
+                }
+                Rect row{r.x + pad, iy, r.w - pad - right_inset, item_h};
+                const Id item = id(0x6d656e75ull + i);
+                auto it = interact(item, row);
+                if (it.hovered) {
+                    cursor = wl::Cursor::pointer;
+                }
+                if (const float hot = anim(item, it.hovered ? 1 : 0, pace::snap); hot > 0) {
+                    p_->rect(row, (m.danger ? t.danger.with_alpha(0.12f) : t.fill(1.35f)).with_alpha(hot), t.radius_s());
+                }
+                Color fg = m.danger ? t.danger : t.text;
+                if (!m.icon.empty()) {
+                    p_->icon(m.icon, {row.x + 10, row.y + (row.h - 16) / 2, 16, 16}, m.danger ? t.danger : t.text_dim);
+                }
+                p_->text_in({row.x + 36, row.y, row.w - (m.submenu ? 62.f : 44.f), row.h}, m.label, {.size = st.size, .color = fg});
+                if (m.submenu) {
+                    p_->icon("chevron-right", {row.right() - 22, row.y + (row.h - 14) / 2, 14, 14}, t.faint());
+                }
+                if (it.clicked) {
+                    chosen = std::move(m.action);
+                }
+                iy += item_h;
             }
-            Rect row{r.x + pad, iy, r.w - pad - right_inset, item_h};
-            const Id item = id(0x6d656e75ull + i);
-            auto it = interact(item, row);
-            if (it.hovered) {
-                cursor = wl::Cursor::pointer;
+            if (scrollable) {
+                end_scroll();
             }
-            if (const float hot = anim(item, it.hovered ? 1 : 0, pace::snap); hot > 0) {
-                p_->rect(row, (m.danger ? t.danger.with_alpha(0.12f) : t.fill(1.35f)).with_alpha(hot), t.radius_s());
+            if (open) {
+                interact(id("menu"), r);
             }
-            Color fg = m.danger ? t.danger : t.text;
-            if (!m.icon.empty()) {
-                p_->icon(m.icon, {row.x + 10, row.y + (row.h - 16) / 2, 16, 16}, m.danger ? t.danger : t.text_dim);
-            }
-            p_->text_in({row.x + 36, row.y, row.w - (m.submenu ? 62.f : 44.f), row.h}, m.label, {.size = st.size, .color = fg});
-            if (m.submenu) {
-                p_->icon("chevron-right", {row.right() - 22, row.y + (row.h - 14) / 2, 14, 14}, t.faint());
-            }
-            if (it.clicked) {
-                chosen = std::move(m.action);
-            }
-            iy += item_h;
         }
-        if (scrollable) {
-            end_scroll();
-        }
-        interact(id("menu"), r);
         p_->set_alpha(1);
         layer_ = Layer::base;
         if (chosen) {
-            menu_.clear();
+            close_menu();
             chosen();
             redraw_ = true;
         }
@@ -651,13 +683,13 @@ namespace lyren::ui {
         float y = height - toast_bottom;
         std::move_only_function<void()> chosen_action;
         uint64_t dismissed_serial = 0;
+        constexpr double fade = 0.22;
         for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
             Toast &ts = *it;
-            const bool has_action = !ts.action_label.empty() && bool(ts.on_action);
+            const bool has_action = !ts.action_label.empty() && (bool(ts.on_action) || ts.dismissing);
             if (ts.start < 0) {
                 ts.start = now, ts.until = now + (ts.error ? 6 : has_action ? 5 : 3);
             }
-            constexpr double fade = 0.22;
             float in = progress(ts.start, 320);
             float out = 1;
             if (now < ts.until - fade) {
@@ -678,22 +710,33 @@ namespace lyren::ui {
             p_->text_in({r.x + 40, r.y, tw + 1, r.h}, ts.text, st);
             if (has_action) {
                 layer_ = Layer::toast;
-                layer_rects_.push_back({Layer::toast, r});
-                const Rect btn{r.right() - action_w - 6, r.y + 6, action_w, 28};
-                if (button(sub_id(id("toast-action"), ts.serial), btn, ts.action_label, ButtonKind::tonal)) {
-                    chosen_action = std::move(ts.on_action);
-                    dismissed_serial = ts.serial;
+                if (!ts.dismissing) {
+                    layer_rects_.push_back({Layer::toast, r});
                 }
-                interact(sub_id(id("toast-box"), ts.serial), r);
+                const Rect btn{r.right() - action_w - 6, r.y + 6, action_w, 28};
+                {
+                    Enabled live(*this, !ts.dismissing, 1.f);
+                    if (button(sub_id(id("toast-action"), ts.serial), btn, ts.action_label, ButtonKind::tonal)) {
+                        chosen_action = std::move(ts.on_action);
+                        dismissed_serial = ts.serial;
+                    }
+                    if (!ts.dismissing) {
+                        interact(sub_id(id("toast-box"), ts.serial), r);
+                    }
+                }
                 layer_ = Layer::base;
             }
             y -= 48 * in * out;
         }
         p_->set_alpha(1);
         if (dismissed_serial) {
-            std::erase_if(toasts_, [&](const Toast &ts) {
-                return ts.serial == dismissed_serial;
-            });
+            for (auto &ts : toasts_) {
+                if (ts.serial == dismissed_serial) {
+                    ts.dismissing = true;
+                    ts.until = std::min(ts.until, now + fade);
+                    break;
+                }
+            }
             redraw_ = true;
         }
         if (chosen_action) {
@@ -730,17 +773,23 @@ namespace lyren::ui {
         const float shown = anim(id("tooltip"), due ? 1 : 0, due ? 140 : 100);
         if (shown <= 0 || !tip_shown_.id) {
             tip_shown_ = {};
+            tip_was_shown_ = false;
             return;
         }
         tip_seen_ = now;
         const Theme &t = *theme_;
         const TextStyle st = t.style(type::caption, t.text);
-        const float w = std::ceil(p_->measure(tip_shown_.text, st)) + 20, h = 28;
+        const float target_w = std::ceil(p_->measure(tip_shown_.text, st)) + 20, h = 28;
         const Rect &a = tip_shown_.anchor;
         const bool below = a.bottom() + 8 + h <= height - 8;
-        const float x = std::clamp(a.x + (a.w - w) / 2, 8.f, std::max(8.f, width - 8 - w));
-        const float y = (below ? a.bottom() + 8 : a.y - 8 - h) + (below ? -4.f : 4.f) * (1 - shown);
-        const Rect r{std::round(x), std::round(y), w, h};
+        const float target_x = std::clamp(a.x + (a.w - target_w) / 2, 8.f, std::max(8.f, width - 8 - target_w));
+        const float target_y = below ? a.bottom() + 8 : a.y - 8 - h;
+        const float glide_ms = tip_was_shown_ ? 140.f : 0.f;
+        const float w = spring(id("tip-w"), target_w, glide_ms);
+        const float x = std::clamp(spring(id("tip-x"), target_x, glide_ms), 8.f, std::max(8.f, width - 8 - w));
+        const float y = spring(id("tip-y"), target_y, glide_ms) + (below ? -4.f : 4.f) * (1 - shown);
+        tip_was_shown_ = true;
+        const Rect r{std::round(x), std::round(y), std::round(w), h};
         p_->set_alpha(shown);
         p_->shadow({r.x, r.y + 3, r.w, r.h}, t.radius_s(), 12, t.shadow.with_alpha(0.6f));
         Color paper = t.elevated;

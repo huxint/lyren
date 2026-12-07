@@ -303,12 +303,13 @@ namespace lyren::ui {
 
         void open_menu(float x, float y, std::vector<MenuItem> items);
         bool menu_open() const {
-            return !menu_.empty();
+            return !menu_.empty() && menu_closed_ < 0;
         }
         // Schedules a transient popup (such as a search suggestion dropdown) drawn above the page at Layer::popup.
-        void set_popover(Rect box, std::move_only_function<void(Ui &, Rect)> body) {
+        void set_popover(Rect box, std::move_only_function<void(Ui &, Rect)> body, bool interactive = true) {
             popover_rect_ = box;
             popover_ = std::move(body);
+            popover_interactive_ = interactive;
         }
         // Keeps keyboard focus on id even when another widget inside an associated popover was pressed this frame.
         void keep_focus(Id id) {
@@ -350,6 +351,7 @@ namespace lyren::ui {
                 close_modal();
             }
             menu_.clear();
+            menu_closed_ = -1;
             popover_ = nullptr;
             prev_layer_rects_.clear();
             pointer_layer_ = Layer::base;
@@ -404,6 +406,7 @@ namespace lyren::ui {
             std::string action_label;
             std::move_only_function<void()> on_action;
             double start = -1, until = 0;
+            bool dismissing = false;
         };
         struct Tip {
             Id id = 0;
@@ -419,6 +422,7 @@ namespace lyren::ui {
         void step_scroll(Scroll &s);
         const std::vector<EditLine> &edit_lines(EditBox &box, std::string_view text, float size, float width);
         void edit_input(Id id, EditBox &box, std::string &text, bool &submitted, float multiline_width = 0);
+        void close_menu();
         void draw_menu();
         void draw_modal();
         void draw_toasts();
@@ -444,9 +448,10 @@ namespace lyren::ui {
         std::flat_map<Id, EditBox> edits_;
         std::vector<MenuItem> menu_;
         float menu_x_ = 0, menu_y_ = 0;
-        double menu_time_ = 0;
+        double menu_time_ = 0, menu_closed_ = -1;
         Rect popover_rect_;
         std::move_only_function<void(Ui &, Rect)> popover_;
+        bool popover_interactive_ = true;
         std::move_only_function<void(Ui &, Rect)> modal_;
         std::move_only_function<void()> modal_on_close_;
         float modal_w_ = 0, modal_h_ = 0;
@@ -455,7 +460,7 @@ namespace lyren::ui {
         std::vector<Toast> toasts_;
         uint64_t toast_serial_ = 0;
         Tip tip_, tip_shown_; // the one asked for this frame, and the one on show (which may be fading out)
-        bool tip_asked_ = false;
+        bool tip_asked_ = false, tip_was_shown_ = false;
         double tip_seen_ = -10; // when one was last visible: the next one along needs no wait
     };
 

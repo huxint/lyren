@@ -334,10 +334,11 @@ namespace lyren::ui {
         }
         pop_clip();
 
-        if (has_clear) {
-            float ch = anim(sub_id(id, 0xc1), clear.hovered ? 1 : 0, 120);
-            p_->icon("circle-x", center(clear_r, 16, 16), t.text_dim.mix(t.text, ch));
-        } else if (const float ka = anim(sub_id(id, 0xc2), !shortcut.empty() && text.empty() && !focused ? 1 : 0, pace::quick); ka > 0.01f && !shortcut.empty()) {
+        if (const float ca = anim_zero(sub_id(id, 0xc3), has_clear ? 1.f : 0.f, pace::quick); ca > 0.01f) {
+            float ch = anim_zero(sub_id(id, 0xc1), clear.hovered ? 1 : 0, 120);
+            p_->icon("circle-x", center(clear_r, 16, 16), t.text_dim.mix(t.text, ch).with_alpha(ca));
+        }
+        if (const float ka = anim(sub_id(id, 0xc2), !shortcut.empty() && text.empty() && !focused ? 1 : 0, pace::quick); ka > 0.01f && !shortcut.empty()) {
             const float bw = std::max(18.f, std::ceil(p_->measure(shortcut, key_st)) + 10);
             const Rect cap{r.right() - 8 - bw, r.y + (r.h - 18) / 2, bw, 18};
             label(cap, shortcut, {.size = key_st.size, .color = t.faint().with_alpha(ka), .features = key_st.features}, Align::center);

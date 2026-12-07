@@ -27,15 +27,15 @@ namespace lyren::ui {
                 fg = white;
                 break;
             case ButtonKind::secondary:
-                bg = t.fill(1.25f + 0.75f * hot + 0.5f * down);
+            case ButtonKind::tonal: {
+                const float on = anim(sub_id(id, 0x5a), kind == ButtonKind::tonal ? 1.f : 0.f, pace::steady);
+                bg = t.fill(1.25f + 0.75f * hot + 0.5f * down).mix(t.accent.with_alpha(0.13f + 0.07f * hot + 0.05f * down), on);
+                fg = t.text.mix(t.accent, on);
                 break;
+            }
             case ButtonKind::ghost:
                 bg = t.fill(1.15f * hot + 0.6f * down);
                 fg = t.text_dim.mix(t.text, hot);
-                break;
-            case ButtonKind::tonal:
-                bg = t.accent.with_alpha(0.13f + 0.07f * hot + 0.05f * down);
-                fg = t.accent;
                 break;
         }
         p_->rect(r, bg, t.round(r.h));
@@ -64,13 +64,14 @@ namespace lyren::ui {
             cursor = wl::Cursor::pointer;
         }
         const auto [hot, down] = feel(id, it);
+        const float on = anim(sub_id(id, 0x5a), active ? 1.f : 0.f, pace::steady);
         Rect bg = r.inset(down * 1.5f);
         if (hot > 0) {
             p_->rect(bg, t.fill((1.25f + 0.65f * down) * hot), t.round(std::min(bg.w, bg.h)));
         }
         const float zoom = (icon_size - down * 1.2f) / icon_size;
         p_->set_zoom(zoom, r.x + r.w / 2, r.y + r.h / 2);
-        p_->icon(icon, center(r, icon_size, icon_size), active ? t.accent : t.text_dim.mix(t.text, hot));
+        p_->icon(icon, center(r, icon_size, icon_size), t.text_dim.mix(t.text, hot).mix(t.accent, on));
         p_->set_zoom(1);
         if (it.hovered && !it.held) {
             tooltip(id, r, tip);
@@ -137,7 +138,9 @@ namespace lyren::ui {
         const float hot_clamped = std::clamp(hot, 0.f, 1.f);
         const float th = 2.6f + 1.4f * hot_clamped;
         const float cy = r.y + r.h / 2;
-        const float filled = std::clamp(r.w * value, 0.f, r.w);
+        const bool dragging = !it.pressed && it.held;
+        const float shown = std::clamp(spring(sub_id(id, 0x53), value, dragging ? 0.f : 180.f), 0.f, 1.f);
+        const float filled = std::clamp(r.w * shown, 0.f, r.w);
         const Color fill = accent ? t.accent : t.text_dim.mix(t.text, hot_clamped);
         p_->wave({r.x, cy - th / 2, r.w, th}, filled, 0, 26, 0, fill, t.text.with_alpha(0.14f));
         const float knob = 10.5f * hot + 1.8f * press;
@@ -192,7 +195,8 @@ namespace lyren::ui {
                 selected = static_cast<int>(i), changed = true;
             }
             const float hot = anim_zero(sub_id(id, 0x100 + i), it.hovered ? 1 : 0, 120);
-            const Color fg = static_cast<int>(i) == selected ? t.text : t.text_dim.mix(t.text, hot * 0.6f);
+            const float on = anim(sub_id(id, 0x200 + i), static_cast<int>(i) == selected ? 1.f : 0.f, pace::quick);
+            const Color fg = t.text_dim.mix(t.text, std::max(on, hot * 0.6f));
             p_->text_in(c, labels[i], {.size = st.size, .color = fg, .features = st.features});
             x += w + gap;
         }
@@ -279,7 +283,8 @@ namespace lyren::ui {
             }
             const float hot = anim_zero(cid, it.hovered ? 1 : 0, 120);
             const bool on = selected == static_cast<int>(i);
-            label(cell, labels[i], t.style(type::label, on ? t.text : t.text_dim.mix(t.text, 0.5f * hot), on ? text::medium : 0), Align::center);
+            const float on_k = anim(sub_id(id, 0x200 + i), on ? 1.f : 0.f, pace::quick);
+            label(cell, labels[i], t.style(type::label, t.text_dim.mix(t.text, std::max(on_k, 0.5f * hot)), on ? text::medium : 0), Align::center);
         }
         return changed;
     }

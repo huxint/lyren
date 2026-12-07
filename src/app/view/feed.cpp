@@ -258,7 +258,8 @@ namespace lyren {
                                                            : "list-music");
                 const float tx = art.right() + 12, tw = c.right() - tx - 52;
                 const bool on = post.track && playback_.is_active(*post.track);
-                p.text(tx, c.y + 28, post.track ? post.track->title : post.card->title, t.style(type::body, on ? t.accent : t.text, text::medium), tw);
+                const float on_k = post.track ? ui.anim(ui::sub_id(id, 1), on ? 1.f : 0.f, pace::steady) : 0.f;
+                p.text(tx, c.y + 28, post.track ? post.track->title : post.card->title, t.style(type::body, t.text.mix(t.accent, on_k), text::medium), tw);
                 std::string sub;
                 if (post.track) {
                     sub = post.track->artist;
@@ -272,12 +273,15 @@ namespace lyren {
                 const Rect knob{c.right() - 44, c.y + (c.h - 32) / 2, 32, 32};
                 if (post.track) {
                     p.rect(knob, t.accent.with_alpha(0.14f + 0.12f * hot), 16);
-                    if (on && playback_.playing()) {
+                    const float eq_k = ui.anim(ui::sub_id(id, 2), on && playback_.playing() ? 1.f : 0.f, pace::quick);
+                    if (eq_k > 0.01f) {
+                        Fade eq_f(p, eq_k);
                         ui.equalizer(ui.id("eq"), ui::center(knob, 13, 13), t.accent, true);
-                    } else {
+                    }
+                    if (eq_k < 0.99f) {
                         Rect glyph = ui::center(knob, 12, 12);
                         glyph.x += 1;
-                        p.icon("play-fill", glyph, t.accent);
+                        p.icon("play-fill", glyph, t.accent.with_alpha(1.f - eq_k));
                     }
                 } else {
                     p.icon("chevron-right", ui::center(knob, 16, 16), t.text_dim.mix(t.text, hot));
@@ -369,10 +373,13 @@ namespace lyren {
                 p.rect(block, t.fill(0.85f), t.radius);
                 // The author's name opens their page.
                 const float author_w = std::min(p.measure(name, body), inner);
-                const auto it = ui.interact(ui.id("author"), {block.x + inset, block.y + inset, author_w, lh});
+                const ui::Id aid = ui.id("author");
+                const auto it = ui.interact(aid, {block.x + inset, block.y + inset, author_w, lh});
                 if (it.hovered) {
                     ui.cursor = wl::Cursor::pointer;
-                    p.rect({block.x + inset, block.y + inset + lh - 4, author_w, 1}, t.accent.with_alpha(0.55f));
+                }
+                if (const float ahot = ui.anim_zero(aid, it.hovered ? 1.f : 0.f, pace::quick); ahot > 0.01f) {
+                    p.rect({block.x + inset, block.y + inset + lh - 4, author_w, 1}, t.accent.with_alpha(0.55f * ahot));
                 }
                 if (it.clicked) {
                     browser_.open_profile(source, quoted.author.id, quoted.author.name, quoted.author.avatar);
@@ -545,10 +552,11 @@ namespace lyren {
         {
             // A like lands with a small swell of its icon. One write at a time: the next click waits for the answer.
             const float pop = ui.spring(ui.id("like-pop"), mark.liked ? 1 : 0, 320, 0.45f);
+            const float like_k = ui.anim(ui.id("like-k"), mark.liked ? 1.f : 0.f, pace::steady);
             const float aw = action_width(ui, label(mark.likes, "Like"));
             ui::Enabled settled(ui, !mark.pending, 1);
             if (action(ui, ui.id("like"), {ax, action_y, aw, look::actions}, mark.liked ? "thumbs-up-fill" : "thumbs-up", mark.likes, word("Like"),
-                       mark.liked ? t.accent : t.text_dim, 1 + 0.4f * std::abs(pop - (mark.liked ? 1.f : 0.f)))) {
+                       t.text_dim.mix(t.accent, like_k), 1 + 0.4f * std::abs(pop - (mark.liked ? 1.f : 0.f)))) {
                 social_.toggle_like(source, post);
             }
             ax += aw + 6;
@@ -556,7 +564,8 @@ namespace lyren {
         if (caps.comments[3]) {
             const float aw = action_width(ui, label(post.comments, "Comment"));
             const bool on = shell_.comments_open(source, Subject::post, post.thread);
-            if (action(ui, ui.id("comments"), {ax, action_y, aw, look::actions}, "message-square", post.comments, word("Comment"), on ? t.accent : t.text_dim)) {
+            const float comm_k = ui.anim(ui.id("comments-k"), on ? 1.f : 0.f, pace::steady);
+            if (action(ui, ui.id("comments"), {ax, action_y, aw, look::actions}, "message-square", post.comments, word("Comment"), t.text_dim.mix(t.accent, comm_k))) {
                 const std::string &art = post.track ? post.track->cover : !post.pictures.empty() ? post.pictures.front().url : post.author.avatar;
                 shell_.toggle_comments(source, Subject::post, post.thread, lyren::trf("{}'s post", post.author.name), art);
             }

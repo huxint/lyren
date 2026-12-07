@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 
 #include "app/view/part.hpp"
 
@@ -16,11 +17,16 @@ namespace lyren {
         void sidebar(ui::Ui &ui, ui::Rect r);
 
     private:
+        void draw_search_popover(ui::Ui &u, ui::Rect box, ui::Id search_id, bool closing, float vis);
+
         int search_sel_ = -1;
         std::string last_search_query_;
-        double search_pop_since_ = -10;
+        double search_pop_since_ = -10, search_pop_closed_ = -1;
         bool search_was_open_ = false;
         bool search_scroll_to_sel_ = false;
+        bool search_pop_history_ = false;
+        ui::Rect search_pop_box_{};
+        std::vector<Browser::Suggestion> search_pop_items_;
         float search_last_px_ = -1.f, search_last_py_ = -1.f;
     };
 

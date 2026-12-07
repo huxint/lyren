@@ -337,10 +337,13 @@ namespace lyren {
             lit.color = mark;
             const float w = p.text(x, baseline, s.substr(a, b - a), lit);
             if (w > 0) {
-                const auto it = ui.interact(ui::sub_id(line_id, mi + 1), {x, y, w, lh});
+                const ui::Id mid = ui::sub_id(line_id, mi + 1);
+                const auto it = ui.interact(mid, {x, y, w, lh});
                 if (it.hovered) {
                     ui.cursor = wl::Cursor::pointer;
-                    p.rect({x, baseline + 2, w, 1}, mark.with_alpha(0.65f));
+                }
+                if (const float hot = ui.anim_zero(mid, it.hovered ? 1.f : 0.f, ui::pace::quick); hot > 0.01f) {
+                    p.rect({x, baseline + 2, w, 1}, mark.with_alpha(0.65f * hot));
                 }
                 if (it.clicked) {
                     clicked = s.substr(ma, mb - ma);
@@ -360,16 +363,17 @@ namespace lyren {
         ui::Rect index, title, album, like, duration;
     };
 
-    inline TrackColumns track_columns(ui::Rect r) {
+    inline TrackColumns track_columns(ui::Rect r, float album_k = -1.f) {
         TrackColumns c;
         r = r.inset(12, 0);
         c.index = ui::cut_left(r, 40);
         ui::cut_left(r, 4);
         c.duration = ui::cut_right(r, 48);
         c.like = ui::cut_right(r, 44);
-        if (r.w > 460) {
-            c.album = ui::cut_right(r, std::round(r.w * 0.36f));
-            ui::cut_right(r, 16);
+        const float k = album_k < 0.f ? (r.w > 460 ? 1.f : 0.f) : std::clamp(album_k, 0.f, 1.f);
+        if (k > 0.01f) {
+            c.album = ui::cut_right(r, std::round(r.w * 0.36f * k));
+            ui::cut_right(r, std::round(16.f * k));
         }
         c.title = r;
         return c;

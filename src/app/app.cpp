@@ -494,6 +494,12 @@ namespace lyren {
             t.stage_accent = shell_.accent(now, true, accent_moving, theme_.stage_accent);
             t.accent = theme_.dark ? t.stage_accent : shell_.accent(now, false, accent_moving, theme_.accent);
         }
+        const double dur = 0.28 * static_cast<double>(t.motion);
+        if (dur > 0 && now >= theme_time_ && now - theme_time_ < dur) {
+            const float k = ui::ease::standard(static_cast<float>((now - theme_time_) / dur));
+            t = t.mix(theme_from_, 1.f - k);
+            accent_moving = true;
+        }
         return t;
     }
 
@@ -640,7 +646,21 @@ namespace lyren {
     void App::apply_config() {
         set_language(config_.config.interface.language);
         std::string errors;
-        theme_ = ui::Theme::from(config_.config, errors, shell_.theme_env);
+        ui::Theme next = ui::Theme::from(config_.config, errors, shell_.theme_env);
+        if (!theme_ready_) {
+            theme_ = frame_theme_ = theme_from_ = std::move(next);
+            theme_ready_ = true;
+        } else {
+            const bool changed = theme_.dark != next.dark || theme_.bg != next.bg || theme_.surface != next.surface || theme_.elevated != next.elevated ||
+                                 theme_.border != next.border || theme_.text != next.text || theme_.text_dim != next.text_dim || theme_.accent != next.accent ||
+                                 theme_.stage_accent != next.stage_accent || theme_.danger != next.danger || theme_.hover != next.hover || theme_.press != next.press ||
+                                 theme_.shadow != next.shadow || theme_.auto_accent != next.auto_accent || theme_.neutral_accent != next.neutral_accent;
+            if (changed && next.motion > 0) {
+                theme_from_ = frame_theme_;
+                theme_time_ = now();
+            }
+            theme_ = std::move(next);
+        }
         if (!errors.empty()) {
             toast(errors.substr(0, errors.find('\n')));
         }
@@ -789,11 +809,11 @@ namespace lyren {
         stage_theme_ = frame_theme_.stage(frame_theme_.stage_accent);
 
         bool floating = window_->client_side() && m > 0;
-        float radius = floating ? theme_.radius_l() : 0;
+        float radius = floating ? frame_theme_.radius_l() : 0;
         if (floating) {
-            p.shadow({0, 0, w, h}, radius, 22, theme_.shadow, true);
+            p.shadow({0, 0, w, h}, radius, 22, frame_theme_.shadow, true);
         }
-        p.rect({0, 0, w, h}, theme_.bg, radius, floating ? theme_.surface_edge(1.1f) : ui::Color{}, floating ? 1 : 0);
+        p.rect({0, 0, w, h}, frame_theme_.bg, radius, floating ? frame_theme_.surface_edge(1.1f) : ui::Color{}, floating ? 1 : 0);
 
         ui.window_radius = radius;
         if (shell_.mini()) {
@@ -840,19 +860,20 @@ namespace lyren {
         const auto &t = mixed;
         ui::Rect r = bar;
         if (window_->client_side() && !window_->fullscreen()) {
+            const float active = ui.anim(ui.id("win-act"), window_->activated() ? 1.f : 0.f, ui::pace::steady);
             ui::Rect ctl = ui::cut_right(r, 3 * 36 + 2 * 4 + 16);
             float x = ctl.x + 4, y = bar.y + (bar.h - 28) / 2;
-            if (window_button(ui.id("win-min"), {x, y, 36, 28}, "minus", 16, false)) {
+            if (window_button(ui.id("win-min"), {x, y, 36, 28}, "minus", 16, false, active)) {
                 window_->minimize();
             }
-            if (window_button(ui.id("win-max"), {x + 40, y, 36, 28}, window_->maximized() ? "copy" : "square", 14, false)) {
+            if (window_button(ui.id("win-max"), {x + 40, y, 36, 28}, window_->maximized() ? "copy" : "square", 14, false, active)) {
                 window_->toggle_maximize();
             }
-            if (window_button(ui.id("win-close"), {x + 80, y, 36, 28}, "x", 16, true)) {
+            if (window_button(ui.id("win-close"), {x + 80, y, 36, 28}, "x", 16, true, active)) {
                 handle_close();
             }
             const float shown = std::clamp(1.f - stage * 2.5f, 0.f, 1.f);
-            const auto brand_style = t.style(ui::type::lead, (window_->activated() ? t.text : t.text_dim).with_alpha(shown), text::semibold);
+            const auto brand_style = t.style(ui::type::lead, t.text_dim.mix(t.text, active).with_alpha(shown), text::semibold);
             float name_w = p.measure("Lyren", brand_style);
             ui::Rect mark = ui::cut_left(r, 52 + name_w);
             p.icon("lyren", {mark.x + 16, bar.y + (bar.h - 18) / 2, 18, 18}, t.accent.with_alpha(shown));
@@ -864,7 +885,7 @@ namespace lyren {
         ui.use_theme(saved);
     }
 
-    bool App::window_button(ui::Id id, ui::Rect r, std::string_view icon, float size, bool close) {
+    bool App::window_button(ui::Id id, ui::Rect r, std::string_view icon, float size, bool close, float active) {
         auto &p = text_->painter;
         auto &ui = main_.ui;
         const auto &t = ui.theme();
@@ -872,11 +893,10 @@ namespace lyren {
         if (it.hovered) {
             ui.cursor = wl::Cursor::pointer;
         }
-        float hot = ui.anim_zero(id, it.hovered ? 1 : 0, ui::pace::quick);
-        bool down = it.held && it.hovered;
-        ui::Color fg = window_->activated() ? t.text : t.text_dim;
+        const auto [hot, down] = ui.feel(id, it, ui::pace::quick);
+        ui::Color fg = t.text_dim.mix(t.text, active);
         if (hot > 0) {
-            p.rect(r, close ? t.danger.with_alpha(hot * (down ? 0.8f : 1)) : (down ? t.press : t.hover).with_alpha(hot), t.radius_s());
+            p.rect(r, close ? t.danger.with_alpha(hot * (1.f - 0.2f * down)) : t.hover.mix(t.press, down).with_alpha(hot), t.radius_s());
         }
         if (close) {
             fg = fg.mix({1, 1, 1, 1}, hot);
@@ -995,22 +1015,29 @@ namespace lyren {
             overlay_.target = renderer_.create_target(display_.display, lyrics_->surface());
             overlay_.hash = 0;
         } else if (!want && lyrics_) {
-            close_desktop_lyrics();
+            if (closing_ || theme_.motion == 0 || shell_.desktop.overlay_closed()) {
+                close_desktop_lyrics();
+            }
         }
-        overlay_.frames.request();
+        if (lyrics_) {
+            overlay_.frames.request();
+        }
     }
 
     void App::close_desktop_lyrics() {
         if (!lyrics_) {
             return;
         }
+        overlay_.frames.reset();
         renderer_.destroy_target(overlay_.target);
         overlay_.target = nullptr;
         lyrics_.reset();
         lyrics_output_ = nullptr;
         lyrics_output_name_.clear();
         text_->shaper.release_surface(text::Shaper::Surface::overlay);
+        overlay_.ui = {};
         overlay_.input = {};
+        overlay_.hash = 0;
     }
 
     void App::render_lyrics() {
@@ -1055,6 +1082,14 @@ namespace lyren {
         present(overlay_, bw, bh, lyrics_->needs_commit(), [this] {
             lyrics_->prepare_present();
         });
+        if (!shell_.desktop.enabled() && shell_.desktop.overlay_closed()) {
+            loop_.defer([this] {
+                if (!shell_.desktop.enabled() && shell_.desktop.overlay_closed()) {
+                    close_desktop_lyrics();
+                }
+            });
+            return;
+        }
         if (display_.input->pointer_focus() == lyrics_.get()) {
             display_.input->set_cursor(overlay_.ui.cursor);
         }
@@ -1068,8 +1103,16 @@ namespace lyren {
 
     void App::toggle_tray_menu(int x, int y) {
         if (tray_menu_) {
+            if (!tray_view_.closing()) {
+                if (tray_anchored_ && theme_.motion > 0) {
+                    tray_view_.close(now());
+                    tray_surface_.frames.request();
+                } else {
+                    close_tray_menu();
+                }
+                return;
+            }
             close_tray_menu();
-            return;
         }
         if (!display_.layer_shell) {
             return;
@@ -1083,6 +1126,19 @@ namespace lyren {
         auto defer_close = [this, gen] {
             loop_.defer([this, gen] {
                 if (tray_gen_ == gen) {
+                    close_tray_menu();
+                }
+            });
+        };
+        auto defer_dismiss = [this, gen] {
+            loop_.defer([this, gen] {
+                if (tray_gen_ != gen || !tray_menu_) {
+                    return;
+                }
+                if (tray_anchored_ && theme_.motion > 0 && !tray_view_.closing()) {
+                    tray_view_.close(now());
+                    tray_surface_.frames.request();
+                } else if (!tray_view_.closing()) {
                     close_tray_menu();
                 }
             });
@@ -1106,11 +1162,11 @@ namespace lyren {
                     on_tray_key(e);
                 },
             .focus =
-                [this, defer_close](bool focused) {
+                [this, defer_dismiss](bool focused) {
                     if (focused) {
                         tray_focused_ = true;
                     } else if (tray_focused_) {
-                        defer_close();
+                        defer_dismiss();
                     }
                 },
         };
@@ -1213,7 +1269,7 @@ namespace lyren {
                 case TrayMenu::Action::show_window:
                     show_window("", source);
                     close_tray_menu();
-                    break;
+                    return;
                 case TrayMenu::Action::toggle_mini: {
                     const bool next = !shell_.mini();
                     shell_.set_mini(next);
@@ -1221,18 +1277,26 @@ namespace lyren {
                         show_window("", source);
                     }
                     close_tray_menu();
-                    break;
+                    return;
                 }
                 case TrayMenu::Action::quit:
                     close_tray_menu();
                     loop_.quit();
-                    break;
+                    return;
                 case TrayMenu::Action::dismiss:
-                case TrayMenu::Action::none:
+                    if (tray_theme_.motion > 0) {
+                        tray_view_.close(t);
+                        tray_surface_.ui.keep_animating();
+                        break;
+                    }
                     close_tray_menu();
+                    return;
+                case TrayMenu::Action::none:
                     break;
             }
-            return;
+        }
+        if (tray_view_.closing()) {
+            tray_menu_->set_input(0, 0, 0, 0);
         }
 
         if (track_switched || tray_surface_.ui.needs_redraw()) {
@@ -1246,6 +1310,10 @@ namespace lyren {
         present(tray_surface_, bw, bh, tray_menu_->needs_commit(), [this] {
             tray_menu_->prepare_present();
         });
+        if (tray_view_.dismissed()) {
+            close_tray_menu();
+            return;
+        }
         if (display_.input->pointer_focus() == tray_menu_.get()) {
             display_.input->set_cursor(tray_surface_.ui.cursor);
         }

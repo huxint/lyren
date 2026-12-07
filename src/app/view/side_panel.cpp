@@ -54,11 +54,17 @@ namespace lyren {
     }
 
     void SidePanel::draw(ui::Ui &ui, Rect slot, float stage) {
+        if (slot.w <= 8.5f) {
+            return;
+        }
         auto &p = ui.painter();
         const auto &t = ui.theme();
+        const float edge_a = smooth01((slot.w - 8.f) / 36.f);
+        Fade edge(p, edge_a);
+        ui::Enabled reachable(ui, panel_ != Kind::none && edge_a >= 0.5f, 1.f);
         // On the stage the panel is a pane of glass over the cover, standing clear of the player below it.
         const Rect frame{slot.x + 8, slot.y, slot.w - 8, slot.h - std::round(4 * stage)};
-        p.rect(frame, t.surface, t.radius_l());
+        p.rect(frame, t.surface, std::min(t.radius_l(), frame.w * 0.5f));
         ui.push_clip(frame);
         auto content = [&](Kind kind, Rect r) {
             if (kind == Kind::queue) {
@@ -92,7 +98,7 @@ namespace lyren {
         ui.label({r.x + 20, r.y + 16, title_w + 1, 28}, lyren::tr("Queue"), title);
         constexpr float row_h = 54;
         const Rect view{r.x + 8, r.y + 58, r.w - 16, r.h - 66};
-        const ui::Id scroll = ui.id("queue");
+        const ui::Id scroll = ui.id("queue-scroll");
 
         float right = r.right() - 14;
         if (ui.icon_button(ui.id("queue-close"), {right - 30, r.y + 15, 30, 30}, "x", 16, false, lyren::tr("Close"))) {
@@ -460,25 +466,30 @@ namespace lyren {
             // Held, the row stops counting as hovered, so the button has to keep itself alive until its release lands.
             const bool pointed = interactive && !dragging_ && (ui.hovering(row) || ui.is_active(row_id) || ui.is_active(remove_id));
             const float hot = ui.anim(row_id, pointed ? 1 : 0, pace::quick);
+            const float on_k = ui.anim(ui::sub_id(row_id, 1), on ? 1.f : 0.f, pace::steady);
             if (row_lift > 0.001f) {
                 p.shadow({row.x + 2, row.y + 2 + 4 * row_lift, row.w - 4, row.h - 4}, t.radius_s(), 14 * row_lift, t.shadow.with_alpha(0.32f * row_lift));
                 p.rect(row.inset(2), t.elevated.with_alpha(0.96f * row_lift), t.radius_s(), t.line(0.6f * row_lift), 1);
                 if (on && lit > 0) {
                     p.rect(row.inset(2), t.accent.with_alpha(0.11f * lit), t.radius_s());
                 }
-            } else if (!on && hot > 0) {
-                p.rect(row.inset(2), t.fill(hot), t.radius_s());
+            } else if (hot > 0 && on_k < 1.f) {
+                p.rect(row.inset(2), t.fill(hot * (1.f - on_k)), t.radius_s());
             }
             const Rect thumb{row.x + 10, row.y + 9, 36, 36};
             cover(ui, thumb, track.cover, t.radius_s());
-            const float text_w = std::max(0.f, row.w - 58 - (pointed || on ? 44 : 12));
-            p.text(row.x + 58, row.y + 23, track.title, t.style(type::label, on ? t.accent : t.text, on ? text::medium : 0), text_w);
+            const float text_w = std::max(0.f, row.w - 58 - (pointed || hot > 0.01f || on || on_k > 0.01f ? 44 : 12));
+            p.text(row.x + 58, row.y + 23, track.title, t.style(type::label, t.text.mix(t.accent, on_k), on ? text::medium : 0), text_w);
             p.text(row.x + 58, row.y + 41, track.artist, t.style(type::caption, t.text_dim), text_w);
-            if (pointed) {
+            if (hot > 0.01f) {
+                Fade fade(p, hot);
+                ui::Enabled reachable(ui, pointed, 1.f);
                 if (ui.icon_button(remove_id, {row.right() - 38, row.y + 13, 28, 28}, "x", 14, false, lyren::tr("Remove"))) {
                     remove = i;
                 }
-            } else if (on) {
+            }
+            if (on_k > 0.01f && hot < 0.99f) {
+                Fade fade(p, on_k * (1.f - hot));
                 ui.equalizer(ui.id("playing"), {row.right() - 31, row.y + 20, 14, 14}, t.accent, playback_.playing());
             }
             if (interactive) {
@@ -520,7 +531,8 @@ namespace lyren {
             ui.keep_animating();
         }
         if (off > 0.5f && t.surface.a > 0.9f) {
-            p.gradient({view.x, view.y, view.w, 12}, t.surface.with_alpha(0.9f), t.surface.with_alpha(0));
+            const float g = std::clamp(off / 16.f, 0.f, 1.f);
+            p.gradient({view.x, view.y, view.w, 12}, t.surface.with_alpha(0.9f * g), t.surface.with_alpha(0));
         }
         ui.end_scroll();
         if (row_motion_.empty() && (drag_from_ >= 0 || remove >= 0)) {

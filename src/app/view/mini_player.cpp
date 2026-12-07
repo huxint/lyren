@@ -37,7 +37,12 @@ namespace lyren {
                     ui.tooltip(art_id, art, lyren::tr("Now playing"));
                 }
             }
+            const float ahot = ui.anim_zero(art_id, it.hovered ? 1.f : 0.f, pace::quick);
             cover(ui, art, track->cover, t.radius, "music");
+            if (ahot > 0.01f) {
+                p.rect(art, ui::Color{0, 0, 0, 0.4f * ahot}, t.radius);
+                p.icon("chevron-up", ui::center(art, 18, 18), white.with_alpha(ahot));
+            }
             if (it.clicked) {
                 shell_.set_mini(false);
                 shell_.stage.show(true);
@@ -69,10 +74,30 @@ namespace lyren {
             ui.label({tx, art.y + 1, tw, 21}, track->title, t.style(type::lead, t.text, text::semibold));
             const float sub_w = std::max(0.f, inner.right() - tx);
             ui.label({tx, art.y + 22, sub_w, 17}, track->artist, t.style(type::caption, t.text_dim));
-            if (const LyricLine *line = playback_.line_at(*track, song_time + lyric_lead); line && !line->text.empty()) {
-                ui.label({tx, art.y + 39, sub_w, 16}, line->text, t.style(type::micro, t.faint()));
+            const LyricLine *line = playback_.line_at(*track, song_time + lyric_lead);
+            const std::string_view next_l = line ? std::string_view(line->text) : std::string_view{};
+            if (next_l != lyric_cur_) {
+                lyric_prev_ = std::move(lyric_cur_);
+                lyric_cur_.assign(next_l);
+                lyric_since_ = ui.now;
+            }
+            const float lk = ui.progress(lyric_since_, 260.f, ui::ease::standard);
+            const Rect lyr_box{tx, art.y + 39, sub_w, 16};
+            if (lk < 1.f || !lyric_cur_.empty()) {
+                ui.push_clip({lyr_box.x, lyr_box.y - 2, lyr_box.w, lyr_box.h + 4});
+                if (lk < 1.f && !lyric_prev_.empty()) {
+                    Fade out_f(p, 1.f - lk);
+                    ui.label({lyr_box.x, lyr_box.y - 4.f * lk, lyr_box.w, lyr_box.h}, lyric_prev_, t.style(type::micro, t.faint()));
+                }
+                if (!lyric_cur_.empty()) {
+                    Fade in_f(p, lk);
+                    ui.label({lyr_box.x, lyr_box.y + 4.f * (1.f - lk), lyr_box.w, lyr_box.h}, lyric_cur_, t.style(type::micro, t.faint()));
+                }
+                ui.pop_clip();
             }
         } else {
+            lyric_cur_.clear();
+            lyric_prev_.clear();
             ui.label({tx, art.y, tw, art.h}, lyren::tr("Nothing playing"), t.style(type::label, t.text_dim));
         }
 

@@ -35,6 +35,7 @@ namespace lyren {
         std::vector<std::string_view> wrap_lines_;
         std::vector<std::string_view> wrap_quoted_;
         std::string replied_buf_;
+        double back_slide_at_ = -10;
     };
 
 } // namespace lyren

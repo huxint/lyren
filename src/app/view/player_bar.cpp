@@ -82,7 +82,7 @@ namespace lyren {
         const auto &t = ui.theme();
         const Track *track = playback_.current();
         const float cy = r.y + r.h / 2;
-        const float step = shell_.compact() ? 34.f : 36.f;
+        const float step = ui.spring(ui.id("stage-left-step"), shell_.compact() ? 34.f : 36.f, pace::glide);
         float x = r.x + 2 - 8 * (1 - shown);
 
         Fade fade(p, shown);
@@ -447,13 +447,14 @@ namespace lyren {
         }
         // Chorus span integrated directly onto the rail: a subtle accent tint along the unplayed chorus segment and a
         // quiet cue dot at the chorus entrance, never colliding with the wave or stealing drag hits.
+        const float chorus_snap = ui.anim_zero(ui.id("chorus-snap"), has_chorus && snap_chorus && reaching ? 1.f : 0.f, pace::quick);
         if (has_chorus && chorus_right > chorus_left) {
             const float unplayed_l = std::max(chorus_left, sx + filled);
             if (chorus_right > unplayed_l) {
                 p.rect({unplayed_l, cy - thickness / 2, chorus_right - unplayed_l, thickness}, t.accent.with_alpha(0.28f + 0.22f * hot_clamped), thickness / 2);
             }
             if (chorus_left >= sx + filled - 1.f) {
-                const float dot = 3.6f + 1.4f * (snap_chorus && reaching ? 1.f : hot_clamped * 0.5f);
+                const float dot = 3.6f + 1.4f * std::max(chorus_snap, hot_clamped * 0.5f);
                 p.rect({chorus_left - dot / 2, cy - dot / 2, dot, dot}, t.accent.with_alpha(0.72f + 0.28f * hot_clamped), dot / 2);
             }
         }
@@ -520,15 +521,16 @@ namespace lyren {
 
         // Group 1: Volume (a narrow window keeps only its icon, and the wheel turns it over either).
         const float slider_w = ui.spring(ui.id("volume-w"), compact ? 0.f : 76.f, pace::glide);
+        const float vol_k = std::clamp(slider_w / 76.f, 0.f, 1.f);
         const Rect slider{r.right() - 2 - slider_w, cy - 10, slider_w, 20};
         float volume = playback_.volume();
         if (slider_w > 8) {
-            Fade fade(p, std::clamp(slider_w / 76.f, 0.f, 1.f));
+            Fade fade(p, vol_k);
             if (ui.slider(ui.id("volume"), slider, volume, false)) {
                 playback_.set_volume(volume);
             }
         }
-        const Rect speaker{slider.x - (slider_w > 8 ? 36.f : 32.f), cy - 16, 32, 32};
+        const Rect speaker{slider.x - std::lerp(32.f, 36.f, vol_k), cy - 16, 32, 32};
         const bool silent = volume == 0;
         if (ui.icon_button(ui.id("mute"), speaker, silent ? "volume-x" : volume < 0.5f ? "volume-1" : "volume-2", 18, false, lyren::tr(silent ? "Unmute" : "Mute"))) {
             playback_.toggle_mute();
@@ -540,8 +542,8 @@ namespace lyren {
             ui.redraw();
         }
 
-        const float step = compact ? 34.f : 36.f;
-        const float group_gap = compact ? 10.f : 14.f;
+        const float step = std::lerp(34.f, 36.f, vol_k);
+        const float group_gap = std::lerp(10.f, 14.f, vol_k);
 
         // Group 2: Right-sliding panels (queue + stage comments), desktop lyrics, and active page-mode sleep indicator.
         // Keeping comments beside queue preserves spatial causality and caps the right side at 4 icons (232 px) in every state.
