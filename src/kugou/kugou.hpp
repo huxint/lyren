@@ -39,8 +39,11 @@ namespace lyren::kugou {
         Task<Result<Stream>> stream(Track track, Quality quality) override;
         Task<Result<std::vector<LyricLine>>> lyrics(Track track) override;
         Task<Result<std::vector<Track>>> tracks(Card card) override;
+        Task<Result<PlaylistInfo>> playlist(Card card) override;
         Task<Result<std::vector<Card>>> recommended_playlists() override;
         Task<Result<std::vector<Card>>> toplists() override;
+        Task<Result<std::vector<Track>>> new_songs(std::string area) override;
+        Task<Result<Batch>> new_albums(std::string area, int offset) override;
         Task<Result<Categories>> categories() override;
         Task<Result<Batch>> square(std::string category, int offset) override;
         Task<Result<AlbumInfo>> album(std::string id) override;

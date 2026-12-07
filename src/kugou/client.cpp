@@ -192,6 +192,15 @@ namespace lyren::kugou {
         co_return parse_response(plain, true).transform([](const auto &) {});
     }
 
+    void Client::ensure_mid() {
+        if (get("mid").empty()) {
+            session["mid"] = crypto::random_hex(32);
+            if (on_session) {
+                on_session();
+            }
+        }
+    }
+
     Task<Result<void>> Client::ensure_account() {
         if (!logged_in()) {
             co_return std::unexpected("Sign in to KuGou Music and try again");
@@ -200,20 +209,32 @@ namespace lyren::kugou {
     }
 
     Task<Result<void>> Client::ensure_device() {
-        if (get("mid").empty()) {
-            session["mid"] = crypto::random_hex(32);
-        }
+        ensure_mid();
         if (!get("dfid").empty() && get("dfid") != "-") {
             co_return Result<void>{};
         }
-        const std::string secret = random_secret();
-        auto req = co_await ok(device_request(secret));
-        auto reply = co_await ok(co_await send(std::move(req), net::Retry::never));
-        session["dfid"] = co_await ok(parse_device_response(reply, secret));
-        if (on_session) {
-            on_session();
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            const std::string secret = random_secret();
+            auto req = co_await ok(device_request(secret));
+            auto reply = co_await ok(co_await send(std::move(req), net::Retry::never));
+            if (auto dfid = parse_device_response(reply, secret)) {
+                session["dfid"] = std::move(*dfid);
+                if (on_session) {
+                    on_session();
+                }
+                co_return Result<void>{};
+            } else {
+                // Retry once when KuGou returns status=1, error_code=0 with empty data (transient risk-cluster drop).
+                const auto plain = decrypt_cloud_response(reply, secret);
+                const auto parsed = plain ? parse_response(*plain, true) : Result<json::Value>{std::unexpected("")};
+                const bool empty_data = parsed && json::field(*parsed, "data").is_array() && json::field(*parsed, "data").empty();
+                if (attempt == 0 && empty_data) {
+                    continue;
+                }
+                co_return std::unexpected(std::move(dfid).error());
+            }
         }
-        co_return Result<void>{};
+        co_return std::unexpected(std::string(tr("KuGou Music returned an invalid device registration")));
     }
 
     Task<Result<std::string>> Client::send(net::Request req, net::Retry retry) {

@@ -544,3 +544,40 @@ TEST_CASE("Bodian refuses missing and malformed profile data for the signed-in a
     malformed = true;
     CHECK_FALSE(run(loop, provider.profile("42")));
 }
+
+TEST_CASE("Bodian playlist detail populates cover, plays, saves, tags, and search_suggest parses tips") {
+    test::Server server([&](std::string_view req) {
+        if (req.starts_with("GET /service/playlist/500/musicList?")) {
+            return test::ok(R"({"code":200,"data":{"total":1,"list":[{"id":101,"name":"晴天","artist":"周杰伦","duration":269}]}})");
+        }
+        if (req.starts_with("GET /service/playlist/info/500?")) {
+            CHECK(req.contains("source=5"));
+            return test::ok(R"({"code":200,"data":{"id":500,"name":"我喜欢","pic":"https://img/liked.jpg","creatorId":42,"creatorName":"听友",
+                "description":"  收藏  ","playNum":9001,"collectedCnt":321,"musicCount":1,"isPrivate":0,"categories":[{"id":1,"name":"流行"}]}})");
+        }
+        if (req.starts_with("GET /search/tip/list?")) {
+            return test::ok(R"({"code":200,"data":{"resultList":["陈奕迅","陈奕迅 孤勇者",""]}})");
+        }
+        return test::ok(R"({"code":500,"msg":"unexpected"})");
+    });
+    Loop loop;
+    net::Http http;
+    bodian::Bodian provider(loop, http, server.url() + '/');
+
+    auto info = run(loop, provider.playlist({.source = Source::bodian, .id = "5:500", .owned = true}));
+    REQUIRE(info);
+    CHECK(info->title == "我喜欢");
+    CHECK(info->cover == "https://img/liked.jpg");
+    CHECK(info->creator == "听友");
+    CHECK(info->creator_id == "42");
+    CHECK(info->about == "收藏");
+    CHECK(info->play_count == 9001);
+    CHECK(info->subscribed_count == 321);
+    CHECK(info->tags == std::vector<std::string>{"流行"});
+    CHECK(info->collectable == false);
+    REQUIRE(info->tracks.size() == 1);
+
+    auto tips = run(loop, provider.search_suggest("陈奕迅"));
+    REQUIRE(tips);
+    CHECK(*tips == std::vector<std::string>{"陈奕迅", "陈奕迅 孤勇者"});
+}

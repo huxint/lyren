@@ -38,6 +38,7 @@ namespace lyren::kugou {
         Result<net::Request> device_request(std::string_view secret) const;
         Result<net::Request> cloud_request(std::string url, std::string_view plain_body, std::string_view secret, bool signed_base64 = false) const;
         Task<Result<void>> write_cloud(std::string url, std::string body, bool signed_base64);
+        void ensure_mid();
         Task<Result<void>> ensure_account();
         Task<Result<void>> ensure_device();
         Task<Result<std::string>> send(net::Request req, net::Retry retry = net::Retry::network);

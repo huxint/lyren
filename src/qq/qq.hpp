@@ -46,6 +46,7 @@ namespace lyren::qq {
     Result<std::vector<Track>> parse_new_songs(const Reply &reply);
     Result<Batch> parse_new_albums(const Reply &reply, int offset = 0);
     Result<Batch> parse_search(const Reply &reply, SearchKind kind, int limit);
+    Result<std::vector<std::string>> parse_suggest(std::string_view body);
     Result<void> parse_playlist_write(const Reply &reply);
     Result<void> parse_playlist_order_write(const Reply &reply);
     Result<CommentPage> parse_comments(const Reply &reply, bool replies = false);
@@ -81,10 +82,12 @@ namespace lyren::qq {
         Task<Result<void>> initialize() override;
 
         Task<Result<Batch>> search(std::string query, SearchKind kind, int offset, int limit) override;
+        Task<Result<std::vector<std::string>>> search_suggest(std::string query) override;
         Task<Result<Track>> track_detail(std::string id) override;
         Task<Result<Stream>> stream(Track track, Quality quality) override;
         Task<Result<std::vector<LyricLine>>> lyrics(Track track) override;
         Task<Result<std::vector<Track>>> tracks(Card card) override;
+        Task<Result<PlaylistInfo>> playlist(Card card) override;
 
         Task<Result<std::vector<Card>>> recommended_playlists() override;
         Task<Result<std::vector<Card>>> toplists() override;

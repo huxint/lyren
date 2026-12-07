@@ -67,7 +67,7 @@ namespace lyren {
         std::weak_ptr<const PlaylistInfo> caption_playlist_;
         Language caption_language_{};
         int caption_count_ = -1;
-        std::string playlist_songs_, playlist_plays_, playlist_preview_;
+        std::string playlist_songs_, playlist_plays_, playlist_saves_, playlist_preview_;
 
         // Cached listening stats and pinned cache size to avoid per-frame work.
         int stats_range_ = 0;

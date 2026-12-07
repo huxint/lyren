@@ -89,24 +89,16 @@ namespace lyren::qishui {
     Task<Result<void>> Client::initialize() {
         cookies_ = net::CookieJar::from_netscape(get("cookie_jar"));
         bool changed = false;
-        for (std::string_view name : {"device_id", "iid", "search_device_id", "search_iid"}) {
-            if (!get("signer_url").empty() && !name.starts_with("search_")) {
-                continue;
-            }
-            if (get(name).empty()) {
-                const auto random = crypto::random_hex(16);
-                uint64_t value;
-                std::from_chars(random.data(), random.data() + random.size(), value, 16);
-                session[name] = std::to_string(1000000000000000ull + value % 9000000000000000ull);
-                changed = true;
-            }
-        }
-        if (get("search_cdid").empty()) {
-            session["search_cdid"] = crypto::random_uuid();
-            session["search_first_use"] = std::to_string(unix_timestamp());
-            changed = true;
-        }
         if (get("signer_url").empty()) {
+            for (std::string_view name : {"device_id", "iid"}) {
+                if (get(name).empty()) {
+                    const auto random = crypto::random_hex(16);
+                    uint64_t value;
+                    std::from_chars(random.data(), random.data() + random.size(), value, 16);
+                    session[name] = std::to_string(1000000000000000ull + value % 9000000000000000ull);
+                    changed = true;
+                }
+            }
             if (get("fp").empty()) {
                 session["fp"] = get("device_id");
             }
@@ -211,27 +203,13 @@ namespace lyren::qishui {
         co_return co_await send(std::move(request), operation == Operation::write ? net::Retry::never : net::Retry::network);
     }
 
-    Task<Result<Json>> Client::android_search(std::string type, std::string query, std::string cursor, int count) {
-        const auto now = unix_timestamp<std::chrono::milliseconds>();
-        constexpr std::string_view head = "device_platform=android&os=android&ssmix=a&cdid=";
-        constexpr std::string_view mid = "&channel=xiaomi_8478_64&aid=386088&app_name=luna&package=com.luna.music&version_code=100198030&version_name=19.8.0"
-                                         "&manifest_version_code=100198030&update_version_code=100198030&hybrid_version_code=100198030&resolution=1080%2A1920&dpi=480"
-                                         "&device_type=ABR-AL80&device_brand=HUAWEI&device_model=ABR-AL80&android_device_type=default&language=zh&os_api=35&os_version=15"
-                                         "&ac=wifi&save_power=0&font_size=1.00&luna_first_launch_apk_type=normal_apk&luna_apk_type=normal_apk"
-                                         "&diversion_channel_name=xiaomi_8478_64"
-                                         "&diversion_category_level_two=Xiaomi%E5%95%86%E5%BA%97-%E8%87%AA%E7%84%B6"
-                                         "&diversion_category_level_one=%E5%8E%82%E5%95%86%E5%95%86%E5%BA%97-%E8%87%AA%E7%84%B6"
-                                         "&is_car_play=0&battery=0.99&network_speed=10156&tz_name=Asia%2FShanghai&tz_offset=28800&luna_register_time=";
-        constexpr std::string_view tail = "&charge=0&output_device_type=Phone&volume=1.00&brightness=0.08&need_personal_recommend=1&is_teen_mode=0&sim_region=cn&iid=";
-        std::string url =
-            std::format("{}/luna/search/{}?{}{}{}{}{}&device_id={}&_rticket={}&q={}&cursor={}&count={}", api_base, type, head, encoding::url_encode(get("search_cdid")), mid,
-                        encoding::url_encode(get("search_first_use")), std::string(tail) + encoding::url_encode(get("search_iid")), encoding::url_encode(get("search_device_id")),
-                        now, encoding::url_encode(query), cursor.empty() ? std::string("0") : encoding::url_encode(cursor), count);
-        net::Request request{.url = std::move(url),
-                             .headers = {"User-Agent: com.luna.music/100198030 (Linux; U; Android 15; zh_CN_#Hans; ABR-AL80; Build/V417IR;tt-ok/3.12.13.19)",
-                                         "Content-Type: application/json; charset=UTF-8"},
-                             .follow_redirects = false,
-                             .cookie_jar = cookies_};
+    Task<Result<Json>> Client::web_get(std::string path, Query query) {
+        std::string url = api_base + path + "?aid=386088&app_name=luna_web&device_platform=web";
+        if (!query.empty()) {
+            url += '&';
+            url += encoding::query_string(query);
+        }
+        net::Request request{.url = std::move(url), .headers = {"User-Agent: Mozilla/5.0"}, .follow_redirects = false, .cookie_jar = cookies_};
         co_return co_await send(std::move(request), net::Retry::network);
     }
 

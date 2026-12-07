@@ -326,35 +326,70 @@ TEST_CASE("Qishui media selects full audio, decodes stream keys and retains word
     CHECK(krc[0].words[1].start_ms == 14900);
 }
 
-TEST_CASE("Qishui anonymous search keeps Android parameters separate from signed PC requests") {
-    std::atomic<int> requests = 0;
+TEST_CASE("Qishui anonymous search uses web parameters, routes tracks to /luna/search/all, and parses suggest and playlist details") {
+    std::atomic<int> album_requests = 0;
     test::Server api([&](std::string_view request) {
-        CHECK(request.starts_with("GET /luna/search/track?"));
-        CHECK(request.contains("device_platform=android"));
-        CHECK(request.contains("aid=386088"));
-        CHECK(request.contains("count=30"));
-        CHECK(request.contains("User-Agent: com.luna.music/100198030"));
         CHECK_FALSE(request.contains("x-helios:"));
-        CHECK_FALSE(request.contains("app_name=luna_pc"));
-        CHECK(request.contains(++requests == 1 ? "cursor=0&" : "cursor=30&"));
-        return test::ok(requests == 1 ? R"({"result_groups":[{"id":"tracks","has_more":true,"next_cursor":"30","data":[{"entity":{"track":{"id":"1","name":"歌曲"}}}]}]})"
-                                      : R"({"result_groups":[{"id":"tracks","has_more":false,"next_cursor":"","data":[]}]})");
+        if (request.starts_with("GET /luna/search/all?")) {
+            CHECK(request.contains("app_name=luna_web"));
+            CHECK(request.contains("device_platform=web"));
+            CHECK(request.contains("cursor=0&"));
+            return test::ok(R"({"result_groups":[{"id":"tracks","has_more":false,"next_cursor":"","data":[{"entity":{"track":{"id":"1","name":"歌曲"}}}]}]})");
+        }
+        if (request.starts_with("GET /luna/search/album?")) {
+            CHECK(request.contains("app_name=luna_web"));
+            CHECK(request.contains(++album_requests == 1 ? "cursor=0&" : "cursor=20&"));
+            return test::ok(album_requests == 1
+                                ? R"({"result_groups":[{"id":"albums","has_more":true,"next_cursor":"20","data":[{"entity":{"album":{"id":"a1","name":"专辑"}}}]}]})"
+                                : R"({"result_groups":[{"id":"albums","has_more":false,"next_cursor":"","data":[]}]})");
+        }
+        if (request.starts_with("GET /luna/pc/sug?")) {
+            CHECK(request.contains("app_name=luna_web"));
+            return test::ok(R"({"sugs":[{"suggestion":"陈奕迅"},{"suggestion":"陈奕迅"},{"suggestion":"富士山下"}]})");
+        }
+        if (request.starts_with("GET /luna/pc/playlist/detail?")) {
+            return test::ok(R"({"has_more":false,"playlist":{"id":"pl1","title":"我喜欢的音乐","desc":"  夜听  ",
+                "owner":{"id":"u7","nickname":"听友"},
+                "url_cover":{"uri":"p/c","urls":["https://p3.example/"],"template_prefix":"tplv"},
+                "stats":{"count_played":1200,"count_collected":88},"count_tracks":1,"is_private":false,"type":1,"is_collected":false},
+                "media_resources":[{"type":"track","entity":{"track":{"id":"t1","name":"晴天"}}}]})");
+        }
+        return test::ok(R"({"status_code":1})");
     });
     Loop loop;
     net::Http http;
     qishui::Qishui service(loop, http);
     service.client.api_base = api.url();
     REQUIRE(run(loop, service.initialize()));
-    const auto device = service.session().at("search_device_id");
-    CHECK(device != service.session().at("search_iid"));
-    auto first = run(loop, service.search("歌", SearchKind::tracks, 0, 30));
+
+    auto tracks = run(loop, service.search("歌", SearchKind::tracks, 0, 30));
+    REQUIRE(tracks);
+    REQUIRE(tracks->tracks.size() == 1);
+    CHECK(tracks->next_offset == -1);
+
+    auto first = run(loop, service.search("歌", SearchKind::albums, 0, 20));
     REQUIRE(first);
     CHECK(first->next_offset == 1);
-    auto second = run(loop, service.search("歌", SearchKind::tracks, first->next_offset, 30));
+    auto second = run(loop, service.search("歌", SearchKind::albums, first->next_offset, 20));
     REQUIRE(second);
     CHECK(second->next_offset == -1);
-    CHECK(service.session().at("search_device_id") == device);
-    CHECK(requests == 2);
+    CHECK(album_requests == 2);
+
+    auto sugs = run(loop, service.search_suggest("陈奕迅"));
+    REQUIRE(sugs);
+    CHECK(*sugs == std::vector<std::string>{"陈奕迅", "富士山下"});
+
+    auto info = run(loop, service.playlist({.source = Source::qishui, .id = "pl1"}));
+    REQUIRE(info);
+    CHECK(info->title == "我喜欢的音乐");
+    CHECK(info->cover == "https://p3.example/p/c~tplv-resize:{size}:{size}.png");
+    CHECK(info->creator == "听友");
+    CHECK(info->creator_id == "u7");
+    CHECK(info->about == "夜听");
+    CHECK(info->play_count == 1200);
+    CHECK(info->subscribed_count == 88);
+    CHECK(info->collectable == false);
+    REQUIRE(info->tracks.size() == 1);
 }
 
 TEST_CASE("Qishui public discovery reads nested playlists and deduplicates the recommendation feed") {

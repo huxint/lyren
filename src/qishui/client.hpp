@@ -36,7 +36,7 @@ namespace lyren::qishui {
         bool logged_in() const;
         Task<Result<void>> initialize();
         Task<Result<Json>> call(std::string path, Query query = {}, std::optional<std::string> body = {}, Operation operation = Operation::read);
-        Task<Result<Json>> android_search(std::string type, std::string query, std::string cursor, int count);
+        Task<Result<Json>> web_get(std::string path, Query query = {});
         Task<Result<Json>> public_get(std::string url);
 
         // The endpoint override is used by protocol tests, never persisted with account data.

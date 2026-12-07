@@ -400,7 +400,7 @@ namespace lyren {
                 route_.list = cached_list(route_.card, page, true);
             }
             const auto &list = route_.list;
-            if (list && list->playlist) {
+            if (page == Page::playlist && list && list->playlist) {
                 apply_playlist(route_.card, *list->playlist);
             }
             if (list && !list->busy()) {
@@ -409,7 +409,7 @@ namespace lyren {
                 const double now = env_.now();
                 const bool expired = swr_page && list->loaded && now - list->fetched_at >= 300.0;
                 const bool daily_rolled = page == Page::daily && list->loaded && list->daily_slot && list->daily_slot != daily_slot_;
-                const bool missing_details = page == Page::playlist && !list->playlist;
+                const bool missing_details = (page == Page::playlist || (page == Page::liked && !lib.liked.id.empty())) && !list->playlist;
                 const bool busy_write = page == Page::playlist && (list->ordering || list->saving_order || library_.writing(route_.card.source, route_.card.id));
                 if (!list->loaded || empty_error) {
                     spawn(load_list(list, page, route_.card, false));
@@ -783,28 +783,35 @@ namespace lyren {
             } else {
                 r = std::unexpected(album.error());
             }
-        } else if (page == Page::playlist) {
-            auto info = co_await provider.playlist(card);
-            if (gen != list->gen || account_gen != lib.account_gen) {
-                co_return;
-            }
-            if (info) {
-                r = std::move(info->tracks);
-                if (info->collected) {
-                    info->collected = library_.reconcile(card.source, Library::Preference::playlist, card.id, *info->collected, revision);
+        } else if (page == Page::playlist || page == Page::liked) {
+            if (page == Page::playlist || !lib.liked.id.empty()) {
+                auto info = co_await provider.playlist(page == Page::liked ? lib.liked : card);
+                if (gen != list->gen || account_gen != lib.account_gen) {
+                    co_return;
                 }
-                list->playlist = std::make_shared<PlaylistInfo>(std::move(*info));
-                each_route([&](Route &route) {
-                    if (route.page == Page::playlist && same(route.card, card)) {
-                        apply_playlist(route.card, *list->playlist);
+                if (info) {
+                    r = std::move(info->tracks);
+                    if (page == Page::playlist && info->collected) {
+                        info->collected = library_.reconcile(card.source, Library::Preference::playlist, card.id, *info->collected, revision);
                     }
-                });
-            } else {
-                r = std::unexpected(info.error());
-            }
-        } else if (page == Page::liked) {
-            if (!lib.liked.id.empty()) {
-                r = co_await provider.tracks(lib.liked);
+                    list->playlist = std::make_shared<PlaylistInfo>(std::move(*info));
+                    if (page == Page::playlist) {
+                        each_route([&](Route &route) {
+                            if (route.page == Page::playlist && same(route.card, card)) {
+                                apply_playlist(route.card, *list->playlist);
+                            }
+                        });
+                    } else {
+                        if (!list->playlist->cover.empty()) {
+                            lib.liked.cover = list->playlist->cover;
+                        }
+                        if (list->playlist->commentable) {
+                            lib.liked.commentable = *list->playlist->commentable;
+                        }
+                    }
+                } else {
+                    r = std::unexpected(info.error());
+                }
             }
         } else if (page == Page::daily) {
             r = co_await provider.features.daily.songs();
@@ -1142,6 +1149,9 @@ namespace lyren {
                 } else if (!event.on && it != tracks.end()) {
                     tracks.erase(it);
                     changed = true;
+                }
+                if (changed && list->playlist) {
+                    list->playlist->count = static_cast<int>(tracks.size());
                 }
                 if (changed && selection_.list == &tracks) {
                     reset_selection();

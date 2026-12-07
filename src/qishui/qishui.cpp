@@ -137,6 +137,40 @@ namespace lyren::qishui {
             return result;
         }
 
+        PlaylistInfo playlist_detail(const Json &value, bool owned, bool chart = false) {
+            PlaylistInfo info;
+            info.title = json::text(value, "title");
+            info.cover = image(json::field(value, "url_cover"));
+            const auto &owner = json::field(value, "owner");
+            info.creator = json::text(owner, "nickname");
+            info.creator_id = json::text(owner, "id");
+            info.about = std::string(trim(json::text_view(json::field(value, "desc"))));
+            const auto &stats = json::field(value, "stats");
+            if (const auto &v = json::field(stats, "count_played"); v.is_number()) {
+                info.play_count = std::max<int64_t>(0, static_cast<int64_t>(json::number(v)));
+            }
+            if (const auto &v = json::field(stats, "count_collected"); v.is_number()) {
+                info.subscribed_count = std::max<int64_t>(0, static_cast<int64_t>(json::number(v)));
+            }
+            if (const auto &total = json::field(json::field(value, "resource_cnt"), "track_cnt"); total.is_number()) {
+                info.count = json::count(total);
+            } else if (const auto &tracks = json::field(value, "count_tracks"); tracks.is_number()) {
+                info.count = json::count(tracks);
+            }
+            if (chart) {
+                info.commentable = false;
+                info.collectable = false;
+            } else {
+                const bool is_private = json::boolean(json::field(value, "is_private"));
+                info.commentable = !is_private;
+                info.collectable = !owned && !is_private && json::number(json::field(value, "type")) != 1;
+                if (const auto &v = json::field(value, "is_collected"); v.is_boolean()) {
+                    info.collected = json::boolean(v);
+                }
+            }
+            return info;
+        }
+
         Result<std::vector<Card>> card_list(std::span<const Json> items, CardKind kind) {
             std::vector<Card> result;
             result.reserve(items.size());
@@ -654,6 +688,19 @@ namespace lyren::qishui {
         return {};
     }
 
+    Task<Result<std::vector<std::string>>> Qishui::search_suggest(std::string query) {
+        auto response = co_await ok(co_await client.web_get("/luna/pc/sug", {{"q", std::move(query)}}));
+        std::vector<std::string> out;
+        StringHashSet seen;
+        for (const auto &item : json::array(json::field(response, "sugs"))) {
+            auto text = json::text(item, "suggestion");
+            if (!text.empty() && seen.insert(text).second) {
+                out.push_back(std::move(text));
+            }
+        }
+        co_return out;
+    }
+
     Task<Result<Batch>> Qishui::search(std::string query, SearchKind kind, int offset, int limit) {
         if (!capabilities.supports_search(kind)) {
             co_return std::unexpected("Unsupported search category");
@@ -662,7 +709,8 @@ namespace lyren::qishui {
         auto page = co_await ok(begin_page(std::string("search:") + type, query, offset));
         Result<Json> response;
         if (client.get("signer_url").empty()) {
-            response = co_await client.android_search(type, std::move(query), page.cursor, limit);
+            const std::string path = kind == SearchKind::tracks ? "/luna/search/all" : std::string("/luna/search/") + type;
+            response = co_await client.web_get(path, {{"q", std::move(query)}, {"cursor", page.cursor.empty() ? "0" : page.cursor}, {"count", std::to_string(limit)}});
         } else {
             Query fields{{"q", query},         {"cursor", page.cursor}, {"search_id", page.search_id}, {"search_method", "input"},
                          {"debug_params", ""}, {"from_search_id", ""},  {"search_scene", "main"},      {"scene_name", "search"}};
@@ -738,13 +786,7 @@ namespace lyren::qishui {
         co_return qishui::parse_lyrics(json::text_view(json::field(lyric, "content")), json::text_view(json::field(lyric, "type")));
     }
 
-    Task<Result<std::vector<Track>>> Qishui::tracks(Card resource) {
-        if (resource.kind == CardKind::album) {
-            co_return (co_await ok(co_await album(resource.id))).tracks;
-        }
-        if (resource.kind == CardKind::artist) {
-            co_return (co_await ok(co_await artist_songs(resource.id, 0))).tracks;
-        }
+    Task<Result<PlaylistInfo>> Qishui::playlist(Card resource) {
         if (resource.id.starts_with("top:")) {
             const auto encoded = encoding::url_encode(std::string_view(resource.id).substr(4));
             Result<Json> response = std::unexpected("");
@@ -758,17 +800,27 @@ namespace lyren::qishui {
             if (!chart.is_object()) {
                 co_return std::unexpected("Qishui Music returned no chart");
             }
-            co_return track_list(json::array(json::field(chart, "track_ranks")));
+            PlaylistInfo info = playlist_detail(chart, false, true);
+            info.tracks = co_await ok(track_list(json::array(json::field(chart, "track_ranks"))));
+            info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
+            co_return info;
         }
-        std::vector<Track> result;
+        PlaylistInfo info;
+        bool has_meta = false;
         std::string cursor, session;
         StringHashSet cursors;
         for (;;) {
             Query query{{"playlist_id", resource.id}, {"cursor", cursor}, {"count", "100"}, {"session_id", session}, {"reverse", "false"}, {"ab_param", ""}};
             auto response = co_await ok(co_await client.call("/luna/pc/playlist/detail", std::move(query)));
+            if (!has_meta) {
+                if (const auto &pl = json::field(response, "playlist"); pl.is_object()) {
+                    info = playlist_detail(pl, resource.owned);
+                    has_meta = true;
+                }
+            }
             const auto &items = response.contains("media_resources") ? json::field(response, "media_resources") : json::field(response, "tracks");
             auto parsed = co_await ok(track_list(json::array(items)));
-            result.append_range(std::views::as_rvalue(parsed));
+            info.tracks.append_range(std::views::as_rvalue(parsed));
             if (!json::boolean(json::field(response, "has_more"))) {
                 break;
             }
@@ -778,7 +830,20 @@ namespace lyren::qishui {
                 co_return std::unexpected("Qishui Music returned an invalid playlist continuation");
             }
         }
-        co_return result;
+        info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
+        co_return info;
+    }
+
+    Task<Result<std::vector<Track>>> Qishui::tracks(Card resource) {
+        if (resource.kind == CardKind::album) {
+            co_return (co_await ok(co_await album(resource.id))).tracks;
+        }
+        if (resource.kind == CardKind::artist) {
+            co_return (co_await ok(co_await artist_songs(resource.id, 0))).tracks;
+        }
+        co_return (co_await playlist(std::move(resource))).transform([](PlaylistInfo r) {
+            return std::move(r.tracks);
+        });
     }
 
     Task<Result<std::vector<Card>>> Qishui::recommended_playlists() {

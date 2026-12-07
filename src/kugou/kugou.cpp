@@ -11,6 +11,7 @@
 
 #include "core/crypto.hpp"
 #include "core/encoding.hpp"
+#include "core/log.hpp"
 #include "core/time.hpp"
 #include "kugou/json.hpp"
 
@@ -392,13 +393,19 @@ namespace lyren::kugou {
         capabilities.comment_replies = true;
         capabilities.qr_login = true;
         reload_after_edit = true;
+        release_categories[0] = {{"1", "Chinese"}, {"2", "Western"}, {"4", "Korea"}, {"5", "Japan"}};
+        release_categories[1] = {{"1", "Chinese"}, {"2", "Western"}, {"4", "Korea"}, {"5", "Japan"}};
         features.daily.songs = [this] {
             return daily_songs();
         };
     }
 
     Task<Result<void>> Kugou::initialize() {
-        co_return co_await client.ensure_device();
+        client.ensure_mid();
+        if (auto ready = co_await client.ensure_device(); !ready) {
+            log::debug("kugou device registration skipped: {}", ready.error());
+        }
+        co_return Result<void>{};
     }
 
     static Task<Result<Value>> playlist_page(Client &client, int page, int page_size) {
@@ -625,7 +632,12 @@ namespace lyren::kugou {
     }
 
     Task<Result<Stream>> Kugou::stream(Track track, Quality quality) {
-        co_await ok(co_await client.ensure_device());
+        if (logged_in()) {
+            co_await ok(co_await client.ensure_device());
+        } else {
+            client.ensure_mid();
+            (void)co_await client.ensure_device();
+        }
         auto query = client.common();
         if (logged_in()) {
             query.insert({{"userid", client.get("userid")}, {"token", client.get("token")}});
@@ -1036,10 +1048,54 @@ namespace lyren::kugou {
         co_return result;
     }
 
+    Task<Result<std::vector<Track>>> Kugou::new_songs(std::string area) {
+        auto page =
+            co_await ok(co_await song_page("http://mobilecdnbj.kugou.com/api/v3/rank/newsong",
+                                           {{"version", "9108"}, {"plat", "0"}, {"with_cover", "1"}, {"type", area.empty() ? "1" : std::move(area)}, {"area_code", "1"}}, 0, 30));
+        co_return std::move(page.tracks);
+    }
+
+    Task<Result<Batch>> Kugou::new_albums(std::string area, int offset) {
+        constexpr int limit = 20;
+        auto parsed =
+            co_await ok(parse_response(co_await ok(co_await client.send(request("http://mobilecdnbj.kugou.com/api/v3/album/list", {{"version", "9108"},
+                                                                                                                                   {"plat", "0"},
+                                                                                                                                   {"type", area.empty() ? "1" : std::move(area)},
+                                                                                                                                   {"page", std::to_string(offset / limit + 1)},
+                                                                                                                                   {"pagesize", std::to_string(limit)}})))));
+        const auto &data = response_data(parsed), &rows = field(data, "info");
+        if (!rows.is_array()) {
+            co_return std::unexpected("KuGou Music returned an incomplete album list");
+        }
+        Batch result;
+        result.total = count(field(data, "total"));
+        result.cards.reserve(rows.size());
+        for (const auto &row : array(rows)) {
+            result.cards.push_back(album_card(row));
+        }
+        co_await ok(continue_page(result, offset, limit, rows.size()));
+        co_return result;
+    }
+
     Task<Result<AlbumInfo>> Kugou::album(std::string id) {
-        auto songs = co_await ok(co_await tracks({.kind = CardKind::album, .source = Source::kugou, .id = std::move(id)}));
+        const std::string album_id = co_await ok(co_await resolve_album_id(id));
+        auto songs = co_await ok(co_await tracks({.kind = CardKind::album, .source = Source::kugou, .id = album_id}));
         AlbumInfo result;
-        if (!songs.empty()) {
+        if (auto reply = co_await client.send(request("http://mobilecdnbj.kugou.com/api/v3/album/info", {{"albumid", album_id}}))) {
+            if (auto parsed = parse_response(*reply)) {
+                const auto &data = response_data(*parsed);
+                result.artist = text(data, "singername");
+                result.artist_id = text(data, "singerid");
+                auto published = text(data, "publishtime");
+                if (published.size() >= 10) {
+                    published.resize(10);
+                }
+                result.date = std::move(published);
+                result.company = text(first(data, {"publishcompany", "company"}));
+                result.about = std::string(trim(text(data, "intro")));
+            }
+        }
+        if (result.artist.empty() && !songs.empty()) {
             result.artist = songs.front().artist;
             result.artist_id = songs.front().artist_id;
         }
@@ -1192,6 +1248,91 @@ namespace lyren::kugou {
         liked_list_id_ = liked.id;
         liked_session_gen_ = client.session_gen;
         co_return std::pair{std::move(liked), std::move(playlists)};
+    }
+
+    Task<Result<PlaylistInfo>> Kugou::playlist(Card card) {
+        if (card.kind != CardKind::playlist || card.id.starts_with("top:")) {
+            co_return co_await Provider::playlist(std::move(card));
+        }
+        PlaylistInfo info;
+        if (card.id.starts_with("account:")) {
+            const auto listid = co_await ok(account_list_id(card.id));
+            auto songs = co_await ok(co_await tracks(card));
+            if (auto found = co_await visit_playlists(client,
+                                                      [&](const Value &row, std::string_view row_id, int) {
+                                                          if (row_id != listid) {
+                                                              return false;
+                                                          }
+                                                          info.title = text(first(row, {"name", "listname"}));
+                                                          info.cover = text(first(row, {"pic", "img", "picurl"}));
+                                                          info.creator = text(first(row, {"list_create_username", "nickname"}));
+                                                          info.creator_id = text(row, "list_create_userid");
+                                                          info.about = std::string(trim(text(row, "intro")));
+                                                          const auto &raw_tags = field(row, "tags");
+                                                          if (raw_tags.is_array()) {
+                                                              for (const auto &tag : array(raw_tags)) {
+                                                                  auto name = text(tag.is_object() ? first(tag, {"tagname", "name"}) : tag);
+                                                                  if (auto t = trim(name); !t.empty()) {
+                                                                      info.tags.emplace_back(t);
+                                                                  }
+                                                              }
+                                                          } else if (const auto raw = text(raw_tags); !raw.empty()) {
+                                                              for (auto part : raw | std::views::split(',')) {
+                                                                  if (auto t = trim(std::string_view(part)); !t.empty()) {
+                                                                      info.tags.emplace_back(t);
+                                                                  }
+                                                              }
+                                                          }
+                                                          if (const auto &plays = first(row, {"playcount", "play_count"}); !plays.is_null()) {
+                                                              info.play_count = std::max<int64_t>(0, static_cast<int64_t>(json::number(plays)));
+                                                          }
+                                                          if (const auto &saves = first(row, {"collectcount", "collect_count"}); !saves.is_null()) {
+                                                              info.subscribed_count = std::max<int64_t>(0, static_cast<int64_t>(json::number(saves)));
+                                                          }
+                                                          info.count = count(first(row, {"count", "songcount", "filecount"}), -1);
+                                                          return true;
+                                                      });
+                !found) {
+                log::debug("kugou account playlist metadata skipped: {}", found.error());
+            }
+            info.commentable = false;
+            info.collectable = false;
+            info.tracks = std::move(songs);
+            info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
+            co_return info;
+        }
+        if (!numeric_id(card.id)) {
+            co_return std::unexpected("Invalid KuGou Music playlist ID");
+        }
+        auto songs = co_await ok(co_await tracks(card));
+        if (auto reply = co_await client.send(request("http://mobilecdnbj.kugou.com/api/v3/special/info", {{"specialid", card.id}}))) {
+            if (auto parsed = parse_response(*reply)) {
+                const auto &data = response_data(*parsed);
+                info.title = text(data, "specialname");
+                info.cover = text(first(data, {"imgurl", "img"}));
+                info.creator = text(data, "nickname");
+                info.creator_id = text(data, "suid");
+                info.about = std::string(trim(text(data, "intro")));
+                for (const auto &tag : array(field(data, "tags"))) {
+                    const auto name = text(tag, "tagname");
+                    if (auto t = trim(name); !t.empty()) {
+                        info.tags.emplace_back(t);
+                    }
+                }
+                if (const auto &plays = field(data, "playcount"); !plays.is_null()) {
+                    info.play_count = std::max<int64_t>(0, static_cast<int64_t>(json::number(plays)));
+                }
+                if (const auto &saves = field(data, "collectcount"); !saves.is_null()) {
+                    info.subscribed_count = std::max<int64_t>(0, static_cast<int64_t>(json::number(saves)));
+                }
+                info.count = count(field(data, "songcount"), -1);
+            }
+        }
+        info.commentable = false;
+        info.collectable = false;
+        info.tracks = std::move(songs);
+        info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
+        co_return info;
     }
 
     Task<Result<std::string>> Kugou::resolve_liked_list_id() {

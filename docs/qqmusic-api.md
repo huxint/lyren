@@ -358,7 +358,7 @@ Cookie: <登录确认步骤设置的 Cookie>
 | 参数 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
 | `query` | string | 是 | 搜索词 |
-| `search_type` | integer | 是 | 歌曲 `0`，歌手 `1`，专辑 `2`，歌单 `3` |
+| `search_type` | integer | 是 | 歌曲 `0`，歌手 `1`，专辑 `2`，歌单 `3`，用户 `8` |
 | `page_num` | integer | 是 | 页码，从 1 开始 |
 | `num_per_page` | integer | 是 | 每页数量 |
 | `searchid` | string | 是 | 搜索会话标识 |
@@ -386,6 +386,7 @@ Cookie: <登录确认步骤设置的 Cookie>
 | 歌手 | `search.data.body.singer` |
 | 专辑 | `search.data.body.item_album` |
 | 歌单 | `search.data.body.item_songlist` |
+| 用户 | `search.data.body.item_user` |
 
 高亮字段可能包含 `<em>` / `</em>` 标签，解析时剥离。分页使用 `data.meta.nextpage`，正数为下一页页码，`-1` 表示结束。共享搜索接口的下一页偏移为 `(nextpage - 1) * num_per_page`；实际返回条数可以小于请求容量。`meta.sum` 表示服务端估计总数。
 

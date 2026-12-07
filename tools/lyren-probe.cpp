@@ -300,12 +300,12 @@ namespace {
 
         if (cmd == "search") {
             if (args.empty() || args.size() > 3) {
-                co_return std::unexpected("Expected search <query> [tracks|albums|artists|playlists] [offset]");
+                co_return std::unexpected("Expected search <query> [tracks|albums|artists|playlists|users] [offset]");
             }
-            static constexpr std::array kinds = {"tracks", "albums", "artists", "playlists"};
+            static constexpr std::array kinds = {"tracks", "albums", "artists", "playlists", "users"};
             auto kind = std::ranges::find(kinds, args.size() > 1 ? args[1] : "tracks");
             if (kind == kinds.end()) {
-                co_return std::unexpected("Expected tracks, albums, artists or playlists");
+                co_return std::unexpected("Expected tracks, albums, artists, playlists or users");
             }
             int offset = co_await ok(page_offset(arg(2)));
             auto type = static_cast<SearchKind>(kind - kinds.begin());
@@ -313,6 +313,16 @@ namespace {
             std::println("{} total, next offset {}", r.total, r.next_offset);
             print_tracks(r.tracks);
             print_cards(r.cards);
+            co_return Result<void>{};
+        }
+        if (cmd == "suggest") {
+            if (args.empty()) {
+                co_return std::unexpected("Expected suggest <query>");
+            }
+            auto items = co_await ok(co_await p.search_suggest(args[0]));
+            for (const auto &s : items) {
+                std::println("{}", s);
+            }
             co_return Result<void>{};
         }
         if (cmd == "url") {
@@ -369,9 +379,12 @@ namespace {
             if (args.empty()) {
                 co_return std::unexpected("Expected playlist <id>");
             }
-            auto r = co_await ok(co_await p.tracks(Card{.source = source, .id = args[0]}));
-            std::println("{} tracks", r.size());
-            print_tracks(r);
+            auto r = co_await ok(co_await p.playlist(Card{.source = source, .id = args[0]}));
+            std::println("{} ({}) · {} tracks · plays {} · saves {} · {}", r.title, r.creator, r.tracks.size(), r.play_count, r.subscribed_count, r.cover);
+            if (!r.about.empty()) {
+                std::println("{}", utf8::truncate_bytes(r.about, 300));
+            }
+            print_tracks(r.tracks);
             co_return Result<void>{};
         }
         if (cmd == "top" || cmd == "recommend") {
@@ -777,10 +790,10 @@ namespace {
 
         const Card &list_card = !rec_card.id.empty() ? rec_card : top_card;
         if (!list_card.id.empty()) {
-            if (auto r = co_await p.tracks(list_card); r && !r->empty()) {
-                report("playlist", true, std::format("{} tracks from {}", r->size(), list_card.id));
-                const size_t take = std::min<size_t>(5, r->size());
-                candidates.insert(candidates.end(), r->begin(), r->begin() + static_cast<std::ptrdiff_t>(take));
+            if (auto r = co_await p.playlist(list_card); r && !r->tracks.empty()) {
+                report("playlist", true, std::format("{} tracks from {}", r->tracks.size(), list_card.id));
+                const size_t take = std::min<size_t>(5, r->tracks.size());
+                candidates.insert(candidates.end(), r->tracks.begin(), r->tracks.begin() + static_cast<std::ptrdiff_t>(take));
             } else {
                 report("playlist", false, r ? "empty playlist tracks" : r.error());
             }
@@ -800,21 +813,38 @@ namespace {
                 return !t.id.empty();
             });
         }
-        const Track *with_album = pick_track([](const Track &t) {
-            return !t.album_id.empty();
-        });
         const Track *with_artist = pick_track([](const Track &t) {
             return !t.artist_id.empty();
         });
 
-        if (with_album) {
-            if (auto r = co_await p.album(with_album->album_id); r && !r->tracks.empty()) {
-                report("album", true, std::format("{} tracks (artist: {})", r->tracks.size(), r->artist));
-            } else {
-                report("album", false, r ? "empty album tracks" : r.error());
+        {
+            std::vector<std::string_view> album_ids;
+            for (const auto &t : candidates) {
+                if (!t.album_id.empty() && !std::ranges::contains(album_ids, t.album_id)) {
+                    album_ids.push_back(t.album_id);
+                    if (album_ids.size() >= 5) {
+                        break;
+                    }
+                }
             }
-        } else {
-            report("album", false, "no album_id in candidate tracks", true);
+            if (album_ids.empty()) {
+                report("album", false, "no album_id in candidate tracks", true);
+            } else {
+                std::string album_err = "empty album tracks";
+                bool album_ok = false;
+                for (std::string_view aid : album_ids) {
+                    if (auto r = co_await p.album(std::string(aid)); r && !r->tracks.empty()) {
+                        report("album", true, std::format("{} tracks (artist: {})", r->tracks.size(), r->artist));
+                        album_ok = true;
+                        break;
+                    } else if (!r) {
+                        album_err = r.error();
+                    }
+                }
+                if (!album_ok) {
+                    report("album", false, album_err);
+                }
+            }
         }
 
         if (with_artist) {
@@ -855,14 +885,31 @@ namespace {
                 }
             }
 
-            const Track *playable = pick_track([](const Track &t) {
-                return !t.id.empty() && !t.paid;
-            });
-            const Track &target = playable ? *playable : *sample;
-            if (auto r = co_await p.stream(target, Quality::standard); r && !r->url.empty()) {
-                report("stream", true, std::format("level {}{}", r->level, r->trial ? " (trial)" : ""), true);
-            } else {
-                report("stream", false, r ? "empty stream URL" : r.error(), true);
+            std::string stream_err = "empty stream URL";
+            bool stream_ok = false;
+            size_t stream_tries = 0;
+            for (const bool free_only : {true, false}) {
+                for (const auto &cand : candidates) {
+                    if (cand.id.empty() || (free_only && cand.paid) || (!free_only && !cand.paid)) {
+                        continue;
+                    }
+                    if (auto r = co_await p.stream(cand, Quality::standard); r && !r->url.empty()) {
+                        report("stream", true, std::format("level {}{}", r->level, r->trial ? " (trial)" : ""), true);
+                        stream_ok = true;
+                        break;
+                    } else if (!r) {
+                        stream_err = r.error();
+                    }
+                    if (++stream_tries >= 3) {
+                        break;
+                    }
+                }
+                if (stream_ok || stream_tries >= 3) {
+                    break;
+                }
+            }
+            if (!stream_ok) {
+                report("stream", false, stream_err, true);
             }
         } else {
             report("lyrics", false, "no candidate track available");
@@ -1076,9 +1123,9 @@ int main(int argc, char **argv) {
     }
     if (!args.empty()) {
         for (std::string_view cmd :
-             {"smoke",        "search", "url",    "lyrics",   "login", "account",   "new-songs", "new-albums", "saved-playlists", "comments", "replies",          "post-comment",
-              "like-comment", "album",  "artist", "playlist", "top",   "recommend", "guess",     "categories", "square",          "similar",  "collect-playlist", "library",
-              "collection",   "call"}) {
+             {"smoke",   "search",           "suggest",      "url",        "lyrics", "login",    "account", "new-songs", "new-albums", "saved-playlists", "comments",
+              "replies", "post-comment",     "like-comment", "album",      "artist", "playlist", "top",     "recommend", "guess",      "categories",      "square",
+              "similar", "collect-playlist", "library",      "collection", "call"}) {
             if (args[0] == cmd) {
                 return provider_command(Source::netease, args);
             }

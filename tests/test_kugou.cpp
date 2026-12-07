@@ -466,3 +466,72 @@ TEST_CASE("KuGou share links preserve album_id and resolve mixsong and album/inf
     REQUIRE(alb->tracks.size() == 1);
     CHECK(alb->tracks.front().album_id == "98765");
 }
+
+TEST_CASE("KuGou initializes cleanly when risk registration returns empty data, and loads playlist/album metadata and new releases") {
+    constexpr std::string_view hash_a = "FB6C0A7EC637ECFA8438A4B4475F0170";
+    std::atomic<int> reg_calls = 0;
+    test::Server server([&](std::string_view req) {
+        if (req.starts_with("POST /risk/v3/r_register_dev?")) {
+            ++reg_calls;
+            return test::ok(R"({"status":1,"error_code":0,"data":[]})");
+        }
+        if (req.starts_with("GET /v2/get_other_list_file?")) {
+            return test::ok(std::format(R"({{"status":1,"errcode":0,"data":{{"count":1,"info":[{{"hash":"{}"}}]}}}})", hash_a));
+        }
+        if (req.starts_with("GET /api/v3/special/info?")) {
+            return test::ok(R"({"status":1,"errcode":0,"data":{"specialname":"乡村之旅","imgurl":"http://c1.kgimg.com/{size}/a.jpg",
+                "nickname":"蔓若","suid":1049,"intro":"  自然  ","tags":[{"tagname":"乡村"},{"tagname":"治愈"}],
+                "playcount":17234,"collectcount":216,"songcount":1}})");
+        }
+        if (req.starts_with("GET /api/v3/album/info?")) {
+            return test::ok(R"({"status":1,"errcode":0,"data":{"singername":"陈奕迅","singerid":420,"publishtime":"2006-02-18 00:00:00","intro":"  经典  "}})");
+        }
+        if (req.starts_with("GET /api/v3/album/song?")) {
+            return test::ok(std::format(R"json({{"errcode":0,"data":{{"total":1,"info":[{{"hash":"{}","album_audio_id":"55"}}]}}}})json", hash_a));
+        }
+        if (req.starts_with("GET /api/v3/album/list?")) {
+            CHECK(req.contains("type=2"));
+            return test::ok(R"({"errcode":0,"data":{"total":25,"info":[{"albumid":99,"albumname":"New LP","singername":"Singer","imgurl":"http://img/{size}/a.jpg"}]}})");
+        }
+        if (req.starts_with("POST /v3/album_audio/audio")) {
+            return test::ok(std::format(R"({{"error_code":0,"data":[[{{"songname":"Track","author_name":"陈奕迅",
+                "album_info":{{"album_id":"964332","album_name":"LP"}},
+                "audio_info":{{"hash":"{}","audio_id":"11","timelength":180000}}}}]]}})",
+                                        hash_a));
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+
+    // Risk-cluster empty data retries once, and anonymous initialize still succeeds with mid set.
+    REQUIRE(test::run(loop, provider.initialize()));
+    CHECK(reg_calls == 2);
+    CHECK_FALSE(provider.client.get("mid").empty());
+
+    auto pl = test::run(loop, provider.playlist({.source = Source::kugou, .id = "3339907"}));
+    REQUIRE(pl);
+    CHECK(pl->title == "乡村之旅");
+    CHECK(pl->creator == "蔓若");
+    CHECK(pl->creator_id == "1049");
+    CHECK(pl->about == "自然");
+    CHECK(pl->tags == std::vector<std::string>{"乡村", "治愈"});
+    CHECK(pl->play_count == 17234);
+    CHECK(pl->subscribed_count == 216);
+    REQUIRE(pl->tracks.size() == 1);
+
+    auto alb = test::run(loop, provider.album("964332"));
+    REQUIRE(alb);
+    CHECK(alb->artist == "陈奕迅");
+    CHECK(alb->artist_id == "420");
+    CHECK(alb->date == "2006-02-18");
+    CHECK(alb->about == "经典");
+
+    auto releases = test::run(loop, provider.new_albums("2", 0));
+    REQUIRE(releases);
+    CHECK(releases->total == 25);
+    CHECK(releases->next_offset == 20);
+    REQUIRE(releases->cards.size() == 1);
+    CHECK(releases->cards[0].id == "99");
+}

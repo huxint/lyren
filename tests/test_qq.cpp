@@ -1061,3 +1061,76 @@ TEST_CASE("QQ listener profiles combine homepage header and profile report via A
     CHECK_FALSE(*aborted);
     CHECK_FALSE(fallback_hit.load());
 }
+
+TEST_CASE("QQ playlists load metadata for owned liked directories and toplists, plus user search and suggest") {
+    // 1. User search & suggest parsing.
+    auto users = qq::parse_search({.body = R"({"req_0":{"code":0,"data":{"meta":{"sum":2,"nextpage":-1},"body":{"item_user":[
+            {"encrypt_uin":"enc-u1","title":"<em>陈奕迅</em>歌迷会","subtitle":"2822人关注","pic":"https://a/u1.jpg"},
+            {"encrypt_uin":"","title":"skip"}
+        ]}}}})"},
+                                  SearchKind::users, 40);
+    REQUIRE(users);
+    REQUIRE(users->cards.size() == 1);
+    CHECK(users->cards[0].kind == CardKind::user);
+    CHECK(users->cards[0].id == "enc-u1");
+    CHECK(users->cards[0].title == "陈奕迅歌迷会");
+    CHECK(users->cards[0].subtitle == "2822人关注");
+
+    auto sugs = qq::parse_suggest(R"({"code":0,"data":{"singer":{"itemlist":[{"name":"陈奕迅"}]},
+        "song":{"itemlist":[{"name":"陈奕迅"},{"name":"富士山下"}]},"album":{"itemlist":[{"name":"认了吧"}]}}})");
+    REQUIRE(sugs);
+    CHECK(*sugs == std::vector<std::string>{"陈奕迅", "富士山下", "认了吧"});
+
+    // 2. Owned liked directory (dir:201) preserves public thread when tid != 0 and batches songs + dirinfo cleanly.
+    auto dirs = qq::parse_user_playlists({.body = R"({"req_0":{"code":0,"data":{"v_playlist":[
+        {"dirId":201,"tid":7582721910,"dirName":"我喜欢","songNum":2,"picUrl":"https://img/love.jpg"}
+    ]}}})"},
+                                         true);
+    REQUIRE(dirs);
+    CHECK(dirs->first.id == "dir:201");
+    CHECK(dirs->first.thread == "7582721910");
+    CHECK(dirs->first.commentable);
+
+    test::Server server([&](std::string_view req) {
+        const auto body = http_body(req);
+        if (body.contains("GetUniformSongDetailInfo")) {
+            CHECK(body.contains("uniform_get_Dissinfo"));
+            return test::ok(R"({"code":0,
+                "req_0":{"code":0,"data":{"hasmore":false,"list":[{"id":10,"mid":"m10","title":"晴天","interval":269}]}},
+                "req_1":{"code":0,"data":{"dirinfo":{"title":"我喜欢","picurl":"https://img/love-hd.jpg","desc":"  常听  ",
+                    "listennum":4200,"ordernum":15,"songnum":1,"tag":[{"name":"流行"}],
+                    "creator":{"nick":"自己","encrypt_uin":"enc-me"}}}}})");
+        }
+        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"data":{"title":"热歌榜","frontPicUrl":"https://img/top.jpg",
+            "intro":"第一行<br>第二行","listenNum":99000,"totalNum":1},
+            "songInfoList":[{"id":11,"mid":"m11","title":"富士山下","interval":259}]}}})");
+    });
+    Loop loop;
+    net::Http http;
+    qq::Qq provider(loop, http, server.url() + '/');
+    provider.session() = {{"musicid", "123"}, {"musickey", "key"}};
+    provider.client.refresh_session = [](bool) -> Task<Result<void>> {
+        co_return Result<void>{};
+    };
+
+    auto liked = run(loop, provider.playlist({.source = Source::qq, .id = "dir:201", .owned = true}));
+    REQUIRE(liked);
+    CHECK(liked->title == "我喜欢");
+    CHECK(liked->cover == "https://img/love-hd.jpg");
+    CHECK(liked->creator == "自己");
+    CHECK(liked->creator_id == "enc-me");
+    CHECK(liked->about == "常听");
+    CHECK(liked->play_count == 4200);
+    CHECK(liked->subscribed_count == 15);
+    CHECK(liked->tags == std::vector<std::string>{"流行"});
+    CHECK(liked->collectable == false);
+    REQUIRE(liked->tracks.size() == 1);
+    CHECK(liked->tracks[0].id == "10");
+
+    auto top = run(loop, provider.playlist({.source = Source::qq, .id = "top:26"}));
+    REQUIRE(top);
+    CHECK(top->title == "热歌榜");
+    CHECK(top->about == "第一行\n第二行");
+    CHECK(top->play_count == 99000);
+    REQUIRE(top->tracks.size() == 1);
+}

@@ -364,6 +364,9 @@ namespace lyren {
         lib.playlists_loaded = true;
         lib.error.clear();
         reconcile_all(source, Preference::playlist, revision);
+        if (!lib.liked.cover.empty()) {
+            env_.prefetch(std::span(&lib.liked, 1));
+        }
         env_.prefetch(lib.playlists);
         emit({.kind = Event::Kind::playlists, .source = source});
     }

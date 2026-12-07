@@ -1885,4 +1885,30 @@ TEST_CASE("Browser playlist load backfills share-link cards on fetch and cache h
     CHECK(browser.route().card.title == "Renamed");
     CHECK(browser.route().card.count == 2);
     CHECK(browser.route().card.cover == "https://example.com/playlist-v2.jpg");
+
+    // 5) Liked songs page fetches PlaylistInfo, keeps built-in title, backfills shelf liked cover, and syncs count on like.
+    rig.service.playlist_detail = PlaylistInfo{
+        .title = "听友喜欢的音乐",
+        .cover = "https://example.com/liked-cover.jpg",
+        .creator = "听友",
+        .creator_id = "u1",
+        .about = "红心歌单",
+        .play_count = 8888,
+        .subscribed_count = 12,
+        .count = 1,
+        .commentable = true,
+        .tracks = {make_track("l1")},
+    };
+    browser.open(Page::liked);
+    REQUIRE(browser.route().list);
+    REQUIRE(browser.route().list->playlist);
+    CHECK(browser.route().card.title == "Liked songs");
+    CHECK(browser.route().list->playlist->cover == "https://example.com/liked-cover.jpg");
+    CHECK(browser.route().list->playlist->play_count == 8888);
+    CHECK(browser.route().list->playlist->subscribed_count == 12);
+    CHECK(library.shelf(Source::netease).liked.cover == "https://example.com/liked-cover.jpg");
+
+    library.toggle_like(make_track("l2"));
+    CHECK(browser.route().list->tracks.size() == 2);
+    CHECK(browser.route().list->playlist->count == 2);
 }

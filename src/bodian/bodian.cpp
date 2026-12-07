@@ -48,10 +48,14 @@ namespace lyren::bodian {
             std::optional<Volume> mediaBasicInfo;
         };
         struct Playlist {
-            uint64_t id = 0;
+            uint64_t id = 0, creatorId = 0;
             Str name, pic, creatorName, description;
             int sourceType = 0, source = 0, musicCount = 0, musicnum = 0, isPrivate = 0;
+            std::optional<int64_t> playNum, collectedCnt, praise;
             Vec<ArtistRef> categories;
+        };
+        struct SuggestData {
+            Vec<std::string> resultList;
         };
         struct Album {
             uint64_t id = 0, albumId = 0, artistId = 0;
@@ -625,6 +629,21 @@ namespace lyren::bodian {
         co_return Result<void>{};
     }
 
+    Task<Result<std::vector<std::string>>> Bodian::search_suggest(std::string query) {
+        co_return parse<SuggestData>(co_await client.call({.path = "search/tip/list", .query = {{"keyword", std::move(query)}}})).transform([](SuggestData data) {
+            std::vector<std::string> out;
+            if (data.resultList) {
+                out.reserve(data.resultList->size());
+                for (auto &item : *data.resultList) {
+                    if (!item.empty()) {
+                        out.push_back(std::move(item));
+                    }
+                }
+            }
+            return out;
+        });
+    }
+
     Task<Result<Batch>> Bodian::search(std::string query, SearchKind kind, int offset, int limit) {
         if (!capabilities.supports_search(kind)) {
             co_return std::unexpected("Unsupported search category");
@@ -714,6 +733,47 @@ namespace lyren::bodian {
         }
         auto id = co_await ok(playlist_id(card.id));
         co_return co_await all_tracks<"list">(client, std::format("service/playlist/{}/musicList", id.id), {{"source", std::to_string(id.source)}}, true);
+    }
+
+    Task<Result<PlaylistInfo>> Bodian::playlist(Card card) {
+        if (card.kind != CardKind::playlist || card.id.starts_with("top:") || card.id.starts_with("ai:") || card.id.starts_with("module:")) {
+            co_return co_await Provider::playlist(std::move(card));
+        }
+        auto id = co_await ok(playlist_id(card.id));
+        auto songs = co_await ok(co_await all_tracks<"list">(client, std::format("service/playlist/{}/musicList", id.id), {{"source", std::to_string(id.source)}}, true));
+        PlaylistInfo info;
+        if (auto detail =
+                parse<Playlist>(co_await client.call({.path = std::format("service/playlist/info/{}", id.id), .query = {{"source", std::to_string(id.source)}}, .sign = true}))) {
+            info.title = take(detail->name);
+            info.cover = take(detail->pic);
+            info.creator = take(detail->creatorName);
+            if (detail->creatorId) {
+                info.creator_id = std::to_string(detail->creatorId);
+            }
+            info.about = std::string(trim(view(detail->description)));
+            if (detail->categories) {
+                info.tags.reserve(detail->categories->size());
+                for (const auto &cat : *detail->categories) {
+                    if (auto name = trim(view(cat.name)); !name.empty()) {
+                        info.tags.emplace_back(name);
+                    }
+                }
+            }
+            if (detail->playNum) {
+                info.play_count = std::max<int64_t>(0, *detail->playNum);
+            }
+            if (detail->collectedCnt) {
+                info.subscribed_count = std::max<int64_t>(0, *detail->collectedCnt);
+            } else if (detail->praise) {
+                info.subscribed_count = std::max<int64_t>(0, *detail->praise);
+            }
+            info.count = std::max(0, detail->musicCount ? detail->musicCount : detail->musicnum);
+            info.commentable = false;
+            info.collectable = !card.owned && detail->isPrivate == 0;
+        }
+        info.tracks = std::move(songs);
+        info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
+        co_return info;
     }
 
     Task<Result<std::vector<Card>>> Bodian::recommended_playlists() {
