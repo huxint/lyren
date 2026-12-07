@@ -3103,3 +3103,99 @@ TEST_CASE("desktop lyrics and tray menu fade out click-through on close") {
     CHECK(frame({}, 0.15) == TrayMenu::Action::none);
     CHECK(menu.dismissed());
 }
+
+TEST_CASE("list and artist headers adapt without clipping actions and fold overflow into More") {
+    test::Scene scene({.queue = {test::Service::song(0), test::Service::song(1)}, .current = 0});
+    scene.service.features.heartbeat = [](std::string, std::string) -> Task<Result<std::vector<Track>>> {
+        co_return std::vector<Track>{test::Service::song(0)};
+    };
+    scene.service.features.recent_plays = []() -> Task<Result<std::vector<Track>>> {
+        co_return std::vector<Track>{test::Service::song(0)};
+    };
+    scene.service.on_artist = [](std::string) -> Task<Result<ArtistInfo>> {
+        co_return ArtistInfo{.name = "Harbour Band", .songs = 20, .albums = 4, .followed = false};
+    };
+    scene.shell.library.shelf(Source::netease).liked.commentable = true;
+
+    // 1. Liked songs with all NetEase actions: wide at 1180, sidebar auto-folds at 940 + Queue, stacks + overflows at 720 + Queue.
+    scene.shell.browser.open(Page::liked);
+    scene.draw(1180, 760);
+    const auto wide = scene.draw(1180, 760);
+    CHECK(drew(wide, "Heartbeat"));
+
+    scene.shell.panel.show(SidePanel::Kind::queue);
+    scene.draw(940, 760);
+    const auto half = scene.draw(940, 760);
+    CHECK_FALSE(scene.shell.compact());
+    CHECK_FALSE(drew(half, "For you")); // sidebar auto-folded to 64px rail so the page is not crushed
+    const float half_page_right = 940.f - 8.f - SidePanel::width(SidePanel::Kind::queue, 940.f);
+    const auto *half_play = scene.find("Play all");
+    REQUIRE(half_play != nullptr);
+    CHECK(half_play->box.right() <= half_page_right);
+    for (const auto &run : half) {
+        if (run.icon && run.box.y >= test::Scene::titlebar && run.box.y < 230.f && run.box.x >= 64.f && run.box.x < half_page_right) {
+            CHECK(run.box.right() <= half_page_right);
+        }
+    }
+
+    // At minimum window width (720) with Queue open, actions stack below the 84px cover and overflow tail icons into More.
+    scene.draw(720, 600);
+    const auto narrow = scene.draw(720, 600);
+    const float narrow_page_right = 720.f - 8.f - SidePanel::width(SidePanel::Kind::queue, 720.f);
+    const auto *narrow_play = scene.find("Play all");
+    const auto *narrow_hb = scene.find("heart-pulse", true);
+    REQUIRE(narrow_play != nullptr);
+    REQUIRE(narrow_hb != nullptr);
+    CHECK(narrow_play->box.y >= test::Scene::titlebar + 28.f + 84.f);
+    CHECK(narrow_hb->box.right() <= narrow_page_right);
+
+    const ui::Painter::Run *hdr_more = nullptr;
+    for (const auto &run : narrow) {
+        if (run.icon && run.text == "ellipsis" && run.box.x >= 64.f && run.box.x < narrow_page_right && run.box.y < 240.f) {
+            hdr_more = &run;
+            break;
+        }
+    }
+    REQUIRE(hdr_more != nullptr);
+    CHECK(hdr_more->box.right() <= narrow_page_right);
+    for (const auto &run : narrow) {
+        if (run.icon && run.box.x >= 64.f && run.box.x < narrow_page_right && run.box.y >= narrow_play->box.y - 12.f && run.box.y <= narrow_play->box.bottom() + 12.f) {
+            CHECK(run.box.right() <= narrow_page_right);
+        }
+    }
+
+    // Clicking the More button exposes overflowed Pin offline & Refresh alongside Export, and Pin offline works.
+    const auto menu = scene.click(*hdr_more, 720, 600);
+    CHECK(drew(menu, "Pin offline"));
+    CHECK(drew(menu, "Refresh"));
+    CHECK(drew(menu, "Export"));
+    const auto *pin_item = scene.find("Pin offline");
+    REQUIRE(pin_item != nullptr);
+    scene.click(*pin_item, 720, 600);
+    CHECK(scene.shell.pins.count() > 0);
+
+    // 2. Recently played wraps its segmented switcher cleanly onto row 2 at 720 + Queue without clipping Listening stats.
+    scene.shell.browser.open(Page::recent);
+    scene.draw(720, 600);
+    scene.draw(720, 600);
+    const auto *recent_play = scene.find("Play all");
+    const auto *recent_dev = scene.find("This device");
+    const auto *recent_stats = scene.find("bar-chart", true);
+    REQUIRE(recent_play != nullptr);
+    REQUIRE(recent_dev != nullptr);
+    REQUIRE(recent_stats != nullptr);
+    CHECK(recent_dev->box.y > recent_play->box.bottom());
+    CHECK(recent_dev->box.right() <= narrow_page_right);
+    CHECK(recent_stats->box.right() <= narrow_page_right);
+
+    // 3. Artist page stacks Follow cleanly below the portrait at 720 + Queue without clipping.
+    scene.shell.browser.open(Card{.kind = CardKind::artist, .source = Source::netease, .id = "art-99", .title = "Harbour Band"});
+    scene.draw(720, 600);
+    scene.draw(720, 600);
+    const auto *artist_play = scene.find("Play all");
+    const auto *artist_follow = scene.find("user-plus", true);
+    REQUIRE(artist_play != nullptr);
+    REQUIRE(artist_follow != nullptr);
+    CHECK(artist_play->box.y >= test::Scene::titlebar + 28.f + 84.f);
+    CHECK(artist_follow->box.right() <= narrow_page_right);
+}

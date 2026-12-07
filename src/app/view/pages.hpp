@@ -58,8 +58,6 @@ namespace lyren {
         // "Play all" and "Shuffle" from x; returns where the next button goes.
         float play_buttons(ui::Ui &ui, float x, float y, const std::vector<Track> &tracks, float height = ui::control::large, float compact = 0.f);
         float collection_button(ui::Ui &ui, float x, float y, float height, float compact);
-        // The buttons after "play all" and "shuffle" on album and playlist pages, from x.
-        void list_actions(ui::Ui &ui, float x, float y, float height = ui::control::large, float compact = 0.f);
         void categories_modal(ui::Ui &ui, ui::Rect r);
         static float special_hue(Page page);
         ui::Id search_scroll_id(ui::Ui &ui, int tab) const;
@@ -89,7 +87,9 @@ namespace lyren {
         std::string local_pl_id_;
         uint64_t local_pl_serial_ = 0;
         std::vector<Track> local_pl_tracks_;
-        std::optional<bool> list_compact_, artist_compact_;
+        uint64_t list_visit_ = 0, artist_visit_ = 0;
+        bool list_compact_ = false, list_stacked_ = false, list_recent_wrap_ = false;
+        bool artist_compact_ = false, artist_stacked_ = false;
         Track fm_cur_, fm_prev_;
         double fm_since_ = -10;
     };

@@ -397,11 +397,18 @@ namespace lyren {
         } else if (area.w > 912) {
             compact_ = false;
         }
-        const Rect side = ui::cut_left(area, ui.spring(ui.id("side-w"), compact_ ? 64 : 220, 280));
-        ui::cut_right(area, 8);
         sync_stage_comments();
+        const float target_panel_w = SidePanel::width(panel.kind(), ui.width);
+        const float page_if_expanded = area.w - 220.f - 8.f - target_panel_w;
+        if (compact_ || (target_panel_w > 0.f && page_if_expanded < 468.f)) {
+            side_compact_ = true;
+        } else if (!compact_ && (target_panel_w <= 0.f || page_if_expanded > 492.f)) {
+            side_compact_ = false;
+        }
+        const Rect side = ui::cut_left(area, ui.spring(ui.id("side-w"), side_compact_ ? 64 : 220, 280));
+        ui::cut_right(area, 8);
         // The panel beside the page slides in from the right.
-        const float panel_w = ui.spring(ui.id("panel-w"), SidePanel::width(panel.kind(), ui.width), 320);
+        const float panel_w = ui.spring(ui.id("panel-w"), target_panel_w, 320);
         const Rect slot = panel_w > 0.5f ? ui::cut_right(area, panel_w) : Rect{};
 
         // The now-playing stage comes up over the whole window; once it covers it the sidebar and page are not drawn.

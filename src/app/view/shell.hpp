@@ -199,6 +199,7 @@ namespace lyren {
         std::optional<PendingImport> pending_import_;
         const ui::Theme *stage_theme_ = nullptr;
         bool compact_ = false;
+        bool side_compact_ = false;
         bool mini_ = false;
         bool reset_mini_ui_ = false;
         bool recording_shortcut_ = false;
