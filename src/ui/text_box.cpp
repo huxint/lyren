@@ -2,6 +2,7 @@
 #include <cmath>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
+#include "core/utf8.hpp"
 #include "ui/ui.hpp"
 
 namespace lyren::ui {
@@ -76,11 +77,24 @@ namespace lyren::ui {
             }
             // HarfBuzz returns RTL glyphs in visual order; line boundaries still follow the source bytes.
             std::ranges::sort(clusters, {}, &Cluster::byte);
+            auto char_at = [&](size_t byte) {
+                size_t pos = byte;
+                return utf8::decode(paragraph, pos);
+            };
+            auto wide = [&](size_t byte) {
+                return char_at(byte) >= 0x2e80;
+            };
+            auto closing = [&](size_t byte) {
+                return std::u32string_view(U"，。、；：？！）」』》〉】”’…").contains(char_at(byte));
+            };
             size_t start = 0, word = 0;
             float used = 0;
             for (size_t i = 0; i < clusters.size(); ++i) {
-                if (clusters[i].byte > 0 && (paragraph[clusters[i].byte - 1] == ' ' || paragraph[clusters[i].byte - 1] == '\t')) {
-                    word = i;
+                if (i > 0) {
+                    const size_t cb = clusters[i].byte, pb = clusters[i - 1].byte;
+                    if (cb > 0 && (paragraph[cb - 1] == ' ' || paragraph[cb - 1] == '\t' || wide(cb) || wide(pb)) && !closing(cb)) {
+                        word = i;
+                    }
                 }
                 used += clusters[i].width;
                 while (i > start && used > width) {
@@ -294,10 +308,8 @@ namespace lyren::ui {
             p_->text(inner.x, baseline, placeholder, {.size = st.size, .color = t.faint()}, inner.w);
         } else {
             if (focused && e.has_selection()) {
-                auto shift = [&](size_t b) {
-                    return b > pre_begin ? b + (pre_end - pre_begin) : b;
-                };
-                float x0 = x_of(shift(e.lo())), x1 = x_of(shift(e.hi()));
+                const size_t sel_shift = e.cursor == e.lo() ? (pre_end - pre_begin) : 0;
+                float x0 = x_of(e.lo() + sel_shift), x1 = x_of(e.hi() + sel_shift);
                 p_->rect({ox + x0, line_y, x1 - x0, line_h}, t.accent.with_alpha(0.35f), 2);
             }
             p_->text(ox, baseline, shown, st);
@@ -415,9 +427,8 @@ namespace lyren::ui {
             consumed_ = true;
         }
         box.scroll_y = std::clamp(box.scroll_y, 0.f, max_scroll);
-        auto shifted = [&](size_t byte) {
-            return byte > pre_begin ? byte + pre_end - pre_begin : byte;
-        };
+        const size_t sel_shift = e.cursor == e.lo() ? (pre_end - pre_begin) : 0;
+        const size_t sel_lo = e.lo() + sel_shift, sel_hi = e.hi() + sel_shift;
         float origin = inner.y - box.scroll_y;
         float baseline = (line_h - p_->ascent(st.size) - p_->descent(st.size)) / 2 + p_->ascent(st.size);
         push_clip(inner);
@@ -432,9 +443,9 @@ namespace lyren::ui {
             auto x_of = [&](size_t byte) {
                 return inner.x + x_at(sh, part.size(), std::clamp(byte, line.from, line.to) - line.from) * st.size;
             };
-            if (focused && e.has_selection() && shifted(e.lo()) <= line.to && shifted(e.hi()) > line.from) {
-                float left = x_of(shifted(e.lo()));
-                float right = shifted(e.hi()) > line.to ? inner.right() : x_of(shifted(e.hi()));
+            if (focused && e.has_selection() && sel_lo <= line.to && sel_hi > line.from) {
+                float left = x_of(sel_lo);
+                float right = sel_hi > line.to ? inner.right() : x_of(sel_hi);
                 p_->rect({left, y, right - left, line_h}, t.accent.with_alpha(0.35f), 2);
             }
             if (pre_end > line.from && pre_begin < line.to) {

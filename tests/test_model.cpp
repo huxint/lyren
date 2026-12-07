@@ -1913,3 +1913,44 @@ TEST_CASE("Browser playlist load backfills share-link cards on fetch and cache h
     CHECK(browser.route().list->playlist->count == 2);
     rig.service.write.release();
 }
+
+TEST_CASE("paginated listings deduplicate overlapping batches while preserving order") {
+    ModelRig<test::Service> rig;
+    Library library(rig.env);
+    Social social(rig.env, library);
+    Browser browser(rig.env, library, social, Source::netease);
+
+    rig.service.on_search = [](std::string, SearchKind kind, int offset, int) -> Task<Result<Batch>> {
+        if (kind == SearchKind::playlists) {
+            if (offset == 0) {
+                co_return Batch{.cards = {Card{.id = "c1", .title = "One"}, Card{.id = "c2", .title = "Two"}}, .total = 4, .next_offset = 2};
+            }
+            co_return Batch{.cards = {Card{.id = "c2", .title = "Two"}, Card{.id = "c3", .title = "Three"}}, .total = 4, .next_offset = 4};
+        }
+        if (kind == SearchKind::tracks) {
+            if (offset == 0) {
+                co_return Batch{.tracks = {make_track("t1"), make_track("t2")}, .total = 4, .next_offset = 2};
+            }
+            co_return Batch{.tracks = {make_track("t2"), make_track("t3")}, .total = 4, .next_offset = 4};
+        }
+        co_return Batch{};
+    };
+
+    browser.query = "night";
+    browser.search();
+    browser.load_results(0);
+    const auto &tracks = browser.results(0).tracks;
+    REQUIRE(tracks.size() == 3);
+    CHECK(tracks[0].id == "t1");
+    CHECK(tracks[1].id == "t2");
+    CHECK(tracks[2].id == "t3");
+
+    browser.search_tab() = 3; // playlists
+    browser.load_results(3);
+    browser.load_results(3);
+    const auto &cards = browser.results(3).cards;
+    REQUIRE(cards.size() == 3);
+    CHECK(cards[0].id == "c1");
+    CHECK(cards[1].id == "c2");
+    CHECK(cards[2].id == "c3");
+}

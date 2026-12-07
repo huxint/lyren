@@ -105,8 +105,9 @@ namespace lyren::ui {
         if (had_press_ && pressed_id_ != focus) {
             focus = 0;
         }
-        if (!in_->left_down) {
+        if (!in_->left_down && active_ != 0) {
             active_ = 0;
+            redraw_ = true;
         }
         if (consumed_) {
             redraw_ = true;
@@ -459,6 +460,7 @@ namespace lyren::ui {
     void Ui::open_menu(float x, float y, std::vector<MenuItem> items) {
         menu_ = std::move(items);
         menu_x_ = x, menu_y_ = y, menu_time_ = now;
+        scroll_to(id("menu-scroll"), 0, false);
         redraw_ = true;
     }
 
@@ -474,10 +476,14 @@ namespace lyren::ui {
             w = std::max(w, p_->measure(m.label, st) + (m.submenu ? 18.f : 0.f));
             h += m.action ? item_h : sep_h;
         }
-        w = std::clamp(w + 68, 176.f, 320.f);
+        const float max_h = std::max(item_h + pad * 2, height - 8.f);
+        const bool scrollable = h > max_h;
+        const float box_h = std::min(h, max_h);
+        w = std::clamp(w + 68 + (scrollable ? 8.f : 0.f), 176.f, 320.f);
         float x = std::clamp(menu_x_, 4.f, std::max(4.f, width - w - 4));
-        float y = menu_y_ + h > height - 4 ? std::max(4.f, menu_y_ - h) : menu_y_;
-        Rect r{x, y, w, h};
+        float y = menu_y_ + box_h > height - 4 ? std::max(4.f, menu_y_ - box_h) : menu_y_;
+        y = std::clamp(y, 4.f, std::max(4.f, height - box_h - 4));
+        Rect r{x, y, w, box_h};
         layer_ = Layer::popup;
         layer_rects_.push_back({Layer::popup, r});
 
@@ -486,16 +492,19 @@ namespace lyren::ui {
         r.y += (menu_y_ > y ? 6 : -6) * (1 - in);
         p_->shadow({r.x, r.y + 6, r.w, r.h}, t.radius + 2, 24, t.shadow.with_alpha(t.shadow.a * 0.8f));
         p_->rect(r, t.elevated, t.radius + 2, t.surface_edge(1.3f), 1);
+        const Rect view{r.x, r.y + pad, r.w, std::max(0.f, r.h - pad * 2)};
+        const float off = scrollable ? begin_scroll(id("menu-scroll"), view, h - pad * 2) : 0.f;
+        const float right_inset = pad + (scrollable ? 6.f : 0.f);
         std::move_only_function<void()> chosen;
-        float iy = r.y + pad;
+        float iy = view.y - off;
         for (size_t i = 0; i < menu_.size(); ++i) {
             auto &m = menu_[i];
             if (!m.action) {
-                p_->rect({r.x + 10, iy + 4, r.w - 20, 1}, t.line());
+                p_->rect({r.x + 10, iy + 4, r.w - 20 - (scrollable ? 6.f : 0.f), 1}, t.line());
                 iy += sep_h;
                 continue;
             }
-            Rect row{r.x + pad, iy, r.w - pad * 2, item_h};
+            Rect row{r.x + pad, iy, r.w - pad - right_inset, item_h};
             const Id item = id(0x6d656e75ull + i);
             auto it = interact(item, row);
             if (it.hovered) {
@@ -516,6 +525,9 @@ namespace lyren::ui {
                 chosen = std::move(m.action);
             }
             iy += item_h;
+        }
+        if (scrollable) {
+            end_scroll();
         }
         interact(id("menu"), r);
         p_->set_alpha(1);
@@ -556,9 +568,7 @@ namespace lyren::ui {
             }
         }
         layer_ = Layer::modal;
-        if (modal_closed_ < 0) {
-            layer_rects_.push_back({Layer::modal, all});
-        }
+        layer_rects_.push_back({Layer::modal, all});
         p_->set_alpha(shown);
         p_->rect(all, {0, 0, 0, t.dark ? 0.56f : 0.32f}, window_radius);
         Rect panel = center(all, spring(id("modal-w"), modal_w_, 300), spring(id("modal-h"), modal_h_, 300));
@@ -566,23 +576,28 @@ namespace lyren::ui {
         panel.y += (1 - shown) * 10;
         auto body = std::move(modal_); // the body may replace the modal while it runs
         modal_running_ = true;
-        if (modal_bare_) {
-            body(*this, panel);
-        } else {
-            p_->shadow({panel.x, panel.y + 12, panel.w, panel.h}, t.radius_l() + 4, 56, t.shadow);
-            p_->rect(panel, t.elevated, t.radius_l() + 4, t.surface_edge(1.3f), 1);
-            if (icon_button(id("modal-close"), {panel.right() - 46, panel.y + 14, 32, 32}, "x", 17, false, tr("Close"))) {
-                close_modal();
+        {
+            Enabled live(*this, modal_closed_ < 0, 1.f);
+            if (modal_bare_) {
+                body(*this, panel);
+            } else {
+                p_->shadow({panel.x, panel.y + 12, panel.w, panel.h}, t.radius_l() + 4, 56, t.shadow);
+                p_->rect(panel, t.elevated, t.radius_l() + 4, t.surface_edge(1.3f), 1);
+                if (icon_button(id("modal-close"), {panel.right() - 46, panel.y + 14, 32, 32}, "x", 17, false, tr("Close"))) {
+                    close_modal();
+                }
+                body(*this, panel.inset(28, 24));
             }
-            body(*this, panel.inset(28, 24));
         }
         modal_running_ = false;
         if (!modal_) {
             modal_ = std::move(body);
         }
-        interact(id("modal-panel"), panel);
-        if (interact(id("modal-backdrop"), all).clicked) {
-            close_modal();
+        if (modal_closed_ < 0) {
+            interact(id("modal-panel"), panel);
+            if (interact(id("modal-backdrop"), all).clicked) {
+                close_modal();
+            }
         }
         p_->set_alpha(1);
         layer_ = Layer::base;

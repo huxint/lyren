@@ -22,8 +22,18 @@ namespace lyren {
         env_.prefetch(batch->tracks);
         env_.prefetch(batch->cards);
         listing.next_offset = batch->next_offset;
-        listing.tracks.append_range(std::views::as_rvalue(batch->tracks));
-        listing.cards.append_range(std::views::as_rvalue(batch->cards));
+        auto append_unique = [](auto &dst, auto &src) {
+            for (auto &item : src) {
+                const bool dup = std::ranges::any_of(dst, [&](const auto &existing) {
+                    return same(existing, item);
+                });
+                if (!dup) {
+                    dst.push_back(std::move(item));
+                }
+            }
+        };
+        append_unique(listing.tracks, batch->tracks);
+        append_unique(listing.cards, batch->cards);
         listing.total = listing.more() ? std::max(batch->total, static_cast<int>(listing.size())) : static_cast<int>(listing.size());
     }
 

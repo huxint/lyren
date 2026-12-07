@@ -797,7 +797,7 @@ namespace lyren {
 
         ui.window_radius = radius;
         if (shell_.mini()) {
-            ui.toast_bottom = 10;
+            ui.toast_bottom = MiniPlayer::height - 50;
             ui.begin(p, frame_theme_, w, h, now, main_.input);
             if (accent_moving) {
                 ui.keep_animating();
@@ -851,7 +851,7 @@ namespace lyren {
             if (window_button(ui.id("win-close"), {x + 80, y, 36, 28}, "x", 16, true)) {
                 handle_close();
             }
-            const float shown = 1 - stage;
+            const float shown = std::clamp(1.f - stage * 2.5f, 0.f, 1.f);
             const auto brand_style = t.style(ui::type::lead, (window_->activated() ? t.text : t.text_dim).with_alpha(shown), text::semibold);
             float name_w = p.measure("Lyren", brand_style);
             ui::Rect mark = ui::cut_left(r, 52 + name_w);

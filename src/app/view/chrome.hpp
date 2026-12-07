@@ -20,6 +20,8 @@ namespace lyren {
         std::string last_search_query_;
         double search_pop_since_ = -10;
         bool search_was_open_ = false;
+        bool search_scroll_to_sel_ = false;
+        float search_last_px_ = -1.f, search_last_py_ = -1.f;
     };
 
 } // namespace lyren

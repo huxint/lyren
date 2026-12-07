@@ -1542,7 +1542,8 @@ namespace lyren {
                     const Track &track = stats.top_tracks[i].track;
                     const auto &m = rows[i];
                     const ui::Id tid = ui.id(static_cast<uint64_t>(i));
-                    const bool on = playback_.is_active(track), pointed = ui.hovering(row);
+                    const ui::Id play_id = ui::sub_id(tid, 1), like_id = ui::sub_id(tid, 3);
+                    const bool on = playback_.is_active(track), pointed = ui.hovering(row) || ui.is_active(tid) || ui.is_active(play_id) || ui.is_active(like_id);
                     const float hot = ui.anim(tid, pointed ? 1.f : 0.f, pace::quick);
                     if (hot > 0 || on) {
                         p.rect(row.inset(0, 2), on ? t.accent.with_alpha(0.065f + 0.045f * hot) : t.fill(hot), t.radius_s());
@@ -2368,9 +2369,10 @@ namespace lyren {
         } else if (browser_.route().page == Page::recent) {
             if (provider().features.recent_plays && signed_in()) {
                 const std::array<std::string_view, 2> tabs = {lyren::tr("This device"), lyren::tr("Cloud")};
-                const float tabs_w = std::max(160.f, ui.button_width(tabs[0], false) + ui.button_width(tabs[1], false) - 12);
+                const auto seg_st = ui.theme().style(type::label, {}, text::medium);
+                const float tabs_w = std::max(160.f, std::ceil(ui.painter().measure(tabs[0], seg_st)) + std::ceil(ui.painter().measure(tabs[1], seg_st)) + 48.f);
                 const int prev_tab = shelf().recent_tab;
-                if (ui.segmented(ui.id("recent-tabs"), {x, y, tabs_w, height}, tabs, shelf().recent_tab)) {
+                if (ui.segmented(ui.id("recent-tabs"), {x, y, tabs_w, height}, tabs, shelf().recent_tab, true)) {
                     browser_.tab_direction = shelf().recent_tab > prev_tab ? 1 : -1;
                     browser_.tab_since = ui.now;
                     browser_.reset_selection();

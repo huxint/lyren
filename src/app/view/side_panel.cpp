@@ -34,8 +34,9 @@ namespace lyren {
         }
     } // namespace
 
-    float SidePanel::width(Kind kind) {
-        return kind == Kind::queue ? 336 : kind == Kind::comments ? 408 : 0;
+    float SidePanel::width(Kind kind, float window_w) {
+        const float base = kind == Kind::queue ? 336.f : kind == Kind::comments ? 408.f : 0.f;
+        return base > 0.f ? std::min(base, std::max(260.f, std::round(window_w * 0.44f))) : 0.f;
     }
 
     void SidePanel::show(Kind kind) {
@@ -71,11 +72,11 @@ namespace lyren {
         if (in < 1 && panel_from_ != Kind::none && panel_from_ != panel_last_) {
             Fade out(p, std::max(0.f, 1 - in * 2.5f));
             ui::Enabled inert(ui, false, 1);
-            content(panel_from_, {frame.x, frame.y, width(panel_from_) - 8, frame.h});
+            content(panel_from_, {frame.x, frame.y, width(panel_from_, ui.width) - 8, frame.h});
         }
         {
             Fade fade(p, in);
-            content(panel_last_, {frame.x + (1 - in) * 16, frame.y, width(panel_last_) - 8, frame.h});
+            content(panel_last_, {frame.x + (1 - in) * 16, frame.y, width(panel_last_, ui.width) - 8, frame.h});
         }
         ui.pop_clip();
     }

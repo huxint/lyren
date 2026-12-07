@@ -29,7 +29,7 @@ namespace lyren {
         if (covered >= 1) {
             return;
         }
-        Fade under_stage(p, 1 - covered);
+        Fade under_stage(p, std::clamp(1.f - covered * 2.5f, 0.f, 1.f));
         ui::Enabled reachable(ui, covered <= 0.5f, 1);
         Rect r = bar;
         const Rect nav = ui::cut_left(r, 64);
@@ -151,10 +151,12 @@ namespace lyren {
                     for (auto k = keys.begin(); k != keys.end();) {
                         if (k->keysym == XKB_KEY_Down || k->keysym == XKB_KEY_KP_Down) {
                             search_sel_ = search_sel_ + 1 >= count ? -1 : search_sel_ + 1;
+                            search_scroll_to_sel_ = search_sel_ >= 0;
                             k = keys.erase(k);
                             ui.redraw();
                         } else if (k->keysym == XKB_KEY_Up || k->keysym == XKB_KEY_KP_Up) {
                             search_sel_ = search_sel_ <= -1 ? count - 1 : search_sel_ - 1;
+                            search_scroll_to_sel_ = search_sel_ >= 0;
                             k = keys.erase(k);
                             ui.redraw();
                         } else {
@@ -222,16 +224,46 @@ namespace lyren {
                         }
 
                         const auto &items = browser_.suggestions();
+                        const bool ptr_moved = search_last_px_ >= 0.f && (std::abs(u.input().x - search_last_px_) > 0.5f || std::abs(u.input().y - search_last_py_) > 0.5f);
+                        search_last_px_ = u.input().x;
+                        search_last_py_ = u.input().y;
+                        const Rect list_view{box.x, y, box.w, std::max(0.f, box.bottom() - kpad - y)};
+                        if (ptr_moved && list_view.contains(u.input().x, u.input().y)) {
+                            search_sel_ = -1;
+                        }
+                        const float content_h = static_cast<float>(items.size()) * krow_h;
+                        const bool scrollable = content_h > list_view.h + 1.f;
+                        const ui::Id list_scroll_id = u.id("search-suggest-scroll");
+                        float off = 0.f;
+                        if (scrollable) {
+                            off = u.begin_scroll(list_scroll_id, list_view, content_h);
+                            if (std::exchange(search_scroll_to_sel_, false) && search_sel_ >= 0) {
+                                const float sel_top = static_cast<float>(search_sel_) * krow_h;
+                                if (sel_top < off) {
+                                    u.scroll_to(list_scroll_id, sel_top, false);
+                                    off = sel_top;
+                                } else if (sel_top + krow_h > off + list_view.h) {
+                                    const float target = std::max(0.f, sel_top + krow_h - list_view.h);
+                                    u.scroll_to(list_scroll_id, target, false);
+                                    off = target;
+                                }
+                            }
+                        } else {
+                            search_scroll_to_sel_ = false;
+                        }
+                        const float row_right_pad = kpad + (scrollable ? 6.f : 0.f);
                         u.push_id(u.id("search-suggest"));
                         for (size_t i = 0; i < items.size(); ++i) {
-                            const Rect row{box.x + kpad, y, box.w - kpad * 2, krow_h};
-                            if (row.bottom() > box.bottom() - kpad + 1) {
-                                break;
+                            const Rect row{box.x + kpad, y + static_cast<float>(i) * krow_h - off, box.w - kpad - row_right_pad, krow_h};
+                            if (row.bottom() < list_view.y || row.y > list_view.bottom()) {
+                                continue;
                             }
                             const auto &entry = items[i];
                             const ui::Id rid = u.id(static_cast<uint64_t>(i));
+                            const ui::Id del_id = ui::sub_id(rid, 0xde);
                             const bool kb_sel = static_cast<int>(i) == search_sel_;
-                            const bool hovering_row = u.hovering(row);
+                            const bool active_row = u.is_active(rid) || (entry.from_history && u.is_active(del_id));
+                            const bool hovering_row = active_row || (search_sel_ < 0 && u.hovering(row));
                             const float hot = u.anim(rid, hovering_row ? 1.f : 0.f, pace::quick);
                             if (kb_sel || hot > 0) {
                                 pp.rect(row, th.fill(kb_sel ? 1.35f : hot), th.radius_s());
@@ -241,7 +273,6 @@ namespace lyren {
                                 right_pad = 34.f;
                                 if (hovering_row || kb_sel) {
                                     const Rect del_r{row.right() - 28, row.y + (row.h - 24) / 2, 24, 24};
-                                    const ui::Id del_id = ui::sub_id(rid, 0xde);
                                     const auto dit = u.interact(del_id, del_r);
                                     if (dit.hovered) {
                                         u.cursor = wl::Cursor::pointer;
@@ -274,9 +305,11 @@ namespace lyren {
                             const std::string_view shown_label = entry.label.empty() ? std::string_view(entry.text) : std::string_view(entry.label);
                             u.label({row.x + 32, row.y, std::max(0.f, row.w - 32 - right_pad), row.h}, shown_label,
                                     th.style(type::label, kb_sel || entry.is_link ? th.text : th.text.with_alpha(0.92f), kb_sel || entry.is_link ? text::medium : 0));
-                            y += krow_h;
                         }
                         u.pop_id();
+                        if (scrollable) {
+                            u.end_scroll();
+                        }
                         u.pop_clip();
 
                         // Keep focus alive if the user clicks empty chrome inside the popover (e.g. its header).
@@ -398,10 +431,10 @@ namespace lyren {
         const float off = ui.begin_scroll(sidebar_scroll_id, r, content);
         const Rect row0{r.x + 8, 0, r.w - 16, item_h};
 
-        // One highlight glides to the selected entry.
-        const float to = selected >= 0 ? item_y(static_cast<size_t>(selected)) : 0;
+        // One highlight glides to the selected entry and fades out in place when leaving sidebar routes.
         const float lit = ui.anim(ui.id("side-lit"), selected >= 0 ? 1 : 0, pace::steady);
         if (lit > 0) {
+            const float to = selected >= 0 ? item_y(static_cast<size_t>(selected)) : ui.spring_value(ui.id("side-sel"), 0);
             const float y = ui.spring(ui.id("side-sel"), to, 240);
             p.rect({row0.x, r.y + y - off, row0.w, item_h}, t.fill(1.45f * lit), t.radius_s());
         }

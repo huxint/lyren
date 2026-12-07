@@ -21,7 +21,7 @@ namespace lyren {
         Kind kind() const {
             return panel_;
         }
-        static float width(Kind kind);
+        static float width(Kind kind, float window_w = 1e9f);
         // The kind on show again, or none, closes it.
         void show(Kind kind);
         void toggle(Kind kind) {

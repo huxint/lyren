@@ -1265,7 +1265,9 @@ namespace lyren {
             Fade dim(p, body_a);
             ui::Enabled live(ui, eq_cfg.enabled, 1);
 
-            constexpr float pad_x = 20.f, scale_w = 28.f, top_y = 26.f, bottom_h = 26.f;
+            constexpr float pad_x = 20.f, top_y = 26.f, bottom_h = 26.f;
+            const auto scale_st = t.style(type::micro, t.faint(), text::tabular_nums);
+            const float scale_w = std::max(28.f, std::ceil(std::max(p.measure("+12", scale_st), p.measure("-12", scale_st))) + 6.f);
             const float rail_top = rr.y + top_y;
             const float rail_h = rr.h - top_y - bottom_h;
             const float mid_y = rail_top + rail_h * 0.5f;
@@ -1273,7 +1275,6 @@ namespace lyren {
             const float plot_w = std::max(100.f, rr.w - 2 * pad_x - scale_w);
             const float col_w = plot_w / static_cast<float>(audio::eq_band_count);
 
-            const auto scale_st = t.style(type::micro, t.faint(), text::tabular_nums);
             ui.label({rr.x + pad_x, rail_top - 7, scale_w - 4, 14}, "+12", scale_st, Align::right);
             ui.label({rr.x + pad_x, mid_y - 7, scale_w - 4, 14}, "0", scale_st, Align::right);
             ui.label({rr.x + pad_x, rail_top + rail_h - 7, scale_w - 4, 14}, "-12", scale_st, Align::right);

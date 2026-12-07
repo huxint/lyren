@@ -277,9 +277,19 @@ namespace lyren {
     void Dialogs::sleep_timer(ui::Ui &ui) {
         sleep_input_ = "30";
         sleep_focus_ = true;
-        ui.open_modal(360, 272, [this](ui::Ui &u, Rect r) {
+        const float init_row2_w = ui.chip_width(lyren::tr("After current song"), true) +
+                                  (playback_.sleep_mode() != Playback::SleepMode::off ? 8.f + ui.chip_width(lyren::tr("Cancel timer"), true) : 0.f);
+        const float init_w = std::clamp(std::max(360.f, init_row2_w + 56.f), 360.f, std::max(360.f, ui.width - 40.f));
+        ui.open_modal(init_w, 272, [this](ui::Ui &u, Rect r) {
             const auto smode = playback_.sleep_mode();
             const bool active = smode != Playback::SleepMode::off;
+            const std::string_view after_lbl = lyren::tr("After current song");
+            const std::string_view cancel_lbl = lyren::tr("Cancel timer");
+            const float after_w = u.chip_width(after_lbl, true);
+            const float cancel_w = active ? u.chip_width(cancel_lbl, true) : 0.f;
+            const float want_w = std::clamp(std::max(360.f, after_w + (active ? 8.f + cancel_w : 0.f) + 56.f), 360.f, std::max(360.f, u.width - 40.f));
+            const bool wrap_cancel = active && after_w + 8.f + cancel_w > r.w + 0.5f;
+            u.resize_modal(want_w, wrap_cancel ? 308.f : 272.f);
             std::string sub;
             if (smode == Playback::SleepMode::after_track) {
                 sub = std::string(lyren::tr("Sleep timer: after current song"));
@@ -310,8 +320,6 @@ namespace lyren {
                 cx += cw + 8;
             }
             const float row2_y = r.y + 150;
-            const std::string_view after_lbl = lyren::tr("After current song");
-            const float after_w = u.chip_width(after_lbl, true);
             if (u.chip(u.id("sleep-after-track"), {r.x, row2_y, after_w, 28}, after_lbl, smode == Playback::SleepMode::after_track, "skip-forward")) {
                 playback_.set_sleep_after_track();
                 u.toast(std::string(lyren::tr("Will pause after current song")), "clock");
@@ -319,9 +327,8 @@ namespace lyren {
                 return;
             }
             if (active) {
-                const std::string_view cancel_lbl = lyren::tr("Cancel timer");
-                const float cancel_w = u.chip_width(cancel_lbl, true);
-                if (u.chip(u.id("sleep-cancel"), {r.x + after_w + 8, row2_y, cancel_w, 28}, cancel_lbl, false, "x")) {
+                const Rect cancel_r = wrap_cancel ? Rect{r.x, row2_y + 36, cancel_w, 28} : Rect{r.x + after_w + 8, row2_y, cancel_w, 28};
+                if (u.chip(u.id("sleep-cancel"), cancel_r, cancel_lbl, false, "x")) {
                     playback_.cancel_sleep_timer();
                     u.toast(std::string(lyren::tr("Sleep timer cancelled")), "clock");
                     u.close_modal();
@@ -884,16 +891,24 @@ namespace lyren {
 
     void Dialogs::show_picture(ui::Ui &ui, std::string url, float aspect) {
         const float safe_aspect = std::clamp(aspect > 0 ? aspect : 1.f, 0.25f, 4.f);
-        float w = ui.width * 0.84f, h = w / safe_aspect;
-        if (h > ui.height * 0.84f) {
-            h = ui.height * 0.84f, w = h * safe_aspect;
-        }
+        auto fit_size = [](float vw, float vh, float ratio) {
+            float w = vw * 0.84f, h = w / ratio;
+            if (h > vh * 0.84f) {
+                h = vh * 0.84f;
+                w = h * ratio;
+            }
+            return std::pair{std::round(w), std::round(h)};
+        };
+        const auto [init_w, init_h] = fit_size(ui.width, ui.height, safe_aspect);
         ui.open_modal(
-            std::round(w), std::round(h),
-            [this, url = std::move(url)](ui::Ui &u, Rect r) {
+            init_w, init_h,
+            [this, url = std::move(url), safe_aspect, fit_size](ui::Ui &u, Rect r) {
                 auto &p = u.painter();
                 const auto &t = u.theme();
                 const auto &e = images_.picture(url, 1024);
+                const float ratio = e.ready && e.h > 0 ? std::clamp(static_cast<float>(e.w) / static_cast<float>(e.h), 0.25f, 4.f) : safe_aspect;
+                const auto [mw, mh] = fit_size(u.width, u.height, ratio);
+                u.resize_modal(mw, mh);
                 p.shadow({r.x, r.y + 12, r.w, r.h}, t.radius_l(), 48, t.shadow);
                 if (e.ready) {
                     p.image(r, e.tex, t.radius_l(), white, cover_uv(static_cast<float>(e.w) / static_cast<float>(std::max(e.h, 1u)), r.w / r.h));

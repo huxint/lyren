@@ -328,7 +328,7 @@ namespace lyren {
             const float title_w = line(cap.x, y, song.title, cap.title, t.fs(type::display), t.text, cap.w - (likes ? 40 : 0), f > 0.5f ? text::semibold : text::medium);
             const float artist_w = line(cap.x, y + cap.gap, song.artist, cap.sub, t.fs(type::lead), t.text_dim, cap.w);
             if (live) {
-                text_w = std::max(title_w + (likes ? 40 : 0), artist_w);
+                text_w = std::max(title_w, artist_w);
             }
             if (detail > 0 && under > 0 && !song.album.empty()) {
                 Fade more(p, detail * under);
@@ -528,17 +528,22 @@ namespace lyren {
             }
             return it.clicked;
         };
-        if (disc_btn(ui.id("stage-close"), {window.x + 14, window.y + 6, 36, 36}, "chevron-down", 20, lyren::tr("Close"))) {
-            show(false);
-        }
-        if (disc_btn(ui.id("stage-fullscreen"), {window.x + 56, window.y + 6, 36, 36}, fs ? "minimize" : "maximize", 17, lyren::tr(fs ? "Exit fullscreen" : "Fullscreen"))) {
-            if (fs) {
-                exit_fullscreen();
-            } else {
-                toggle_fullscreen();
+        {
+            const float head_k = std::clamp((k - 0.55f) / 0.45f, 0.f, 1.f);
+            Fade head_fade(p, head_k);
+            ui::Enabled head_live(ui, head_k > 0.f, 1.f);
+            if (disc_btn(ui.id("stage-close"), {window.x + 14, window.y + 6, 36, 36}, "chevron-down", 20, lyren::tr("Close"))) {
+                show(false);
             }
+            if (disc_btn(ui.id("stage-fullscreen"), {window.x + 56, window.y + 6, 36, 36}, fs ? "minimize" : "maximize", 17, lyren::tr(fs ? "Exit fullscreen" : "Fullscreen"))) {
+                if (fs) {
+                    exit_fullscreen();
+                } else {
+                    toggle_fullscreen();
+                }
+            }
+            ui.label({window.x + 104, window.y + 10, 240, 28}, lyren::tr("Now playing"), t.style(type::label, t.text_dim, text::medium));
         }
-        ui.label({window.x + 104, window.y + 10, 240, 28}, lyren::tr("Now playing"), t.style(type::label, t.text_dim, text::medium));
         page.y += (1 - k) * 24;
         if (!track) {
             return empty(ui, page, "music", lyren::tr("Nothing playing"), lyren::tr("Play a song to see its lyrics here"));
@@ -731,8 +736,9 @@ namespace lyren {
         ui.push_id(ui::sub_id(ui.id("lyrics"), layout_serial_));
         int shown = 0;
         // Lines fade out gently towards the top and the bottom of the view.
+        const float fade_band = std::clamp(r.h * 0.24f, 24.f, 92.f);
         auto edge = [&](float top, float h) {
-            return smooth01(std::min(top - r.y, r.bottom() - top - h) / 92);
+            return smooth01(std::min(top - r.y, r.bottom() - top - h) / fade_band);
         };
         // Settled rows stay in layout order. During a ripple their springs can move independently.
         const auto above_view = [](const Block &b) {
@@ -785,7 +791,8 @@ namespace lyren {
             // Lines fade with their distance from the current one.
             const auto distance = static_cast<float>(std::abs(static_cast<int>(i) - (focus + 1) / 2));
             const float base = std::max(0.2f, 0.5f - 0.06f * (distance - 1));
-            const float row_fade = selecting_ ? 1.f : edge(top, block.h);
+            const float loose_fade = smooth01(std::min(top - r.y + 12.f, r.bottom() - top - block.h + 12.f) / 24.f);
+            const float row_fade = selecting_ ? loose_fade : std::max(edge(top, block.h), on * loose_fade);
             const float alpha = (selecting_ ? (picked ? 1.f : 0.46f + 0.24f * hot) : (base + (1 - base) * on)) * row_fade * in;
             // A word-timed current line lights up as it is sung, and each word rises a little as it starts.
             const LyricLine &l = lines[i];

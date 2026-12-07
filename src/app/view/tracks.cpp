@@ -213,6 +213,7 @@ namespace lyren {
             view_tab_since_ = browser_.tab_since;
             sort_key_ = SortKey::none;
             sort_desc_ = false;
+            sort_since_ = -10;
             filter_open_ = false;
             filter_focus_ = false;
             filter_had_focus_ = false;
@@ -230,10 +231,14 @@ namespace lyren {
         if (ordering && (sort_key_ != SortKey::none || !filter_.empty() || filter_open_)) {
             sort_key_ = SortKey::none;
             sort_desc_ = false;
+            sort_since_ = -10;
             filter_.clear();
             filter_open_ = filter_focus_ = filter_had_focus_ = false;
         }
 
+        if (cached_sort_ != sort_key_ || cached_desc_ != sort_desc_) {
+            sort_since_ = ui.now;
+        }
         const std::vector<Track> &shown = displayed_tracks(tracks);
         if (picked.selected >= static_cast<int>(shown.size())) {
             picked.selected = shown.empty() ? -1 : static_cast<int>(shown.size()) - 1;
@@ -312,27 +317,40 @@ namespace lyren {
             const bool show_remove = local_pl || (editable && route.card.owned && !tracks.empty() && provider(tracks.front()).capabilities.playlist_edit);
             const bool busy = !local_pl && show_remove && library_.writing(route.card.source, route.card.id);
             const std::string_view remove_key = busy ? "Saving..." : "Remove";
-            float full_btns_w =
-                ui.button_width(lyren::tr("Play selected"), true) + ui.button_width(lyren::tr("Play next"), true) + ui.button_width(lyren::tr("Add to queue"), true) + 18.f;
-            if (can_add_playlist) {
-                full_btns_w += ui.button_width(lyren::tr("Add to playlist"), true) + 6.f;
-            }
-            if (show_remove) {
-                full_btns_w += ui.button_width(lyren::tr(remove_key), true) + 6.f;
-            }
-            const bool compact_bar = right - c.title.x - 104 < full_btns_w;
+            const bool has_chosen = !picked.chosen.empty();
+            const std::string sel_label = lyren::trf("{} selected", picked.chosen.size());
+            const auto sel_st = t.style(type::label, has_chosen ? t.text : t.text_dim, (has_chosen ? text::medium : 0) | text::tabular_nums);
+            const float count_w = std::ceil(p.measure(sel_label, sel_st)) + 16.f;
+            const int btn_count = 3 + (can_add_playlist ? 1 : 0) + (show_remove ? 1 : 0);
+            float label_budget = (right - c.title.x - count_w) - static_cast<float>(btn_count) * (control::small + 6.f);
+            auto fit_label = [&](std::string_view key, bool present) {
+                if (!present) {
+                    return false;
+                }
+                const float extra = ui.button_width(lyren::tr(key), true) - control::small;
+                if (extra <= label_budget) {
+                    label_budget -= extra;
+                    return true;
+                }
+                return false;
+            };
+            const bool lbl_play = fit_label("Play selected", true);
+            const bool lbl_remove = fit_label(remove_key, show_remove);
+            const bool lbl_add = fit_label("Add to playlist", can_add_playlist);
+            const bool lbl_next = fit_label("Play next", true);
+            const bool lbl_enqueue = fit_label("Add to queue", true);
 
-            auto bar_button = [&](std::string_view bid, std::string_view label_key, std::string_view icon, bool enabled, ui::ButtonKind kind = ui::ButtonKind::secondary) {
+            auto bar_button = [&](std::string_view bid, std::string_view label_key, std::string_view icon, bool enabled, bool show_label,
+                                  ui::ButtonKind kind = ui::ButtonKind::secondary) {
                 const auto text = lyren::tr(label_key);
-                const float w = compact_bar ? control::small : ui.button_width(text, true);
+                const float w = show_label ? ui.button_width(text, true) : control::small;
                 ui::Enabled possible(ui, enabled);
-                const bool clicked = ui.button(ui.id(bid), {right - w, tray.y + (tray.h - control::small) / 2, w, control::small}, compact_bar ? std::string_view{} : text, kind,
-                                               icon, compact_bar ? text : std::string_view{});
+                const bool clicked = ui.button(ui.id(bid), {right - w, tray.y + (tray.h - control::small) / 2, w, control::small}, show_label ? text : std::string_view{}, kind,
+                                               icon, show_label ? std::string_view{} : text);
                 right -= w + 6;
                 return clicked;
             };
-            const bool has_chosen = !picked.chosen.empty();
-            if (show_remove && bar_button("remove-selected", remove_key, "list-minus", has_chosen && !busy)) {
+            if (show_remove && bar_button("remove-selected", remove_key, "list-minus", has_chosen && !busy, lbl_remove)) {
                 if (local_pl) {
                     const int removed = local_playlists_.remove_tracks(route.card.id, picked.of(shown));
                     browser_.reset_selection();
@@ -343,22 +361,21 @@ namespace lyren {
                     spawn(library_.edit_playlist(route.card, picked.of(shown), false, picked.revision));
                 }
             }
-            if (can_add_playlist && bar_button("add-selected", "Add to playlist", "folder-plus", has_chosen)) {
+            if (can_add_playlist && bar_button("add-selected", "Add to playlist", "folder-plus", has_chosen, lbl_add)) {
                 shell_.dialogs.pick_playlist(ui, picked.of(shown), picked.revision);
             }
-            if (bar_button("enqueue-selected", "Add to queue", "list-plus", has_chosen)) {
+            if (bar_button("enqueue-selected", "Add to queue", "list-plus", has_chosen, lbl_enqueue)) {
                 playback_.enqueue(picked.of(shown));
                 ui.toast(std::string(lyren::tr("Added to queue")), "list-plus");
             }
-            if (bar_button("play-next-selected", "Play next", "list-start", has_chosen)) {
+            if (bar_button("play-next-selected", "Play next", "list-start", has_chosen, lbl_next)) {
                 playback_.play_next(picked.of(shown));
                 ui.toast(std::string(lyren::tr("Added to play next")), "list-start");
             }
-            if (bar_button("play-selected", "Play selected", "play", has_chosen, ui::ButtonKind::tonal)) {
+            if (bar_button("play-selected", "Play selected", "play", has_chosen, lbl_play, ui::ButtonKind::tonal)) {
                 playback_.play(picked.of(shown), 0);
             }
-            ui.label({c.title.x, tray.y, std::max(0.f, right - c.title.x - 8), tray.h}, lyren::trf("{} selected", picked.chosen.size()),
-                     t.style(type::label, has_chosen ? t.text : t.text_dim, (has_chosen ? text::medium : 0) | text::tabular_nums));
+            ui.label({c.title.x, tray.y, std::max(0.f, right - c.title.x - 8), tray.h}, sel_label, sel_st);
         } else {
             ui.label(c.index, "#", caption, Align::center);
 
@@ -550,49 +567,68 @@ namespace lyren {
                 images_.prefetch(shown[static_cast<size_t>(i)].cover, static_cast<uint32_t>(Images::tier(40 * p.scale())));
             }
         }
-        auto visual_slot = [&](int i) {
-            if (!dragging_ || drag_from_ < 0 || drag_to_ < 0) {
-                return i;
+        // Keep visual order continuous across both active dragging and the release frame before move_track_op commits.
+        const int order_from = dragging_ ? drag_from_ : (move_track_op ? move_track_op->first : -1);
+        const int order_to = dragging_ ? drag_to_ : (move_track_op ? move_track_op->second : -1);
+        auto source_of = [&](int slot) {
+            if (order_from < 0 || order_to < 0) {
+                return slot;
             }
-            if (i == drag_from_) {
-                return drag_to_;
+            if (slot == order_to) {
+                return order_from;
             }
-            if (drag_from_ < drag_to_ && i > drag_from_ && i <= drag_to_) {
-                return i - 1;
+            if (order_from < order_to && slot >= order_from && slot < order_to) {
+                return slot + 1;
             }
-            if (drag_to_ < drag_from_ && i >= drag_to_ && i < drag_from_) {
-                return i + 1;
+            if (order_to < order_from && slot > order_to && slot <= order_from) {
+                return slot - 1;
             }
-            return i;
+            return slot;
         };
-        // Rows glide to a new place when the list changes under them; a list that arrives anew starts in place.
+        // Rows glide to a new place when the list changes under them; a list that arrives anew or re-sorts starts in place.
+        const double row_since = std::max(since, sort_since_);
         std::optional<Track> toggled_like;
-        ui.push_id(ui::sub_id(id, std::bit_cast<uint64_t>(since)));
-        for (int i = first; i <= last && i < count; ++i) {
+        std::inplace_vector<ui::Id, 64> seen_rows;
+        auto unique_row_key = [&](const Track &track) {
+            const ui::Id base = item_id(ui, track);
+            uint64_t occ = 0;
+            for (ui::Id s : seen_rows) {
+                if (s == base) {
+                    ++occ;
+                }
+            }
+            if (seen_rows.size() < seen_rows.capacity()) {
+                seen_rows.push_back(base);
+            }
+            return occ == 0 ? base : ui::sub_id(base, occ);
+        };
+        ui.push_id(ui::sub_id(id, std::bit_cast<uint64_t>(row_since)));
+        for (int slot = first; slot <= last && slot < count; ++slot) {
+            const int i = source_of(slot);
             if (dragging_ && i == drag_from_) {
                 continue;
             }
-            const float in = ui.cascade(since, i - first);
+            const float in = ui.cascade(row_since, slot - first);
             Fade fade(p, in);
-            const ui::Id item_base = item_id(ui, shown[static_cast<size_t>(i)]);
-            const float target_y = static_cast<float>(visual_slot(i)) * track_row_h;
+            const ui::Id item_base = unique_row_key(shown[static_cast<size_t>(i)]);
+            const float target_y = static_cast<float>(slot) * track_row_h;
             const float dist = dragging_ ? (target_y - drag_content_y) / track_row_h : 0.f;
             const float y_resp = dragging_ ? std::clamp(180.f + 22.f * std::abs(dist), 180.f, 280.f) : pace::glide;
             const float y = ui.spring(ui::sub_id(item_base, 0x70), target_y, y_resp);
             const float x_wave = dragging_ ? 5.f * std::exp(-0.22f * dist * dist) : 0.f;
             const float x_off = ui.spring(ui::sub_id(item_base, 0x71), x_wave, 180.f);
-            row(ui, {r.x + x_off, r.y + y - off + (1 - in) * 12, r.w - x_off, track_row_h}, shown, i, toggled_like, draggable);
+            row(ui, {r.x + x_off, r.y + y - off + (1 - in) * 12, r.w - x_off, track_row_h}, item_base, shown, i, slot, toggled_like, draggable);
         }
         if (dragging_ && drag_from_ >= 0 && drag_from_ < count) {
             // Keep the dragged track's spring anchored to its live position so release settles cleanly into the slot.
-            const ui::Id drag_item = item_id(ui, shown[static_cast<size_t>(drag_from_)]);
+            const ui::Id drag_item = unique_row_key(shown[static_cast<size_t>(drag_from_)]);
             ui.spring(ui::sub_id(drag_item, 0x70), drag_content_y, 1.f);
             ui.spring(ui::sub_id(drag_item, 0x71), 0.f, 1.f);
             const Rect ghost_r{r.x, r.y + drag_content_y - off, r.w, track_row_h};
             p.shadow({ghost_r.x + 4, ghost_r.y + 6, ghost_r.w - 8, ghost_r.h - 4}, t.radius_s(), 16, t.shadow.with_alpha(0.32f));
             p.rect(ghost_r.inset(4, 2), t.elevated.with_alpha(0.96f), t.radius_s(), t.line(0.6f), 1);
             ui::Enabled inert(ui, false, 1);
-            row(ui, ghost_r, shown, drag_from_, toggled_like, draggable);
+            row(ui, ghost_r, drag_item, shown, drag_from_, drag_to_, toggled_like, draggable);
         }
         ui.pop_id();
         playing_selection_ =
@@ -614,16 +650,16 @@ namespace lyren {
         return trim(filter_).empty() && sort_key_ == SortKey::none && last + 10 >= count;
     }
 
-    void Tracks::row(ui::Ui &ui, Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like, bool draggable) {
+    void Tracks::row(ui::Ui &ui, Rect r, ui::Id row_key, const std::vector<Track> &tracks, int i, int display_i, std::optional<Track> &toggled_like, bool draggable) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         auto &picked = browser_.selection();
         const auto &route = browser_.route();
         const Track &track = tracks[static_cast<size_t>(i)];
 
-        ui.push_id(item_id(ui, track));
-        const ui::Id row_id = ui.id("row");
-        const bool pointed = ui.hovering(r) || ui.is_active(row_id), on = playback_.is_active(track);
+        ui.push_id(row_key);
+        const ui::Id row_id = ui.id("row"), play_id = ui.id("play"), like_id = ui.id("like");
+        const bool pointed = ui.hovering(r) || ui.is_active(row_id) || ui.is_active(play_id) || ui.is_active(like_id), on = playback_.is_active(track);
         const bool chosen = picked.chosen.contains(track.id), selected = picked.choosing ? chosen : picked.selected == i;
         const float hot = ui.anim_zero(row_id, pointed ? 1 : 0, pace::quick), lit = ui.anim(ui::sub_id(row_id, 0x5e), selected ? 1 : 0, pace::steady);
         if (hot > 0 || lit > 0 || (on && !picked.choosing)) {
@@ -651,9 +687,9 @@ namespace lyren {
             p.icon("grip-vertical", ui::center(c.index, 15, 15), pointed ? t.text : t.text_dim);
         } else if (pointed) {
             if (draggable) {
-                p.icon("grip-vertical", {r.x + 2, r.y + (r.h - 14) / 2, 12, 14}, t.faint());
+                p.icon("grip-vertical", {r.x + 6, r.y + (r.h - 14) / 2, 12, 14}, t.faint());
             }
-            if (ui.icon_button(ui.id("play"), ui::center(c.index, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
+            if (ui.icon_button(play_id, ui::center(c.index, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
                 if (playback_.is_current(track)) {
                     playback_.toggle();
                 } else {
@@ -663,7 +699,7 @@ namespace lyren {
         } else if (on) {
             ui.equalizer(ui.id("playing"), ui::center(c.index, 14, 14), t.accent, playback_.playing());
         } else {
-            ui.label(c.index, int_text(i + 1), number, Align::center);
+            ui.label(c.index, int_text(display_i + 1), number, Align::center);
         }
         const Rect art{c.title.x, r.y + (r.h - 40) / 2, 40, 40};
         cover(ui, art, track.cover, t.radius_s());

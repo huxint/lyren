@@ -2618,3 +2618,198 @@ TEST_CASE("tray popup anchors cleanly around screen edges, controls playback, an
         CHECK(frame(1920, 1080, std::move(outside_press)) == TrayMenu::Action::dismiss);
     }
 }
+
+TEST_CASE("multi-frame clicks on hover-revealed row controls succeed without vanishing") {
+    test::Scene scene({.motion = 0});
+    scene.shell.browser.open(Page::playlist, scene.shell.library.shelf(Source::netease).playlists.front());
+    scene.draw();
+
+    // 1. Track list unliked heart button pressed on frame 1, held across frame 2, released on frame 3.
+    const Track target = test::Service::song(2);
+    REQUIRE_FALSE(scene.shell.library.liked(target));
+    const auto *row_title = scene.find(target.title);
+    REQUIRE(row_title != nullptr);
+    const float row_x = row_title->box.x, row_y = row_title->box.y + row_title->box.h * 0.5f;
+    scene.point(row_x + 20.f, row_y);
+    scene.draw();
+    const ui::Painter::Run *heart = nullptr;
+    for (const auto &run : scene.painter.runs()) {
+        if (run.icon && run.text == "heart" && std::abs((run.box.y + run.box.h * 0.5f) - row_y) < 20.f && run.box.x > 600.f) {
+            heart = &run;
+            break;
+        }
+    }
+    REQUIRE(heart != nullptr);
+    const float hx = heart->box.x + heart->box.w * 0.5f, hy = heart->box.y + heart->box.h * 0.5f;
+    scene.button(hx, hy, true, 1180, 760, 0.016);
+    scene.move(hx, hy, true, 1180, 760, 0.016);
+    CHECK(std::ranges::any_of(scene.painter.runs(), [&](const ui::Painter::Run &r) {
+        return r.icon && r.text == "heart" && std::abs((r.box.y + r.box.h * 0.5f) - row_y) < 20.f && r.box.x > 600.f;
+    }));
+    scene.button(hx, hy, false, 1180, 760, 0.016);
+    scene.draw();
+    CHECK(scene.shell.library.liked(target));
+
+    // 2. Track list play button pressed on frame 1, held across frame 2, released on frame 3.
+    std::string played_id;
+    scene.service.on_stream = [&](Track track, Quality) -> Task<Result<Stream>> {
+        played_id = track.id;
+        co_return Stream{.url = "http://127.0.0.1:1/test.mp3"};
+    };
+    const ui::Painter::Run *play = nullptr;
+    scene.point(row_x + 20.f, row_y);
+    scene.draw();
+    for (const auto &run : scene.painter.runs()) {
+        if (run.icon && run.text == "play-fill" && std::abs((run.box.y + run.box.h * 0.5f) - row_y) < 20.f && run.box.x < row_x) {
+            play = &run;
+            break;
+        }
+    }
+    REQUIRE(play != nullptr);
+    const float px = play->box.x + play->box.w * 0.5f, py = play->box.y + play->box.h * 0.5f;
+    scene.button(px, py, true, 1180, 760, 0.016);
+    scene.move(px, py, true, 1180, 760, 0.016);
+    CHECK(std::ranges::any_of(scene.painter.runs(), [&](const ui::Painter::Run &r) {
+        return r.icon && r.text == "play-fill" && std::abs((r.box.y + r.box.h * 0.5f) - row_y) < 20.f && r.box.x < row_x;
+    }));
+    scene.button(px, py, false, 1180, 760, 0.016);
+    scene.draw();
+    CHECK(played_id == target.id);
+    REQUIRE(scene.shell.playback.current() != nullptr);
+    CHECK(same(*scene.shell.playback.current(), target));
+
+    // 3. Search history popover delete button pressed across multiple frames actually removes the entry.
+    scene.shell.browser.query = "Dreamscape";
+    scene.shell.browser.search();
+    scene.shell.browser.query.clear();
+    scene.draw();
+    const auto *search = scene.find("Search music");
+    REQUIRE(search != nullptr);
+    scene.click(*search);
+    const auto *hist = scene.find("Dreamscape");
+    REQUIRE(hist != nullptr);
+    const float hist_y = hist->box.y + hist->box.h * 0.5f;
+    scene.point(hist->box.x + 20.f, hist_y);
+    scene.draw();
+    const ui::Painter::Run *del = nullptr;
+    for (const auto &run : scene.painter.runs()) {
+        if (run.icon && run.text == "x" && std::abs((run.box.y + run.box.h * 0.5f) - hist_y) < 16.f) {
+            del = &run;
+            break;
+        }
+    }
+    REQUIRE(del != nullptr);
+    const float dx = del->box.x + del->box.w * 0.5f, dy = del->box.y + del->box.h * 0.5f;
+    scene.button(dx, dy, true, 1180, 760, 0.016);
+    scene.move(dx, dy, true, 1180, 760, 0.016);
+    scene.button(dx, dy, false, 1180, 760, 0.016);
+    scene.draw();
+    CHECK(scene.shell.browser.suggestions().empty());
+}
+
+TEST_CASE("context menu clamps height and scrolls to reach bottom items on short windows") {
+    test::Scene scene({.motion = 0});
+    scene.draw(720, 480);
+
+    bool picked_last = false;
+    std::vector<ui::MenuItem> items;
+    for (int i = 0; i < 18; ++i) {
+        items.push_back({"music", std::format("Action {:02d}", i), [i, &picked_last] {
+                             if (i == 17) {
+                                 picked_last = true;
+                             }
+                         }});
+    }
+    scene.ui.open_menu(240, 200, std::move(items));
+    scene.draw(720, 480);
+
+    const auto *first = scene.find("Action 00");
+    REQUIRE(first != nullptr);
+    CHECK(first->box.y >= 4.f);
+    CHECK(scene.find("Action 17") == nullptr); // scrolled below viewport until user scrolls down
+
+    // Scroll menu to bottom and click the final item.
+    for (int k = 0; k < 6; ++k) {
+        scene.wheel(280, 240, 180.f, 720, 480);
+    }
+    scene.draw(720, 480);
+    const auto *last = scene.find("Action 17");
+    REQUIRE(last != nullptr);
+    CHECK(last->box.bottom() <= 476.f);
+    scene.click(*last, 720, 480);
+    CHECK(picked_last);
+}
+
+TEST_CASE("picture lightbox resizes to stay inside shrinking windows") {
+    test::Scene scene({.motion = 0});
+    scene.draw(1180, 760);
+    scene.shell.dialogs.show_picture(scene.ui, "", 1.6f);
+    scene.draw(1180, 760);
+    // Shrink to minimum window size and verify the lightbox fits cleanly inside with backdrop clickable outside.
+    scene.draw(720, 480);
+    scene.draw(720, 480);
+    CHECK(scene.ui.modal_open());
+    // Clicking the outer corner (6, 6) hits the dimmed backdrop and closes the modal (proving the image did not overflow it).
+    scene.click(6, 6, 720, 480);
+    CHECK_FALSE(scene.ui.modal_open());
+}
+
+TEST_CASE("text_area wraps mixed ASCII and CJK cleanly and IME preedit stays outside reversed selection") {
+    test::Scene scene({.motion = 0});
+    ui::Ui box_ui;
+    double now = 1.0;
+
+    // 1. Mixed ASCII + CJK multiline wrap should keep CJK text on line 0 instead of stranding "Line 2: " alone.
+    std::string area_text = "Line 2: 第二行中文输入测试用来验证自动换行效果";
+    {
+        ui::FrameInput in{};
+        scene.painter.begin(1, 0, 0);
+        box_ui.begin(scene.painter, scene.theme(), 400, 300, now, in);
+        box_ui.text_area(box_ui.id("ta"), {20, 20, 220, 120}, area_text, "");
+        box_ui.end();
+    }
+    const auto *first_line = scene.find("Line 2:", false);
+    // Exact match "Line 2:" or "Line 2: " alone would mean the CJK text got stranded onto line 2.
+    CHECK(first_line == nullptr);
+    bool found_mixed_line = false;
+    for (const auto &run : scene.painter.runs()) {
+        if (!run.icon && run.text.starts_with("Line 2: ") && run.text.contains("第二")) {
+            found_mixed_line = true;
+            break;
+        }
+    }
+    CHECK(found_mixed_line);
+
+    // 2. Single-line text_box with right-to-left selection + IME preedit must shift selection past preedit instead of covering it.
+    std::string input_text = "abcdef";
+    const ui::Id tid = box_ui.id("tb");
+    box_ui.focus = tid;
+    // Focus, move to end, then Shift+Left 3 times so anchor=6, cursor=3 (cursor == lo()).
+    {
+        ui::FrameInput in{};
+        in.keys.push_back({.keysym = XKB_KEY_End, .pressed = true});
+        for (int i = 0; i < 3; ++i) {
+            in.keys.push_back({.keysym = XKB_KEY_Left, .mods = wl::mod_shift, .pressed = true});
+        }
+        in.preedit = "zhong";
+        in.preedit_cursor = 5;
+        now += 0.1;
+        scene.painter.begin(1, 0, 0);
+        box_ui.begin(scene.painter, scene.theme(), 400, 300, now, in);
+        box_ui.text_box(tid, {20, 20, 280, 36}, input_text, "");
+        box_ui.end();
+    }
+    // Check primitives directly: the selection highlight (accent alpha 0.35) must start at or after the end of the 1px preedit underline!
+    float preedit_right = -1.f, sel_left = -1.f;
+    for (const auto &prim : scene.painter.prims()) {
+        if (prim.info[0] == std::to_underlying(gfx::Kind::rect) && std::abs(prim.rect[3] - 1.f) < 0.1f && prim.rect[2] > 10.f) {
+            preedit_right = prim.rect[0] + prim.rect[2];
+        }
+        if (prim.info[0] == std::to_underlying(gfx::Kind::rect) && prim.rect[3] > 10.f && prim.rect[3] < 30.f && std::abs(prim.color[3] - 0.35f) < 0.05f) {
+            sel_left = prim.rect[0];
+        }
+    }
+    REQUIRE(preedit_right > 0.f);
+    REQUIRE(sel_left > 0.f);
+    CHECK(sel_left >= preedit_right - 0.5f);
+}

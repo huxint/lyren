@@ -374,7 +374,8 @@ namespace lyren {
             it = ui.interact(id, r);
         }
         const float pointer = r.w > 0 ? (ui.input().x - r.x) / r.w : 0.f;
-        if (it.pressed && pointer >= from && pointer <= to) {
+        const bool in_playable = pointer >= from && pointer <= to;
+        if (it.pressed && in_playable) {
             dragging_ = true;
             dragged_ = false;
             press_x_ = ui.input().x;
@@ -384,6 +385,7 @@ namespace lyren {
             drag_v_ = std::clamp(pointer, from, to);
         }
         const bool snap_chorus = has_chorus && !(dragging_ && dragged_) && std::abs((dragging_ ? press_x_ : ui.input().x) - chorus_left) <= 8.f;
+        const float active_v = snap_chorus ? std::clamp(clock.fraction(chorus_from), from, to) : drag_v_;
         const bool released = dragging_ && !ui.is_active(id);
         if (released) {
             dragging_ = false;
@@ -392,7 +394,7 @@ namespace lyren {
             pluck_at_ = static_cast<float>(target_sec / duration);
             playback_.seek(target_sec);
         }
-        const bool reaching = it.hovered || it.held;
+        const bool reaching = (it.hovered && in_playable) || dragging_;
         if (reaching) {
             ui.cursor = wl::Cursor::pointer;
         }
@@ -401,7 +403,7 @@ namespace lyren {
         const float hot_clamped = std::clamp(hot, 0.f, 1.f);
         const bool held = dragging_ || released;
         const bool direct_drag = (dragging_ || released) && dragged_;
-        const float value = ui.spring(ui.id("progress-v"), held ? drag_v_ : clock.progress(position), direct_drag ? 0.f : 250.f, direct_drag ? 0.f : 0.22f);
+        const float value = ui.spring(ui.id("progress-v"), held ? active_v : clock.progress(position), direct_drag ? 0.f : 250.f, direct_drag ? 0.f : 0.22f);
         const float filled = std::clamp(r.w * (value - from), 0.f, width);
         const float thickness = 1.8f + 1.1f * std::clamp(hot, 0.f, 1.25f);
 
@@ -470,7 +472,7 @@ namespace lyren {
             }
             p.rect(knob, t.accent.mix(white, hot_clamped), bead / 2);
         }
-        const double song = held ? drag_v_ * duration : clock.to_song(position);
+        const double song = held ? active_v * duration : clock.to_song(position);
         ui.label(elapsed, mmss(song), t.style(type::micro, t.faint().mix(t.text, 0.5f * hot_clamped), text::tabular_nums));
         ui.label(total, whole, numbers, Align::right);
         // The next frame is due when the string has moved a pixel or the clock a second.
@@ -496,6 +498,7 @@ namespace lyren {
         const float h = words.empty() ? 30.f : 54.f;
         const float guide_x = snap_chorus ? chorus_left : std::clamp(ui.input().x, r.x, r.right());
         const Rect bubble{std::round(std::clamp(guide_x - w / 2, 16.f, ui.width - 16 - w)), std::round(above - h + 4 * (1 - preview)), w, h};
+        ui.toast_bottom = std::lerp(ui.toast_bottom, std::max(ui.toast_bottom, ui.height - bubble.y + 8.f), preview);
         Fade fade(p, preview);
         p.shadow({bubble.x, bubble.y + 4, bubble.w, bubble.h}, t.radius, 18, t.shadow.with_alpha(0.6f));
         ui::Color paper = t.elevated;

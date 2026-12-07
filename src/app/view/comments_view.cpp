@@ -721,7 +721,7 @@ namespace lyren {
 
         if (!c.user_id.empty() && caps.profiles) {
             const Rect face{x, top + 1, C::avatar, C::avatar};
-            const Rect who{x, top, tx - x + name_w, ident_h};
+            const Rect who{tx, top, name_w, ident_h};
             auto it = ui.interact(ui.id("comment-author"), who);
             auto pic_it = ui.interact(ui.id("comment-face"), face);
             it.clicked |= pic_it.clicked, it.hovered |= pic_it.hovered;

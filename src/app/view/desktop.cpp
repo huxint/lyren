@@ -160,7 +160,9 @@ namespace lyren {
         const auto pct = small_format<12>("{}%", static_cast<int>(std::lround(vol * 100.f)));
         const TextStyle st{.size = 12, .color = white.with_alpha(0.95f), .features = text::medium | text::tabular_nums};
         const float w = std::ceil(p.measure(pct, st)) + 38;
-        const Rect pill{std::round(center - w / 2), std::round(y), w, 26};
+        const float px = std::clamp(std::round(center - w / 2), 4.f, std::max(4.f, ui.width - w - 4.f));
+        const float py = std::clamp(std::round(y), 4.f, std::max(4.f, ui.height - 30.f));
+        const Rect pill{px, py, w, 26};
         Fade fade(p, alpha);
         p.rect(pill, ink.with_alpha(0.86f), 13, white.with_alpha(0.08f), 1);
         const std::string_view icon = vol <= 0.001f ? "volume-x" : vol < 0.5f ? "volume-1" : "volume-2";
@@ -233,9 +235,10 @@ namespace lyren {
             p.wrap_into(lines, text, 16, open_w - 2 * pad, lyric_feat);
         }
         const size_t shown_lines = std::max<size_t>(1, std::min(lines.size(), size_t{2}));
-        const bool has_trans = lyric_text && !trans.empty();
+        const bool has_trans = lyric_text && options.translation && (playback_.has_translation() || !trans.empty());
         const float head_h = art ? 52.f : 40.f;
-        const float raw_lines_h = static_cast<float>(shown_lines) * 23 + (has_trans ? 22.f : 0.f);
+        // Reserve a steady 2-line lyric band when expanded so controls never shift vertically under the pointer.
+        const float raw_lines_h = (lyric_text ? 46.f : 23.f) + (has_trans ? 22.f : 0.f);
         const float lines_h = ui.spring(ui.id("island-lines-h"), raw_lines_h, was > 0.01f ? 240.f : 0.f);
         const float open_h = pad + head_h + 14 + lines_h + 16 + 14 + 12 + 40 + 16;
         auto place = [&](float open, bool dragging) {
@@ -514,7 +517,8 @@ namespace lyren {
         ui.pop_clip();
         handle_scroll_volume(ui, panel, movable);
         if (movable) {
-            draw_volume_pill(ui, center, panel.bottom() + 8);
+            const float pill_y = panel.bottom() + 34 <= ui.height ? panel.bottom() + 8 : panel.y - 34;
+            draw_volume_pill(ui, center, pill_y);
         }
         lyric_frames(ui, at, timed);
         return panel;
@@ -677,7 +681,7 @@ namespace lyren {
         using Pose = FloatingLines::Pose;
         // Let the last syllable settle, then leave the next line waiting through an instrumental gap.
         float finished = 0;
-        if (timed) {
+        if (timed && following) {
             const double end = line->words.back().time() + line->words.back().duration();
             finished = t.motion > 0 ? smooth01(static_cast<float>((now - end - 0.16) / (0.42 * t.motion))) : static_cast<float>(now >= end);
         }
@@ -815,7 +819,8 @@ namespace lyren {
                     set_enabled(false);
                 }
             }
-            draw_volume_pill(ui, bar_x + bar_w / 2, panel.y - 32);
+            const float pill_y = panel.y - 32 >= 4.f ? panel.y - 32 : panel.bottom() + 8;
+            draw_volume_pill(ui, bar_x + bar_w / 2, pill_y);
             const auto drag = ui.interact(ui.id("floating-drag"), panel);
             const float x = ui.input().x, y = ui.input().y;
             if (drag.pressed) {

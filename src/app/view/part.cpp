@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <inplace_vector>
 #include <numbers>
 
 #include "app/view/draw.hpp"
@@ -240,9 +241,20 @@ namespace lyren {
             limit = std::min(cards.size(), static_cast<size_t>(r1) * ucols);
         }
         int clicked = -1, shown = 0;
+        std::inplace_vector<ui::Id, 64> seen_ids;
         ui.push_id(id);
         for (size_t i = first; i < limit; ++i) {
-            const ui::Id item = item_id(ui, cards[i]);
+            const ui::Id base = item_id(ui, cards[i]);
+            uint64_t occ = 0;
+            for (ui::Id s : seen_ids) {
+                if (s == base) {
+                    ++occ;
+                }
+            }
+            if (seen_ids.size() < seen_ids.capacity()) {
+                seen_ids.push_back(base);
+            }
+            const ui::Id item = occ == 0 ? base : ui::sub_id(base, occ);
             Rect c = g.cell(r.x, r.y, i, item);
             if (c.bottom() < clip.y || c.y > clip.bottom()) {
                 if (c.bottom() >= clip.y - clip.h && c.y <= clip.bottom() + clip.h) {

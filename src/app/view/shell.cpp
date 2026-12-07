@@ -401,7 +401,7 @@ namespace lyren {
         ui::cut_right(area, 8);
         sync_stage_comments();
         // The panel beside the page slides in from the right.
-        const float panel_w = ui.spring(ui.id("panel-w"), SidePanel::width(panel.kind()), 320);
+        const float panel_w = ui.spring(ui.id("panel-w"), SidePanel::width(panel.kind(), ui.width), 320);
         const Rect slot = panel_w > 0.5f ? ui::cut_right(area, panel_w) : Rect{};
 
         // The now-playing stage comes up over the whole window; once it covers it the sidebar and page are not drawn.

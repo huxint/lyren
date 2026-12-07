@@ -368,14 +368,19 @@ namespace lyren {
                 const Rect block{x, y + h, w, block_h};
                 p.rect(block, t.fill(0.85f), t.radius);
                 // The author's name opens their page.
-                const auto it = ui.interact(ui.id("author"), {block.x + inset, block.y + inset, p.measure(name, body), lh});
+                const float author_w = std::min(p.measure(name, body), inner);
+                const auto it = ui.interact(ui.id("author"), {block.x + inset, block.y + inset, author_w, lh});
                 if (it.hovered) {
                     ui.cursor = wl::Cursor::pointer;
+                    p.rect({block.x + inset, block.y + inset + lh - 4, author_w, 1}, t.accent.with_alpha(0.55f));
                 }
                 if (it.clicked) {
                     browser_.open_profile(source, quoted.author.id, quoted.author.name, quoted.author.avatar);
                 }
-                const auto marks = highlights(text);
+                auto marks = highlights(text);
+                std::erase_if(marks, [&](const auto &m) {
+                    return m.first < name.size();
+                });
                 float line_y = block.y + inset;
                 for (size_t li = 0; li < lines.size(); ++li) {
                     if (const auto hit = rich_line_hit(ui, ui::sub_id(ui.id("fwd-line"), li), block.x + inset, line_y, lh, text, lines[li], marks, body, t.accent); !hit.empty()) {

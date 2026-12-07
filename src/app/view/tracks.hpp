@@ -49,7 +49,7 @@ namespace lyren {
 
         bool is_picked_list(const std::vector<Track> &tracks) const;
         const std::vector<Track> &displayed_tracks(const std::vector<Track> &tracks);
-        void row(ui::Ui &ui, ui::Rect r, const std::vector<Track> &tracks, int i, std::optional<Track> &toggled_like, bool draggable);
+        void row(ui::Ui &ui, ui::Rect r, ui::Id row_key, const std::vector<Track> &tracks, int i, int display_i, std::optional<Track> &toggled_like, bool draggable);
 
         ui::Id view_id_ = 0;
         const std::vector<Track> *view_source_ = nullptr;
@@ -57,6 +57,7 @@ namespace lyren {
         double view_tab_since_ = -10;
         SortKey sort_key_ = SortKey::none;
         bool sort_desc_ = false;
+        double sort_since_ = -10;
         bool filter_open_ = false, filter_focus_ = false, filter_had_focus_ = false;
         std::string filter_;
         std::string prev_filter_;

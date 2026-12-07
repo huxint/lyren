@@ -144,7 +144,7 @@ namespace lyren::ui {
         if (knob > 0.5f) {
             const Rect k{r.x + filled - knob / 2, cy - knob / 2, knob, knob};
             p_->shadow(k, knob / 2, 8, t.shadow.with_alpha(hot_clamped));
-            p_->rect(k, white, knob / 2);
+            p_->rect(k, white, knob / 2, t.dark ? Color{} : t.line(1.2f), t.dark ? 0.f : 1.f);
         }
         return changed;
     }

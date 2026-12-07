@@ -1343,8 +1343,8 @@ namespace lyren {
             Fade fade(p, in);
             const Rect row{r.x, top + static_cast<float>(i) * row_h + (1 - in) * 10, r.w, row_h};
             ui.push_id(item_id(ui, track));
-            const ui::Id row_id = ui.id("row");
-            const bool pointed = ui.hovering(row) || ui.is_active(row_id), on = playback_.is_active(track);
+            const ui::Id row_id = ui.id("row"), play_id = ui.id("play");
+            const bool pointed = ui.hovering(row) || ui.is_active(row_id) || ui.is_active(play_id), on = playback_.is_active(track);
             if (const float hot = ui.anim(row_id, pointed ? 1 : 0, pace::quick); hot > 0) {
                 p.rect(row.inset(0, 2), t.fill(hot), t.radius_s());
             }
