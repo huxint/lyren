@@ -1453,6 +1453,24 @@ TEST_CASE("Playback peeks next and previous tracks consistently across list, shu
     REQUIRE(playback.current() != nullptr);
     CHECK(playback.current()->id == prev_after_jump_id);
 
+    // A 2-track shuffle queue starting at index 0 must still advance to track 1 instead of replaying track 0.
+    playback.play({test::Service::song(0), test::Service::song(1)}, 0);
+    playback.set_mode(PlayMode::shuffle);
+    REQUIRE(playback.peek_next() != nullptr);
+    CHECK(playback.peek_next()->id == "song-1");
+    playback.skip(1);
+    REQUIRE(playback.current() != nullptr);
+    CHECK(playback.current()->id == "song-1");
+
+    // Skipping back in shuffle pops index 0 from shuffle_history_ instead of skipping 0 and falling back linearly.
+    playback.play({test::Service::song(0), test::Service::song(1), test::Service::song(2)}, 0);
+    playback.set_mode(PlayMode::shuffle);
+    playback.skip(1);
+    playback.jump(2);
+    playback.skip(-1);
+    REQUIRE(playback.current() != nullptr);
+    CHECK(playback.current()->id == "song-0");
+
     playback.play_radio(Source::netease, {test::Service::song(0), test::Service::song(1)}, 1);
     CHECK(playback.peek_next() == nullptr);
     REQUIRE(playback.peek_previous() != nullptr);

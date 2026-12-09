@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -183,6 +184,28 @@ TEST_CASE("CENC AAC decrypts per sample and seeks on the original audio timeline
             REQUIRE(decoder->read(output.data(), 2048) == 2048);
             CHECK(max_diff(output.data(), samples.data() + target * decoder->format.channels, output.size()) < 1e-4f);
         }
+    }
+
+    // parse_senc must reject subsample lengths that exceed or fall short of a later sample's packet size at open time.
+    std::ifstream input(LYREN_TEST_DATA "/cenc-subsamples.m4a", std::ios::binary);
+    const std::string raw{std::istreambuf_iterator<char>(input), {}};
+    const auto senc = raw.find("senc");
+    REQUIRE(senc != raw.npos);
+    // Sample 1 starts at senc + 42 (8B flags/count + 30B sample 0); its second subsample's encrypted uint32 ends at +71.
+    const size_t enc_lo = senc + 71;
+    REQUIRE(enc_lo < raw.size());
+    REQUIRE(static_cast<uint8_t>(raw[enc_lo]) == 0xa6);
+    lyren::test::TempDir dir;
+    for (int delta : {1, -1}) {
+        CAPTURE(delta);
+        std::string tampered = raw;
+        tampered[enc_lo] = static_cast<char>(static_cast<uint8_t>(tampered[enc_lo]) + delta);
+        const auto path = dir.path / (delta > 0 ? "over.m4a" : "under.m4a");
+        std::ofstream(path, std::ios::binary).write(tampered.data(), static_cast<std::streamsize>(tampered.size()));
+        auto spool = Spool::file(path.string());
+        auto bad = open_decoder(*spool, key);
+        REQUIRE_FALSE(bad);
+        CHECK(bad.error() == "no audio track in mp4");
     }
 }
 
@@ -457,6 +480,58 @@ TEST_CASE("Player reports the position after a load failure and Spool reuses per
         loop.cancel(guard);
         CHECK(player.state() == Player::State::failed);
         CHECK(player.position() == doctest::Approx(0.0));
+    }
+
+    SUBCASE("mid-stream HTTP failure reports failed with the network error instead of ended") {
+        std::ifstream input(LYREN_TEST_DATA "/seek-vbr.mp3", std::ios::binary);
+        const std::string mp3{std::istreambuf_iterator<char>(input), {}};
+        REQUIRE(mp3.size() > 8192);
+        constexpr size_t prefix = 4096;
+        lyren::test::Server server([&](std::string_view req) {
+            size_t from = 0;
+            if (const auto pos = req.find("Range: bytes="); pos != req.npos) {
+                const auto start = pos + 13;
+                const auto dash = req.find('-', start);
+                if (dash != req.npos) {
+                    from = static_cast<size_t>(std::stoull(std::string(req.substr(start, dash - start))));
+                }
+            }
+            if (from == 0) {
+                return std::format("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", prefix - 1, mp3.size(),
+                                   prefix) +
+                       mp3.substr(0, prefix);
+            }
+            if (from + 256 >= mp3.size()) {
+                const size_t len = mp3.size() - from;
+                return std::format("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {}-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", from, mp3.size() - 1,
+                                   mp3.size(), len) +
+                       mp3.substr(from, len);
+            }
+            return std::string("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        });
+        lyren::Loop loop;
+        lyren::net::Http http;
+        Player player(loop, http);
+        player.set_volume(0.f);
+        player.on_change = [&] {
+            if (player.state() == Player::State::failed || player.state() == Player::State::ended) {
+                loop.quit();
+            }
+        };
+        const auto guard = loop.after(std::chrono::seconds(2), [&] {
+            loop.quit();
+        });
+        player.open_url(server.url(), true);
+        if (player.state() != Player::State::failed && player.state() != Player::State::ended) {
+            loop.run();
+        }
+        loop.cancel(guard);
+        if (player.state() == Player::State::failed && player.error() == "PipeWire is not running") {
+            return;
+        }
+        CHECK(player.state() == Player::State::failed);
+        CHECK(player.error().contains("403"));
+        player.stop();
     }
 
     SUBCASE("Spool caches completed streams on disk and evicts oldest entries above limit") {

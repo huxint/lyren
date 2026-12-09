@@ -141,6 +141,13 @@ TEST_CASE("settings are written into the config text in place") {
 font = "Font \"#1" # Font
 )",
                            "theme", "font", "\"sans-serif\"") == "[theme]\nfont = \"sans-serif\" # Font\n");
+
+    CHECK(toml_quote("My Music") == "\"My Music\"");
+    CHECK(toml_quote("a\\b\"c\n\r\t") == "\"a\\\\b\\\"c\\n\\r\\t\"");
+    CHECK(toml_quote(std::string_view("\x00\x1f \x7f", 4)) == "\"\\u0000\\u001f \\u007f\"");
+    const auto quoted_cfg = parse_config("[playback]\noutput_device = " + toml_quote("USB DAC \"Pro\" \\ 晴天") + "\n");
+    REQUIRE(quoted_cfg);
+    CHECK(quoted_cfg->playback.output_device == "USB DAC \"Pro\" \\ 晴天");
 }
 
 TEST_CASE("resetting a color override restores the selected theme") {

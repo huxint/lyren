@@ -145,6 +145,9 @@ TEST_CASE("imported Cookie jars retain scope, expiry and signing header order") 
     CHECK(jar.header("api.example.test", "/luna/pc/me", false) == "common=shared");
     CHECK(jar.header("api.example.test", "/lunatic") == "common=shared");
     CHECK(jar.header("other.example.test", "/luna") == "common=shared");
+    CHECK(jar.header("notexample.test", "/").empty());
+    CHECK(jar.header("another.test", "/").empty());
+    CHECK(jar.header("sub.api.example.test", "/luna") == "common=shared");
     const auto restored = net::CookieJar::from_netscape(jar.netscape());
     CHECK(restored.header("api.example.test", "/luna/pc/me") == jar.header("api.example.test", "/luna/pc/me"));
 }
