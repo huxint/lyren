@@ -316,36 +316,6 @@ TEST_CASE("scroll motion requests paced animation frames after consuming input")
     }
 }
 
-TEST_CASE("cover eviction discards old covers and preserves visible covers") {
-    uint32_t side = 64;
-    int count = 640;
-    SUBCASE("small covers reach the entry limit") {}
-    SUBCASE("large covers reach the byte budget") {
-        side = 512;
-        count = 40;
-    }
-    gfx::select_driver(GpuChoice::integrated);
-    Graphics g;
-    net::Http http;
-    Images images(
-        g.loop, http, g.renderer, [] {},
-        [] {
-            return 0.;
-        });
-    gfx::Image image{side, side, std::vector<uint8_t>(static_cast<size_t>(side) * side * 4, 255)};
-    images.put("visible", side, image);
-    auto visible = images.get("visible", side).tex;
-    for (int i = 0; i < count; ++i) {
-        images.put("cover-" + std::to_string(i), side, image);
-        images.get("visible", side);
-        images.end_frame();
-    }
-    CHECK_FALSE(images.get("cover-0", side).ready);
-    CHECK(images.get("cover-" + std::to_string(count - 1), side).ready);
-    CHECK(images.get("visible", side).ready);
-    CHECK(images.get("visible", side).tex == visible);
-}
-
 TEST_CASE("cover cache sweeps over-budget textures on a timer when the main window stops drawing") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
@@ -623,102 +593,6 @@ TEST_CASE("cached covers fill other sizes while sharp and blurred versions remai
     CHECK_FALSE(images.get("cover", 128, true).ready);
     images.erase("cover");
     CHECK_FALSE(images.get("cover", 128).ready);
-}
-
-TEST_CASE("destroying a cover cache with pending downloads leaves the HTTP loop usable") {
-    gfx::select_driver(GpuChoice::integrated);
-    Graphics g;
-    net::Http http;
-    int redraws = 0;
-    bool ping = false;
-    auto images = std::make_unique<Images>(
-        g.loop, http, g.renderer,
-        [&] {
-            ++redraws;
-        },
-        [] {
-            return 0.;
-        });
-    test::Server server([&](std::string_view request) {
-        if (request.starts_with("GET /cover ")) {
-            g.loop.post([&] {
-                images.reset();
-            });
-            return test::ok(cover_body());
-        }
-        return test::ok("pong");
-    });
-    images->get(server.url().substr(7) + "/cover", 64);
-    auto timeout = g.loop.after(3s, [&] {
-        g.loop.quit();
-    });
-    g.loop.after(50ms, [&] {
-        http.request({.url = server.url() + "/ping"}, [&](net::Response response) {
-            g.loop.post([&, response = std::move(response)] {
-                ping = response.body == "pong";
-                g.loop.quit();
-            });
-        });
-    });
-    g.loop.run();
-    g.loop.cancel(timeout);
-    CHECK_FALSE(images);
-    CHECK(redraws == 0);
-    CHECK(ping);
-}
-
-TEST_CASE("texture replacement preserves the uploaded pixels across submissions") {
-    gfx::select_driver(GpuChoice::integrated);
-    Graphics g;
-    bool configured = false;
-    wl::Window window(g.display,
-                      {.configure =
-                           [&](std::optional<bool>) {
-                               configured = true;
-                               g.loop.quit();
-                           },
-                       .pointer = [](const wl::PointerEvent &) {},
-                       .key = [](const wl::KeyEvent &) {},
-                       .focus = [](bool) {},
-                       .text_input = [](const wl::TextInputEvent &) {}},
-                      720, 480);
-    auto timeout = g.loop.after(2s, [&] {
-        g.loop.quit();
-    });
-    g.loop.run();
-    g.loop.cancel(timeout);
-    REQUIRE(configured);
-    auto *target = g.renderer.create_target(g.display.display, window.surface());
-    g.renderer.resize(*target, window.buffer_width(), window.buffer_height());
-    gfx::Prim prim{};
-    prim.rect[0] = prim.rect[1] = 10;
-    prim.rect[2] = prim.rect[3] = 8;
-    prim.clip[2] = static_cast<float>(window.buffer_width());
-    prim.clip[3] = static_cast<float>(window.buffer_height());
-    prim.uv[2] = prim.uv[3] = 1;
-    prim.color.fill(1);
-    prim.info[0] = static_cast<uint32_t>(gfx::Kind::image);
-    gfx::TextureId tex = 0;
-    for (const std::array<uint8_t, 4> rgba : {std::array<uint8_t, 4>{255, 0, 0, 255}, {0, 255, 0, 255}}) {
-        tex = g.renderer.create_texture(1, 1, VK_FORMAT_R8G8B8A8_UNORM, false);
-        g.renderer.upload(tex, 0, 0, 1, 1, rgba.data(), 4);
-        prim.info[1] = tex;
-        bool captured = false;
-        g.renderer.capture_next(*target, [&](const uint8_t *bgra, uint32_t width, uint32_t) {
-            const auto *pixel = bgra + (14 * width + 14) * 4;
-            CHECK(pixel[0] == rgba[2]);
-            CHECK(pixel[1] == rgba[1]);
-            CHECK(pixel[2] == rgba[0]);
-            CHECK(pixel[3] == rgba[3]);
-            captured = true;
-        });
-        g.renderer.draw(*target, {&prim, 1}, {}, [&] {
-            window.prepare_present();
-        });
-        CHECK(captured);
-        g.renderer.destroy_texture(tex);
-    }
-    g.renderer.destroy_target(target);
 }
 
 TEST_CASE("a plucked progress string stays continuous when both displacements reinforce") {

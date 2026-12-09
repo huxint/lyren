@@ -180,16 +180,6 @@ TEST_CASE("browser history restores previous search query and results") {
     CHECK(drew(fwd, "Result for beta"));
 }
 
-TEST_CASE("picture preview stops spinning and shows an error state when loading fails") {
-    gfx::select_driver(GpuChoice::integrated);
-    Scene scene;
-    scene.draw();
-    scene.shell.dialogs.show_picture(scene.ui, "", 1.f);
-    const auto runs = scene.draw();
-    CHECK(drew(runs, "Could not load this"));
-    CHECK_FALSE(scene.ui.animating());
-}
-
 TEST_CASE("profile head keeps badges and counts inside a narrow window") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene;

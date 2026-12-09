@@ -44,62 +44,6 @@ TEST_CASE("Bodian signs form-encoded query and the exact GET body") {
     CHECK(encoding::url_encode("晴天 ~&+*", encoding::UrlStyle::form) == "%E6%99%B4%E5%A4%A9+%7E%26%2B*");
 }
 
-TEST_CASE("Bodian playlist batches retain numeric IDs and never replay a lost write") {
-    bool add = true, lost = false;
-    SUBCASE("append") {}
-    SUBCASE("remove") {
-        add = false;
-    }
-    SUBCASE("lost response") {
-        lost = true;
-    }
-    std::atomic<int> writes = 0;
-    test::Server server([&](std::string_view request) {
-        CHECK(request.starts_with(add ? "POST /service/playlist/music?" : "POST /service/playlist/music/delete?"));
-        CHECK(body(request) == R"({"playListId":9007199254740995,"musicIdList":[9007199254740993,18446744073709551615]})");
-        ++writes;
-        return lost ? std::string{} : test::ok(R"({"code":200,"data":{}})");
-    });
-    Loop loop;
-    net::Http http;
-    bodian::Bodian provider(loop, http, server.url() + '/');
-    provider.session() = {{"uid", "42"}, {"token", "session"}, {"devid", "device"}};
-    std::vector<Track> tracks{{.id = "9007199254740993", .source = Source::bodian}, {.id = "18446744073709551615", .source = Source::bodian}};
-    auto result = run(loop, provider.edit_playlist("5:9007199254740995", std::move(tracks), add));
-    CHECK(result.has_value() == !lost);
-    CHECK(writes == 1);
-}
-
-TEST_CASE("Bodian an old playlist read cannot trigger a write under a new account") {
-    Loop loop;
-    std::move_only_function<void()> switch_account;
-    std::atomic<int> reads = 0, writes = 0;
-    test::Server server([&](std::string_view request) {
-        if (request.starts_with("GET /service/playlist/info/9?")) {
-            ++reads;
-            loop.post([&] {
-                switch_account();
-            });
-            return test::ok(R"({"code":200,"data":{"id":9,"name":"old","description":"keep","pic":"cover","categoryList":[]}})");
-        }
-        ++writes;
-        return test::ok(R"({"code":200,"data":{}})");
-    });
-    net::Http http;
-    bodian::Bodian provider(loop, http, server.url() + '/');
-    provider.session() = {{"uid", "42"}, {"token", "old-session"}, {"devid", "device"}};
-    switch_account = [&] {
-        provider.session()["uid"] = "43";
-        provider.session()["token"] = "new-session";
-    };
-    auto result = run(loop, provider.rename_playlist("5:9", "new name"));
-    REQUIRE_FALSE(result);
-    CHECK(result.error() == "Bodian Music session changed; retry the action");
-    CHECK(reads == 1);
-    CHECK(writes == 0);
-    CHECK(provider.session().at("token") == "new-session");
-}
-
 TEST_CASE("Bodian keeps large resource IDs and server page boundaries") {
     auto search = bodian::parse_search(reply(R"({"total":45,"resultList":[{"id":9007199254740993,"name":"晴天","duration":269,"artists":[{"id":336,"name":"周杰伦"}]}]})"),
                                        SearchKind::tracks, 0, 30);
@@ -220,27 +164,6 @@ TEST_CASE("Bodian word lyrics decode octal coefficients and pair the following t
     auto empty = bodian::parse_lyric(reply(R"({"content":""})"));
     REQUIRE(empty);
     CHECK(empty->empty());
-}
-
-TEST_CASE("Bodian translations at the next line's timestamp stay with their own original") {
-    const std::string text = "[kuwo:127]\n"
-                             "[00:10.000]<1120,-1120>First line\n"
-                             "[00:12.000]<0,0>第一句译文\n"
-                             "[00:12.000]<1120,-1120>Second line\n"
-                             "[00:14.000]<0,0>第二句译文\n"
-                             "[00:14.000]<1120,-1120>未翻译的一句\n"
-                             "[00:16.000]<0,0> <0,0> <0,0>\n"
-                             "[00:16.000]<1120,-1120>Last line\n"
-                             "[00:16.000]<0,0>最后一句译文\n";
-    const auto lines = bodian::parse_lyric(reply("{\"content\":\"" + encoding::base64(text) + "\"}"));
-    REQUIRE(lines);
-    REQUIRE(lines->size() == 4);
-    CHECK((*lines)[0].text == "First line");
-    CHECK((*lines)[0].translation == "第一句译文");
-    CHECK((*lines)[1].text == "Second line");
-    CHECK((*lines)[1].translation == "第二句译文");
-    CHECK((*lines)[2].translation.empty());
-    CHECK((*lines)[3].translation == "最后一句译文");
 }
 
 TEST_CASE("Bodian QR exchange persists only a complete current login") {

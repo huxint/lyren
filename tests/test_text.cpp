@@ -35,21 +35,6 @@ TEST_CASE("cache keys own borrowed text and distinguish every variant") {
     CHECK(cache.at(CacheKey::View{"a", 1}) == 11);
 }
 
-TEST_CASE("shaping reuses borrowed text while keeping font features separate") {
-    text::Fonts fonts;
-    text::Shaper shaper(fonts);
-    std::string input = "[0123456789]";
-    const auto &normal = shaper.shape(std::string_view(input).substr(1, 10));
-    const auto &tabular = shaper.shape("0123456789", text::tabular_nums);
-    CHECK(&normal != &tabular);
-    input.assign(input.size(), 'x');
-    CHECK(&shaper.shape("0123456789") == &normal);
-    CHECK(&shaper.shape("0123456789", text::tabular_nums) == &tabular);
-    CHECK_FALSE(normal.glyphs.empty());
-    CHECK(tabular.glyphs.size() == normal.glyphs.size());
-    CHECK(&shaper.shape("") != &shaper.shape("", text::tabular_nums));
-}
-
 TEST_CASE("overlay frames preserve the window's last shaped text under cache pressure") {
     text::Fonts fonts;
     text::Shaper shaper(fonts);

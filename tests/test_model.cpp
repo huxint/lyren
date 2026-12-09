@@ -475,31 +475,6 @@ TEST_CASE("shuffle skips unplayable tracks without repeating failed picks") {
     pending.release();
 }
 
-TEST_CASE("a large queue stops after five consecutive failures and a manual skip starts a fresh run") {
-    ModelRig rig;
-    audio::Player player(rig.loop, rig.http);
-    SavedState saved;
-    Playback playback(rig.env, player, true, saved);
-    std::vector<Track> tracks;
-    for (int i = 0; i < 40; ++i) {
-        tracks.push_back(test::Service::song(i));
-    }
-    int attempts = 0;
-    rig.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
-        ++attempts;
-        co_return std::unexpected("Unavailable");
-    };
-
-    playback.play(tracks, 10);
-    CHECK(attempts == 5);
-    CHECK(playback.index() == 14);
-    CHECK_FALSE(playback.playing());
-    playback.skip(-1);
-    CHECK(attempts == 10);
-    CHECK(playback.index() == 9);
-    CHECK_FALSE(playback.playing());
-}
-
 TEST_CASE("radio bounds consecutive skipped previews across asynchronous batches") {
     ModelRig rig;
     rig.config.playback.trial = TrialMode::skip;

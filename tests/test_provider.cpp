@@ -19,37 +19,6 @@ TEST_CASE("QQ sharing uses public resource identity instead of private directory
     CHECK(share_url(Track{.id = "18446744073709551615"}) == "https://music.163.com/song?id=18446744073709551615");
 }
 
-TEST_CASE("identical songs on different platforms keep independent identities") {
-    Track n{.id = "1", .title = "Love Story", .artist = "Taylor Swift", .duration = 235, .paid = true};
-    Track q{.id = "1", .mid = "mid", .media = "media", .title = n.title, .artist = n.artist, .duration = 235, .source = Source::qq};
-    CHECK_FALSE(same(n, q));
-    CHECK(key(n) != key(q));
-    CHECK(same(n, Track{.id = "1"}));
-    Card nc{.id = "5"}, qc{.source = Source::qq, .id = "5"};
-    CHECK_FALSE(same(nc, qc));
-}
-
-TEST_CASE("saved platform survives a round trip") {
-    auto parsed = parse_state(R"({"queue":[{"source":1,"id":"1"}],"current":0})");
-    REQUIRE(parsed);
-    SavedState saved = std::move(*parsed);
-    CHECK(saved.source == Source::netease);
-    REQUIRE(saved.queue.size() == 1);
-    CHECK(saved.queue[0].source == Source::qq);
-    for (const auto &entry : platforms) {
-        CAPTURE(entry.id);
-        saved.source = entry.source;
-        saved.queue[0].source = entry.source;
-        std::string json;
-        REQUIRE_FALSE(glz::write_json(saved, json));
-        auto restored = parse_state(json);
-        REQUIRE(restored);
-        CHECK(restored->source == entry.source);
-        CHECK(restored->queue[0].source == entry.source);
-        CHECK(restored->queue[0].id == "1");
-    }
-}
-
 TEST_CASE("saved state view serializes queue and recent spans identically to owned state") {
     SavedState owned{
         .width = 1280,

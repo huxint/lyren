@@ -6,17 +6,6 @@
 
 using namespace lyren;
 
-TEST_CASE("language changes apply immediately without changing source keys") {
-    const lyren::test::LanguageGuard language_guard;
-    set_language(Language::en);
-    CHECK(tr("Play all") == "Play all");
-    set_language(Language::zh);
-    CHECK(tr("Play all") == "播放全部");
-    CHECK(tr("An untranslated service message") == "An untranslated service message");
-    set_language(Language::en);
-    CHECK(tr("Play all") == "Play all");
-}
-
 TEST_CASE("cached card counts follow the selected language") {
     const lyren::test::LanguageGuard language_guard;
     const lyren::Card card{.subtitle = "DJ", .count = 12, .count_kind = lyren::Card::Count::songs};

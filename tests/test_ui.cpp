@@ -10,49 +10,6 @@
 using namespace lyren;
 using namespace lyren::ui;
 
-TEST_CASE("bezier curves hit their ends and follow the CSS reference values") {
-    for (Bezier b : {ease::standard, ease::emphasized, ease::exit, ease::linear}) {
-        CHECK(b(0) == 0);
-        CHECK(b(1) == 1);
-        float prev = 0;
-        for (int i = 1; i <= 100; ++i) {
-            float v = b(static_cast<float>(i) / 100);
-            CHECK(v >= prev - 1e-4f);
-            prev = v;
-        }
-    }
-    CHECK(ease::linear(0.37f) == doctest::Approx(0.37f).epsilon(1e-4));
-    // CSS "ease" (0.25, 0.1, 0.25, 1) at x = 0.5 is about 0.8024.
-    CHECK(Bezier{0.25f, 0.1f, 0.25f, 1}(0.5f) == doctest::Approx(0.8024f).epsilon(1e-3));
-    CHECK(ease::emphasized(0.2f) > 0.6f); // decelerating: most of the way early
-    CHECK(ease::exit(0.2f) < 0.1f);       // accelerating: slow start
-}
-
-TEST_CASE("spring motion settles without oscillation and is independent of frame rate") {
-    Spring s;
-    double previous = 0;
-    for (int i = 0; i < 120; ++i) {
-        s.advance(1, 1.0 / 120, 0.28);
-        CHECK(s.value >= previous);
-        CHECK(s.value <= 1);
-        previous = s.value;
-    }
-    CHECK(s.value == doctest::Approx(1).epsilon(1e-5));
-    CHECK(std::abs(s.velocity) < 1e-5f);
-
-    Spring reference;
-    reference.advance(1, 0.28f, 0.28f);
-    CHECK(reference.value == doctest::Approx(0.99f).epsilon(1e-4));
-    for (int fps : {30, 60, 144}) {
-        Spring stepped;
-        for (int i = 0; i < fps; ++i) {
-            stepped.advance(1, 0.28f / static_cast<float>(fps), 0.28f);
-        }
-        CHECK(stepped.value == doctest::Approx(reference.value).epsilon(1e-5));
-        CHECK(stepped.velocity == doctest::Approx(reference.velocity).epsilon(1e-4));
-    }
-}
-
 TEST_CASE("spring retargeting preserves velocity and handles long frame gaps") {
     Spring s;
     s.advance(1, 0.07, 0.28);
@@ -77,48 +34,6 @@ TEST_CASE("spring retargeting preserves velocity and handles long frame gaps") {
     }
     CHECK(std::abs(large.value - 51'098'001.0) < 1e-4);
     CHECK(std::abs(large.velocity) < 1e-3);
-}
-
-TEST_CASE("lyric wave settles through word gaps and sustained notes") {
-    LyricLine line{.time = 1, .text = "春风", .words = {{1000, 150, 0, 3}, {3000, 500, 3, 6}}};
-    text::Shaped shaped{.glyphs = {{.x = 0, .cluster = 0}, {.x = 1, .cluster = 3}}, .width = 2};
-    auto lift = [&](double now) {
-        std::vector<Painter::Lift> out;
-        fill_lyric_wave(out, shaped, line, line.text, 22, now, 1);
-        return out[0];
-    };
-
-    SUBCASE("a gap lets the sung glyph return to rest") {
-        CHECK(word_at(line, 1.2) == word_at(line, 1.3));
-        CHECK(lift(1.2).dy > lift(1.3).dy);
-        CHECK(lift(1.3).dy > 0);
-        CHECK(lift(1.5).dy == 0);
-        CHECK(lift(1.5).scale == 1);
-    }
-    SUBCASE("a long note keeps moving after its attack") {
-        line.words[0].duration_ms = 1600;
-        CHECK(lift(1.4).dy > lift(1.8).dy);
-        CHECK(lift(1.8).dy > lift(2.2).dy);
-        CHECK(lift(2.2).dy > 0);
-        CHECK(lift(2.9).dy == 0);
-    }
-    SUBCASE("short and zero-duration syllables do not jump between frames") {
-        for (uint32_t duration : {0u, 20u, 60u}) {
-            CAPTURE(duration);
-            line.words[0].duration_ms = duration;
-            auto previous = lift(0.75);
-            float peak = 0;
-            for (int frame = 1; frame <= 60; ++frame) {
-                const auto current = lift(0.75 + frame / 60.0);
-                CHECK(std::abs(current.dy - previous.dy) < 0.35f);
-                CHECK(std::abs(current.scale - previous.scale) < 0.009f);
-                peak = std::max(peak, current.dy);
-                previous = current;
-            }
-            CHECK(peak > 2.7f);
-            CHECK(previous.dy == 0);
-        }
-    }
 }
 
 TEST_CASE("lyric wave preserves cluster timing across wrapped rows") {

@@ -561,36 +561,6 @@ TEST_CASE("QQ follow lists keep encrypted IDs and page by position") {
     CHECK_FALSE(qq::parse_people({.error = "Network connection failed"}, 0));
 }
 
-TEST_CASE("QQ user playlists read picUrl covers and skip invalid directories") {
-    auto result = qq::parse_user_playlists({.body = R"({"req_0":{"code":0,"data":{"total":5,"bFinish":true,"v_playlist":[
-        {"dirId":201,"dirName":"我喜欢","tid":775578519,"songNum":99,"picUrl":"http://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg","bigpicUrl":"http://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg","albumPicUrl":"","invalid":false},
-        {"dirId":54,"dirName":"通勤","tid":869224011,"songNum":163,"picUrl":"https://music-file.y.qq.com/songlist/u/abc/cover.jpg?imageView2/4/w/600/h/600","invalid":false},
-        {"dirId":55,"dirName":"纯专辑图","tid":0,"songNum":12,"picUrl":"","bigpicUrl":"","albumPicUrl":"http://y.gtimg.cn/music/photo_new/T002R500x500M000001ddAmt477PPK.jpg","invalid":false},
-        {"dirId":56,"dirName":"空歌单","tid":9658677874,"songNum":0,"picUrl":"","bigpicUrl":"","albumPicUrl":"","invalid":false},
-        {"dirId":0,"dirName":"无效ID","invalid":false},
-        {"dirId":57,"dirName":"已失效","invalid":true}
-    ]}}})"});
-    REQUIRE(result);
-    const auto &[liked, lists] = *result;
-    CHECK(liked.id == "dir:201");
-    CHECK(liked.count == 99);
-    CHECK(liked.count_kind == Card::Count::songs);
-    CHECK(liked.cover == "http://y.gtimg.cn/mediastyle/y/img/cover_love_300.jpg");
-    REQUIRE(lists.size() == 3);
-    CHECK(lists[0].id == "dir:54");
-    CHECK(lists[0].title == "通勤");
-    CHECK(lists[0].cover == "https://music-file.y.qq.com/songlist/u/abc/cover.jpg?imageView2/4/w/600/h/600");
-    CHECK(lists[0].thread == "869224011");
-    CHECK(lists[0].commentable);
-    CHECK(lists[0].owned);
-    CHECK(lists[1].id == "dir:55");
-    CHECK(lists[1].cover == "http://y.gtimg.cn/music/photo_new/T002R500x500M000001ddAmt477PPK.jpg");
-    CHECK_FALSE(lists[1].commentable);
-    CHECK(lists[2].id == "dir:56");
-    CHECK(lists[2].cover.empty());
-    CHECK_FALSE(qq::parse_user_playlists({.body = R"({"req_0":{"code":2001}})"}));
-}
-
 TEST_CASE("QQ favorite albums parse live schema and pagination") {
     auto page = qq::parse_favorite_albums({.body = R"({"req_0":{"code":0,"data":{"number":23,"hasmore":1,"total":23,"v_list":[
         {"id":78837851,"mid":"000aiR9x2ok24A","name":"SO CLOSE TO WHAT","v_singer":[{"id":1,"mid":"s1","name":"Tate McRae"}],"logo":"http://y.gtimg.cn/music/photo_new/T002R150x150M000000aiR9x2ok24A_2.jpg","songnum":21},

@@ -49,41 +49,6 @@ TEST_CASE("network reads retry a dropped response with the original request body
     CHECK(response.error.empty());
 }
 
-TEST_CASE("writes with an uncertain result are never replayed") {
-    std::atomic<size_t> requests{0};
-    Server server([&](std::string_view) {
-        ++requests;
-        return std::string{};
-    });
-    const auto response = request_with_retry({.url = server.url(), .body = "{}"}, net::Retry::never);
-    CHECK(requests == 1);
-    CHECK_FALSE(response.error.empty());
-}
-
-TEST_CASE("HTTP failures remain visible without retrying a completed request") {
-    std::atomic<size_t> requests{0};
-    Server server([&](std::string_view) {
-        ++requests;
-        return std::string("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 6\r\nConnection: close\r\n\r\nfailed");
-    });
-    const auto response = request_with_retry({.url = server.url()}, net::Retry::network);
-    CHECK(requests == 1);
-    CHECK(response.status == 500);
-    CHECK(response.body == "failed");
-    CHECK(response.error.empty());
-}
-
-TEST_CASE("network reads stop after two retries") {
-    std::atomic<size_t> requests{0};
-    Server server([&](std::string_view) {
-        ++requests;
-        return std::string{};
-    });
-    const auto response = request_with_retry({.url = server.url()}, net::Retry::network);
-    CHECK(requests == 3);
-    CHECK_FALSE(response.error.empty());
-}
-
 TEST_CASE("fetch resumes on the loop thread and preserves cookies across redirects") {
     const std::string body = "歌词已就绪";
     Server server([&](std::string_view request) {

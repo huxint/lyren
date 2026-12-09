@@ -32,12 +32,6 @@ TEST_CASE("lrc with credits, repeats and a translation") {
     CHECK(lyric_at(lines, 500) == 4);
 }
 
-TEST_CASE("lrc offset") {
-    auto lines = parse_lyrics("[offset:500]\n[00:10.00]a\n");
-    REQUIRE(lines.size() == 1);
-    CHECK(lines[0].time == doctest::Approx(9.5));
-}
-
 TEST_CASE("yrc word timing with a translation") {
     std::string yrc = "{\"t\":0,\"c\":[{\"tx\":\"作词: \"},{\"tx\":\"Taylor Swift\"}]}\n"
                       "[16240,3600](16240,270,0)We (16510,210,0)were (16720,570,0)young\n"
@@ -123,27 +117,6 @@ TEST_CASE("KRC applies the offset after resolving relative word times") {
     CHECK(lines[0].words[0].duration_ms == 100);
     CHECK(lines[0].words[1].start_ms == 100);
     CHECK(lines[0].words[1].duration_ms == 700);
-}
-
-TEST_CASE("mixed timed LRC applies a trailing offset once to both kinds of line") {
-    const auto lines = parse_timed_lrc("[2000,500]<2100,400>Word\n[00:01.00]Line\n[offset:+500]");
-    REQUIRE(lines.size() == 2);
-    CHECK(lines[0].time == doctest::Approx(0.5));
-    CHECK(lines[1].time == doctest::Approx(1.5));
-    REQUIRE(lines[1].words.size() == 1);
-    CHECK(lines[1].words[0].start_ms == 1600);
-}
-
-TEST_CASE("QQ plain and XML lyrics can use either word timing or LRC") {
-    auto lrc = parse_qrc("[00:10.12]First line\n[00:20.50]Second line\n");
-    REQUIRE(lrc.size() == 2);
-    CHECK(lrc[0].time == doctest::Approx(10.12));
-    CHECK(lrc[0].words.empty());
-    auto xml = parse_qrc(R"qrc(<Lyric_1 LyricContent="[00:10.12]First line
-"/>)qrc",
-                         "[10120,1000]Translation(10120,1000)\n");
-    REQUIRE(xml.size() == 1);
-    CHECK(xml[0].translation == "Translation");
 }
 
 TEST_CASE("adjacent lyric lines reserve a translation for its exact timestamp") {

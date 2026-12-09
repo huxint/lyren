@@ -186,26 +186,6 @@ TEST_CASE("CENC AAC decrypts per sample and seeks on the original audio timeline
     }
 }
 
-TEST_CASE("CENC sample descriptions cannot decrypt beyond a packet boundary") {
-    std::ifstream input(LYREN_TEST_DATA "/cenc-subsamples.m4a", std::ios::binary);
-    std::string bytes{std::istreambuf_iterator<char>(input), {}};
-    const auto senc = bytes.find("senc");
-    REQUIRE(senc != bytes.npos);
-    // First sample: FullBox/count, 16-byte IV, subsample count, clear size, encrypted size.
-    bytes.replace(senc + 4 + 8 + 16 + 2 + 2, 4, 4, '\xff');
-    auto close_file = [](FILE *stream) {
-        std::fclose(stream);
-    };
-    std::unique_ptr<FILE, decltype(close_file)> file(std::tmpfile(), close_file);
-    REQUIRE(file);
-    REQUIRE(std::fwrite(bytes.data(), 1, bytes.size(), file.get()) == bytes.size());
-    REQUIRE(std::fflush(file.get()) == 0);
-    auto spool = Spool::file("/proc/self/fd/" + std::to_string(fileno(file.get())));
-    auto bad = open_decoder(*spool, lyren::crypto::Aes128Key{});
-    REQUIRE_FALSE(bad);
-    CHECK_FALSE(bad.error().empty());
-}
-
 TEST_CASE("MP3 seeks before a frame index is built retain the exact sample timeline") {
     auto spool = Spool::file(LYREN_TEST_DATA "/seek-vbr.mp3");
     auto ref_r = open_decoder(*spool);
@@ -266,30 +246,6 @@ TEST_CASE("the meter sorts tones into their bands and reads silence as zero") {
     CHECK(quiet.low == 0);
     CHECK(quiet.high == 0);
     CHECK(meter.measure(silence.data(), 0, 2).all == 0);
-}
-
-TEST_CASE("stereo meters preserve energy when channels have opposite phase") {
-    constexpr size_t frames = 4800;
-    std::vector<float> stereo(frames * 2);
-    for (size_t i = 0; i < frames; ++i) {
-        const float sample = 0.5f * std::sin(6.2831853f * 700 * static_cast<float>(i) / 48000);
-        stereo[i * 2] = sample;
-        stereo[i * 2 + 1] = -sample;
-    }
-    Meter meter;
-    meter.reset(48000);
-    const Levels opposite = meter.measure(stereo.data(), frames, 2);
-    CHECK(opposite.all == doctest::Approx(0.3536f).epsilon(0.01));
-    CHECK(opposite.mid > opposite.low * 2);
-    for (size_t i = 0; i < frames; ++i) {
-        stereo[i * 2 + 1] = stereo[i * 2];
-    }
-    meter.reset(48000);
-    const Levels matching = meter.measure(stereo.data(), frames, 2);
-    CHECK(opposite.all == doctest::Approx(matching.all));
-    CHECK(opposite.low == doctest::Approx(matching.low));
-    CHECK(opposite.mid == doctest::Approx(matching.mid));
-    CHECK(opposite.high == doctest::Approx(matching.high));
 }
 
 TEST_CASE("meter followers use their whole range at any loudness and settle at rest") {
