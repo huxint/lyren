@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.1.2](https://github.com/huxint/lyren/compare/v0.1.1...v0.1.2) (2026-12-09)
+
+
+### Features
+
+* **app:** add 3-band reactive meters, seek-preview spring, and queue undo ([5d3e59d](https://github.com/huxint/lyren/commit/5d3e59d1cee64cb5e0c6e6388baf08b68c4a1b7d))
+* **app:** add omni-search quick jump, cover morph, and sticky detail bar ([77c044d](https://github.com/huxint/lyren/commit/77c044dc4d2f820e78f98f246a84c4ea73e47158))
+* **ui:** add balanced kinsoku wrap, scroll spring, and menu/dialog keyboard nav ([6287d47](https://github.com/huxint/lyren/commit/6287d4740d982a47598e0316f35f59f8b3cca30c))
+* **ui:** add squircle SDF, gradient dithering, glyph gamma, and OKLab mixing ([fd14f73](https://github.com/huxint/lyren/commit/fd14f737f8a083197cf6ac481acb27792dcc032a))
+* **ui:** smooth widget, overlay, theme, and layout transitions ([7c7ce43](https://github.com/huxint/lyren/commit/7c7ce43c0697bf09b5de3ce887f602666df56e19))
+* **ui:** wire OKLab cover accents, balanced lyric wrap, live equalizers, and queue i18n ([8f0f976](https://github.com/huxint/lyren/commit/8f0f97633c743f93c5d57aa960f1fb7820e7e01b))
+
+
+### Bug Fixes
+
+* **ui:** fix interaction, layout, text/IME, and animation defects ([9f156fd](https://github.com/huxint/lyren/commit/9f156fdb20498f29f0adc3e9e56898b270ff3c76))
+* **ui:** prevent header action clipping at narrow widths ([e6b125e](https://github.com/huxint/lyren/commit/e6b125ee03e29cd2b295b294f6577b5592019ce8))
+
+
+### Performance
+
+* optimize performance, memory footprint, and architecture across stack ([9dd419a](https://github.com/huxint/lyren/commit/9dd419aa7b8f3e5496d9dc2a0e4bdf1a2fe23d62))
+
 ## [0.1.1](https://github.com/huxint/lyren/compare/v0.1.0...v0.1.1) (2026-12-07)
 
 
