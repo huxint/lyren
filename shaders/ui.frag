@@ -10,11 +10,48 @@ layout(location = 1) in vec2 v_uv;
 layout(location = 2) flat in uint v_index;
 layout(location = 0) out vec4 o;
 
-// Signed distance to a rounded rectangle centred at the origin (y down).
+// Signed distance to a continuous-curvature rounded rectangle centred at the origin (y down).
+// Straight-edged corners use a G2 cubic superellipse whose 45-degree apex matches a circle of radius rad,
+// blending smoothly to an exact Euclidean circle as rad approaches min(half_size.x, half_size.y).
 float sd_rrect(vec2 p, vec2 half_size, vec4 r) {
     float rad = p.x < 0.0 ? (p.y < 0.0 ? r.x : r.w) : (p.y < 0.0 ? r.y : r.z);
-    vec2 q = abs(p) - half_size + rad;
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rad;
+    float min_half = max(min(half_size.x, half_size.y), 0.0);
+    float r0 = clamp(rad, 0.0, min_half);
+    if (r0 <= 0.0) {
+        vec2 d = abs(p) - half_size;
+        return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
+    }
+    float s = smoothstep(0.0, 0.4, 1.0 - r0 / min_half);
+    float n = 2.0 + s;
+    float a = s > 0.0 ? r0 * (1.0 - exp2(-0.5)) / (1.0 - exp2(-1.0 / n)) : r0;
+    vec2 q = abs(p) - half_size + a;
+    if (q.x <= 0.0 || q.y <= 0.0) {
+        return max(q.x, q.y) - a;
+    }
+    if (s <= 0.0) {
+        return length(q) - r0;
+    }
+    float scale = max(q.x, q.y);
+    vec2 u = q / scale;
+    float norm_n = pow(pow(u.x, n) + pow(u.y, n), 1.0 / n);
+    float m = scale * norm_n;
+    float grad = length(pow(u / norm_n, vec2(n - 1.0)));
+    return (m - a) / mix(1.0, grad, clamp(m / a, 0.0, 1.0));
+}
+
+// Deterministic Interleaved Gradient Noise in [-0.5, 0.5] for sub-LSB 8-bit UNORM anti-banding.
+float ign(vec2 px) {
+    return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))) - 0.5;
+}
+vec4 dither(vec4 c, float cov) {
+    float w = cov * smoothstep(0.0, 2.0 / 255.0, c.a);
+    vec2 px = floor(gl_FragCoord.xy);
+    float na = (ign(px + vec2(17.0, 31.0)) / 255.0) * w * step(c.a, 0.999);
+    float a = clamp(c.a + na, 0.0, 1.0);
+    vec3 rgb = c.rgb * (c.a > 1e-5 ? a / c.a : 0.0);
+    float nr = (ign(px) / 255.0) * w;
+    rgb = clamp(rgb + nr * smoothstep(0.0, 1.5 / 255.0, rgb), vec3(0.0), vec3(a));
+    return vec4(rgb, a);
 }
 
 // Gaussian-blurred rounded box, after Evan Wallace's "fast rounded rectangle shadows".
@@ -59,9 +96,9 @@ void main() {
         float d = sd_rrect(local, half_size, p.radii);
         float cov = clamp(0.5 - d, 0.0, 1.0);
         if ((p.info.z & FLAG_GRADIENT) != 0u) {
-            o = mix(p.color, p.color2, clamp(local.y / p.rect.w + 0.5, 0.0, 1.0)) * cov;
+            o = dither(mix(p.color, p.color2, clamp(local.y / p.rect.w + 0.5, 0.0, 1.0)) * cov, cov);
         } else if ((p.info.z & FLAG_HGRADIENT) != 0u) {
-            o = mix(p.color, p.color2, clamp(local.x / p.rect.z + 0.5, 0.0, 1.0)) * cov;
+            o = dither(mix(p.color, p.color2, clamp(local.x / p.rect.z + 0.5, 0.0, 1.0)) * cov, cov);
         } else if (p.params.x > 0.0) {
             float inner = clamp(0.5 - d - p.params.x, 0.0, 1.0);
             o = p.color * inner + p.color2 * (cov - inner);
@@ -76,14 +113,17 @@ void main() {
                 discard;
             }
         }
-        o = p.color * (rounded_box_shadow(local, half_size, p.params.y, p.radii.x) * mask);
+        o = dither(p.color * (rounded_box_shadow(local, half_size, p.params.y, p.radii.x) * mask), mask);
     } else if (kind == KIND_GLYPH) {
         vec4 c = p.color;
         // A horizontal wipe: colour left of params.x, color2 right of it, blended over ±params.y.
         if ((p.info.z & FLAG_GRADIENT) != 0u) {
             c = mix(p.color, p.color2, smoothstep(p.params.x - p.params.y, p.params.x + p.params.y, v_pos.x));
         }
-        o = c * texture(textures[nonuniformEXT(p.info.y)], v_uv).r;
+        float cov = texture(textures[nonuniformEXT(p.info.y)], v_uv).r;
+        vec3 fg = clamp(c.rgb / max(c.a, 1e-4), 0.0, 1.0);
+        float gamma = mix(0.96, 1.22, dot(fg, vec3(0.2126, 0.7152, 0.0722)));
+        o = c * (cov > 0.0 ? pow(cov, gamma) : 0.0);
     } else if (kind == KIND_ARC) {
         // Rotate so the middle of the arc points up (+y with y flipped to point up).
         float mid = p.params.y + p.params.z * 0.5, half_sweep = min(p.params.z * 0.5, 3.14159265);
@@ -129,5 +169,8 @@ void main() {
         vec2 pad = min(vec2(0.5) / sz, vec2(0.5));
         vec2 uv = mix(p.uv.xy, p.uv.zw, clamp((v_pos - p.rect.xy) / sz, pad, vec2(1.0) - pad));
         o = texture(textures[nonuniformEXT(p.info.y)], uv) * p.color * cov;
+        if (p.color.a < 0.95) {
+            o = dither(o, cov);
+        }
     }
 }

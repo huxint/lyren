@@ -22,6 +22,7 @@ namespace lyren::ui {
         constexpr Color mix(Color o, float t) const {
             return {r + (o.r - r) * t, g + (o.g - g) * t, b + (o.b - b) * t, a + (o.a - a) * t};
         }
+        Color mix_oklab(Color o, float t) const;
         // WCAG relative luminance (linearized sRGB).
         float luminance() const;
         bool operator==(const Color &) const = default;

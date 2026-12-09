@@ -1355,3 +1355,98 @@ TEST_CASE("Images::fetch_rgba delivers 200 and HTTP error completions on the loo
     g.loop.cancel(drain);
     CHECK_FALSE(destroyed_called);
 }
+
+TEST_CASE("optical pipeline preserves circular SDF isotropy, dithers gradients without flat noise, balances glyph stems, and mixes OKLab cleanly") {
+    for (const auto &scheme : ui::builtin_schemes()) {
+        if (!scheme.dark) {
+            CAPTURE(scheme.id);
+            CHECK(scheme.bg.luminance() < scheme.surface.luminance());
+            CHECK(scheme.surface.luminance() < scheme.elevated.luminance());
+        }
+    }
+
+    const ui::Color red{0.88f, 0.22f, 0.24f, 1.f}, teal{0.12f, 0.72f, 0.70f, 1.f};
+    CHECK(red.mix_oklab(teal, 0.5f).luminance() > red.mix(teal, 0.5f).luminance() + 0.05f);
+    std::string errors;
+    Config cfg;
+    const auto dark_theme = ui::Theme::from(cfg, errors, {.system_dark = true});
+    const auto stage_mid = dark_theme.mix(dark_theme.stage(teal), 0.5f);
+    CHECK(stage_mid.surface.r * stage_mid.surface.a < 0.15f);
+
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    text::Atlas atlas(g.renderer, fonts);
+    ui::Painter painter(atlas, shaper, fonts);
+
+    // 1. rad == min_half stays an exact Euclidean circle, while rad < min_half eases curvature ahead of the circular tangent point.
+    const auto shapes = painter.render_offscreen(g.renderer, 200, 100, 1.f, [](ui::Painter &p) {
+        p.rect({0, 0, 100, 100}, {1, 1, 1, 1}, 50.f);
+        p.rect({100, 0, 100, 100}, {1, 1, 1, 1}, 20.f);
+    });
+    REQUIRE(shapes.px.size() == 200 * 100 * 4);
+    auto alpha_at = [&](const gfx::Image &img, uint32_t x, uint32_t y) {
+        return img.px[(static_cast<size_t>(y) * img.w + x) * 4 + 3];
+    };
+    CHECK(alpha_at(shapes, 83, 16) == 255);
+    CHECK(alpha_at(shapes, 87, 12) == 0);
+    CHECK(alpha_at(shapes, 150, 0) == 255);
+    CHECK(alpha_at(shapes, 179, 0) < 235);
+    CHECK(alpha_at(shapes, 179, 0) > 150);
+    CHECK(alpha_at(shapes, 192, 7) == 255);
+    CHECK(alpha_at(shapes, 196, 3) == 0);
+
+    // 2. 1-LSB gradient and shadow dither smoothly with valid premultiplied alpha, while flat rects remain noise-free.
+    const auto bands = painter.render_offscreen(g.renderer, 64, 104, 1.f, [](ui::Painter &p) {
+        p.gradient({0, 0, 64, 32}, {10.f / 255.f, 10.f / 255.f, 10.f / 255.f, 1.f}, {11.f / 255.f, 11.f / 255.f, 11.f / 255.f, 1.f});
+        p.rect({0, 32, 64, 32}, {10.5f / 255.f, 10.5f / 255.f, 10.5f / 255.f, 1.f});
+        p.shadow({16, 72, 32, 16}, 6.f, 12.f, {0.f, 0.f, 0.f, 0.35f});
+    });
+    REQUIRE(bands.px.size() == 64 * 104 * 4);
+    uint8_t grad_min = 255, grad_max = 0, flat_min = 255, flat_max = 0;
+    for (uint32_t x = 0; x < 64; ++x) {
+        const uint8_t gv = bands.px[(16u * 64 + x) * 4];
+        const uint8_t fv = bands.px[(48u * 64 + x) * 4];
+        grad_min = std::min(grad_min, gv), grad_max = std::max(grad_max, gv);
+        flat_min = std::min(flat_min, fv), flat_max = std::max(flat_max, fv);
+    }
+    CHECK(grad_min == 10);
+    CHECK(grad_max == 11);
+    CHECK(flat_min == flat_max);
+    for (size_t i = 0; i < bands.px.size(); i += 4) {
+        CHECK(bands.px[i] <= bands.px[i + 3]);
+        CHECK(bands.px[i + 1] <= bands.px[i + 3]);
+        CHECK(bands.px[i + 2] <= bands.px[i + 3]);
+        if (i >= 64u * 64u * 4u) {
+            CHECK(bands.px[i] == 0);
+        }
+    }
+
+    // 3. White-on-dark glyphs trim mid-tone AA halation relative to dark-on-light without washing out 1px icon strokes.
+    const auto glyphs = painter.render_offscreen(g.renderer, 96, 64, 1.f, [](ui::Painter &p) {
+        p.icon("plus", {4, 8, 16, 16}, {1, 1, 1, 1});
+        p.text(26, 22, "Lyren", {.size = 15, .color = {1, 1, 1, 1}});
+        p.icon("plus", {4, 40, 16, 16}, {0.08f, 0.08f, 0.10f, 1});
+        p.text(26, 54, "Lyren", {.size = 15, .color = {0.08f, 0.08f, 0.10f, 1}});
+    });
+    REQUIRE(glyphs.px.size() == 96 * 64 * 4);
+    uint64_t light_fringe = 0, dark_fringe = 0;
+    uint8_t light_icon_peak = 0;
+    for (uint32_t y = 0; y < 32; ++y) {
+        for (uint32_t x = 0; x < 96; ++x) {
+            const uint8_t la = alpha_at(glyphs, x, y), da = alpha_at(glyphs, x, y + 32);
+            if (la > 0 && la < 255) {
+                light_fringe += la;
+            }
+            if (da > 0 && da < 255) {
+                dark_fringe += da;
+            }
+            if (x < 24) {
+                light_icon_peak = std::max(light_icon_peak, la);
+            }
+        }
+    }
+    CHECK(light_fringe < dark_fringe);
+    CHECK(light_icon_peak > 200);
+}

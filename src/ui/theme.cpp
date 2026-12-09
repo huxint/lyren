@@ -113,6 +113,20 @@ namespace lyren::ui {
         }
     } // namespace
 
+    Color Color::mix_oklab(Color o, float t) const {
+        if (t <= 0.f) {
+            return *this;
+        }
+        if (t >= 1.f) {
+            return o;
+        }
+        const float out_a = std::lerp(a, o.a, t);
+        const float u = out_a > 1e-6f ? (o.a * t) / out_a : t;
+        const Lab x = oklab(*this), y = oklab(o);
+        const auto rgb_lin = linear_rgb({std::lerp(x.l, y.l, u), std::lerp(x.a, y.a, u), std::lerp(x.b, y.b, u)});
+        return {gamma(std::clamp(rgb_lin[0], 0.f, 1.f)), gamma(std::clamp(rgb_lin[1], 0.f, 1.f)), gamma(std::clamp(rgb_lin[2], 0.f, 1.f)), out_a};
+    }
+
     float Color::luminance() const {
         return 0.2126f * linear(r) + 0.7152f * linear(g) + 0.0722f * linear(b);
     }
@@ -148,7 +162,7 @@ namespace lyren::ui {
             {"mocha", "Mocha", true, rgb(0x13111c), rgb(0x1b1826), rgb(0x262235), rgb(0x35304a), rgb(0xece7f6), rgb(0x9c94b8), rgb(0xf2728c), rgb(0xc4a7e7)},
             {"twilight", "Twilight", true, rgb(0x111524), rgb(0x181d30), rgb(0x222942), rgb(0x313b5c), rgb(0xe6ecfa), rgb(0x8e9cc2), rgb(0xf46b7d), rgb(0x7aa2f7)},
             {"espresso", "Espresso", true, rgb(0x161311), rgb(0x1f1b18), rgb(0x2b2520), rgb(0x3d352e), rgb(0xf2eae0), rgb(0xa69a8c), rgb(0xe86252), rgb(0xdfa76c)},
-            {"paper", "Paper", false, rgb(0xf2f2f5), rgb(0xffffff), rgb(0xffffff), rgb(0xe3e3ec), rgb(0x141419), rgb(0x666674), rgb(0xd1293d), rgb(0xc4323b)},
+            {"paper", "Paper", false, rgb(0xededf2), rgb(0xfafafc), rgb(0xffffff), rgb(0xdfdfe8), rgb(0x141419), rgb(0x666674), rgb(0xd1293d), rgb(0xc4323b)},
             {"ivory", "Ivory", false, rgb(0xefeae1), rgb(0xfaf6ef), rgb(0xfffdf9), rgb(0xe0d8c8), rgb(0x211c17), rgb(0x73695d), rgb(0xc9373f), rgb(0xb35230)},
         }};
         return schemes;
@@ -222,8 +236,10 @@ namespace lyren::ui {
 
     Theme Theme::mix(const Theme &o, float k) const {
         Theme t = *this;
-        for (auto member : {&Theme::bg, &Theme::surface, &Theme::elevated, &Theme::border, &Theme::text, &Theme::text_dim, &Theme::accent, &Theme::stage_accent, &Theme::danger,
-                            &Theme::hover, &Theme::press, &Theme::shadow}) {
+        for (auto member : {&Theme::bg, &Theme::surface, &Theme::elevated, &Theme::border, &Theme::text, &Theme::text_dim, &Theme::accent, &Theme::stage_accent, &Theme::danger}) {
+            t.*member = (this->*member).mix_oklab(o.*member, k);
+        }
+        for (auto member : {&Theme::hover, &Theme::press, &Theme::shadow}) {
             t.*member = (this->*member).mix(o.*member, k);
         }
         t.dark = k < 0.5f ? dark : o.dark;

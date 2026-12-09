@@ -21,7 +21,7 @@ namespace lyren {
     static constexpr size_t base_budget = 24u << 20;
     static constexpr size_t hidpi_budget = 64u << 20;
     static constexpr size_t max_entries = 512;
-    static constexpr uint32_t blur_px = 48;
+    static constexpr uint32_t blur_px = 64;
     // Set in the key's variant for pictures that keep their aspect; the rest of it is the size tier.
     static constexpr uint32_t whole = 1u << 31;
     static constexpr size_t max_http_only_hosts = 64;
@@ -77,7 +77,7 @@ namespace lyren {
             auto img = gfx::decode_square(bytes, variant ? variant : 96, error);
             if (img.w && !variant) {
                 img = gfx::downscale(img, blur_px, blur_px);
-                gfx::blur(img, 5);
+                gfx::blur(img, 9);
             } else if (img.w) {
                 hue = gfx::dominant_hue(img);
             }
