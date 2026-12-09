@@ -1,5 +1,8 @@
 #include <doctest/doctest.h>
+#include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
+
+#include <utility>
 
 #include "app/view/draw.hpp"
 #include "ui/motion.hpp"
@@ -199,4 +202,275 @@ TEST_CASE("shortcut parsing, capture, symbol shift normalization, and single-key
     CHECK(ShortcutMap::from(sc).search_hint == "Ctrl+K");
     sc.search.clear();
     CHECK(ShortcutMap::from(sc).search_hint.empty());
+}
+
+TEST_CASE("context menu keyboard navigation skips separators, auto-scrolls, and yields to pointer motion") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    Painter painter(shaper, fonts);
+    painter.record(true);
+    std::string theme_errors;
+    Theme theme = Theme::from(Config{}, theme_errors);
+    theme.motion = 1.f;
+    Ui ui;
+    double now = 1.0;
+
+    auto step = [&](FrameInput in, float w = 420.f, float h = 320.f, double dt = 0.016) {
+        now += dt;
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, w, h, now, in);
+        ui.end();
+    };
+    auto find_run = [&](std::string_view text) -> const Painter::Run * {
+        for (const auto &r : painter.runs()) {
+            if (!r.icon && r.text == text) {
+                return &r;
+            }
+        }
+        return nullptr;
+    };
+    auto highlighted_rows = [&] {
+        std::vector<float> ys;
+        for (const auto &p : painter.prims()) {
+            // Menu row highlights have item_h == 34 and no border (params[0] == 0).
+            if (p.info[0] == std::to_underlying(gfx::Kind::rect) && std::abs(p.rect[3] - 34.f) < 0.5f && p.params[0] == 0.f) {
+                ys.push_back(p.rect[1]);
+            }
+        }
+        return ys;
+    };
+
+    SUBCASE("Up/Down/Home/End skip leading, consecutive, and trailing separators and coexist with mouse hover") {
+        std::string triggered;
+        std::vector<MenuItem> items;
+        items.push_back({}); // leading separator
+        items.push_back({"play", "Play now", [&] {
+                             triggered = "play";
+                         }});
+        items.push_back({}); // consecutive separators
+        items.push_back({});
+        items.push_back({"heart", "Save to library", [&] {
+                             triggered = "save";
+                         }});
+        items.push_back({"trash", "Remove",
+                         [&] {
+                             triggered = "remove";
+                         },
+                         true});
+        items.push_back({}); // trailing separator
+
+        ui.open_menu(60.f, 40.f, std::move(items));
+        step({}, 420.f, 320.f, 0.25);
+        REQUIRE(ui.menu_open());
+        CHECK(highlighted_rows().empty());
+
+        const auto *play_run = find_run("Play now");
+        const auto *save_run = find_run("Save to library");
+        const auto *rem_run = find_run("Remove");
+        REQUIRE(play_run != nullptr);
+        REQUIRE(save_run != nullptr);
+        REQUIRE(rem_run != nullptr);
+        const float play_y = play_run->box.y, save_y = save_run->box.y, rem_y = rem_run->box.y;
+
+        // First Down skips leading separator onto "Play now"; second Down skips double separator onto "Save to library".
+        FrameInput in;
+        in.keys = {key(XKB_KEY_Down)};
+        step(in);
+        REQUIRE(highlighted_rows().size() == 1);
+        CHECK(std::abs(highlighted_rows()[0] - play_y) < 12.f);
+
+        in.keys = {key(XKB_KEY_Down)};
+        step(in);
+        REQUIRE(highlighted_rows().size() == 1);
+        CHECK(std::abs(highlighted_rows()[0] - save_y) < 12.f);
+
+        // End jumps to "Remove" (skipping trailing separator); another Down wraps to "Play now"; Up wraps back to "Remove".
+        in.keys = {key(XKB_KEY_End)};
+        step(in);
+        REQUIRE(highlighted_rows().size() == 1);
+        CHECK(std::abs(highlighted_rows()[0] - rem_y) < 12.f);
+
+        in.keys = {key(XKB_KEY_Down)};
+        step(in);
+        REQUIRE(highlighted_rows().size() == 1);
+        CHECK(std::abs(highlighted_rows()[0] - play_y) < 12.f);
+
+        in.keys = {key(XKB_KEY_Up)};
+        step(in);
+        REQUIRE(highlighted_rows().size() == 1);
+        CHECK(std::abs(highlighted_rows()[0] - rem_y) < 12.f);
+
+        in.keys = {key(XKB_KEY_Home)};
+        step(in);
+        REQUIRE(highlighted_rows().size() == 1);
+        CHECK(std::abs(highlighted_rows()[0] - play_y) < 12.f);
+
+        // Pointer motion inside the menu clears keyboard selection immediately, then eases in hover on the pointed row.
+        const float hx = save_run->box.x + 20.f, hy = save_run->box.y + save_run->box.h * 0.5f;
+        step({.x = hx, .y = hy, .inside = true}, 420.f, 320.f, 0.016);
+        CHECK(highlighted_rows().empty());
+        CHECK(ui.animating());
+        step({.x = hx, .y = hy, .inside = true}, 420.f, 320.f, 0.12);
+        REQUIRE(highlighted_rows().size() == 1);
+        CHECK(std::abs(highlighted_rows()[0] - save_y) < 12.f);
+
+        // Stationary pointer over "Save to library" does not fight with End + KP_Enter activating "Remove".
+        FrameInput stationary_key{.x = hx, .y = hy, .inside = true};
+        stationary_key.keys = {key(XKB_KEY_End)};
+        step(stationary_key);
+        REQUIRE(highlighted_rows().size() == 1);
+        CHECK(std::abs(highlighted_rows()[0] - rem_y) < 12.f);
+
+        stationary_key.keys = {key(XKB_KEY_KP_Enter)};
+        step(stationary_key);
+        CHECK(triggered == "remove");
+        CHECK_FALSE(ui.menu_open());
+    }
+
+    SUBCASE("keyboard navigation auto-scrolls tall menus and activates offscreen items") {
+        int picked = -1;
+        std::vector<MenuItem> tall;
+        for (int i = 0; i < 14; ++i) {
+            if (i == 7) {
+                tall.push_back({});
+            }
+            tall.push_back({"music", "Item " + std::to_string(i), [&, i] {
+                                picked = i;
+                            }});
+        }
+        ui.open_menu(40.f, 20.f, std::move(tall));
+        step({}, 360.f, 180.f, 0.25);
+        CHECK(ui.scroll_offset(ui.id("menu-scroll")) == doctest::Approx(0.f));
+        CHECK(find_run("Item 13") == nullptr);
+
+        FrameInput in;
+        in.keys = {key(XKB_KEY_End)};
+        step(in, 360.f, 180.f);
+        CHECK(ui.scroll_offset(ui.id("menu-scroll")) > 100.f);
+        REQUIRE(find_run("Item 13") != nullptr);
+
+        in.keys = {key(XKB_KEY_Return)};
+        step(in, 360.f, 180.f);
+        CHECK(picked == 13);
+        CHECK_FALSE(ui.menu_open());
+    }
+}
+
+TEST_CASE("confirm dialog keyboard focus ring gating and critically-damped wheel scroll spring") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    Painter painter(shaper, fonts);
+    painter.record(true);
+    std::string theme_errors;
+    Theme theme = Theme::from(Config{}, theme_errors);
+    theme.motion = 1.f;
+    Ui ui;
+    double now = 1.0;
+
+    auto count_focus_rings = [&] {
+        int rings = 0;
+        for (const auto &p : painter.prims()) {
+            if (p.info[0] == std::to_underlying(gfx::Kind::rect) && p.color[3] == 0.f && std::abs(p.params[0] - 1.5f) < 0.1f) {
+                ++rings;
+            }
+        }
+        return rings;
+    };
+
+    // 1. Confirm dialog draws :focus-visible ring only after Tab/Left/Right, never on open or mouse press.
+    bool confirmed = false;
+    auto open_confirm = [&] {
+        confirmed = false;
+        ui.confirm("Delete playlist?", "Are you sure you want to permanently delete this playlist?", "Delete", "trash", [&] {
+            confirmed = true;
+        });
+    };
+    open_confirm();
+    {
+        FrameInput in{};
+        now += 0.3;
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 640.f, 480.f, now, in);
+        ui.end();
+    }
+    REQUIRE(ui.modal_open());
+    CHECK(count_focus_rings() == 0);
+
+    // Tab focuses Cancel (showing 1.5px ring); Return cancels without running on_confirm.
+    {
+        FrameInput in{};
+        in.keys = {key(XKB_KEY_Tab)};
+        now += 0.016;
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 640.f, 480.f, now, in);
+        ui.end();
+    }
+    CHECK(count_focus_rings() == 1);
+    {
+        FrameInput in{};
+        in.keys = {key(XKB_KEY_Return)};
+        now += 0.016;
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 640.f, 480.f, now, in);
+        ui.end();
+    }
+    CHECK_FALSE(ui.modal_open());
+    CHECK_FALSE(confirmed);
+
+    // Reopen: Tab -> Cancel, Right -> Delete, mouse press inside panel clears ring, Left + Right restores Delete, Return confirms.
+    open_confirm();
+    {
+        FrameInput in{};
+        in.keys = {key(XKB_KEY_Tab), key(XKB_KEY_Right)};
+        now += 0.3;
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 640.f, 480.f, now, in);
+        ui.end();
+    }
+    CHECK(count_focus_rings() == 1);
+    {
+        FrameInput press{.x = 320.f, .y = 240.f, .inside = true, .left_down = true};
+        press.actions = {{.x = 320.f, .y = 240.f, .button = BTN_LEFT, .press = true}};
+        now += 0.016;
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 640.f, 480.f, now, press);
+        ui.end();
+    }
+    CHECK(count_focus_rings() == 0);
+    {
+        FrameInput confirm_keys{};
+        confirm_keys.keys = {key(XKB_KEY_Right), key(XKB_KEY_Return)};
+        now += 0.016;
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 640.f, 480.f, now, confirm_keys);
+        ui.end();
+    }
+    CHECK_FALSE(ui.modal_open());
+    CHECK(confirmed);
+
+    // 2. Wheel scroll critically-damped spring accelerates smoothly from zero velocity without overshoot.
+    Ui scroll_ui;
+    double t = 1.0;
+    auto scroll_frame = [&](float wheel_dy, double dt) {
+        t += dt;
+        FrameInput in{.x = 50.f, .y = 50.f, .inside = true, .scroll_y = wheel_dy, .wheel = wheel_dy != 0.f};
+        painter.begin(1.f, 0.f, 0.f);
+        scroll_ui.begin(painter, theme, 200.f, 200.f, t, in);
+        const float off = scroll_ui.begin_scroll(scroll_ui.id("list"), {0.f, 0.f, 200.f, 200.f}, 2000.f);
+        scroll_ui.end_scroll();
+        scroll_ui.end();
+        return off;
+    };
+    const float f1 = scroll_frame(240.f, 0.016);
+    const float f2 = scroll_frame(0.f, 0.016);
+    CHECK(f1 > 0.f);
+    CHECK(f2 - f1 > f1); // smooth C1 acceleration from rest, rather than frame-1 exponential velocity spike
+    float prev_off = f2;
+    for (int i = 0; i < 40; ++i) {
+        const float cur = scroll_frame(0.f, 0.016);
+        CHECK(cur >= prev_off - 1e-4f);
+        CHECK(cur <= 240.f + 1e-4f);
+        prev_off = cur;
+    }
+    CHECK(prev_off == doctest::Approx(240.f));
 }

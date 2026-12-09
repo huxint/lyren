@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <inplace_vector>
 #include <ranges>
 
 #include "core/utf8.hpp"
@@ -14,11 +15,14 @@ namespace lyren::ui {
     }
 
     gfx::Image Painter::render_offscreen(gfx::Renderer &renderer, uint32_t width, uint32_t height, float scale, std::function_ref<void(Painter &)> paint) {
+        if (!atlas_) {
+            return {};
+        }
         for (int pass = 0; pass < 3; ++pass) {
-            atlas_.begin_frame();
+            atlas_->begin_frame();
             begin(scale, 0, 0);
             paint(*this);
-            if (!atlas_.reset()) {
+            if (!atlas_->reset()) {
                 return renderer.render_offscreen(width, height, prims_);
             }
         }
@@ -190,16 +194,18 @@ namespace lyren::ui {
         if (!recording_ && clipped_out(zx0, zy0, zx0 + zsz, zy0 + zsz, 0.f)) {
             return;
         }
-        const auto &e = atlas_.icon(name, size);
-        if (!e.w) {
-            return;
-        }
-        if (!clipped_out(zx0, zy0, zx0 + e.w * zoom_, zy0 + e.h * zoom_, 0.f)) {
-            auto &p = emit_zoomed(gfx::Kind::glyph, raw_x0, raw_y0, e.w, e.h);
-            premul(p.color, color);
-            float inv = 1.f / static_cast<float>(atlas_.size());
-            p.uv[0] = e.x * inv, p.uv[1] = e.y * inv, p.uv[2] = (e.x + e.w) * inv, p.uv[3] = (e.y + e.h) * inv;
-            p.info[1] = atlas_.texture();
+        if (atlas_) {
+            const auto &e = atlas_->icon(name, size);
+            if (!e.w) {
+                return;
+            }
+            if (!clipped_out(zx0, zy0, zx0 + e.w * zoom_, zy0 + e.h * zoom_, 0.f)) {
+                auto &p = emit_zoomed(gfx::Kind::glyph, raw_x0, raw_y0, e.w, e.h);
+                premul(p.color, color);
+                float inv = 1.f / static_cast<float>(atlas_->size());
+                p.uv[0] = e.x * inv, p.uv[1] = e.y * inv, p.uv[2] = (e.x + e.w) * inv, p.uv[3] = (e.y + e.h) * inv;
+                p.info[1] = atlas_->texture();
+            }
         }
         if (recording_) {
             note(name, r, color.a * alpha_, false, true);
@@ -250,7 +256,7 @@ namespace lyren::ui {
 
     void Painter::glyphs(const text::Shaped &shaped, size_t count, float x, float baseline, const TextStyle &style) {
         const Color color = style.color;
-        if (count == 0 || std::max(color.a, wipe_ ? wipe_->rest.a : 0.f) * alpha_ == 0) {
+        if (!atlas_ || count == 0 || std::max(color.a, wipe_ ? wipe_->rest.a : 0.f) * alpha_ == 0) {
             return;
         }
         const float px = style.size * scale_;
@@ -268,7 +274,7 @@ namespace lyren::ui {
             }
             const float whole = std::floor(pen);
             const int sub = subpixel ? std::min(3, static_cast<int>((pen - whole) * 4)) : 0;
-            const auto &e = atlas_.glyph(g.face, g.gid, px, sub);
+            const auto &e = atlas_->glyph(g.face, g.gid, px, sub);
             if (!e.w) {
                 continue;
             }
@@ -293,16 +299,16 @@ namespace lyren::ui {
                 // Emoji keep their own colours and take only the text's alpha, unless they are a silhouette.
                 auto &p = emit_zoomed(gfx::Kind::image, x0, y0, gw, gh);
                 premul(p.color, style.silhouette ? color : Color{1, 1, 1, color.a});
-                const float cinv = 1.f / static_cast<float>(atlas_.color_size());
+                const float cinv = 1.f / static_cast<float>(atlas_->color_size());
                 p.uv[0] = e.x * cinv, p.uv[1] = e.y * cinv, p.uv[2] = (e.x + e.w) * cinv, p.uv[3] = (e.y + e.h) * cinv;
-                p.info[1] = atlas_.color_texture();
+                p.info[1] = atlas_->color_texture();
                 continue;
             }
-            const float inv = 1.f / static_cast<float>(atlas_.size());
+            const float inv = 1.f / static_cast<float>(atlas_->size());
             auto &p = emit_zoomed(gfx::Kind::glyph, x0, y0, gw, gh);
             premul(p.color, color);
             p.uv[0] = e.x * inv, p.uv[1] = e.y * inv, p.uv[2] = (e.x + e.w) * inv, p.uv[3] = (e.y + e.h) * inv;
-            p.info[1] = atlas_.texture();
+            p.info[1] = atlas_->texture();
             if (wipe_) {
                 premul(p.color2, wipe_->rest);
                 p.params[0] = zx_ + ((wipe_->at + ox_) * scale_ - zx_) * zoom_;
@@ -432,22 +438,31 @@ namespace lyren::ui {
         clips_.pop_back();
     }
 
-    // Greedy line breaking at spaces and around CJK characters, from a single shaping pass. The lines point into s.
-    void Painter::wrap_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features) {
+    // Line breaking at spaces and around CJK characters, from a single shaping pass. The lines point into s.
+    void Painter::wrap_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features, bool balanced) {
         const text::Shaped &sh = shape(s, {.size = size, .features = features});
         if (sh.width * size <= width || sh.glyphs.size() < 2) {
             out.push_back(s);
             return;
         }
-        auto at = [&](uint32_t byte) {
+        auto at = [&](size_t byte) -> char32_t {
+            if (byte >= s.size()) {
+                return 0;
+            }
             size_t i = byte;
             return utf8::decode(s, i);
         };
+        auto is_opening = [](char32_t cp) {
+            return std::u32string_view(U"（([｛{〈《\u300c\u300e【〔〖〘〚“‘").contains(cp);
+        };
         auto is_closing = [](char32_t cp) {
-            return std::u32string_view(U"，。、；：？！）」』》〉】”’…").contains(cp);
+            return std::u32string_view(U"，。、；：？！）)]}｝\u300d\u300f》〉】〕〗〙〛”’…").contains(cp);
         };
         auto emit = [&](size_t from, size_t to) {
-            std::string_view v = s.substr(from, to - from);
+            if (to <= from || from >= s.size()) {
+                return;
+            }
+            std::string_view v = s.substr(from, std::min(to, s.size()) - from);
             while (v.ends_with(' ')) {
                 v.remove_suffix(1);
             }
@@ -459,16 +474,49 @@ namespace lyren::ui {
             }
         };
         const auto &g = sh.glyphs;
+        auto is_space_glyph = [&](size_t idx) {
+            const uint32_t cb = g[idx].cluster;
+            return cb < s.size() && s[cb] == ' ';
+        };
+        auto span_width = [&](size_t a, size_t b) {
+            while (a < b && is_space_glyph(a)) {
+                ++a;
+            }
+            while (b > a && is_space_glyph(b - 1)) {
+                --b;
+            }
+            return a < b ? ((b < g.size() ? g[b].x : sh.width) - g[a].x) * size : 0.f;
+        };
+
+        std::inplace_vector<size_t, 256> cands;
+        bool can_balance = balanced && width > 0.f;
+        if (can_balance) {
+            cands.push_back(0);
+        }
+
+        const size_t base_out = out.size();
         size_t start = 0, candidate = 0;
         uint32_t prev_cluster = g[0].cluster;
         bool prev_wide = at(prev_cluster) >= 0x2e80;
         for (size_t i = 1; i < g.size(); ++i) {
             const uint32_t c = g[i].cluster;
+            if (c < prev_cluster) {
+                can_balance = false;
+            }
             if (c != prev_cluster) {
                 const char32_t cp = at(c);
                 const bool cur_wide = cp >= 0x2e80;
-                if (c > 0 && (s[c - 1] == ' ' || cur_wide || prev_wide) && !is_closing(cp)) {
+                if (c > 0 && c < s.size() && (s[c - 1] == ' ' || cur_wide || prev_wide) && !is_closing(cp) && !is_opening(at(utf8::prev(s, c)))) {
                     candidate = i;
+                    if (can_balance) {
+                        if (span_width(cands.back(), i) <= 0.f) {
+                            cands.back() = i;
+                        } else if (cands.size() < cands.capacity() - 1) {
+                            cands.push_back(i);
+                        } else {
+                            can_balance = false;
+                        }
+                    }
                 }
                 prev_cluster = c;
                 prev_wide = cur_wide;
@@ -480,18 +528,70 @@ namespace lyren::ui {
             }
         }
         emit(g[start].cluster, s.size());
-    }
 
-    void Painter::wrap_lines_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features) {
-        out.clear();
-        for (auto part : std::views::split(s, '\n')) {
-            wrap_into(out, std::string_view(part.begin(), part.end()), size, width, features);
+        const size_t line_count = out.size() - base_out;
+        if (can_balance && line_count >= 2 && line_count <= 4) {
+            if (span_width(cands.back(), g.size()) <= 0.f) {
+                cands.back() = g.size();
+            } else {
+                cands.push_back(g.size());
+            }
+            const size_t m = cands.size() - 1;
+            if (m >= line_count) {
+                constexpr float inf = std::numeric_limits<float>::infinity();
+                std::array<std::array<float, 256>, 5> dp;
+                std::array<std::array<uint16_t, 256>, 5> prev{};
+                for (size_t l = 0; l <= line_count; ++l) {
+                    dp[l].fill(inf);
+                }
+                dp[0][0] = 0.f;
+                const float avg = span_width(cands.front(), cands.back()) / static_cast<float>(line_count);
+                for (size_t l = 1; l <= line_count; ++l) {
+                    const float target = avg * (1.f + 0.01f * (0.5f * static_cast<float>(line_count - 1) - static_cast<float>(l - 1)));
+                    const size_t max_q = m - (line_count - l);
+                    for (size_t q = l; q <= max_q; ++q) {
+                        for (size_t p = q; p-- > l - 1;) {
+                            const float w = span_width(cands[p], cands[q]);
+                            if (q > p + 1 && w > width + 1e-3f) {
+                                break;
+                            }
+                            if (dp[l - 1][p] < inf) {
+                                const float d = w - target;
+                                const float cost = dp[l - 1][p] + d * d;
+                                if (cost < dp[l][q]) {
+                                    dp[l][q] = cost;
+                                    prev[l][q] = static_cast<uint16_t>(p);
+                                }
+                            }
+                        }
+                    }
+                }
+                if (dp[line_count][m] < inf) {
+                    std::array<size_t, 5> idx{};
+                    idx[line_count] = m;
+                    for (size_t l = line_count; l > 0; --l) {
+                        idx[l - 1] = prev[l][idx[l]];
+                    }
+                    out.resize(base_out);
+                    for (size_t l = 0; l < line_count; ++l) {
+                        const size_t a = cands[idx[l]], b = cands[idx[l + 1]];
+                        emit(a < g.size() ? g[a].cluster : s.size(), b < g.size() ? g[b].cluster : s.size());
+                    }
+                }
+            }
         }
     }
 
-    std::vector<std::string_view> Painter::wrap_lines(std::string_view s, float size, float width, uint8_t features) {
+    void Painter::wrap_lines_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features, bool balanced) {
+        out.clear();
+        for (auto part : std::views::split(s, '\n')) {
+            wrap_into(out, std::string_view(part.begin(), part.end()), size, width, features, balanced);
+        }
+    }
+
+    std::vector<std::string_view> Painter::wrap_lines(std::string_view s, float size, float width, uint8_t features, bool balanced) {
         std::vector<std::string_view> out;
-        wrap_lines_into(out, s, size, width, features);
+        wrap_lines_into(out, s, size, width, features, balanced);
         return out;
     }
 

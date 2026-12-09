@@ -79,6 +79,74 @@ namespace lyren::ui {
             if (close) {
                 close_menu();
                 consumed_ = true;
+            } else {
+                const bool ptr_moved = menu_has_ptr_ && in_->inside && (std::abs(in_->x - menu_last_px_) > 0.5f || std::abs(in_->y - menu_last_py_) > 0.5f);
+                if (in_->inside) {
+                    menu_has_ptr_ = true;
+                    menu_last_px_ = in_->x, menu_last_py_ = in_->y;
+                }
+                if (ptr_moved && menu_rect_.contains(in_->x, in_->y) && menu_sel_ >= 0) {
+                    menu_sel_ = -1;
+                    redraw_ = true;
+                }
+                int first = -1, last = -1;
+                for (int i = 0; i < static_cast<int>(menu_.size()); ++i) {
+                    if (menu_[static_cast<size_t>(i)].action) {
+                        if (first < 0) {
+                            first = i;
+                        }
+                        last = i;
+                    }
+                }
+                for (auto k = in_->keys.begin(); k != in_->keys.end();) {
+                    if (k->mods & (wl::mod_ctrl | wl::mod_alt | wl::mod_super)) {
+                        ++k;
+                        continue;
+                    }
+                    const bool up = k->keysym == XKB_KEY_Up || k->keysym == XKB_KEY_KP_Up;
+                    const bool down = k->keysym == XKB_KEY_Down || k->keysym == XKB_KEY_KP_Down;
+                    const bool home = k->keysym == XKB_KEY_Home || k->keysym == XKB_KEY_KP_Home;
+                    const bool end = k->keysym == XKB_KEY_End || k->keysym == XKB_KEY_KP_End;
+                    const bool enter = k->keysym == XKB_KEY_Return || k->keysym == XKB_KEY_KP_Enter;
+                    if (!up && !down && !home && !end && !enter) {
+                        ++k;
+                        continue;
+                    }
+                    k = in_->keys.erase(k);
+                    consumed_ = true;
+                    if (enter) {
+                        if (menu_sel_ >= 0 && menu_sel_ < static_cast<int>(menu_.size()) && menu_[static_cast<size_t>(menu_sel_)].action) {
+                            menu_activate_ = true;
+                            break;
+                        }
+                        continue;
+                    }
+                    if (first < 0) {
+                        continue;
+                    }
+                    if (home) {
+                        menu_sel_ = first;
+                    } else if (end) {
+                        menu_sel_ = last;
+                    } else if (down) {
+                        if (menu_sel_ < 0 || menu_sel_ >= last) {
+                            menu_sel_ = first;
+                        } else {
+                            do {
+                                ++menu_sel_;
+                            } while (menu_sel_ < last && !menu_[static_cast<size_t>(menu_sel_)].action);
+                        }
+                    } else if (up) {
+                        if (menu_sel_ <= first) {
+                            menu_sel_ = last;
+                        } else {
+                            do {
+                                --menu_sel_;
+                            } while (menu_sel_ > first && !menu_[static_cast<size_t>(menu_sel_)].action);
+                        }
+                    }
+                    menu_scroll_to_sel_ = true;
+                }
             }
         }
         pointer_layer_ = layer_at(in_->x, in_->y);
@@ -348,7 +416,7 @@ namespace lyren::ui {
             wheel_taken_ = consumed_ = true;
             if (in_->wheel) {
                 if (!s.smooth) {
-                    s.target = s.offset, s.last_frame = now - 1 / 120.0;
+                    s.target = s.offset, s.wheel_vel = 0, s.last_frame = now - 1 / 120.0;
                 }
                 s.target = std::clamp(s.target + in_->scroll_y, 0.f, max);
                 s.smooth = true, s.coasting = false;
@@ -358,6 +426,7 @@ namespace lyren::ui {
                 float v = in_->scroll_y / static_cast<float>(std::clamp(dt, 1 / 240.0, 1 / 30.0));
                 s.velocity = dt < 0.1 ? 0.4f * s.velocity + 0.6f * v : v;
                 s.offset = s.target = std::clamp(s.offset + in_->scroll_y, 0.f, max);
+                s.wheel_vel = 0;
                 s.smooth = s.coasting = false;
                 s.last_input = now;
             }
@@ -380,6 +449,7 @@ namespace lyren::ui {
                 float travel = view.h - thumb_rect(view, 0, content, max).h;
                 float y = std::clamp(in_->y - s.grab - view.y, 0.f, travel);
                 s.offset = s.target = travel > 0 ? y / travel * max : 0;
+                s.wheel_vel = 0;
                 s.smooth = s.coasting = false;
                 s.last_move = now;
             }
@@ -396,9 +466,13 @@ namespace lyren::ui {
         double dt = now - s.last_frame;
         s.last_frame = now;
         if (s.smooth) {
-            s.offset += (s.target - s.offset) * static_cast<float>(1 - std::exp(-dt / 0.08));
-            if (std::abs(s.target - s.offset) < 0.5f) {
-                s.offset = s.target, s.smooth = false;
+            const double response = 0.15 * theme_->motion;
+            Spring sp{s.offset, s.wheel_vel};
+            sp.advance(s.target, dt, response, 0);
+            s.offset = static_cast<float>(sp.value);
+            s.wheel_vel = sp.velocity;
+            if (response <= 0 || (std::abs(s.target - s.offset) < 0.25f && std::abs(s.wheel_vel) < 5.0)) {
+                s.offset = s.target, s.wheel_vel = 0, s.smooth = false;
             } else {
                 animating_ = true;
             }
@@ -415,6 +489,9 @@ namespace lyren::ui {
         }
         s.offset = std::clamp(s.offset, 0.f, max);
         s.target = std::clamp(s.target, 0.f, max);
+        if ((s.offset <= 0.f && s.wheel_vel < 0) || (s.offset >= max && s.wheel_vel > 0)) {
+            s.wheel_vel = 0;
+        }
     }
 
     void Ui::end_scroll() {
@@ -451,7 +528,9 @@ namespace lyren::ui {
         const bool glide = smooth && theme_->motion > 0;
         if (!glide) {
             s.offset = s.target;
+            s.wheel_vel = 0;
         } else if (!s.smooth) {
+            s.wheel_vel = 0;
             s.last_frame = now;
         }
         s.smooth = glide, s.coasting = false;
@@ -463,6 +542,9 @@ namespace lyren::ui {
     void Ui::open_menu(float x, float y, std::vector<MenuItem> items) {
         menu_ = std::move(items);
         menu_x_ = x, menu_y_ = y, menu_time_ = now, menu_closed_ = -1;
+        menu_sel_ = -1;
+        menu_has_ptr_ = menu_scroll_to_sel_ = menu_activate_ = false;
+        menu_rect_ = {};
         scroll_to(id("menu-scroll"), 0, false);
         redraw_ = true;
     }
@@ -470,6 +552,8 @@ namespace lyren::ui {
     void Ui::close_menu() {
         if (!menu_.empty() && menu_closed_ < 0) {
             menu_closed_ = now;
+            menu_sel_ = -1;
+            menu_scroll_to_sel_ = menu_activate_ = false;
             std::erase_if(prev_layer_rects_, [](auto &lr) {
                 return lr.first == Layer::popup;
             });
@@ -513,18 +597,41 @@ namespace lyren::ui {
         const bool open = menu_closed_ < 0;
         layer_ = Layer::popup;
         if (open) {
+            menu_rect_ = r;
+            if (!menu_has_ptr_) {
+                menu_has_ptr_ = true;
+                menu_last_px_ = in_->x, menu_last_py_ = in_->y;
+            }
             layer_rects_.push_back({Layer::popup, r});
         }
 
         p_->set_alpha(shown);
         r.y += (menu_y_ > y ? 6 : -6) * (1 - shown);
-        p_->shadow({r.x, r.y + 6, r.w, r.h}, t.radius + 2, 24, t.shadow.with_alpha(t.shadow.a * 0.8f));
+        p_->shadow({r.x, r.y + 6, r.w, r.h}, t.radius + 2, 24, t.shadow.with_alpha(0.8f));
+        p_->shadow({r.x, r.y + 1.5f, r.w, r.h}, t.radius + 2, 4, t.shadow.with_alpha(0.42f));
         p_->rect(r, t.elevated, t.radius + 2, t.surface_edge(1.3f), 1);
         const Rect view{r.x, r.y + pad, r.w, std::max(0.f, r.h - pad * 2)};
         std::move_only_function<void()> chosen;
         {
             Enabled live(*this, open, 1.f);
-            const float off = scrollable ? begin_scroll(id("menu-scroll"), view, h - pad * 2) : 0.f;
+            const Id scroll_id = id("menu-scroll");
+            float off = scrollable ? begin_scroll(scroll_id, view, h - pad * 2) : 0.f;
+            if (scrollable && open && std::exchange(menu_scroll_to_sel_, false) && menu_sel_ >= 0 && menu_sel_ < static_cast<int>(menu_.size())) {
+                float sel_top = 0.f;
+                for (int k = 0; k < menu_sel_; ++k) {
+                    sel_top += is_sep(menu_[static_cast<size_t>(k)]) ? sep_h : item_h;
+                }
+                if (sel_top < off) {
+                    scroll_to(scroll_id, sel_top, false);
+                    off = sel_top;
+                } else if (sel_top + item_h > off + view.h) {
+                    const float target = std::max(0.f, sel_top + item_h - view.h);
+                    scroll_to(scroll_id, target, false);
+                    off = target;
+                }
+            } else if (!scrollable) {
+                menu_scroll_to_sel_ = false;
+            }
             const float right_inset = pad + (scrollable ? 6.f : 0.f);
             float iy = view.y - off;
             for (size_t i = 0; i < menu_.size(); ++i) {
@@ -540,8 +647,10 @@ namespace lyren::ui {
                 if (it.hovered) {
                     cursor = wl::Cursor::pointer;
                 }
-                if (const float hot = anim_zero(item, it.hovered ? 1 : 0, pace::snap); hot > 0) {
-                    p_->rect(row, (m.danger ? t.danger.with_alpha(0.12f) : t.fill(1.35f)).with_alpha(hot), t.radius_s());
+                const bool kb_sel = open && static_cast<int>(i) == menu_sel_;
+                const float hot = menu_sel_ < 0 ? anim_zero(item, it.hovered ? 1.f : 0.f, pace::snap) : 0.f;
+                if (kb_sel || hot > 0) {
+                    p_->rect(row, (m.danger ? t.danger.with_alpha(0.12f) : t.fill(1.35f)).with_alpha(kb_sel ? 1.f : hot), t.radius_s());
                 }
                 Color fg = m.danger ? t.danger : t.text;
                 if (!m.icon.empty()) {
@@ -562,6 +671,9 @@ namespace lyren::ui {
             if (open) {
                 interact(id("menu"), r);
             }
+        }
+        if (std::exchange(menu_activate_, false) && open && !chosen && menu_sel_ >= 0 && menu_sel_ < static_cast<int>(menu_.size())) {
+            chosen = std::move(menu_[static_cast<size_t>(menu_sel_)].action);
         }
         p_->set_alpha(1);
         layer_ = Layer::base;
@@ -615,6 +727,7 @@ namespace lyren::ui {
                 body(*this, panel);
             } else {
                 p_->shadow({panel.x, panel.y + 12, panel.w, panel.h}, t.radius_l() + 4, 56, t.shadow);
+                p_->shadow({panel.x, panel.y + 2, panel.w, panel.h}, t.radius_l() + 4, 4, t.shadow.with_alpha(0.45f));
                 p_->rect(panel, t.elevated, t.radius_l() + 4, t.surface_edge(1.3f), 1);
                 if (icon_button(id("modal-close"), {panel.right() - 46, panel.y + 14, 32, 32}, "x", 17, false, tr("Close"))) {
                     close_modal();
@@ -639,13 +752,47 @@ namespace lyren::ui {
     void Ui::confirm(std::string title, std::string detail, std::string action, std::string icon, std::move_only_function<void()> on_confirm) {
         open_modal(400, 220,
                    [title = std::move(title), detail = std::move(detail), action = std::move(action), icon = std::move(icon), on_confirm = std::move(on_confirm),
-                    lines = std::vector<std::string_view>{}](Ui &u, Rect r) mutable {
+                    lines = std::vector<std::string_view>{}, focused_btn = 1, focus_visible = false](Ui &u, Rect r) mutable {
                        const Theme &t = u.theme();
+                       if (u.had_press_) {
+                           focus_visible = false;
+                       }
+                       bool activate = false;
+                       if (u.modal_open() && !u.menu_open()) {
+                           auto &keys = u.input().keys;
+                           for (auto k = keys.begin(); k != keys.end();) {
+                               if (k->mods & (wl::mod_ctrl | wl::mod_alt | wl::mod_super)) {
+                                   ++k;
+                                   continue;
+                               }
+                               const bool tab = k->keysym == XKB_KEY_Tab || k->keysym == XKB_KEY_ISO_Left_Tab || k->keysym == XKB_KEY_KP_Tab;
+                               const bool left = k->keysym == XKB_KEY_Left || k->keysym == XKB_KEY_KP_Left;
+                               const bool right = k->keysym == XKB_KEY_Right || k->keysym == XKB_KEY_KP_Right;
+                               const bool enter = k->keysym == XKB_KEY_Return || k->keysym == XKB_KEY_KP_Enter;
+                               if (!tab && !left && !right && !enter) {
+                                   ++k;
+                                   continue;
+                               }
+                               const bool shift = (k->mods & wl::mod_shift) != 0 || k->keysym == XKB_KEY_ISO_Left_Tab;
+                               k = keys.erase(k);
+                               u.consumed_ = true;
+                               if (enter) {
+                                   activate = true;
+                                   break;
+                               }
+                               if (!focus_visible) {
+                                   focused_btn = (right || (tab && shift)) ? 1 : 0;
+                                   focus_visible = true;
+                               } else {
+                                   focused_btn = 1 - focused_btn;
+                               }
+                           }
+                       }
                        u.label({r.x, r.y, r.w - 40, 30}, title, t.style(type::title, t.text, text::semibold));
                        const TextStyle body = t.style(type::label, t.text_dim);
                        lines.clear();
                        for (auto part : std::views::split(std::string_view(detail), '\n')) {
-                           u.painter().wrap_into(lines, {part.begin(), part.end()}, body.size, r.w);
+                           u.painter().wrap_into(lines, {part.begin(), part.end()}, body.size, r.w, 0, true);
                            if (lines.size() >= 3) {
                                break;
                            }
@@ -657,12 +804,20 @@ namespace lyren::ui {
                        u.resize_modal(400, 48 + 44 + static_cast<float>(std::max<size_t>(shown, 1)) * 22 + 28 + control::large);
                        const float ok_w = std::max(96.f, u.button_width(action, !icon.empty())), cancel_w = std::max(84.f, u.button_width(tr("Cancel")));
                        const Rect ok{r.right() - ok_w, r.bottom() - control::large, ok_w, control::large};
-                       if (u.button(u.id("confirm-cancel"), {ok.x - cancel_w - 8, ok.y, cancel_w, ok.h}, tr("Cancel"), ButtonKind::ghost)) {
-                           u.close_modal();
+                       const Rect cancel{ok.x - cancel_w - 8, ok.y, cancel_w, ok.h};
+                       const bool cancel_clicked = u.button(u.id("confirm-cancel"), cancel, tr("Cancel"), ButtonKind::ghost);
+                       const bool ok_clicked = u.button(u.id("confirm-ok"), ok, action, ButtonKind::danger, icon);
+                       if (focus_visible) {
+                           const Rect target = focused_btn == 0 ? cancel : ok;
+                           u.painter().rect(target.inset(-3.f), {}, t.round(target.h) + 3.f, (focused_btn == 1 ? t.danger : t.accent).with_alpha(0.85f), 1.5f);
                        }
-                       if (u.button(u.id("confirm-ok"), ok, action, ButtonKind::danger, icon)) {
+                       if (cancel_clicked || (activate && focused_btn == 0)) {
                            u.close_modal();
-                           on_confirm();
+                       } else if (ok_clicked || (activate && focused_btn == 1)) {
+                           u.close_modal();
+                           if (auto fn = std::exchange(on_confirm, nullptr)) {
+                               fn();
+                           }
                        }
                    });
     }
@@ -705,7 +860,8 @@ namespace lyren::ui {
             const float total_w = tw + 56 + extra;
             Rect r{(width - total_w) / 2, y - 40 + (1 - in) * 16, total_w, 40};
             p_->set_alpha(in * out);
-            p_->shadow({r.x, r.y + 6, r.w, r.h}, t.round(r.h), 24, t.shadow.with_alpha(t.shadow.a * 0.8f));
+            p_->shadow({r.x, r.y + 6, r.w, r.h}, t.round(r.h), 24, t.shadow.with_alpha(0.8f));
+            p_->shadow({r.x, r.y + 1.5f, r.w, r.h}, t.round(r.h), 4, t.shadow.with_alpha(0.42f));
             p_->rect(r, t.elevated, t.round(r.h), t.surface_edge(1.3f), 1);
             p_->icon(ts.icon, {r.x + 16, r.y + 12, 16, 16}, ts.error ? t.danger : t.accent);
             p_->text_in({r.x + 40, r.y, tw + 1, r.h}, ts.text, st);
@@ -797,6 +953,7 @@ namespace lyren::ui {
         const Rect r{std::round(x), std::round(y), std::round(w), h};
         p_->set_alpha(shown);
         p_->shadow({r.x, r.y + 3, r.w, r.h}, t.radius_s(), 12, t.shadow.with_alpha(0.6f));
+        p_->shadow({r.x, r.y + 1, r.w, r.h}, t.radius_s(), 4, t.shadow.with_alpha(0.35f));
         Color paper = t.elevated;
         paper.a = 1;
         p_->rect(r, paper, t.radius_s(), t.surface_edge(1.3f), 1);

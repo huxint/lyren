@@ -50,8 +50,11 @@ namespace lyren::ui {
     class Painter {
     public:
         Painter(text::Atlas &atlas, text::Shaper &shaper, text::Fonts &fonts)
-        : atlas_(atlas),
+        : atlas_(&atlas),
           shaper_(shaper),
+          fonts_(fonts) {}
+        Painter(text::Shaper &shaper, text::Fonts &fonts)
+        : shaper_(shaper),
           fonts_(fonts) {}
 
         void begin(float scale, float origin_x, float origin_y);
@@ -89,10 +92,10 @@ namespace lyren::ui {
         float measure(std::string_view s, const TextStyle &style);
         // Display text wraps at word and CJK boundaries; returned views borrow s. features: as in the style it is
         // drawn with, since a heavier weight is wider.
-        void wrap_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features = 0);
+        void wrap_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features = 0, bool balanced = false);
         // Explicit line breaks and blank lines stay.
-        void wrap_lines_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features = 0);
-        std::vector<std::string_view> wrap_lines(std::string_view s, float size, float width, uint8_t features = 0);
+        void wrap_lines_into(std::vector<std::string_view> &out, std::string_view s, float size, float width, uint8_t features = 0, bool balanced = false);
+        std::vector<std::string_view> wrap_lines(std::string_view s, float size, float width, uint8_t features = 0, bool balanced = false);
         const text::Shaped &shape(std::string_view s, const TextStyle &style) {
             return shaper_.shape(s, style.features, style.face);
         }
@@ -187,7 +190,7 @@ namespace lyren::ui {
         // box: as given to the drawing call, before zoom and clipping.
         void note(std::string_view s, Rect box, float alpha, bool ellipsized, bool icon);
 
-        text::Atlas &atlas_;
+        text::Atlas *atlas_ = nullptr;
         text::Shaper &shaper_;
         text::Fonts &fonts_;
         std::vector<gfx::Prim> prims_, deferred_;

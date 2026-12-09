@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <inplace_vector>
 
 #include "core/utf8.hpp"
 
@@ -32,7 +33,14 @@ namespace lyren::text {
         entry.used[surface_] = cur_frame;
         Shaped &out = entry.shaped;
 
-        constexpr hb_feature_t tnum{HB_TAG('t', 'n', 'u', 'm'), 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END};
+        const bool numeric_run = (features & (tabular_nums | mono)) != 0;
+        auto is_digit_colon = [&](size_t c) {
+            auto is_digit = [](char ch) {
+                return ch >= '0' && ch <= '9';
+            };
+            return c < text.size() && text[c] == ':' &&
+                   ((c > 0 && is_digit(text[c - 1]) && (c + 1 == text.size() || text[c + 1] != ' ')) || (c + 1 < text.size() && is_digit(text[c + 1])));
+        };
 
         // Split into runs by the face that covers each character, then shape each run with its face.
         hb_font_t *override_hb = override_face == no_face ? nullptr : fonts_.face(override_face).hb;
@@ -65,13 +73,48 @@ namespace lyren::text {
             hb_buffer_clear_contents(buf_);
             hb_buffer_add_utf8(buf_, text.data(), static_cast<int>(text.size()), static_cast<unsigned>(start), static_cast<int>(j - start));
             hb_buffer_guess_segment_properties(buf_);
-            hb_shape(fc.hb, buf_, &tnum, (features & tabular_nums) != 0);
+            std::inplace_vector<hb_feature_t, 16> hb_feats;
+            if ((features & tabular_nums) != 0) {
+                hb_feats.push_back({HB_TAG('t', 'n', 'u', 'm'), 1, HB_FEATURE_GLOBAL_START, HB_FEATURE_GLOBAL_END});
+            }
+            bool has_digit_colon = false;
+            if (numeric_run) {
+                for (size_t c = start; c < j; ++c) {
+                    if (is_digit_colon(c)) {
+                        has_digit_colon = true;
+                        if (hb_feats.size() < hb_feats.capacity()) {
+                            hb_feats.push_back({HB_TAG('c', 'a', 's', 'e'), 1, static_cast<unsigned>(c), static_cast<unsigned>(c + 1)});
+                        }
+                    }
+                }
+            }
+            hb_shape(fc.hb, buf_, hb_feats.empty() ? nullptr : hb_feats.data(), static_cast<unsigned>(hb_feats.size()));
             unsigned n;
             hb_glyph_info_t *info = hb_buffer_get_glyph_infos(buf_, &n);
             hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(buf_, &n);
+            float digit_mid = 0.f;
+            bool have_digit_mid = false;
+            if (has_digit_colon) {
+                hb_codepoint_t d_gid = 0;
+                hb_glyph_extents_t d_ext{};
+                if (hb_font_get_nominal_glyph(fc.hb, '0', &d_gid) && hb_font_get_glyph_extents(fc.hb, d_gid, &d_ext) && d_ext.height != 0) {
+                    digit_mid = static_cast<float>(d_ext.y_bearing) + 0.5f * static_cast<float>(d_ext.height);
+                    have_digit_mid = true;
+                }
+            }
             out.glyphs.reserve(out.glyphs.size() + n);
             for (unsigned g = 0; g < n; ++g) {
-                out.glyphs.push_back({pen + pos[g].x_offset / fc.upem, pos[g].y_offset / fc.upem, info[g].cluster, static_cast<uint16_t>(info[g].codepoint), face});
+                float y = pos[g].y_offset / fc.upem;
+                if (has_digit_colon && pos[g].y_offset == 0 && is_digit_colon(info[g].cluster)) {
+                    hb_glyph_extents_t c_ext{};
+                    if (have_digit_mid && hb_font_get_glyph_extents(fc.hb, info[g].codepoint, &c_ext) && c_ext.height != 0) {
+                        const float c_mid = static_cast<float>(c_ext.y_bearing) + 0.5f * static_cast<float>(c_ext.height);
+                        y += std::clamp((digit_mid - c_mid) / fc.upem, 0.f, 0.2f);
+                    } else {
+                        y += 0.07f;
+                    }
+                }
+                out.glyphs.push_back({pen + pos[g].x_offset / fc.upem, y, info[g].cluster, static_cast<uint16_t>(info[g].codepoint), face});
                 pen += pos[g].x_advance / fc.upem;
             }
             i = j;

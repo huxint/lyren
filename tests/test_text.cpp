@@ -1,12 +1,15 @@
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
 #include "core/string_map.hpp"
+#include "core/utf8.hpp"
 #include "text/icons.hpp"
 #include "text/shaper.hpp"
+#include "ui/painter.hpp"
 
 using namespace lyren;
 
@@ -212,4 +215,102 @@ TEST_CASE("every embedded icon rasterizes cleanly with supersampled antialiasing
         }
         CHECK(sum_fill > sum_out);
     }
+}
+
+TEST_CASE("horological timestamp colons center on digit cap-height without shifting prose colons") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+
+    for (uint8_t feat : {uint8_t(text::tabular_nums), uint8_t(text::medium | text::tabular_nums | text::mono)}) {
+        const auto &clock = shaper.shape("4:28", feat);
+        REQUIRE(clock.glyphs.size() == 4);
+        const auto &colon = clock.glyphs[1];
+        REQUIRE(colon.cluster == 1);
+        const auto &fc = fonts.face(colon.face);
+        hb_codepoint_t zero_gid = 0;
+        hb_glyph_extents_t d_ext{}, c_ext{};
+        REQUIRE(hb_font_get_nominal_glyph(fc.hb, '0', &zero_gid));
+        REQUIRE(hb_font_get_glyph_extents(fc.hb, zero_gid, &d_ext));
+        REQUIRE(hb_font_get_glyph_extents(fc.hb, colon.gid, &c_ext));
+        const float digit_mid = (static_cast<float>(d_ext.y_bearing) + 0.5f * static_cast<float>(d_ext.height)) / fc.upem;
+        const float colon_mid = colon.y + (static_cast<float>(c_ext.y_bearing) + 0.5f * static_cast<float>(c_ext.height)) / fc.upem;
+        CHECK(std::abs(colon_mid - digit_mid) <= 0.02f);
+    }
+
+    // Prose colons (letters or space-followed labels) keep their normal baseline alignment even under tabular_nums.
+    const auto &plain_prose = shaper.shape("Step 1: play");
+    const auto &tnum_prose = shaper.shape("Step 1: play", text::tabular_nums);
+    const auto plain_it = std::ranges::find(plain_prose.glyphs, 6u, &text::Glyph::cluster);
+    const auto tnum_it = std::ranges::find(tnum_prose.glyphs, 6u, &text::Glyph::cluster);
+    REQUIRE(plain_it != plain_prose.glyphs.end());
+    REQUIRE(tnum_it != tnum_prose.glyphs.end());
+    CHECK(tnum_it->y == doctest::Approx(plain_it->y));
+}
+
+TEST_CASE("opening-punctuation kinsoku and single-pass balanced line wrapping") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    ui::Painter painter(shaper, fonts);
+    constexpr float sz = 14.f;
+
+    // 1. Opening punctuation never strands at the end of a line, and byte-0 opening punctuation never underflows UTF-8.
+    for (std::string_view open : {"（", "(", "《", "\u300c", "【", "“"}) {
+        CAPTURE(open);
+        const std::string close = open == "(" ? ")" : open == "（" ? "）" : open == "《" ? "》" : open == "\u300c" ? "\u300d" : open == "【" ? "】" : "”";
+        const std::string sample = "正在播放" + std::string(open) + "七里香" + close;
+        const std::string prefix_plus_open = "正在播放" + std::string(open);
+        const float tight_w = painter.measure(prefix_plus_open, {.size = sz}) + 1.f;
+        const auto lines = painter.wrap_lines(sample, sz, tight_w);
+        REQUIRE(lines.size() >= 2);
+        CHECK_FALSE(lines[0].ends_with(open));
+        CHECK(lines[1].starts_with(open));
+
+        // Byte-0 opening punctuation under narrow width stays attached to its following character.
+        const std::string leading = std::string(open) + "晴天" + close;
+        const float two_char_w = painter.measure(std::string(open) + "晴", {.size = sz}) + 1.f;
+        const auto leading_lines = painter.wrap_lines(leading, sz, two_char_w);
+        REQUIRE_FALSE(leading_lines.empty());
+        CHECK(leading_lines[0] != open);
+    }
+
+    // 2. Balanced 2-line CJK wrap splits 14 chars 7 + 7 instead of greedy 13 + 1 orphan tail.
+    const std::string_view cjk14 = "确定要永久删除这张精选歌单吗";
+    const float w13 = painter.measure(cjk14.substr(0, 13 * 3), {.size = sz}) + 1.f;
+    const auto greedy_cjk = painter.wrap_lines(cjk14, sz, w13, 0, false);
+    const auto balanced_cjk = painter.wrap_lines(cjk14, sz, w13, 0, true);
+    REQUIRE(greedy_cjk.size() == 2);
+    CHECK(utf8::count(greedy_cjk[0]) == 13);
+    CHECK(utf8::count(greedy_cjk[1]) == 1);
+    REQUIRE(balanced_cjk.size() == 2);
+    CHECK(utf8::count(balanced_cjk[0]) == 7);
+    CHECK(utf8::count(balanced_cjk[1]) == 7);
+
+    // 3. Balanced 3-line Latin wrap reduces raggedness and eliminates 1-word orphan tails without increasing line count.
+    const std::string_view en = "Are you sure you want to permanently remove this playlist from your library?";
+    const float en_w = painter.measure("Are you sure you want to permanently", {.size = sz}) + 2.f;
+    const auto greedy_en = painter.wrap_lines(en, sz, en_w, 0, false);
+    const auto balanced_en = painter.wrap_lines(en, sz, en_w, 0, true);
+    REQUIRE(greedy_en.size() >= 2);
+    REQUIRE(greedy_en.size() <= 4);
+    CHECK(balanced_en.size() == greedy_en.size());
+    auto spread = [&](const std::vector<std::string_view> &ls) {
+        float lo = 1e9f, hi = 0.f;
+        for (auto l : ls) {
+            const float lw = painter.measure(l, {.size = sz});
+            lo = std::min(lo, lw), hi = std::max(hi, lw);
+        }
+        return hi - lo;
+    };
+    CHECK(spread(balanced_en) < spread(greedy_en));
+    for (auto l : balanced_en) {
+        CHECK(painter.measure(l, {.size = sz}) <= en_w + 1e-2f);
+    }
+
+    // 4. Paragraphs wrapping into 5+ lines keep greedy layout unchanged even when balanced = true.
+    const std::string_view long_cjk = "春风吹过窗台的时候整座城市都安静下来只剩下耳机里缓缓流淌的旋律陪伴着深夜未眠的人继续向前走去";
+    const float narrow_w = painter.measure("春风吹过窗台", {.size = sz}) + 1.f;
+    const auto greedy_long = painter.wrap_lines(long_cjk, sz, narrow_w, 0, false);
+    const auto balanced_long = painter.wrap_lines(long_cjk, sz, narrow_w, 0, true);
+    REQUIRE(greedy_long.size() >= 5);
+    CHECK(balanced_long == greedy_long);
 }

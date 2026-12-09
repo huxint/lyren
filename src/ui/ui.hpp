@@ -352,6 +352,9 @@ namespace lyren::ui {
             }
             menu_.clear();
             menu_closed_ = -1;
+            menu_sel_ = -1;
+            menu_has_ptr_ = menu_scroll_to_sel_ = menu_activate_ = false;
+            menu_rect_ = {};
             popover_ = nullptr;
             prev_layer_rects_.clear();
             pointer_layer_ = Layer::base;
@@ -379,6 +382,7 @@ namespace lyren::ui {
         struct Scroll {
             Rect view;
             float offset = 0, target = 0, velocity = 0, content = 0;
+            double wheel_vel = 0;
             double last_frame = 0, last_input = -10, last_move = -10;
             double seen = 0; // when it was last on show or told where to stand
             bool smooth = false, coasting = false;
@@ -447,7 +451,10 @@ namespace lyren::ui {
         std::vector<Id> scroll_stack_;
         std::flat_map<Id, EditBox> edits_;
         std::vector<MenuItem> menu_;
-        float menu_x_ = 0, menu_y_ = 0;
+        Rect menu_rect_;
+        float menu_x_ = 0, menu_y_ = 0, menu_last_px_ = -1, menu_last_py_ = -1;
+        int menu_sel_ = -1;
+        bool menu_has_ptr_ = false, menu_scroll_to_sel_ = false, menu_activate_ = false;
         double menu_time_ = 0, menu_closed_ = -1;
         Rect popover_rect_;
         std::move_only_function<void(Ui &, Rect)> popover_;
