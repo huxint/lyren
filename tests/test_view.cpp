@@ -808,6 +808,10 @@ TEST_CASE("returning to a list restores its scroll and its refresh button reload
     REQUIRE(scene.shell.browser.back());
     scene.draw();
     CHECK(scene.ui.scroll_offset(scroll) > 200.f);
+    CHECK(scene.find("Evening Mix") != nullptr);
+    CHECK(scene.find("refresh-cw", true) == nullptr);
+    scene.ui.scroll_to(scroll, 0.f);
+    scene.draw();
     const auto *refresh = scene.find("refresh-cw", true);
     REQUIRE(refresh);
     scene.click(*refresh);
@@ -3188,4 +3192,211 @@ TEST_CASE("list and artist headers adapt without clipping actions and fold overf
     REQUIRE(artist_follow != nullptr);
     CHECK(artist_play->box.y >= test::Scene::titlebar + 28.f + 84.f);
     CHECK(artist_follow->box.right() <= narrow_page_right);
+}
+
+TEST_CASE("omni-search quick jump navigates pages, playlists, and queue without hijacking plain Enter") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(0), test::Service::song(2)}, .current = 0});
+    std::vector<std::string> streamed;
+    scene.service.on_stream = [&](Track track, Quality) -> Task<Result<Stream>> {
+        streamed.push_back(track.id);
+        co_return std::unexpected("Stopped");
+    };
+    const std::array init_study{test::Service::song(1)};
+    const std::string local_id = scene.shell.local_playlists.create("Harbour Study", init_study);
+    scene.draw();
+
+    // Ctrl+K focuses the unified top search bar without opening a competing modal.
+    scene.key(XKB_KEY_k, wl::mod_ctrl);
+    CHECK(scene.ui.focus == scene.ui.id("search"));
+    CHECK_FALSE(scene.ui.modal_open());
+
+    // Typing surfaces instant local quick-jump matches, while pressing Enter with search_sel_ == -1 keeps standard online search untouched.
+    const auto typed = scene.type("Paper");
+    CHECK(drew(typed, "Queue"));
+    scene.key(XKB_KEY_Return);
+    CHECK(scene.shell.browser.route().page == Page::search);
+    CHECK(scene.shell.browser.searched() == "Paper");
+    CHECK(streamed.empty());
+
+    // Highlighting a Queue quick-jump row via Down + Enter jumps playback directly and clears search focus.
+    scene.shell.browser.query.clear();
+    scene.key(XKB_KEY_slash);
+    scene.type("Paper");
+    scene.key(XKB_KEY_Down);
+    scene.key(XKB_KEY_Return);
+    REQUIRE_FALSE(streamed.empty());
+    CHECK(streamed.front() == "song-2");
+    CHECK(scene.ui.focus == 0);
+
+    // Clicking a Playlist quick-jump row opens the local playlist directly.
+    scene.shell.browser.query.clear();
+    scene.key(XKB_KEY_f, wl::mod_ctrl);
+    const auto pl_pop = scene.type("Harbour Study");
+    CHECK(drew(pl_pop, "Playlist"));
+    const ui::Painter::Run *pl_row = nullptr;
+    for (const auto &run : pl_pop) {
+        if (!run.icon && run.text == "Harbour Study" && run.box.y >= Scene::titlebar && run.box.y < 320.f) {
+            pl_row = &run;
+            break;
+        }
+    }
+    REQUIRE(pl_row != nullptr);
+    scene.click(*pl_row);
+    CHECK(scene.shell.browser.route().page == Page::local_playlist);
+    CHECK(scene.shell.browser.route().card.id == LocalPlaylists::card_id(local_id));
+    CHECK(scene.ui.focus == 0);
+
+    // Translated Chinese page labels match in omni-search and navigate cleanly.
+    set_language(Language::zh);
+    scene.shell.browser.query.clear();
+    scene.key(XKB_KEY_k, wl::mod_ctrl);
+    const auto zh_pop = scene.type("听歌统计");
+    CHECK(drew(zh_pop, "页面"));
+    scene.key(XKB_KEY_Down);
+    scene.key(XKB_KEY_Return);
+    CHECK(scene.shell.browser.route().page == Page::stats);
+    CHECK(scene.ui.focus == 0);
+}
+
+TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, local playlist Undo, and Reduced motion") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.motion = 1.0});
+    scene.service.on_tracks = [](Card) -> Task<Result<std::vector<Track>>> {
+        std::vector<Track> out;
+        for (int i = 0; i < 24; ++i) {
+            out.push_back(test::Service::song(i));
+        }
+        co_return out;
+    };
+    scene.draw();
+
+    // 1. Peer sidebar switches use a vertical micro-rise with zero horizontal x-shift.
+    scene.shell.browser.open(Page::toplist);
+    CHECK(scene.shell.browser.peer_switch);
+    auto find_page_title = [&](std::span<const ui::Painter::Run> runs, std::string_view text) -> const ui::Painter::Run * {
+        for (const auto &run : runs) {
+            if (!run.icon && run.text == text && run.box.x > 220.f) {
+                return &run;
+            }
+        }
+        return nullptr;
+    };
+    const auto mid_peer = scene.draw_dt(1180, 760, 0.05);
+    const auto *charts_mid = find_page_title(mid_peer, "Charts");
+    REQUIRE(charts_mid != nullptr);
+    const ui::Rect peer_mid_box = charts_mid->box;
+    const auto end_peer = scene.draw_dt(1180, 760, 1.0);
+    const auto *charts_end = find_page_title(end_peer, "Charts");
+    REQUIRE(charts_end != nullptr);
+    CHECK(peer_mid_box.x == doctest::Approx(charts_end->box.x));
+    CHECK(peer_mid_box.y > charts_end->box.y);
+
+    // 2. Clicking a card morphs its cover smoothly into the detail header, while back()/forward() skip the morph cleanly.
+    scene.shell.browser.open(Page::recommend);
+    scene.draw_dt(1180, 760, 1.0);
+    const auto *card_lbl = scene.find("Late Night Tape 1");
+    REQUIRE(card_lbl != nullptr);
+    const float click_x = card_lbl->box.x + 24.f;
+    const float click_y = card_lbl->box.y - 40.f;
+    scene.button(click_x, click_y, true, 1180, 760, 0.01);
+    scene.button(click_x, click_y, false, 1180, 760, 0.01);
+    REQUIRE(scene.shell.browser.route().page == Page::playlist);
+    CHECK_FALSE(scene.shell.browser.peer_switch);
+    const auto orig = scene.shell.browser.cover_origin();
+    REQUIRE(orig.w > 0.f);
+
+    auto find_header_cover_icon = [&](std::span<const ui::Painter::Run> runs) -> const ui::Painter::Run * {
+        for (const auto &run : runs) {
+            if (run.icon && run.text == "list-music" && run.box.x > 200.f && run.box.w >= 32.f) {
+                return &run;
+            }
+        }
+        return nullptr;
+    };
+    const auto morph_runs = scene.draw_dt(1180, 760, 0.06);
+    const auto *cov_mid = find_header_cover_icon(morph_runs);
+    REQUIRE(cov_mid != nullptr);
+    const float mid_cy = cov_mid->box.y + cov_mid->box.h * 0.5f;
+
+    const auto settled_runs = scene.draw_dt(1180, 760, 1.0);
+    const auto *cov_end = find_header_cover_icon(settled_runs);
+    REQUIRE(cov_end != nullptr);
+    const float end_cx = cov_end->box.x + cov_end->box.w * 0.5f;
+    const float end_cy = cov_end->box.y + cov_end->box.h * 0.5f;
+    const float orig_cy = orig.y + orig.h * 0.5f;
+    CHECK(mid_cy > end_cy + 10.f);
+    CHECK(mid_cy < orig_cy - 10.f);
+
+    REQUIRE(scene.shell.browser.back());
+    scene.draw_dt(1180, 760, 1.0);
+    REQUIRE(scene.shell.browser.forward());
+    CHECK_FALSE(scene.shell.browser.peer_switch);
+    CHECK(scene.shell.browser.cover_origin().w == doctest::Approx(0.f));
+    const auto fwd_runs = scene.draw_dt(1180, 760, 0.06);
+    const auto *cov_fwd = find_header_cover_icon(fwd_runs);
+    REQUIRE(cov_fwd != nullptr);
+    CHECK(cov_fwd->box.y + cov_fwd->box.h * 0.5f == doctest::Approx(end_cy));
+    CHECK(cov_fwd->box.x + cov_fwd->box.w * 0.5f > end_cx);
+    scene.draw_dt(1180, 760, 1.0);
+
+    // 3. Scrolling past the hero header docks the 48px sticky bar, clips tracks below it without bleed-through, and plays all.
+    const ui::Id pl_scroll = ui::sub_id(scene.ui.id("tracks"), scene.shell.browser.route().serial);
+    scene.ui.scroll_to(pl_scroll, 340.f, false);
+    const auto sticky_runs = scene.draw_dt(1180, 760, 0.5);
+    CHECK_FALSE(drew(sticky_runs, "Play all"));
+    const ui::Painter::Run *sticky_title = nullptr;
+    const ui::Painter::Run *sticky_play = nullptr;
+    for (const auto &run : sticky_runs) {
+        if (!run.icon && run.text == "Late Night Tape 1" && run.box.y >= Scene::titlebar && run.box.bottom() <= Scene::titlebar + 48.f) {
+            sticky_title = &run;
+        } else if (run.icon && run.text == "play-fill" && run.box.x > 600.f && run.box.y >= Scene::titlebar && run.box.bottom() <= Scene::titlebar + 48.f) {
+            sticky_play = &run;
+        }
+    }
+    REQUIRE(sticky_title != nullptr);
+    REQUIRE(sticky_play != nullptr);
+
+    // Clicking the sticky bar title area must not bleed through to occluded track rows underneath.
+    scene.click(sticky_title->box.x + 24.f, sticky_title->box.y + sticky_title->box.h * 0.5f);
+    CHECK(scene.shell.browser.selection().selected == -1);
+
+    // Clicking the sticky Play button starts playing the collection.
+    scene.click(*sticky_play);
+    CHECK(scene.shell.playback.queue().size() == 24);
+
+    // 4. Removing songs from a local playlist offers an Undo toast that restores the exact track list.
+    const std::array init_undo{test::Service::song(0), test::Service::song(1), test::Service::song(2)};
+    const std::string lid = scene.shell.local_playlists.create("Undo Mix", init_undo);
+    const auto lcard = scene.shell.local_playlists.card(lid);
+    REQUIRE(lcard.has_value());
+    scene.shell.browser.open(*lcard);
+    scene.draw_dt(1180, 760, 1.0);
+    const auto *middle_song = scene.find("夜に駆ける");
+    REQUIRE(middle_song != nullptr);
+    const auto ctx_menu = scene.click(middle_song->box.x + 12.f, middle_song->box.y + 8.f, 1180, 760, BTN_RIGHT);
+    CHECK(drew(ctx_menu, "Remove from playlist"));
+    const auto *remove_item = scene.find("Remove from playlist");
+    REQUIRE(remove_item != nullptr);
+    scene.click(*remove_item);
+    CHECK(scene.shell.local_playlists.tracks(lid).size() == 2);
+    const auto *undo_btn = scene.find("Undo");
+    REQUIRE(undo_btn != nullptr);
+    scene.click(*undo_btn);
+    const auto restored = scene.shell.local_playlists.tracks(lid);
+    REQUIRE(restored.size() == 3);
+    CHECK(restored[0].id == "song-0");
+    CHECK(restored[1].id == "song-1");
+    CHECK(restored[2].id == "song-2");
+
+    // 5. Settings -> Appearance -> Motion includes Reduced (0.0) and persists it cleanly.
+    scene.shell.browser.open(Page::settings);
+    const auto settings_runs = scene.draw_dt(1180, 1080, 1.0);
+    CHECK(drew(settings_runs, "Reduced"));
+    const auto *reduced = scene.find("Reduced");
+    REQUIRE(reduced != nullptr);
+    scene.setting_changes.clear();
+    scene.click(*reduced, 1180, 1080);
+    REQUIRE_FALSE(scene.setting_changes.empty());
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "motion", "0.0"});
 }

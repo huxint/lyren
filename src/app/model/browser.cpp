@@ -221,6 +221,12 @@ namespace lyren {
         open(card.kind == CardKind::album ? Page::album : card.kind == CardKind::artist ? Page::artist : Page::playlist, card);
     }
 
+    void Browser::open_card(const Card &card, float x, float y, float w, float h, bool round) {
+        pending_origin_ = CoverOrigin{.x = x, .y = y, .w = w, .h = h, .round = round};
+        open(card);
+        pending_origin_.reset();
+    }
+
     void Browser::open_profile(Source source, std::string id, std::string name, std::string avatar) {
         if (id.empty() || !env_.provider(source).capabilities.profiles) {
             return;
@@ -247,11 +253,12 @@ namespace lyren {
         if (history_.empty()) {
             return false;
         }
+        pending_origin_.reset();
         forward_.push_back(route_);
         trim_history(forward_);
         Route route = std::move(history_.back());
         history_.pop_back();
-        enter(std::move(route), -1);
+        enter(std::move(route), -1, true);
         return true;
     }
 
@@ -259,15 +266,16 @@ namespace lyren {
         if (forward_.empty()) {
             return false;
         }
+        pending_origin_.reset();
         history_.push_back(route_);
         trim_history(history_);
         Route route = std::move(forward_.back());
         forward_.pop_back();
-        enter(std::move(route), 1);
+        enter(std::move(route), 1, true);
         return true;
     }
 
-    void Browser::enter(Route route, int from) {
+    void Browser::enter(Route route, int from, bool history_step) {
         refresh_clock();
         if (route_.list && !route_.list->saving_order) {
             route_.list->ordering = false;
@@ -300,6 +308,16 @@ namespace lyren {
         }
         entered = env_.now();
         direction = from;
+        peer_switch = !history_step && is_peer_page(route_.page);
+        const auto origin = std::exchange(pending_origin_, std::nullopt);
+        if (!history_step && origin && origin->w > 0 &&
+            (route_.page == Page::playlist || route_.page == Page::local_playlist || route_.page == Page::album || route_.page == Page::artist)) {
+            cover_origin_ = *origin;
+            cover_origin_.at = entered;
+            cover_origin_.serial = route_.serial;
+        } else {
+            cover_origin_ = {};
+        }
         ++navigations_;
         reset_selection();
         if (const auto meta = page_meta(route_.page); !meta.title.empty()) {
@@ -1081,7 +1099,7 @@ namespace lyren {
         if (matches(route_)) {
             if (!back()) {
                 const Page fallback = supports(Page::recommend, active_.source, active_.instance) ? Page::recommend : Page::local;
-                enter({.page = fallback, .card = {.source = active_.source, .instance = active_.instance}}, -1);
+                enter({.page = fallback, .card = {.source = active_.source, .instance = active_.instance}}, -1, true);
             }
         }
         env_.redraw();
@@ -1220,7 +1238,7 @@ namespace lyren {
                 purge(history_);
                 if (route_.page == Page::playlist && same(route_.card, playlist)) {
                     if (!back()) {
-                        enter({.page = Page::recommend, .card = {.source = playlist.source}}, -1);
+                        enter({.page = Page::recommend, .card = {.source = playlist.source}}, -1, true);
                     }
                 }
                 purge(forward_);

@@ -29,6 +29,7 @@ namespace lyren {
         if (covered >= 1) {
             search_was_open_ = false;
             search_pop_closed_ = -1;
+            search_pop_jumps_.clear();
             search_pop_items_.clear();
             return;
         }
@@ -144,11 +145,13 @@ namespace lyren {
             const Rect search_box{x, bar.y + (bar.h - control::medium) / 2, w, control::medium};
             auto sync_suggestions = [&] {
                 browser_.update_suggestions(browser_.query);
+                sync_quick_jumps(browser_.query);
                 if (browser_.query != last_search_query_) {
                     last_search_query_ = browser_.query;
                     search_sel_ = -1;
                 }
-                if (search_sel_ >= static_cast<int>(browser_.suggestions().size())) {
+                const int total = static_cast<int>(search_jumps_.size() + browser_.suggestions().size());
+                if (search_sel_ >= total) {
                     search_sel_ = -1;
                 }
             };
@@ -156,7 +159,7 @@ namespace lyren {
             if (ui.focus == search_id && !ui.modal_open() && !ui.menu_open()) {
                 sync_suggestions();
                 synced = true;
-                if (const int count = static_cast<int>(browser_.suggestions().size()); count > 0) {
+                if (const int count = static_cast<int>(search_jumps_.size() + browser_.suggestions().size()); count > 0) {
                     auto &keys = ui.input().keys;
                     for (auto k = keys.begin(); k != keys.end();) {
                         if (k->keysym == XKB_KEY_Down || k->keysym == XKB_KEY_KP_Down) {
@@ -176,14 +179,21 @@ namespace lyren {
                 }
             }
             if (ui.text_box(search_id, search_box, browser_.query, lyren::tr("Search music"), "search", shell_.shortcuts.search_hint)) {
+                const int jump_n = static_cast<int>(search_jumps_.size());
                 const auto &suggestions = browser_.suggestions();
-                if (search_sel_ >= 0 && search_sel_ < static_cast<int>(suggestions.size())) {
-                    browser_.query = suggestions[static_cast<size_t>(search_sel_)].text;
-                }
-                if (shell_.open_uri(browser_.query)) {
+                if (search_sel_ >= 0 && search_sel_ < jump_n) {
+                    const QuickJump picked = search_jumps_[static_cast<size_t>(search_sel_)];
                     browser_.query.clear();
+                    execute_quick_jump(picked);
                 } else {
-                    browser_.search();
+                    if (search_sel_ >= jump_n && search_sel_ < jump_n + static_cast<int>(suggestions.size())) {
+                        browser_.query = suggestions[static_cast<size_t>(search_sel_ - jump_n)].text;
+                    }
+                    if (shell_.open_uri(browser_.query)) {
+                        browser_.query.clear();
+                    } else {
+                        browser_.search();
+                    }
                 }
                 ui.focus = 0;
                 search_sel_ = -1;
@@ -194,7 +204,7 @@ namespace lyren {
                     sync_suggestions();
                 }
                 const auto &suggestions = browser_.suggestions();
-                const int count = static_cast<int>(suggestions.size());
+                const int count = static_cast<int>(search_jumps_.size() + suggestions.size());
                 if (count > 0) {
                     open_now = true;
                     const bool fresh = !search_was_open_ && search_pop_closed_ < 0;
@@ -204,8 +214,9 @@ namespace lyren {
                     }
                     search_was_open_ = true;
                     const bool history_header = trim(browser_.query).empty();
-                    constexpr float pad = 6.f, row_h = 34.f, head_h = 28.f;
-                    const float pop_h = pad * 2 + (history_header ? head_h : 0.f) + static_cast<float>(count) * row_h;
+                    const bool has_sep = !search_jumps_.empty() && !suggestions.empty();
+                    constexpr float pad = 6.f, row_h = 34.f, head_h = 28.f, sep_h = 9.f;
+                    const float pop_h = pad * 2 + (history_header ? head_h : 0.f) + static_cast<float>(count) * row_h + (has_sep ? sep_h : 0.f);
                     const float target_h = std::min(pop_h, std::max(row_h + pad * 2, ui.height - search_box.bottom() - 16));
                     const float cur_h = std::round(ui.spring(ui.id("search-pop-h"), target_h, fresh ? 0.f : 180.f));
                     const Rect pop_r{search_box.x, search_box.bottom() + 6, search_box.w, cur_h};
@@ -214,6 +225,10 @@ namespace lyren {
                     if (const uint64_t serial = browser_.suggestions_serial(); search_pop_serial_ != serial) {
                         search_pop_serial_ = serial;
                         search_pop_items_ = suggestions;
+                    }
+                    if (search_pop_jumps_serial_ != search_jumps_serial_) {
+                        search_pop_jumps_serial_ = search_jumps_serial_;
+                        search_pop_jumps_ = search_jumps_;
                     }
                     ui.set_popover(
                         pop_r,
@@ -231,8 +246,9 @@ namespace lyren {
                 }
                 if (search_pop_closed_ >= 0) {
                     const float out = ui.progress(search_pop_closed_, 110.f, ui::ease::exit);
-                    if (out >= 1.f || search_pop_items_.empty()) {
+                    if (out >= 1.f || (search_pop_items_.empty() && search_pop_jumps_.empty())) {
                         search_pop_closed_ = -1;
+                        search_pop_jumps_.clear();
                         search_pop_items_.clear();
                     } else {
                         const float vis = ui.progress(search_pop_since_, pace::steady) * (1.f - out);
@@ -250,6 +266,114 @@ namespace lyren {
         }
     }
 
+    void Chrome::sync_quick_jumps(std::string_view input) {
+        struct PageTarget {
+            Page page;
+            std::string_view icon, key;
+        };
+        static constexpr std::array<PageTarget, 10> page_targets{{
+            {Page::recommend, "compass", "For you"},
+            {Page::toplist, "list-ordered", "Charts"},
+            {Page::square, "layout-grid", "Browse"},
+            {Page::liked, "heart", "Liked songs"},
+            {Page::recent, "history", "Recently played"},
+            {Page::collection, "star", "My collection"},
+            {Page::pinned, "pin", "Pinned offline"},
+            {Page::local, "folder", "Local library"},
+            {Page::stats, "bar-chart", "Listening stats"},
+            {Page::settings, "settings", "Settings"},
+        }};
+
+        uint16_t mask = 0;
+        for (size_t i = 0; i < page_targets.size(); ++i) {
+            const bool ok = page_targets[i].page == Page::local ? env_.providers.contains(Source::local)
+                                                                : browser_.supports(page_targets[i].page, browser_.active(), browser_.active_key().instance);
+            if (ok) {
+                mask |= static_cast<uint16_t>(1u << i);
+            }
+        }
+        const uint64_t local_serial = env_.store ? env_.store->playlists_serial() : 0;
+        const auto &online_lists = shelf().playlists;
+        const uint64_t pl_gen = shelf().playlist_gen;
+        const size_t pl_count = online_lists.size();
+        const uint64_t q_ver = playback_.queue_version();
+        const Language lang = language();
+        if (input == jump_query_ && browser_.active_key() == jump_source_ && lang == jump_lang_ && local_serial == jump_local_serial_ && pl_gen == jump_playlist_gen_ &&
+            pl_count == jump_playlist_count_ && q_ver == jump_queue_ver_ && mask == jump_supports_) {
+            return;
+        }
+        jump_query_.assign(input);
+        jump_source_ = browser_.active_key();
+        jump_lang_ = lang;
+        jump_local_serial_ = local_serial;
+        jump_playlist_gen_ = pl_gen;
+        jump_playlist_count_ = pl_count;
+        jump_queue_ver_ = q_ver;
+        jump_supports_ = mask;
+        search_jumps_.clear();
+        ++search_jumps_serial_;
+
+        const std::string_view q = trim(input);
+        if (q.empty() || parse_share_url(q)) {
+            return;
+        }
+        for (size_t i = 0; i < page_targets.size() && search_jumps_.size() < search_jumps_.capacity(); ++i) {
+            if (!(mask & (1u << i))) {
+                continue;
+            }
+            const auto &pt = page_targets[i];
+            const std::string_view localized = lyren::tr(pt.key);
+            if (contains_ci(pt.key, q) || contains_ci(localized, q)) {
+                search_jumps_.push_back({.kind = JumpKind::page, .icon = pt.icon, .title = std::string(localized), .page = pt.page});
+            }
+        }
+        for (const auto &c : local_playlists_.cards()) {
+            if (search_jumps_.size() >= search_jumps_.capacity()) {
+                break;
+            }
+            if (!c.title.empty() && contains_ci(c.title, q)) {
+                search_jumps_.push_back({.kind = JumpKind::playlist, .icon = "list-music", .title = c.title, .card = c});
+            }
+        }
+        if (browser_.active() != Source::local) {
+            for (const auto &c : online_lists) {
+                if (search_jumps_.size() >= search_jumps_.capacity()) {
+                    break;
+                }
+                if (!c.title.empty() && contains_ci(c.title, q)) {
+                    search_jumps_.push_back({.kind = JumpKind::playlist, .icon = "list-music", .title = c.title, .card = c});
+                }
+            }
+        }
+        const auto &queue = playback_.queue();
+        for (size_t i = 0; i < queue.size() && search_jumps_.size() < search_jumps_.capacity(); ++i) {
+            const auto &tr = queue[i];
+            if ((!tr.title.empty() && contains_ci(tr.title, q)) || (!tr.artist.empty() && contains_ci(tr.artist, q))) {
+                search_jumps_.push_back({.kind = JumpKind::queue, .icon = "play", .title = tr.title, .queue_index = static_cast<int>(i)});
+            }
+        }
+    }
+
+    void Chrome::execute_quick_jump(const QuickJump &jump) {
+        switch (jump.kind) {
+            case JumpKind::page:
+                if (jump.page == Page::local) {
+                    browser_.open(Page::local, {.source = Source::local});
+                } else {
+                    browser_.open(jump.page);
+                }
+                break;
+            case JumpKind::playlist:
+                browser_.open(jump.card);
+                break;
+            case JumpKind::queue:
+                if (jump.queue_index >= 0 && jump.queue_index < static_cast<int>(playback_.queue().size())) {
+                    playback_.jump(jump.queue_index);
+                }
+                break;
+        }
+    }
+
     void Chrome::draw_search_popover(ui::Ui &u, Rect box, ui::Id search_id, bool closing, float vis) {
         auto &pp = u.painter();
         const auto &th = u.theme();
@@ -259,9 +383,10 @@ namespace lyren {
         pp.rect(box, th.elevated, th.radius + 2, th.surface_edge(1.3f), 1);
 
         u.push_clip(box);
-        constexpr float kpad = 6.f, krow_h = 34.f, khead_h = 28.f;
+        constexpr float kpad = 6.f, krow_h = 34.f, khead_h = 28.f, ksep_h = 9.f;
         float y = box.y + kpad;
         bool clear_all = false;
+        std::optional<int> pick_jump;
         std::optional<std::string> remove_term, pick_term;
         const bool history_header = closing ? search_pop_history_ : trim(browser_.query).empty();
 
@@ -281,7 +406,12 @@ namespace lyren {
             y += khead_h;
         }
 
+        const auto &jumps = closing ? search_pop_jumps_ : search_jumps_;
         const auto &items = closing ? search_pop_items_ : browser_.suggestions();
+        const bool has_sep = !jumps.empty() && !items.empty();
+        auto row_top = [&](int idx) {
+            return static_cast<float>(idx) * krow_h + (has_sep && idx >= static_cast<int>(jumps.size()) ? ksep_h : 0.f);
+        };
         if (!closing) {
             const bool ptr_moved = search_last_px_ >= 0.f && (std::abs(u.input().x - search_last_px_) > 0.5f || std::abs(u.input().y - search_last_py_) > 0.5f);
             search_last_px_ = u.input().x;
@@ -292,14 +422,14 @@ namespace lyren {
             }
         }
         const Rect list_view{box.x, y, box.w, std::max(0.f, box.bottom() - kpad - y)};
-        const float content_h = static_cast<float>(items.size()) * krow_h;
+        const float content_h = static_cast<float>(jumps.size() + items.size()) * krow_h + (has_sep ? ksep_h : 0.f);
         const bool scrollable = content_h > list_view.h + 1.f;
         const ui::Id list_scroll_id = u.id("search-suggest-scroll");
         float off = 0.f;
         if (scrollable) {
             off = u.begin_scroll(list_scroll_id, list_view, content_h);
             if (!closing && std::exchange(search_scroll_to_sel_, false) && search_sel_ >= 0) {
-                const float sel_top = static_cast<float>(search_sel_) * krow_h;
+                const float sel_top = row_top(search_sel_);
                 if (sel_top < off) {
                     u.scroll_to(list_scroll_id, sel_top, false);
                     off = sel_top;
@@ -313,16 +443,57 @@ namespace lyren {
             search_scroll_to_sel_ = false;
         }
         const float row_right_pad = kpad + (scrollable ? 6.f : 0.f);
+        const auto hint_st = th.style(type::micro, th.faint());
+        u.push_id(u.id("search-jumps"));
+        for (size_t i = 0; i < jumps.size(); ++i) {
+            const Rect row{box.x + kpad, y + row_top(static_cast<int>(i)) - off, box.w - kpad - row_right_pad, krow_h};
+            if (row.bottom() < list_view.y || row.y > list_view.bottom()) {
+                continue;
+            }
+            const auto &entry = jumps[i];
+            const ui::Id rid = u.id(static_cast<uint64_t>(i));
+            const bool kb_sel = !closing && static_cast<int>(i) == search_sel_;
+            const bool active_row = !closing && u.is_active(rid);
+            const bool hovering_row = !closing && (active_row || (search_sel_ < 0 && u.hovering(row)));
+            const float hot = u.anim(rid, hovering_row ? 1.f : 0.f, pace::quick);
+            if (kb_sel || hot > 0) {
+                pp.rect(row, th.fill(kb_sel ? 1.35f : hot), th.radius_s());
+            }
+            const auto it = u.interact(rid, row);
+            if (it.hovered) {
+                u.cursor = wl::Cursor::pointer;
+            }
+            if (it.pressed) {
+                u.keep_focus(search_id);
+            }
+            if (it.clicked) {
+                pick_jump = static_cast<int>(i);
+            }
+            pp.icon(entry.icon, {row.x + 10, row.y + (row.h - 14) / 2, 14, 14}, kb_sel ? th.accent : th.text_dim.mix(th.text, hot * 0.5f));
+            const std::string_view hint = lyren::tr(entry.kind == JumpKind::page ? "Page" : entry.kind == JumpKind::playlist ? "Playlist" : "Queue");
+            const float hint_w = std::ceil(pp.measure(hint, hint_st)) + 2.f;
+            u.label({row.right() - 10.f - hint_w, row.y, hint_w, row.h}, hint, hint_st, ui::Align::right);
+            u.label({row.x + 32, row.y, std::max(0.f, row.w - 32 - 18.f - hint_w), row.h}, entry.title,
+                    th.style(type::label, kb_sel ? th.text : th.text.with_alpha(0.92f), kb_sel ? text::medium : 0));
+        }
+        u.pop_id();
+        if (has_sep) {
+            const float sy = y + static_cast<float>(jumps.size()) * krow_h + 4.f - off;
+            if (sy >= list_view.y && sy <= list_view.bottom()) {
+                pp.rect({box.x + kpad + 8.f, sy, std::max(0.f, box.w - kpad - row_right_pad - 16.f), 1.f}, th.line(0.65f));
+            }
+        }
         u.push_id(u.id("search-suggest"));
         for (size_t i = 0; i < items.size(); ++i) {
-            const Rect row{box.x + kpad, y + static_cast<float>(i) * krow_h - off, box.w - kpad - row_right_pad, krow_h};
+            const int comb = static_cast<int>(jumps.size() + i);
+            const Rect row{box.x + kpad, y + row_top(comb) - off, box.w - kpad - row_right_pad, krow_h};
             if (row.bottom() < list_view.y || row.y > list_view.bottom()) {
                 continue;
             }
             const auto &entry = items[i];
             const ui::Id rid = u.id(static_cast<uint64_t>(i));
             const ui::Id del_id = ui::sub_id(rid, 0xde);
-            const bool kb_sel = !closing && static_cast<int>(i) == search_sel_;
+            const bool kb_sel = !closing && comb == search_sel_;
             const bool active_row = !closing && (u.is_active(rid) || (entry.from_history && u.is_active(del_id)));
             const bool hovering_row = !closing && (active_row || (search_sel_ < 0 && u.hovering(row)));
             const float hot = u.anim(rid, hovering_row ? 1.f : 0.f, pace::quick);
@@ -391,6 +562,12 @@ namespace lyren {
             browser_.remove_search_history(*remove_term);
             search_sel_ = -1;
             u.keep_focus(search_id);
+        } else if (pick_jump && *pick_jump >= 0 && static_cast<size_t>(*pick_jump) < jumps.size()) {
+            const QuickJump picked = jumps[static_cast<size_t>(*pick_jump)];
+            browser_.query.clear();
+            execute_quick_jump(picked);
+            u.focus = 0;
+            search_sel_ = -1;
         } else if (pick_term) {
             if (shell_.open_uri(*pick_term)) {
                 browser_.query.clear();
@@ -643,6 +820,10 @@ namespace lyren {
                 ui.label({r.x + 18, r.y + y_online - off, r.w - 36, 20}, signed_in() ? lyren::tr("No playlists yet") : lyren::tr("Sign in to see your playlists"),
                          t.style(type::caption, t.faint().with_alpha(labels)));
             }
+        }
+        if (off > 0.5f) {
+            const float g = std::clamp(off / 16.f, 0.f, 1.f);
+            p.gradient({r.x, r.y, r.w, 12}, t.bg.with_alpha(0.9f * g), t.bg.with_alpha(0));
         }
         ui.end_scroll();
     }

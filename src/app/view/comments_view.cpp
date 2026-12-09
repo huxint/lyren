@@ -585,9 +585,9 @@ namespace lyren {
                 } else if (!f.more) {
                     ui.label({view.x, end_y + 12, view.w, 32}, lyren::tr("No more comments"), t.style(type::caption, t.faint()), Align::center);
                 }
-                if (t.surface.a > 0.9f && off > 0.5f) {
+                if (off > 0.5f && t.surface.a > 0.9f) {
                     const float g = std::clamp(off / 16.f, 0.f, 1.f);
-                    p.gradient({view.x + 1, view.y, std::max(0.f, view.w - 2), 14}, t.surface.with_alpha(g), t.surface.with_alpha(0));
+                    p.gradient({view.x, view.y, view.w, 12}, t.surface.with_alpha(0.9f * g), t.surface.with_alpha(0));
                 }
                 ui.end_scroll();
             }

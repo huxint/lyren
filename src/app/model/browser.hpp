@@ -136,15 +136,27 @@ namespace lyren {
             return std::chrono::year_month_day{std::chrono::floor<std::chrono::days>(*daily_slot_)};
         }
 
-        // How the page on show came in: when, and from which side (1 forward, -1 back); the same for its tabs.
+        // How the page on show came in: when, whether as a top-level peer switch, and from which side (1 forward, -1 back); the same for its tabs.
+        struct CoverOrigin {
+            float x = 0, y = 0, w = 0, h = 0;
+            double at = -10;
+            uint64_t serial = 0;
+            bool round = false;
+        };
         double entered = -10, tab_since = -10;
         int direction = 1, tab_direction = 1;
+        bool peer_switch = false;
+
+        const CoverOrigin &cover_origin() const {
+            return cover_origin_;
+        }
 
         bool supports(Page page, Source source, std::string_view instance = {}) const;
         static bool needs_login(Page page);
         void open(Page page);
         void open(Page page, const Card &card);
         void open(const Card &card); // the page for a card
+        void open_card(const Card &card, float x, float y, float w, float h, bool round);
         void open_profile(Source source, std::string id, std::string name, std::string avatar);
         // False when the platform has no account signed in.
         bool open_own_profile();
@@ -265,11 +277,29 @@ namespace lyren {
                     return {};
             }
         }
+        static constexpr bool is_peer_page(Page page) {
+            switch (page) {
+                case Page::recommend:
+                case Page::toplist:
+                case Page::square:
+                case Page::fm:
+                case Page::liked:
+                case Page::recent:
+                case Page::collection:
+                case Page::pinned:
+                case Page::cloud:
+                case Page::local:
+                case Page::settings:
+                    return true;
+                default:
+                    return false;
+            }
+        }
         static void trim_history(std::vector<Route> &stack);
         void refresh_clock();
         std::shared_ptr<TrackList> cached_list(const Card &card, Page page, bool create);
         std::shared_ptr<Artist> cached_artist(const Card &card);
-        void enter(Route route, int direction);
+        void enter(Route route, int direction, bool history_step = false);
         Task<void> warm_catalog(Source source);
         void on_library(const Library::Event &event);
         template <class F>
@@ -306,6 +336,8 @@ namespace lyren {
         int empty_tab_ = 0;
         Listing empty_listing_;
         Selection selection_;
+        std::optional<CoverOrigin> pending_origin_;
+        CoverOrigin cover_origin_;
         std::array<Task<void>, platforms.size()> warm_tasks_;
     };
 

@@ -13,12 +13,22 @@ namespace lyren {
         explicit Tracks(Shell &shell)
         : Part(shell) {}
 
+        struct ScrollHost {
+            ui::Id scroll_id = 0;
+            ui::Rect viewport{};
+            float offset = 0;
+            float max_offset = 0;
+            float list_top_rel = 0;
+            float sticky_top = 0;
+        };
+
         // Clears per-frame active-list tracking before the page draws.
         void begin_frame() {
             active_tracks_ = nullptr;
         }
+        size_t prepare_count(ui::Id id, const std::vector<Track> &tracks);
         // since: when the list appeared, for the staggered entrance. Returns true when the last rows are visible.
-        bool list(ui::Ui &ui, ui::Rect r, ui::Id id, const std::vector<Track> &tracks, double since);
+        bool list(ui::Ui &ui, ui::Rect r, ui::Id id, const std::vector<Track> &tracks, double since, const ScrollHost *host = nullptr);
         // What can be done with the i-th song, or with the picked ones when it is among them.
         void menu(ui::Ui &ui, float x, float y, const std::vector<Track> &tracks, int i, bool in_queue = false);
 
@@ -47,8 +57,10 @@ namespace lyren {
             duration
         };
 
+        void sync_view(ui::Id id, const std::vector<Track> &tracks);
         bool is_picked_list(const std::vector<Track> &tracks) const;
         const std::vector<Track> &displayed_tracks(const std::vector<Track> &tracks);
+        void remove_from_local_playlist(ui::Ui &ui, std::string id, std::span<const Track> targets, bool single);
         void row(ui::Ui &ui, ui::Rect r, ui::Id row_key, const std::vector<Track> &tracks, int i, int display_i, std::optional<Track> &toggled_like, bool draggable, float album_k);
 
         ui::Id view_id_ = 0;
@@ -80,6 +92,8 @@ namespace lyren {
         const std::vector<Track> *active_tracks_ = nullptr;
         ui::Id active_scroll_id_ = 0;
         float active_view_h_ = 0;
+        float active_rows_top_rel_ = 0;
+        float active_sticky_top_ = 0;
 
         // Drag-and-drop row reordering state for editable playlists (online ordering mode and local mixed playlists).
         int drag_from_ = -1;

@@ -83,6 +83,50 @@ namespace lyren {
         }
     } // namespace
 
+    void Tracks::sync_view(ui::Id id, const std::vector<Track> &tracks) {
+        const auto &route = browser_.route();
+        if (view_id_ != id || view_source_ != &tracks || view_route_serial_ != route.serial || view_tab_since_ != browser_.tab_since) {
+            view_id_ = id;
+            view_source_ = &tracks;
+            playing_selection_ = -1;
+            view_route_serial_ = route.serial;
+            view_tab_since_ = browser_.tab_since;
+            sort_key_ = SortKey::none;
+            sort_desc_ = false;
+            sort_since_ = -10;
+            filter_open_ = false;
+            filter_focus_ = false;
+            filter_had_focus_ = false;
+            filter_.clear();
+            view_tracks_.clear();
+            view_tracks_.shrink_to_fit();
+            cached_data_ = nullptr;
+            drag_from_ = drag_to_ = -1;
+            dragging_ = false;
+        }
+    }
+
+    size_t Tracks::prepare_count(ui::Id id, const std::vector<Track> &tracks) {
+        sync_view(id, tracks);
+        return displayed_tracks(tracks).size();
+    }
+
+    void Tracks::remove_from_local_playlist(ui::Ui &ui, std::string id, std::span<const Track> targets, bool single) {
+        auto before = local_playlists_.tracks(id);
+        const int removed = local_playlists_.remove_tracks(id, targets);
+        if (!single) {
+            browser_.reset_selection();
+        }
+        if (removed > 0) {
+            ui.toast(single ? std::string(lyren::tr("Removed from playlist")) : lyren::trf("Removed {} songs", removed), "list-minus", false, std::string(lyren::tr("Undo")),
+                     [this, id = std::move(id), before = std::move(before)] {
+                         if (local_playlists_.card(id)) {
+                             local_playlists_.replace_tracks(id, before);
+                         }
+                     });
+        }
+    }
+
     bool Tracks::is_picked_list(const std::vector<Track> &tracks) const {
         const auto &picked = browser_.selection();
         return picked.list == &tracks || (&tracks == &view_tracks_ && picked.list == view_source_);
@@ -159,12 +203,13 @@ namespace lyren {
         const int count = static_cast<int>(active_tracks_->size());
         const int next = picked.selected < 0 ? (delta > 0 ? 0 : count - 1) : std::clamp(picked.selected + delta, 0, count - 1);
         picked.selected = next;
-        const float top = static_cast<float>(next) * track_row_h;
+        const float top = active_rows_top_rel_ + static_cast<float>(next) * track_row_h;
         const float bottom = top + track_row_h;
         const float off = ui.scroll_offset(active_scroll_id_);
-        if (top < off) {
-            ui.scroll_to(active_scroll_id_, top, true);
-        } else if (active_view_h_ > track_row_h && bottom > off + active_view_h_) {
+        const float min_vis = off + (off > 0.f ? active_sticky_top_ : 0.f);
+        if (top < min_vis) {
+            ui.scroll_to(active_scroll_id_, next == 0 ? 0.f : std::max(0.f, top - active_sticky_top_), true);
+        } else if (active_view_h_ > track_row_h + active_sticky_top_ && bottom > off + active_view_h_) {
             ui.scroll_to(active_scroll_id_, bottom - active_view_h_, true);
         }
         env_.redraw();
@@ -196,7 +241,7 @@ namespace lyren {
         env_.redraw();
     }
 
-    bool Tracks::list(ui::Ui &ui, Rect r, ui::Id id, const std::vector<Track> &tracks, double since) {
+    bool Tracks::list(ui::Ui &ui, Rect r, ui::Id id, const std::vector<Track> &tracks, double since, const ScrollHost *host) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         auto &picked = browser_.selection();
@@ -205,25 +250,7 @@ namespace lyren {
             browser_.reset_selection();
             picked.list = &tracks;
         }
-        if (view_id_ != id || view_source_ != &tracks || view_route_serial_ != route.serial || view_tab_since_ != browser_.tab_since) {
-            view_id_ = id;
-            view_source_ = &tracks;
-            playing_selection_ = -1;
-            view_route_serial_ = route.serial;
-            view_tab_since_ = browser_.tab_since;
-            sort_key_ = SortKey::none;
-            sort_desc_ = false;
-            sort_since_ = -10;
-            filter_open_ = false;
-            filter_focus_ = false;
-            filter_had_focus_ = false;
-            filter_.clear();
-            view_tracks_.clear();
-            view_tracks_.shrink_to_fit();
-            cached_data_ = nullptr;
-            drag_from_ = drag_to_ = -1;
-            dragging_ = false;
-        }
+        sync_view(id, tracks);
         // The page's own playlist: the listener's to take songs out of and to put in order.
         const bool editable = route.page == Page::playlist && route.list && &tracks == &route.list->tracks;
         const bool local_pl = route.page == Page::local_playlist;
@@ -270,13 +297,23 @@ namespace lyren {
 
         // One stationary 38px header strip: calm column labels at rest, an inline-expanding filter capsule when
         // searching within the list, and an in-place contextual action bar while multi-selecting (zero vertical jump).
-        const Rect head = ui::cut_top(r, 38);
+        Rect head = ui::cut_top(r, 38);
+        const ui::Id scroll_target_id = host ? host->scroll_id : id;
+        const float top_reset_off = host ? std::min(host->offset, std::max(0.f, host->list_top_rel - host->sticky_top)) : 0.f;
         const float album_k = std::clamp(ui.spring(ui::sub_id(id, 0xa1), head.w > 620.f ? 1.f : 0.f, 220.f), 0.f, 1.f);
         const float album_a = smooth01((album_k - 0.15f) / 0.85f);
-        const TrackColumns c = track_columns(head, album_k);
         const auto caption = t.style(type::caption, t.faint());
         const bool choosing = !ordering && picked.choosing;
         const float choose_k = ui.anim(ui::sub_id(id, 0xba), choosing ? 1.f : 0.f, pace::steady);
+        const bool pin_head = host && (choose_k > 0.01f || filter_open_ || !filter_.empty()) && head.y < host->viewport.y + host->sticky_top;
+        if (pin_head) {
+            head.y = host->viewport.y + host->sticky_top;
+        }
+        const TrackColumns c = track_columns(head, album_k);
+        const size_t head_mark = p.mark();
+        if (pin_head) {
+            p.rect({host->viewport.x, head.y, host->viewport.w, head.h + 2.f}, t.surface);
+        }
         const float head_a = std::clamp(1.f - choose_k * 2.f, 0.f, 1.f);
         const float tray_a = std::clamp(choose_k * 2.f - 1.f, 0.f, 1.f);
 
@@ -307,7 +344,7 @@ namespace lyren {
                         keys.erase(esc);
                         clear_filter();
                         ui.focus = 0;
-                        ui.scroll_to(id, 0);
+                        ui.scroll_to(scroll_target_id, top_reset_off);
                         ui.redraw();
                     }
                 }
@@ -330,7 +367,7 @@ namespace lyren {
                     ui.text_box(filter_id, {filter_right - fw, head.y + (head.h - 28) / 2, fw, 28}, filter_, want_filter ? lyren::tr("Filter songs") : std::string_view{},
                                 "search");
                     if (filter_ != prev_filter_) {
-                        ui.scroll_to(id, 0);
+                        ui.scroll_to(scroll_target_id, top_reset_off);
                     }
                     if (ui.focus == filter_id) {
                         filter_had_focus_ = true;
@@ -397,7 +434,7 @@ namespace lyren {
                         sort_key_ = SortKey::none;
                         sort_desc_ = false;
                     }
-                    ui.scroll_to(id, 0);
+                    ui.scroll_to(scroll_target_id, top_reset_off);
                 }
             };
 
@@ -505,11 +542,8 @@ namespace lyren {
                 };
                 if (show_remove && bar_button("remove-selected", remove_key, "list-minus", has_chosen && !busy, lbl_remove)) {
                     if (local_pl) {
-                        const int removed = local_playlists_.remove_tracks(route.card.id, picked.of(shown));
-                        browser_.reset_selection();
-                        if (removed > 0) {
-                            ui.toast(lyren::trf("Removed {} songs", removed), "list-minus");
-                        }
+                        const auto targets = picked.of(shown);
+                        remove_from_local_playlist(ui, route.card.id, targets, false);
                     } else {
                         spawn(library_.edit_playlist(route.card, picked.of(shown), false, picked.revision));
                     }
@@ -531,18 +565,28 @@ namespace lyren {
                 ui.label({c.title.x, tray.y, std::max(0.f, right - c.title.x - 8), tray.h}, sel_label, sel_st);
             }
         }
+        const size_t head_end = p.mark();
         ui::cut_top(r, 4);
 
         active_tracks_ = &shown;
-        active_scroll_id_ = id;
-        active_view_h_ = r.h;
+        active_scroll_id_ = scroll_target_id;
+        active_view_h_ = host ? host->viewport.h : r.h;
+        active_rows_top_rel_ = host ? (host->list_top_rel + 42.f) : 0.f;
+        active_sticky_top_ = host ? host->sticky_top : 0.f;
 
         if (shown.empty() && !tracks.empty()) {
-            empty(ui, r, "search", lyren::tr("No matching songs"));
+            const Rect empty_r = host ? Rect{r.x, std::max(r.y, head.bottom() + 8.f), r.w, 180.f} : r;
+            empty(ui, empty_r, "search", lyren::tr("No matching songs"));
+            if (pin_head) {
+                p.raise(head_mark, head_end);
+            }
             return false;
         }
 
-        float off = ui.begin_scroll(id, r, static_cast<float>(shown.size()) * track_row_h + 8);
+        float off = host ? host->offset : ui.begin_scroll(id, r, static_cast<float>(shown.size()) * track_row_h + 8);
+        float rows_origin_y = host ? r.y : (r.y - off);
+        const float vis_top = host ? (pin_head ? head.bottom() + 2.f : host->viewport.y + host->sticky_top) : r.y;
+        const float vis_bottom = host ? host->viewport.bottom() : r.bottom();
         // One row past the bottom keeps its place, so it slides in with the rest when a row above it goes.
         const int count = static_cast<int>(shown.size());
         const double prev_drag_frame = std::exchange(drag_last_frame_, ui.now);
@@ -557,27 +601,28 @@ namespace lyren {
                 }
                 if (dragging_) {
                     ui.cursor = wl::Cursor::grabbing;
-                    const float max_off = std::max(0.f, static_cast<float>(count) * track_row_h + 8.f - r.h);
+                    const float max_off = host ? host->max_offset : std::max(0.f, static_cast<float>(count) * track_row_h + 8.f - r.h);
                     constexpr float edge = 44.f;
                     float scroll_delta = 0;
-                    if (drag_pointer_y_ < r.y + edge && off > 0.f) {
-                        const float k = std::clamp((r.y + edge - drag_pointer_y_) / edge, 0.f, 1.f);
+                    if (drag_pointer_y_ < vis_top + edge && off > 0.f) {
+                        const float k = std::clamp((vis_top + edge - drag_pointer_y_) / edge, 0.f, 1.f);
                         scroll_delta = -(180.f + 560.f * k * k) * drag_dt;
-                    } else if (drag_pointer_y_ > r.bottom() - edge && off < max_off) {
-                        const float k = std::clamp((drag_pointer_y_ - (r.bottom() - edge)) / edge, 0.f, 1.f);
+                    } else if (drag_pointer_y_ > vis_bottom - edge && off < max_off) {
+                        const float k = std::clamp((drag_pointer_y_ - (vis_bottom - edge)) / edge, 0.f, 1.f);
                         scroll_delta = (180.f + 560.f * k * k) * drag_dt;
                     }
                     if (scroll_delta != 0) {
                         const float next_off = std::clamp(off + scroll_delta, 0.f, max_off);
                         if (std::abs(next_off - off) > 0.01f) {
-                            ui.scroll_to(id, next_off, false);
+                            ui.scroll_to(scroll_target_id, next_off, false);
+                            rows_origin_y -= (next_off - off);
                             off = next_off;
                             ui.keep_animating();
                         }
                     }
-                    const float min_y = std::max(0.f, off);
-                    const float max_y = std::max(min_y, std::min(off + r.h - track_row_h, static_cast<float>(count - 1) * track_row_h));
-                    drag_content_y = std::clamp(drag_pointer_y_ - r.y + off - drag_grab_y_, min_y, max_y);
+                    const float min_y = std::max(0.f, vis_top - rows_origin_y);
+                    const float max_y = std::max(min_y, std::min(vis_bottom - rows_origin_y - track_row_h, static_cast<float>(count - 1) * track_row_h));
+                    drag_content_y = std::clamp(drag_pointer_y_ - rows_origin_y - drag_grab_y_, min_y, max_y);
                     drag_to_ = std::clamp(static_cast<int>(std::floor((drag_content_y + track_row_h * 0.5f) / track_row_h)), 0, count - 1);
                 }
             } else {
@@ -592,7 +637,9 @@ namespace lyren {
             dragging_ = false;
         }
 
-        const int first = static_cast<int>(off / track_row_h), last = static_cast<int>((off + r.h) / track_row_h) + 2;
+        const float rel_top = std::max(0.f, (host ? host->viewport.y : r.y) - rows_origin_y);
+        const float rel_bot = std::max(0.f, vis_bottom - rows_origin_y);
+        const int first = static_cast<int>(rel_top / track_row_h), last = static_cast<int>(rel_bot / track_row_h) + 2;
         for (int i = std::max(0, first - 8); i < std::min(last + 16, count); ++i) {
             if (i < first || i > last) {
                 images_.prefetch(shown[static_cast<size_t>(i)].cover, static_cast<uint32_t>(Images::tier(40 * p.scale())));
@@ -633,6 +680,9 @@ namespace lyren {
             }
             return occ == 0 ? base : ui::sub_id(base, occ);
         };
+        if (pin_head) {
+            ui.push_clip({host->viewport.x, vis_top, host->viewport.w, std::max(0.f, vis_bottom - vis_top)});
+        }
         ui.push_id(ui::sub_id(id, std::bit_cast<uint64_t>(row_since)));
         for (int slot = first; slot <= last && slot < count; ++slot) {
             const int i = source_of(slot);
@@ -648,20 +698,23 @@ namespace lyren {
             const float y = ui.spring(ui::sub_id(item_base, 0x70), target_y, y_resp);
             const float x_wave = dragging_ ? 5.f * std::exp(-0.22f * dist * dist) : 0.f;
             const float x_off = ui.spring(ui::sub_id(item_base, 0x71), x_wave, 180.f);
-            row(ui, {r.x + x_off, r.y + y - off + (1 - in) * 12, r.w - x_off, track_row_h}, item_base, shown, i, slot, toggled_like, draggable, album_k);
+            row(ui, {r.x + x_off, rows_origin_y + y + (1 - in) * 12, r.w - x_off, track_row_h}, item_base, shown, i, slot, toggled_like, draggable, album_k);
         }
         if (dragging_ && drag_from_ >= 0 && drag_from_ < count) {
             // Keep the dragged track's spring anchored to its live position so release settles cleanly into the slot.
             const ui::Id drag_item = unique_row_key(shown[static_cast<size_t>(drag_from_)]);
             ui.spring(ui::sub_id(drag_item, 0x70), drag_content_y, 1.f);
             ui.spring(ui::sub_id(drag_item, 0x71), 0.f, 1.f);
-            const Rect ghost_r{r.x, r.y + drag_content_y - off, r.w, track_row_h};
+            const Rect ghost_r{r.x, rows_origin_y + drag_content_y, r.w, track_row_h};
             p.shadow({ghost_r.x + 4, ghost_r.y + 6, ghost_r.w - 8, ghost_r.h - 4}, t.radius_s(), 16, t.shadow.with_alpha(0.32f));
             p.rect(ghost_r.inset(4, 2), t.elevated.with_alpha(0.96f), t.radius_s(), t.line(0.6f), 1);
             ui::Enabled inert(ui, false, 1);
             row(ui, ghost_r, drag_item, shown, drag_from_, drag_to_, toggled_like, draggable, album_k);
         }
         ui.pop_id();
+        if (pin_head) {
+            ui.pop_clip();
+        }
         playing_selection_ =
             !picked.choosing && picked.selected >= 0 && picked.selected < count && playback_.is_active(shown[static_cast<size_t>(picked.selected)]) ? picked.selected : -1;
         if (move_track_op) {
@@ -671,11 +724,15 @@ namespace lyren {
                 local_playlists_.move_track(route.card.id, move_track_op->first, move_track_op->second);
             }
         }
-        if (off > 0.5f && t.surface.a > 0.9f) {
-            const float g = std::clamp(off / 16.f, 0.f, 1.f);
-            p.gradient({r.x, r.y, r.w, 12}, t.surface.with_alpha(0.9f * g), t.surface.with_alpha(0));
+        if (!host) {
+            if (off > 0.5f && t.surface.a > 0.9f) {
+                const float g = std::clamp(off / 16.f, 0.f, 1.f);
+                p.gradient({r.x, r.y, r.w, 12}, t.surface.with_alpha(0.9f * g), t.surface.with_alpha(0));
+            }
+            ui.end_scroll();
+        } else if (pin_head) {
+            p.raise(head_mark, head_end);
         }
-        ui.end_scroll();
         if (toggled_like) {
             library_.toggle_like(std::move(*toggled_like));
         }
@@ -908,11 +965,7 @@ namespace lyren {
                 add(
                     "list-minus", "Remove from playlist",
                     [this, &ui, id = route.card.id, songs] {
-                        const int removed = local_playlists_.remove_tracks(id, *songs);
-                        browser_.reset_selection();
-                        if (removed > 0) {
-                            ui.toast(lyren::trf("Removed {} songs", removed), "list-minus");
-                        }
+                        remove_from_local_playlist(ui, id, *songs, false);
                     },
                     true);
             } else if (removable_online) {
@@ -1099,9 +1152,7 @@ namespace lyren {
                 "list-minus", "Remove from playlist",
                 [this, &ui, id = route.card.id, track] {
                     const Track one = track;
-                    if (local_playlists_.remove_tracks(id, {&one, 1}) > 0) {
-                        ui.toast(std::string(lyren::tr("Removed from playlist")), "list-minus");
-                    }
+                    remove_from_local_playlist(ui, id, {&one, 1}, true);
                 },
                 true);
         } else if (removable_online) {

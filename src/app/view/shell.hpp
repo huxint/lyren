@@ -108,6 +108,12 @@ namespace lyren {
         bool compact() const {
             return compact_;
         }
+        float page_alpha() const {
+            return page_alpha_;
+        }
+        float page_dx() const {
+            return page_dx_;
+        }
         // This frame's stage theme.
         const ui::Theme &stage_theme() const {
             return *stage_theme_;
@@ -206,6 +212,8 @@ namespace lyren {
         bool recording_shortcut_ = false;
         uint64_t visit_ = 0; // the page visit on show last frame
         Page last_page_ = Page::recommend;
+        float page_alpha_ = 1.f;
+        float page_dx_ = 0.f;
         Loop::TimerId save_timer_ = 0;
         StateCache state_cache_;
         std::optional<std::pair<int, int>> window_;

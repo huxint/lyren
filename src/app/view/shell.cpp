@@ -458,18 +458,27 @@ namespace lyren {
         }
         // The page is an architectural sheet with a whisper wash of its own colour at the top.
         p.rect(area, t.surface, t.radius_l(), t.surface_edge(1.1f), 1);
-        const float enter = ui.progress(browser.entered, ui::pace::glide);
+        const float enter = ui.progress(browser.entered, browser.peer_switch ? 180.f : ui::pace::glide);
         if (on != Page::search && on != Page::settings && on != Page::profile && on != Page::recommend && on != Page::stats) {
             const float hue = pages.hue(ui);
             const ui::Color tint = hue >= 0 ? ui::hsl(hue, 0.45f, 0.5f) : t.accent;
-            const float wash = (hue < 0 && t.neutral_accent) ? (t.dark ? 0.04f : 0.03f) : (t.dark ? 0.075f : 0.055f);
-            p.gradient({area.x, area.y, area.w, 240}, tint.with_alpha(wash * enter), tint.with_alpha(0), t.radius_l());
+            const float wash = ((hue < 0 && t.neutral_accent) ? (t.dark ? 0.04f : 0.03f) : (t.dark ? 0.075f : 0.055f)) * pages.wash_scale(ui);
+            if (wash > 0.001f) {
+                p.gradient({area.x, area.y, area.w, 240}, tint.with_alpha(wash * enter), tint.with_alpha(0), t.radius_l());
+            }
         }
         ui.push_clip(area);
         {
+            page_alpha_ = p.alpha();
             Fade fade(p, enter);
             Rect r = area;
-            r.x += (1 - enter) * 12 * static_cast<float>(browser.direction);
+            if (browser.peer_switch) {
+                page_dx_ = 0.f;
+                r.y += (1.f - enter) * 6.f;
+            } else {
+                page_dx_ = (1.f - enter) * 12.f * static_cast<float>(browser.direction);
+                r.x += page_dx_;
+            }
             if (on == Page::profile) {
                 profile.draw(ui, r);
             } else if (on == Page::settings) {

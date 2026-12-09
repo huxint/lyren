@@ -27,7 +27,7 @@ namespace lyren {
         constexpr std::array<std::string_view, 4> rest_colors{"#ffffff", "#c9c9d2", "#ffe7ad", "#cdeaff"};
         constexpr std::string_view outline_on = "\"#000000a0\"", outline_off = "\"#00000000\"";
         constexpr std::array<double, 4> text_sizes{13, 14, 15, 16};
-        constexpr std::array<double, 2> motions{1, 1.5};
+        constexpr std::array<double, 3> motions{0, 1, 1.5};
         constexpr std::array<int, 6> frame_rates{0, 30, 60, 90, 120, 144};
         constexpr std::array<int, 5> crossfade_seconds{0, 2, 4, 6, 8};
         constexpr std::array<double, 6> playback_speeds{0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
@@ -1067,7 +1067,7 @@ namespace lyren {
             }
         }
         {
-            const std::array labels{lyren::tr("Standard"), lyren::tr("Relaxed")};
+            const std::array labels{lyren::tr("Reduced"), lyren::tr("Standard"), lyren::tr("Relaxed")};
             int motion = static_cast<int>(std::ranges::find(motions, theme_cfg.motion) - motions.begin());
             motion = motion < static_cast<int>(motions.size()) ? motion : -1;
             if (rows.segmented("motion", lyren::tr("Motion"), {}, labels, motion, false, false)) {

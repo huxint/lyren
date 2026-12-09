@@ -26,6 +26,7 @@ namespace lyren {
         void release_cache(Page active);
         // The hue a page washes its top with, 0..1: its cover's; negative for the accent.
         float hue(ui::Ui &ui);
+        float wash_scale(ui::Ui &ui) const;
 
         // A page's tabs: picking one starts the slide of its content, which tab_enter applies to content and returns
         // the fade of.
@@ -33,6 +34,21 @@ namespace lyren {
         float tab_enter(ui::Ui &ui, ui::Rect &content) const;
 
     private:
+        static constexpr float sticky_bar_h = 48.f;
+        struct CoverMorph {
+            bool active = false;
+            float k = 1.f;
+            float text_in = 1.f;
+            float act_in = 1.f;
+            ui::Rect rect{};
+            float radius = 0.f;
+        };
+        CoverMorph resolve_cover_morph(ui::Ui &ui, Page page, ui::Rect cov, float dest_radius) const;
+        void draw_detail_sticky_bar(ui::Ui &ui, ui::Rect r, ui::Rect frame, ui::Rect scroll_clip, float pinned, std::string_view art_url, bool round_art,
+                                    std::string_view placeholder, std::string_view title, const std::vector<Track> &tracks);
+        void capture_grid_card(ui::Ui &ui, ui::Rect grid_r, ui::Id id, std::span<const Card> cards, int index, bool round);
+        void open_captured_card(const Card &card);
+        void open_grid_card(ui::Ui &ui, ui::Rect grid_r, ui::Id id, std::span<const Card> cards, int index, bool round);
         std::string date_label() const;
         void recommend_page(ui::Ui &ui, ui::Rect r);
         void toplist_page(ui::Ui &ui, ui::Rect r);
@@ -93,6 +109,10 @@ namespace lyren {
         uint64_t list_visit_ = 0, artist_visit_ = 0;
         bool list_compact_ = false, list_stacked_ = false, list_recent_wrap_ = false;
         bool artist_compact_ = false, artist_stacked_ = false;
+        ui::Rect last_card_cov_{};
+        bool last_card_round_ = false;
+        std::vector<std::string_view> intro_wrapped_;
+        std::vector<size_t> intro_ends_;
         Track fm_cur_, fm_prev_;
         double fm_since_ = -10;
     };
