@@ -9,10 +9,11 @@
 #include <vector>
 
 #include "app/env.hpp"
+#include "app/state.hpp"
+#include "audio/meter.hpp"
 #include "audio/player.hpp"
 #include "media/lyrics.hpp"
 #include "media/timeline.hpp"
-#include "app/state.hpp"
 #include "sys/mpris.hpp"
 
 namespace lyren {
@@ -124,6 +125,7 @@ namespace lyren {
             bool playing = false;
             bool radio = false;
             Source radio_source = Source::netease;
+            uint64_t play_gen = 0;
         };
         Snapshot snapshot();
         void restore(Snapshot snap);
@@ -191,6 +193,8 @@ namespace lyren {
         const audio::Player &player() const {
             return player_;
         }
+        // Smoothed 3-band output levels, stepped at most once per frame timestamp.
+        const audio::Follower &levels(double now);
         double latency_ms() {
             return player_.latency_ms();
         }
@@ -357,6 +361,8 @@ namespace lyren {
         std::vector<audio::AudioDevice> audio_devices_;
         uint64_t prefetch_request_ = 0;
         Pins *pins_ = nullptr;
+        audio::Follower levels_;
+        double levels_at_ = -1.0;
         std::unique_ptr<Mpris> mpris_;
     };
 

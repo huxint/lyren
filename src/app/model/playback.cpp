@@ -615,7 +615,7 @@ namespace lyren {
     Playback::Snapshot Playback::snapshot() {
         const auto state = player_.state();
         const double pos = state == State::playing || state == State::paused ? player_.position() : resume_at_ > 0 ? resume_at_ : last_pos_;
-        return {.queue = queue_, .current = current_, .position = pos, .playing = playing(), .radio = radio_, .radio_source = radio_source_};
+        return {.queue = queue_, .current = current_, .position = pos, .playing = playing(), .radio = radio_, .radio_source = radio_source_, .play_gen = play_gen_};
     }
 
     void Playback::restore(Snapshot snap) {
@@ -623,9 +623,23 @@ namespace lyren {
             clear();
             return;
         }
+        const int idx = snap.current >= 0 && snap.current < static_cast<int>(snap.queue.size()) ? snap.current : -1;
+        if (idx >= 0 && current() && snap.play_gen == play_gen_ && same(*current(), snap.queue[static_cast<size_t>(idx)])) {
+            ++queue_gen_;
+            ++queue_version_;
+            current_ = idx;
+            queue_ = std::move(snap.queue);
+            radio_ = snap.radio;
+            radio_source_ = snap.radio_source;
+            reset_shuffle(false);
+            invalidate_gapless();
+            schedule_prefetch();
+            touch();
+            env_.redraw();
+            return;
+        }
         ++queue_gen_;
         ++queue_version_;
-        const int idx = snap.current >= 0 && snap.current < static_cast<int>(snap.queue.size()) ? snap.current : -1;
         set_current(idx, true);
         queue_ = std::move(snap.queue);
         radio_ = snap.radio;
@@ -667,6 +681,10 @@ namespace lyren {
         } else if (i == current_) {
             // The playing song goes: carry on with the one after it.
             current_ = queue_.empty() ? -1 : std::min(current_, static_cast<int>(queue_.size()) - 1);
+            if (queue_.empty()) {
+                ++queue_gen_;
+                radio_ = false;
+            }
             if (current() && was_playing) {
                 start();
             } else {
@@ -760,7 +778,23 @@ namespace lyren {
 
     void Playback::stop_player() {
         player_.stop();
+        levels_.reset();
         report_listen(false);
+    }
+
+    const audio::Follower &Playback::levels(double now) {
+        if (levels_at_ >= 0.0 && now <= levels_at_ && levels_at_ - now < 1.0) {
+            return levels_;
+        }
+        const float dt = levels_at_ >= 0.0 && now > levels_at_ ? static_cast<float>(now - levels_at_) : 0.033f;
+        levels_at_ = now;
+        const bool sounding = playing() && !player_.buffering();
+        if (!sounding && (!levels_.moving() || dt >= 1.f)) {
+            levels_.reset();
+            return levels_;
+        }
+        levels_.follow(sounding ? player_.levels() : audio::Levels{}, dt);
+        return levels_;
     }
 
     // A listen counts once it played 30 s, or to the end; the server adds up every report, so each listen is sent once.

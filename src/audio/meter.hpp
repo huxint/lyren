@@ -91,6 +91,9 @@ namespace lyren::audio {
         bool moving() const {
             return value_[0] > 0 || value_[1] > 0 || value_[2] > 0 || value_[3] > 0;
         }
+        void reset() {
+            value_ = peak_ = {};
+        }
 
     private:
         std::array<float, 4> value_{}, peak_{};

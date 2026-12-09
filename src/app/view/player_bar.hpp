@@ -1,9 +1,9 @@
 #pragma once
 #include <array>
+#include <string>
 #include <vector>
 
 #include "app/view/part.hpp"
-#include "audio/meter.hpp"
 #include "audio/spool.hpp"
 
 namespace lyren {
@@ -66,10 +66,12 @@ namespace lyren {
         bool dragging_ = false, dragged_ = false;
         float press_x_ = 0;
         float drag_v_ = 0; // normalized song position, [0, 1]
-        audio::Follower meter_;
         std::vector<audio::Ranges::Span> buffered_;
-        double meter_time_ = 0, pluck_time_ = -10;
+        double pluck_time_ = -10;
         float pluck_at_ = 0;
+        bool preview_shown_ = false;
+        std::string preview_lyric_, preview_prev_;
+        double preview_lyric_since_ = -10.0;
         SleepRoller sleep_roller_;
     };
 

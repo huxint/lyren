@@ -90,6 +90,7 @@ namespace lyren {
         if (e.ready) {
             Fade fade(p, shown);
             p.image(r, e.tex, radius);
+            p.rect(r, {}, radius, t.surface_edge(0.85f), 1);
         }
     }
 
@@ -196,6 +197,33 @@ namespace lyren {
             }
         }
         return true;
+    }
+
+    void Part::live_equalizer(ui::Ui &ui, ui::Id id, Rect r, ui::Color color) {
+        auto &p = ui.painter();
+        const Rect vis = ui::intersect(r, ui.clip());
+        if (vis.w <= 0.f || vis.h <= 0.f || color.a * p.alpha() <= 1.f / 512.f) {
+            return;
+        }
+        const auto &t = ui.theme();
+        const bool active = playback_.playing() && t.motion > 0;
+        const float w = r.w / 5.f, live = ui.anim(id, active ? 1.f : 0.f, 300);
+        const auto *lv = live > 0.f ? &playback_.levels(ui.now) : nullptr;
+        constexpr float tau = 2 * std::numbers::pi_v<float>;
+        constexpr std::array<float, 3> rate{1.35f, 1.85f, 1.6f}, phase{0.f, 0.37f, 0.71f}, arch{0.88f, 1.f, 0.84f};
+        for (size_t i = 0; i < 3; ++i) {
+            float drive = 0.f;
+            if (lv) {
+                const float breath = 0.14f + 0.10f * (0.5f + 0.5f * std::sin(tau * (static_cast<float>(std::fmod(ui.now * rate[i], 1.0)) + phase[i])));
+                const float energy = lv->band(i);
+                drive = std::clamp(breath * (1.f - 0.65f * energy) + energy * arch[i], 0.f, 1.f);
+            }
+            const float h = std::max(w, r.h * (0.22f + 0.78f * drive * live));
+            p.rect({r.x + w * static_cast<float>(2 * i), r.bottom() - h, w, h}, color, w * 0.5f);
+        }
+        if (active && live >= 1.f) {
+            ui.wake(ui.now + 0.033);
+        }
     }
 
     bool Part::card(ui::Ui &ui, ui::Id id, Rect r, const Card &c, bool round) {

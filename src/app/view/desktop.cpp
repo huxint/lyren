@@ -45,13 +45,6 @@ namespace lyren {
             return smooth01((value - from) / (to - from));
         }
 
-        // A level meter that dances while the music plays: each bar mixes two slow waves.
-        float level(double now, int bar) {
-            auto b = static_cast<double>(bar);
-            double a = 0.5 + 0.5 * std::sin(now * (6.1 + 1.9 * b) + 1.3 * b), c = 0.5 + 0.5 * std::sin(now * (3.7 + 1.1 * b) + 2.6 * b);
-            return static_cast<float>(0.2 + 0.8 * a * c);
-        }
-
         // Circular icon button drawn on the dark overlay (island card and floating toolbar).
         bool overlay_button(ui::Ui &ui, std::string_view name, Rect rect, std::string_view icon, float icon_size, bool primary = false, bool on = false, float scale = 1.f) {
             auto &p = ui.painter();
@@ -333,13 +326,30 @@ namespace lyren {
         const bool motion_on = t.motion > 0;
         const float live = ui.anim(ui.id("island-live"), playback_.playing() && motion_on ? 1 : 0, 420);
         auto meter = [&](float cx, float cy, float alpha) {
-            for (int i = 0; i < 4; ++i) {
-                float h = 3 + 11 * live * level(ui.now, i);
-                p.rect({cx - 8.75f + 5 * static_cast<float>(i), cy - h / 2, 2.5f, h}, t.accent.with_alpha(alpha), 1.25f);
+            std::array<float, 4> bands{};
+            if (live > 0.f) {
+                const auto &lv = playback_.levels(ui.now);
+                bands = {
+                    lv.band(0),
+                    0.38f * lv.band(0) + 0.62f * lv.band(1),
+                    0.62f * lv.band(1) + 0.38f * lv.band(2),
+                    lv.band(2),
+                };
+            }
+            constexpr std::array<float, 4> rate{1.3f, 1.75f, 1.55f, 1.95f}, phase{0.f, 0.29f, 0.61f, 0.83f}, arch{0.88f, 1.f, 0.96f, 0.84f};
+            for (size_t i = 0; i < 4; ++i) {
+                float drive = 0.f;
+                if (live > 0.f) {
+                    const float breath = 0.14f + 0.10f * (0.5f + 0.5f * std::sin(tau * (static_cast<float>(std::fmod(ui.now * rate[i], 1.0)) + phase[i])));
+                    const float energy = bands[i];
+                    drive = std::clamp(breath * (1.f - 0.65f * energy) + energy * arch[i], 0.f, 1.f);
+                }
+                const float h = 3.f + 11.5f * live * drive;
+                p.rect({cx - 8.75f + 5.f * static_cast<float>(i), cy - h / 2.f, 2.5f, h}, t.accent.with_alpha(alpha), 1.25f);
             }
         };
-        if (live >= 1 && playback_.playing() && motion_on) {
-            ui.wake(ui.now + 0.05);
+        if (live >= 1.f && playback_.playing() && motion_on) {
+            ui.wake(ui.now + 0.033);
         }
 
         // The cover travels from the pill into the card's corner, a disc becoming a rounded square.

@@ -28,6 +28,7 @@ namespace lyren {
 
         // Top row: cover, title/artist/current lyric, and compact window buttons.
         const Rect art{inner.x, inner.y, art_sz, art_sz};
+        const float art_r = std::min(t.radius, ui.window_radius > 0.f ? std::max(4.f, ui.window_radius - 9.f) : t.radius_s());
         if (track) {
             const ui::Id art_id = ui.id("mini-cover");
             const auto it = ui.interact(art_id, art);
@@ -38,9 +39,9 @@ namespace lyren {
                 }
             }
             const float ahot = ui.anim_zero(art_id, it.hovered ? 1.f : 0.f, pace::quick);
-            cover(ui, art, track->cover, t.radius, "music");
+            cover(ui, art, track->cover, art_r, "music");
             if (ahot > 0.01f) {
-                p.rect(art, ui::Color{0, 0, 0, 0.4f * ahot}, t.radius);
+                p.rect(art, ui::Color{0, 0, 0, 0.4f * ahot}, art_r);
                 p.icon("chevron-up", ui::center(art, 18, 18), white.with_alpha(ahot));
             }
             if (it.clicked) {
@@ -48,7 +49,7 @@ namespace lyren {
                 shell_.stage.show(true);
             }
         } else {
-            p.rect(art, t.fill(1.4f), t.radius);
+            p.rect(art, t.fill(1.4f), art_r);
             p.icon("music", ui::center(art, 20, 20), t.faint());
         }
 

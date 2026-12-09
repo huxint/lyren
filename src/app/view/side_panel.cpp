@@ -64,7 +64,7 @@ namespace lyren {
         ui::Enabled reachable(ui, panel_ != Kind::none && edge_a >= 0.5f, 1.f);
         // On the stage the panel is a pane of glass over the cover, standing clear of the player below it.
         const Rect frame{slot.x + 8, slot.y, slot.w - 8, slot.h - std::round(4 * stage)};
-        p.rect(frame, t.surface, std::min(t.radius_l(), frame.w * 0.5f));
+        p.rect(frame, t.surface, std::min(t.radius_l(), frame.w * 0.5f), t.surface_edge(1.1f), 1);
         ui.push_clip(frame);
         auto content = [&](Kind kind, Rect r) {
             if (kind == Kind::queue) {
@@ -490,7 +490,7 @@ namespace lyren {
             }
             if (on_k > 0.01f && hot < 0.99f) {
                 Fade fade(p, on_k * (1.f - hot));
-                ui.equalizer(ui.id("playing"), {row.right() - 31, row.y + 20, 14, 14}, t.accent, playback_.playing());
+                live_equalizer(ui, ui.id("playing"), {row.right() - 31, row.y + 20, 14, 14}, t.accent);
             }
             if (interactive) {
                 const auto row_it = ui.interact(row_id, row);
@@ -552,8 +552,12 @@ namespace lyren {
             } else if (settle_idx_ > remove) {
                 --settle_idx_;
             }
+            auto snap = playback_.snapshot();
             playback_.remove(remove);
             queue_sig_ = queue_signature(playback_.queue());
+            ui.toast(std::string(lyren::tr("Removed from queue")), "list-minus", false, std::string(lyren::tr("Undo")), [this, snap = std::move(snap)]() mutable {
+                playback_.restore(std::move(snap));
+            });
         } else if (jump >= 0) {
             playback_.jump(jump);
         }

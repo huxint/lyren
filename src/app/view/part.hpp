@@ -97,6 +97,8 @@ namespace lyren {
         // The heart of a song, where its platform keeps likes. When deferred is given, clicks record the track there
         // instead of toggling immediately (safe while iterating a list that may erase the row). True when drawn.
         bool heart(ui::Ui &ui, ui::Id id, ui::Rect r, const Track &track, float size = 18, std::optional<Track> *deferred = nullptr);
+        // Three rounded bars driven by real low, middle and high output energy while playing.
+        void live_equalizer(ui::Ui &ui, ui::Id id, ui::Rect r, ui::Color color);
         struct SeekState {
             bool dragging = false;
             float value = 0;

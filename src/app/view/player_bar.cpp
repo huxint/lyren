@@ -36,7 +36,7 @@ namespace lyren {
         const auto &t = ui.theme();
         const Layout l = layout(strip);
         // A refined floating console on the window; on the stage, a frosted glass pane over the cover.
-        p.rect(l.card, t.surface, t.radius_l());
+        p.rect(l.card, t.surface, t.radius_l(), t.surface_edge(1.1f), 1);
         stage_left(ui, l.left, stage);
         const Rect centre = ui::center(l.centre, std::min(l.centre.w, 600.f), l.centre.h);
         transport(ui, {centre.x, l.card.y + 8, centre.w, 36});
@@ -409,11 +409,9 @@ namespace lyren {
 
         // While the music sounds the played part is a taut acoustic string that swells with the audio, and letting go plucks it.
         const bool wave = env_.config.interface.progress == ProgressStyle::wave && t.motion > 0;
-        const float dt = meter_time_ > 0 ? static_cast<float>(ui.now - meter_time_) : 0.f;
-        meter_.follow(playback_.player().levels(), dt);
-        meter_time_ = ui.now;
+        const auto &meter = playback_.levels(ui.now);
         const float live = ui.anim(ui.id("string-live"), playback_.playing() && !playback_.player().buffering() && wave ? 1.f : 0.f, 460, ease::standard);
-        const float amplitude = ui.spring(ui.id("string-amplitude"), (2.3f + 0.8f * stage + 1.9f * meter_.all()) * live, 220, 0.16f);
+        const float amplitude = ui.spring(ui.id("string-amplitude"), (2.3f + 0.8f * stage + 1.9f * meter.all()) * live, 220, 0.16f);
         const float phase = -static_cast<float>(std::fmod(ui.now * 0.7, 1.0)) * 2 * std::numbers::pi_v<float>;
         ui::Pluck pluck;
         const float age = t.motion > 0 ? static_cast<float>((ui.now - pluck_time_) / t.motion) : 1.f;
@@ -484,32 +482,67 @@ namespace lyren {
         // The time under the pointer (with chorus cue when over the chorus) and the line sung then stand over the console.
         const float preview = ui.anim(ui.id("seek-preview"), reaching && seekable ? 1.f : 0.f, 140);
         if (preview <= 0) {
+            preview_shown_ = false;
+            preview_lyric_.clear();
+            preview_prev_.clear();
             return;
         }
         const double at = snap_chorus ? chorus_from : std::clamp(pointer, 0.f, 1.f) * duration;
         const bool in_chorus = has_chorus && (snap_chorus || (at >= chorus_from - 0.5 && at <= chorus_to));
         const auto raw_time = mmss(at);
-        const std::string chorus_time = in_chorus ? lyren::trf("Chorus {}", std::string_view(raw_time)) : std::string{};
-        const std::string_view time_label = in_chorus ? std::string_view(chorus_time) : std::string_view(raw_time);
+        SmallText<32> chorus_buf;
+        if (in_chorus) {
+            chorus_buf = small_trf<32>("Chorus {}", std::string_view(raw_time));
+        }
+        const std::string_view time_label = in_chorus ? std::string_view(chorus_buf) : std::string_view(raw_time);
         const LyricLine *line = playback_.line_at(*playback_.current(), at);
         const std::string_view words = line ? std::string_view(line->text) : std::string_view{};
         const auto time_style = t.style(type::caption, in_chorus ? t.accent : t.text_dim, (in_chorus ? text::medium : 0) | text::tabular_nums);
         const auto words_style = t.style(type::label, t.text, text::medium);
-        const float w = std::clamp(std::max(p.measure(time_label, time_style), p.measure(words, words_style)) + 28, 74.f, std::min(360.f, ui.width - 32));
-        const float h = words.empty() ? 30.f : 54.f;
+        const float max_w = std::max(74.f, std::min(360.f, ui.width - 32.f));
+        const float target_w = std::clamp(std::ceil(std::max(p.measure(time_label, time_style), p.measure(words, words_style))) + 28.f, 74.f, max_w);
+        const float target_h = words.empty() ? 30.f : 54.f;
+        if (!preview_shown_) {
+            preview_lyric_.assign(words);
+            preview_prev_.clear();
+            preview_lyric_since_ = -10.0;
+        } else if (words != preview_lyric_) {
+            std::swap(preview_prev_, preview_lyric_);
+            preview_lyric_.assign(words);
+            preview_lyric_since_ = ui.now;
+        }
+        const float glide_ms = preview_shown_ ? 120.f : 0.f;
+        const float w = ui.spring(ui.id("seek-preview-w"), target_w, glide_ms);
+        const float h = ui.spring(ui.id("seek-preview-h"), target_h, glide_ms);
+        preview_shown_ = true;
+
         const float guide_x = snap_chorus ? chorus_left : std::clamp(ui.input().x, r.x, r.right());
-        const Rect bubble{std::round(std::clamp(guide_x - w / 2, 16.f, ui.width - 16 - w)), std::round(above - h + 4 * (1 - preview)), w, h};
+        const Rect bubble{std::clamp(guide_x - w * 0.5f, 16.f, std::max(16.f, ui.width - 16.f - w)), above - h + 4.f * (1.f - preview), w, h};
         ui.toast_bottom = std::lerp(ui.toast_bottom, std::max(ui.toast_bottom, ui.height - bubble.y + 8.f), preview);
         Fade fade(p, preview);
-        p.shadow({bubble.x, bubble.y + 4, bubble.w, bubble.h}, t.radius, 18, t.shadow.with_alpha(0.6f));
+        p.shadow({bubble.x, bubble.y + 4.f, bubble.w, bubble.h}, t.radius, 18.f, t.shadow.with_alpha(0.6f));
         ui::Color paper = t.elevated;
-        paper.a = 1;
-        p.rect(bubble, paper, t.radius, t.surface_edge(1.3f), 1);
-        ui.label({bubble.x + 14, bubble.y + 5, bubble.w - 28, 20}, time_label, time_style, Align::center);
-        if (!words.empty()) {
-            ui.label({bubble.x + 14, bubble.y + 27, bubble.w - 28, 20}, words, words_style, Align::center);
+        paper.a = 1.f;
+        p.rect(bubble, paper, t.radius, t.surface_edge(1.3f), 1.f);
+        {
+            ui.push_clip(bubble.inset(6.f, 1.f));
+            const float bcx = bubble.x + bubble.w * 0.5f;
+            const float time_w = std::max(bubble.w, target_w) - 28.f;
+            ui.label({bcx - time_w * 0.5f, bubble.y + 5.f, time_w, 20.f}, time_label, time_style, Align::center);
+            const float lk = ui.progress(preview_lyric_since_, 110.f, ease::standard);
+            if (lk < 1.f && !preview_prev_.empty()) {
+                Fade out_f(p, 1.f - lk);
+                const float prev_w = max_w - 28.f;
+                ui.label({bcx - prev_w * 0.5f, bubble.y + 27.f - 2.f * lk, prev_w, 20.f}, preview_prev_, words_style, Align::center);
+            }
+            if (!preview_lyric_.empty()) {
+                Fade in_f(p, lk);
+                const float cur_w = std::max(bubble.w, target_w) - 28.f;
+                ui.label({bcx - cur_w * 0.5f, bubble.y + 27.f + 2.f * (1.f - lk), cur_w, 20.f}, preview_lyric_, words_style, Align::center);
+            }
+            ui.pop_clip();
         }
-        p.rect({guide_x, cy - 7, 1, 14}, (in_chorus ? t.accent : t.text).with_alpha(0.35f));
+        p.rect({guide_x, cy - 7.f, 1.f, 14.f}, (in_chorus ? t.accent : t.text).with_alpha(0.35f));
     }
 
     void PlayerBar::tools(ui::Ui &ui, Rect r, float stage) {

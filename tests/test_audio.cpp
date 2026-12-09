@@ -295,6 +295,18 @@ TEST_CASE("meter followers use their whole range at any loudness and settle at r
         CHECK(follower.all() == 0);
         CHECK_FALSE(follower.moving());
     }
+    // Resetting between tracks clears peak memory so a quiet song immediately uses full range after a loud one.
+    Follower switched;
+    for (int i = 0; i < 30; ++i) {
+        switched.follow({0.4f, 0.4f, 0.4f, 0.4f}, 1 / 60.f);
+    }
+    switched.reset();
+    CHECK_FALSE(switched.moving());
+    for (int i = 0; i < 15; ++i) {
+        switched.follow({0.04f, 0.04f, 0.04f, 0.04f}, 1 / 60.f);
+    }
+    CHECK(switched.all() > 0.9f);
+    CHECK(switched.band(0) > 0.9f);
     // A stalled frame clock neither explodes nor leaves the value outside its range.
     Follower late;
     late.follow({0.3f, 0.3f, 0.3f, 0.3f}, 30);
