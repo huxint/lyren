@@ -321,26 +321,6 @@ namespace lyren::ui {
         }
     }
 
-    void Ui::equalizer(Id id, Rect r, Color color, bool playing) {
-        const Rect vis = intersect(r, clip());
-        if (vis.w <= 0.f || vis.h <= 0.f || color.a * p_->alpha() <= 1.f / 512.f) {
-            return;
-        }
-        constexpr float tau = 2 * std::numbers::pi_v<float>;
-        constexpr std::array<float, 3> speed{1.9f, 2.7f, 2.3f}, offset{0.f, 0.37f, 0.71f};
-        const float w = r.w / 5, live = anim(id, playing && theme_->motion > 0 ? 1 : 0, 300);
-        for (size_t i = 0; i < 3; ++i) {
-            const auto t = static_cast<float>(std::fmod(now * speed[i] + offset[i], 1.0));
-            // Two sines at different rates, so the bars never fall into step.
-            const float dance = 0.5f + 0.3f * std::sin(tau * t) + 0.2f * std::sin(tau * (2 * t + offset[i]));
-            const float h = std::max(w, r.h * (0.25f + 0.75f * dance * live));
-            p_->rect({r.x + w * static_cast<float>(2 * i), r.bottom() - h, w, h}, color, w / 2);
-        }
-        if (live >= 1) {
-            wake(now + 0.05);
-        }
-    }
-
     void Ui::label(Rect r, std::string_view s, const TextStyle &style, Align align) {
         p_->text_in(r, s, style, align);
     }

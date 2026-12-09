@@ -628,14 +628,14 @@ namespace lyren {
             const bool show_roma = wants_romanization(aux_), show_trans = wants_translation(aux_);
             for (auto &&[block, l] : std::views::zip(layout_, lines)) {
                 const size_t start = wrapped_.size();
-                p.wrap_into(wrapped_, l.text, main.size, text_w, main.features);
+                p.wrap_into(wrapped_, l.text, main.size, text_w, main.features, true);
                 block.main_end = wrapped_.size();
                 if (show_roma && !l.romanization.empty()) {
-                    p.wrap_into(wrapped_, l.romanization, roma.size, text_w, roma.features);
+                    p.wrap_into(wrapped_, l.romanization, roma.size, text_w, roma.features, true);
                 }
                 block.roma_end = wrapped_.size();
                 if (show_trans && !l.translation.empty()) {
-                    p.wrap_into(wrapped_, l.translation, sub.size, text_w, sub.features);
+                    p.wrap_into(wrapped_, l.translation, sub.size, text_w, sub.features, true);
                 }
                 block.end = wrapped_.size();
                 block.y = y;

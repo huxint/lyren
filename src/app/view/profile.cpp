@@ -1146,7 +1146,7 @@ namespace lyren {
             const float eq_a = eq_k * (1.f - hot);
             if (eq_a > 0.01f) {
                 Fade fade(p, eq_a);
-                ui.equalizer(ui::sub_id(id, 1), ui::center(art, 13, 13), white, true);
+                live_equalizer(ui, ui::sub_id(id, 1), ui::center(art, 13, 13), white);
             }
             if (const float icon_a = veil * (1.f - eq_a); icon_a > 0.01f) {
                 Rect glyph = ui::center(art, 13, 13);
@@ -1375,7 +1375,7 @@ namespace lyren {
             if (const float rest_a = 1.f - hot; rest_a > 0.01f) {
                 if (on_k > 0.01f) {
                     Fade fade(p, rest_a * on_k);
-                    ui.equalizer(ui.id("playing"), ui::center(rank, 14, 14), t.accent, playback_.playing());
+                    live_equalizer(ui, ui.id("playing"), ui::center(rank, 14, 14), t.accent);
                 }
                 if (on_k < 0.99f) {
                     Fade fade(p, rest_a * (1.f - on_k));

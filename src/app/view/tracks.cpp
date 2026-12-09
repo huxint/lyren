@@ -798,7 +798,7 @@ namespace lyren {
                 if (const float rest_a = norm_a * (1.f - hot); rest_a > 0.01f) {
                     if (on_k > 0.01f) {
                         Fade fade(p, rest_a * on_k);
-                        ui.equalizer(ui.id("playing"), ui::center(c.index, 14, 14), t.accent, playback_.playing());
+                        live_equalizer(ui, ui.id("playing"), ui::center(c.index, 14, 14), t.accent);
                     }
                     if (on_k < 0.99f) {
                         Fade fade(p, rest_a * (1.f - on_k));

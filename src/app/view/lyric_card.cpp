@@ -42,7 +42,7 @@ namespace lyren {
             std::vector<std::string_view> wrapped;
             auto append = [&](std::string_view line, TextStyle style, float leading) {
                 wrapped.clear();
-                p.wrap_into(wrapped, line, style.size, content_w, style.features);
+                p.wrap_into(wrapped, line, style.size, content_w, style.features, true);
                 for (auto row : wrapped) {
                     rows.emplace_back(std::string(row), style, lyrics_end + leading * 0.72f);
                     lyrics_end += leading;

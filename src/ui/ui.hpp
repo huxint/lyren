@@ -279,8 +279,6 @@ namespace lyren::ui {
         void spinner(Rect r, Color color, float thickness = 2);
         // A placeholder for content on its way: it breathes in a wave that sweeps diagonally across the window.
         void skeleton(Rect r, float radius);
-        // Three bars dancing to the music, settling low while it is paused.
-        void equalizer(Id id, Rect r, Color color, bool playing);
         void label(Rect r, std::string_view s, const TextStyle &style, Align align = Align::left);
 
         // Scrollable viewport: draw the content shifted up by the returned offset, then call end_scroll(), which

@@ -251,7 +251,7 @@ namespace lyren {
         auto &lines = island_.wrapped;
         lines.clear();
         if (lyric_text && (was > 0.001f || t.motion == 0 || ui.pointing({center - pill_w / 2 - 2, top - 2, pill_w + 4, pill_h + 4}))) {
-            p.wrap_into(lines, text, 16, open_w - 2 * pad, lyric_feat);
+            p.wrap_into(lines, text, 16, open_w - 2 * pad, lyric_feat, true);
         }
         const size_t shown_lines = std::max<size_t>(1, std::min(lines.size(), size_t{2}));
         const bool has_trans = lyric_text && options.translation && (playback_.has_translation() || !trans.empty());

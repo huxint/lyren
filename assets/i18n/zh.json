@@ -170,6 +170,7 @@
   "Queue": "播放队列",
   "Clear": "清空",
   "Queue cleared": "队列已清空",
+  "Removed from queue": "已从队列移除",
   "Repeat all": "列表循环",
   "Repeat one": "单曲循环",
   "Nothing playing": "暂无播放",

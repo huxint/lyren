@@ -277,7 +277,7 @@ namespace lyren {
                     const float eq_k = ui.anim_zero(ui::sub_id(id, 2), on && playback_.playing() ? 1.f : 0.f, pace::quick);
                     if (eq_k > 0.01f) {
                         Fade eq_f(p, eq_k);
-                        ui.equalizer(ui.id("eq"), ui::center(knob, 13, 13), t.accent, true);
+                        live_equalizer(ui, ui.id("eq"), ui::center(knob, 13, 13), t.accent);
                     }
                     if (eq_k < 0.99f) {
                         Rect glyph = ui::center(knob, 12, 12);

@@ -169,7 +169,7 @@ namespace lyren {
             for (bool on_dark : {false, true}) {
                 auto &to = accent_to_[on_dark];
                 const auto next = hue >= 0 ? ui::accent_for_hue(hue, on_dark) : on_dark ? ui::Color{0.86f, 0.86f, 0.88f, 1} : ui::Color{0.29f, 0.33f, 0.40f, 1};
-                accent_from_[on_dark] = accent_hue_ == -2 ? to.value_or(next) : accent_from_[on_dark].mix(*to, k);
+                accent_from_[on_dark] = accent_hue_ == -2 ? to.value_or(next) : accent_from_[on_dark].mix_oklab(*to, k);
                 to = next;
             }
             accent_hue_ = hue;
@@ -177,7 +177,7 @@ namespace lyren {
             k = fade ? 0.f : 1.f;
         }
         animating |= k < 1;
-        return k < 1 ? accent_from_[dark].mix(*accent_to_[dark], k) : *accent_to_[dark];
+        return k < 1 ? accent_from_[dark].mix_oklab(*accent_to_[dark], k) : *accent_to_[dark];
     }
 
     void Shell::back() {
