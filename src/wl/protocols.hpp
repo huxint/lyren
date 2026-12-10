@@ -8,6 +8,7 @@
 #include "viewporter-client.h"
 #include "xdg-activation-v1-client.h"
 #include "xdg-decoration-unstable-v1-client.h"
+#include "xdg-output-unstable-v1-client.h"
 #include "xdg-shell-client.h"
 #include "xdg-toplevel-tag-v1-client.h"
 // The layer-shell header names a parameter "namespace".

@@ -15,6 +15,13 @@ namespace lyren {
 
         MiniPlayer(Shell &shell, const SavedState &saved);
 
+        bool dragging() const {
+            return dragging_;
+        }
+        const std::string &output() const {
+            return output_;
+        }
+        void set_output(std::string name);
         void cancel_drag() {
             dragging_ = false;
         }
@@ -30,6 +37,7 @@ namespace lyren {
         double lyric_since_ = -10;
         float x_ = 0, y_ = 0;
         DesktopSnap snap_{DesktopAnchor::end, DesktopAnchor::end};
+        std::string output_;
         bool dragging_ = false;
         float grab_x_ = 0, grab_y_ = 0;
     };

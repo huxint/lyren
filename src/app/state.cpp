@@ -124,6 +124,7 @@ namespace lyren {
                 .mini_x = s.mini_x,
                 .mini_y = s.mini_y,
                 .mini_snap = s.mini_snap,
+                .mini_output = s.mini_output,
                 .notified_version = s.notified_version,
             };
             text.reserve(cache->queue_json.size() + cache->recent_json.size() + 384);

@@ -21,12 +21,22 @@ namespace lyren {
     : Part(shell),
       x_(saved.mini_x),
       y_(saved.mini_y),
-      snap_(saved.mini_snap) {}
+      snap_(saved.mini_snap),
+      output_(saved.mini_output) {}
+
+    void MiniPlayer::set_output(std::string name) {
+        if (output_ == name) {
+            return;
+        }
+        output_ = std::move(name);
+        shell_.changed();
+    }
 
     void MiniPlayer::save(SavedStateView &to) const {
         to.mini_x = x_;
         to.mini_y = y_;
         to.mini_snap = snap_;
+        to.mini_output = output_;
     }
 
     ui::Rect MiniPlayer::draw_overlay(ui::Ui &ui, float surface_w, float surface_h) {

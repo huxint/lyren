@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <inplace_vector>
 
 #include "wl/input.hpp"
 #include "wl/protocols.hpp"
@@ -21,6 +22,9 @@ namespace lyren::wl {
         wl_surface *surface() const {
             return surface_;
         }
+        wl_output *output() const {
+            return outputs_.empty() ? nullptr : outputs_.back();
+        }
         double scale() const {
             return scale120_ / 120.0;
         }
@@ -32,6 +36,8 @@ namespace lyren::wl {
         // Listener plumbing.
         void preferred_scale(uint32_t scale120);
         void frame_done();
+        void output_enter(wl_output *out);
+        void output_leave(wl_output *out);
 
     protected:
         uint32_t buffer_px(int logical) const {
@@ -51,6 +57,7 @@ namespace lyren::wl {
         wp_viewport *viewport_ = nullptr;
         wp_fractional_scale_v1 *fractional_ = nullptr;
         wl_callback *frame_callback_ = nullptr;
+        std::inplace_vector<wl_output *, 4> outputs_;
         uint32_t scale120_ = 120;
     };
 

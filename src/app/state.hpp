@@ -36,6 +36,7 @@ namespace lyren {
         // Mini player overlay placement (used when floating via wlr-layer-shell).
         float mini_x = 0, mini_y = 0;
         DesktopSnap mini_snap{DesktopAnchor::end, DesktopAnchor::end};
+        std::string mini_output{};
         std::string notified_version{};
     };
 

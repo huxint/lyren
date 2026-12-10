@@ -1380,3 +1380,27 @@ TEST_CASE("optical pipeline preserves circular SDF isotropy, dithers gradients w
     CHECK(light_fringe < dark_fringe);
     CHECK(light_icon_peak > 200);
 }
+
+TEST_CASE("wayland display reports output logical geometry and layer surface tracks its output") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    REQUIRE_FALSE(g.display.outputs().empty());
+    const auto &out = g.display.outputs().front();
+    CHECK(out.w == 1600);
+    CHECK(out.h == 1000);
+    CHECK(g.display.output_at(out.x + 10, out.y + 10) == &out);
+    CHECK(g.display.output_at(out.x - 1, out.y) == nullptr);
+    CHECK(g.display.output_at(out.x + out.w, out.y) == nullptr);
+
+    if (g.display.layer_shell) {
+        wl::LayerSurface layer(g.display, {}, {.layer = wl::Layer::top, .name = "lyren-test-out", .output = out.output});
+        auto *target = g.renderer.create_target(g.display.display, layer.surface());
+        g.renderer.resize(*target, layer.buffer_width(), layer.buffer_height());
+        g.renderer.draw(*target, {}, {}, [&] {
+            layer.prepare_present();
+        });
+        wl_display_roundtrip(g.display.display);
+        CHECK(layer.output() == out.output);
+        g.renderer.destroy_target(target);
+    }
+}

@@ -45,6 +45,10 @@ namespace lyren::wl {
         LayerSurface(Display &display, Callbacks cb, Options options = {});
         ~LayerSurface() override;
 
+        void set_callbacks(Callbacks cb) {
+            cb_ = std::move(cb);
+        }
+
         int width() const {
             return width_;
         }

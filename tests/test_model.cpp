@@ -1974,6 +1974,7 @@ TEST_CASE("version comparison, release tag extraction, update checks, and state 
         view.mini_x = 120.f;
         view.mini_y = 240.f;
         view.mini_snap = {DesktopAnchor::center, DesktopAnchor::start};
+        view.mini_output = "HDMI-A-1";
         view.notified_version = "0.2.0";
         const auto parsed = parse_state(format_state(view));
         REQUIRE(parsed.has_value());
@@ -1981,6 +1982,7 @@ TEST_CASE("version comparison, release tag extraction, update checks, and state 
         CHECK(parsed->mini_y == doctest::Approx(240.f));
         CHECK(parsed->mini_snap.x == DesktopAnchor::center);
         CHECK(parsed->mini_snap.y == DesktopAnchor::start);
+        CHECK(parsed->mini_output == "HDMI-A-1");
         CHECK(parsed->notified_version == "0.2.0");
     }
 
