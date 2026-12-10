@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.1.3](https://github.com/huxint/lyren/compare/v0.1.2...v0.1.3) (2026-12-10)
+
+
+### ⚠ BREAKING CHANGES
+
+* **store:** normalize SQLite listening history into `listen_tracks` and `listen_events` (remove old `~/.local/state/lyren/lyren.db` when upgrading from 0.1.2)
+
+
+### Features
+
+* **app:** pin mini player on top with snapping and add update checks ([c7bcc42](https://github.com/huxint/lyren/commit/c7bcc42fa34e4112ea6b476f5a2d4843381dd464)), closes [#24](https://github.com/huxint/lyren/issues/24) [#23](https://github.com/huxint/lyren/issues/23)
+
+
+### Bug Fixes
+
+* harden runtime, audio, session, and parser invariants, prevent first-click playlist blank flash, and seamlessly join contiguous selected lyric lines ([ee1762b](https://github.com/huxint/lyren/commit/ee1762bd0b2e5624b0051bb9f86c3ce0ae2dbbaf))
+
+
+### Performance
+
+* optimize SQLite history and playlists, SIMD WSOLA tempo, single-pass matcher, shader fast paths, and VRAM/RAM footprint ([ee1762b](https://github.com/huxint/lyren/commit/ee1762bd0b2e5624b0051bb9f86c3ce0ae2dbbaf))
+
 ## [0.1.2](https://github.com/huxint/lyren/compare/v0.1.1...v0.1.2) (2026-12-09)
 
 
