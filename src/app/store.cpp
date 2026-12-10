@@ -256,11 +256,12 @@ namespace lyren {
     }
 
     void Store::migrate() {
+        constexpr int schema_version = 2;
         int version = 0;
         if (Stmt st(db_, "PRAGMA user_version;"); st && st.step_row()) {
             version = st.i32(0);
         }
-        if (version >= 1) {
+        if (version == schema_version) {
             return;
         }
         Txn tx(db_);
@@ -275,7 +276,9 @@ namespace lyren {
             );
             CREATE INDEX IF NOT EXISTS idx_search_history_recent ON search_history(last_used DESC);
 
-            CREATE TABLE IF NOT EXISTS listen_tracks (
+            DROP TABLE IF EXISTS listen_events;
+            DROP TABLE IF EXISTS listen_tracks;
+            CREATE TABLE listen_tracks (
                 source_id TEXT NOT NULL,
                 track_id TEXT NOT NULL,
                 artist TEXT NOT NULL,
@@ -347,7 +350,7 @@ namespace lyren {
                 size INTEGER NOT NULL,
                 track_json TEXT NOT NULL
             );
-            PRAGMA user_version = 1;
+            PRAGMA user_version = 2;
         )SQL");
         if (ok) {
             tx.commit();
