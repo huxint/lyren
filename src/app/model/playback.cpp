@@ -342,7 +342,7 @@ namespace lyren {
             if (playing()) {
                 want_play_ = false;
                 player_.pause();
-                env_.notify(std::string(lyren::tr("Sleep timer paused playback")), "clock");
+                env_.notify_keyed("sleep", std::string(lyren::tr("Sleep timer paused playback")), "clock");
             }
             touch();
             env_.redraw();
@@ -398,12 +398,13 @@ namespace lyren {
         }
     }
 
-    void Playback::set_current(int i, bool replacing_queue) {
+    void Playback::set_current(int i, bool replacing_queue, int dir) {
         if (i == current_ && !replacing_queue) {
             return;
         }
         previous_ = current() ? *current() : Track{};
         changed_at_ = env_.now();
+        switch_dir_ = dir < 0 ? -1 : 1;
         current_ = i;
     }
 
@@ -480,7 +481,7 @@ namespace lyren {
         }
         ++queue_gen_;
         radio_ = false;
-        set_current(i);
+        set_current(i, false, i < current_ ? -1 : 1);
         shuffle_next_ = -1;
         failures_ = 0;
         failed_.clear();
@@ -856,6 +857,9 @@ namespace lyren {
     }
 
     void Playback::set_mode(Mode mode) {
+        if (mode_ == mode) {
+            return;
+        }
         mode_ = mode;
         reset_shuffle(false);
         invalidate_gapless();
@@ -1049,7 +1053,7 @@ namespace lyren {
                 return stop_skip_run();
             }
         }
-        set_current(i);
+        set_current(i, false, delta);
         start(0, automatic ? want_play_ || player_.state() == State::ended : true, delta);
     }
 
@@ -1469,7 +1473,7 @@ namespace lyren {
                 if (sleep_mode_ == SleepMode::after_track) {
                     sleep_mode_ = SleepMode::off;
                     want_play_ = false;
-                    env_.notify(std::string(lyren::tr("Sleep timer paused playback")), "clock");
+                    env_.notify_keyed("sleep", std::string(lyren::tr("Sleep timer paused playback")), "clock");
                     touch();
                 } else if (mode_ == Mode::one && !radio_) {
                     listen_ = listened; // each time round is another listen

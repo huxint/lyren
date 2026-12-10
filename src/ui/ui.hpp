@@ -269,7 +269,8 @@ namespace lyren::ui {
         // A line of text that leads somewhere; it underlines under the pointer. r is cut to the text. True when clicked.
         bool link(Id id, Rect r, std::string_view s, const TextStyle &style);
         // A short note beside anchor once the pointer has rested on it. Call it while the widget is hovered.
-        void tooltip(Id id, Rect anchor, std::string_view text);
+        // immediate: bypass the hover delay and show at once (e.g. direct click feedback on a cycling toggle).
+        void tooltip(Id id, Rect anchor, std::string_view text, bool immediate = false);
         // Returns true when Enter is pressed. shortcut shows a quiet keycap badge at the right while empty and unfocused.
         bool text_box(Id id, Rect r, std::string &text, std::string_view placeholder, std::string_view icon = {}, std::string_view shortcut = {});
         // Wrapped multiline editor. Enter never submits. Unframed editors use the parent's padding and focus ring.
@@ -341,7 +342,13 @@ namespace lyren::ui {
                 }
             }
         }
-        // Immediately clears keyboard focus and dismisses any open modal, context menu, or popover (e.g. entering mini mode).
+        bool popover_open() const {
+            return bool(popover_);
+        }
+        bool has_active() const {
+            return active_ != 0;
+        }
+        // Immediately clears keyboard focus and dismisses any open modal, context menu, or popover.
         void dismiss_overlays() {
             focus = 0;
             if (!modal_running_) {
@@ -366,7 +373,11 @@ namespace lyren::ui {
         // A question before something that cannot be undone: a title, what it is about (up to three lines), and the
         // button that goes ahead; on_confirm runs once it is pressed.
         void confirm(std::string title, std::string detail, std::string action, std::string icon, std::move_only_function<void()> on_confirm);
-        void toast(std::string text, std::string icon = "info", bool error = false, std::string action_label = {}, std::move_only_function<void()> on_action = {});
+        void toast(std::string text, std::string icon = "info", bool error = false, std::string action_label = {}, std::move_only_function<void()> on_action = {},
+                   std::string key = {});
+        void replace_toast(std::string key, std::string text, std::string icon = "info", bool error = false) {
+            toast(std::move(text), std::move(icon), error, {}, {}, std::move(key));
+        }
 
     private:
         struct Anim {
@@ -408,12 +419,13 @@ namespace lyren::ui {
         };
         struct Toast {
             uint64_t serial = 0;
+            std::string key;
             std::string text, icon;
             bool error = false;
             std::string action_label;
             std::move_only_function<void()> on_action;
             double start = -1, until = 0;
-            bool dismissing = false;
+            bool dismissing = false, reset_timer = false, sized = false;
         };
         struct Tip {
             Id id = 0;

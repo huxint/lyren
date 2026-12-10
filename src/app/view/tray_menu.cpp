@@ -174,7 +174,7 @@ namespace lyren {
         p.rect({card.x + pad, y, inner_w, 1.f}, t.line());
         y += 1.f + 8.f;
 
-        // 4. Compact footer bar: icon-only Desktop lyrics & Mini player toggles on left, Quit on right.
+        // 4. Compact footer bar: icon-only Desktop lyrics toggle on left, Quit on right.
         {
             const float rad = t.radius_s() + 2.f;
             auto icon_toggle = [&](ui::Id id, Rect r, std::string_view icon, bool active, std::string_view tip) {
@@ -199,9 +199,6 @@ namespace lyren {
 
             if (icon_toggle(ui.id("tray-lyrics"), {card.x + pad, y, 30.f, foot_h}, "captions", shell_.desktop.enabled(), tr("Desktop lyrics"))) {
                 shell_.desktop.set_enabled(!shell_.desktop.enabled());
-            }
-            if (icon_toggle(ui.id("tray-mini"), {card.x + pad + 36.f, y, 30.f, foot_h}, "mini-player", shell_.mini(), tr("Mini player"))) {
-                result = Action::toggle_mini;
             }
 
             // Right-aligned icon-only Quit button with danger hover tint and tooltip.

@@ -155,6 +155,28 @@ namespace lyren::ui {
         return {gamma(std::clamp(rgb_lin[0], 0.f, 1.f)), gamma(std::clamp(rgb_lin[1], 0.f, 1.f)), gamma(std::clamp(rgb_lin[2], 0.f, 1.f)), 1};
     }
 
+    Color backdrop_tone(Color c, float min_l, float max_l, float max_c) {
+        const Lab src = oklab(c);
+        const float lightness = std::clamp(src.l, min_l, max_l);
+        const float src_c = std::hypot(src.a, src.b);
+        if (src_c <= 0.008f) {
+            const auto rgb_lin = linear_rgb({lightness, 0.f, 0.f});
+            return {gamma(std::clamp(rgb_lin[0], 0.f, 1.f)), gamma(std::clamp(rgb_lin[1], 0.f, 1.f)), gamma(std::clamp(rgb_lin[2], 0.f, 1.f)), 1.f};
+        }
+        const float angle = std::atan2(src.b, src.a);
+        const float want_c = std::min(max_c, src_c * 1.35f);
+        std::array<float, 3> rgb_lin{};
+        for (float chroma = want_c; chroma >= 0; chroma -= 0.004f) {
+            rgb_lin = linear_rgb({lightness, chroma * std::cos(angle), chroma * std::sin(angle)});
+            if (std::ranges::all_of(rgb_lin, [](float v) {
+                    return v >= 0 && v <= 1;
+                })) {
+                break;
+            }
+        }
+        return {gamma(std::clamp(rgb_lin[0], 0.f, 1.f)), gamma(std::clamp(rgb_lin[1], 0.f, 1.f)), gamma(std::clamp(rgb_lin[2], 0.f, 1.f)), 1.f};
+    }
+
     std::span<const ColorScheme> builtin_schemes() {
         // Complete calibrated palettes with distinct surface depth, colour temperature, and signature accents.
         static const std::array<ColorScheme, 6> schemes{{

@@ -91,6 +91,10 @@ namespace lyren {
         double changed_at() const {
             return changed_at_;
         }
+        // Direction of the most recent track switch (+1 forward, -1 backward).
+        int switch_dir() const {
+            return switch_dir_;
+        }
         // Replaces the queue with list and plays its i-th song.
         void play(const std::vector<Track> &list, int i);
         void play(std::vector<Track> &&list, int i);
@@ -98,6 +102,9 @@ namespace lyren {
         void play_all(const std::vector<Track> &list, bool shuffled);
         // A radio's songs: skipping forward asks on_radio_skip for the next one instead of walking the queue.
         void play_radio(Source source, const std::vector<Track> &songs, int i);
+        bool radio() const {
+            return radio_;
+        }
         bool radio(Source source) const {
             return radio_ && radio_source_ == source;
         }
@@ -266,7 +273,7 @@ namespace lyren {
             bool gapless_queued = false;
         };
 
-        void set_current(int i, bool replacing_queue = false);
+        void set_current(int i, bool replacing_queue = false, int dir = 1);
         void reset_shuffle(bool clear_failures = true);
         void stop_skip_run(std::string_view reason = {});
         void replace(std::vector<Track> list, int i, bool clear_failures = true);
@@ -310,6 +317,7 @@ namespace lyren {
         int current_ = -1;
         Track previous_;
         double changed_at_ = -10;
+        int8_t switch_dir_ = 1;
         bool radio_ = false;
         Source radio_source_ = Source::netease;
         Mode mode_ = Mode::list;

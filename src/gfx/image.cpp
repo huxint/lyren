@@ -862,6 +862,121 @@ namespace lyren::gfx {
         return static_cast<float>(h < 0 ? h + 1 : h);
     }
 
+    Palette extract_palette(const Image &img) {
+        Palette out;
+        if (!img.w || !img.h || img.px.size() < static_cast<size_t>(img.w) * img.h * 4) {
+            return out;
+        }
+        constexpr int hue_bins = 12;
+        struct Bucket {
+            double w = 0, r = 0, g = 0, b = 0, chroma_w = 0;
+        };
+        std::array<Bucket, hue_bins> buckets{};
+        Bucket neutral{};
+        double all_r = 0, all_g = 0, all_b = 0, all_luma = 0;
+        size_t count = 0;
+        const uint32_t sx = std::max(1u, img.w / 24u), sy = std::max(1u, img.h / 24u);
+        for (uint32_t y = 0; y < img.h; y += sy) {
+            const uint8_t *row = img.px.data() + static_cast<size_t>(y) * img.w * 4;
+            for (uint32_t x = 0; x < img.w; x += sx) {
+                const uint8_t *p = row + static_cast<size_t>(x) * 4;
+                if (p[3] < 16) {
+                    continue;
+                }
+                const float inv_a = p[3] < 255 ? 1.f / static_cast<float>(p[3]) : (1.f / 255.f);
+                const float r = std::clamp(p[0] * inv_a, 0.f, 1.f);
+                const float g = std::clamp(p[1] * inv_a, 0.f, 1.f);
+                const float b = std::clamp(p[2] * inv_a, 0.f, 1.f);
+                all_r += r;
+                all_g += g;
+                all_b += b;
+                all_luma += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                ++count;
+                const float mx = std::max({r, g, b}), mn = std::min({r, g, b}), d = mx - mn;
+                if (d < 0.06f) {
+                    neutral.w += 1.0;
+                    neutral.r += r;
+                    neutral.g += g;
+                    neutral.b += b;
+                    continue;
+                }
+                float h = mx == r ? (g - b) / d : mx == g ? (b - r) / d + 2.f : (r - g) / d + 4.f;
+                if (h < 0.f) {
+                    h += 6.f;
+                }
+                const int bin = std::min(hue_bins - 1, static_cast<int>(h * (hue_bins / 6.f)));
+                // Combine area presence with chroma so large pastel backgrounds win the base while vivid accents shine.
+                const double w = 0.35 + 1.65 * static_cast<double>(d) * (0.35 + 0.65 * mx);
+                auto &bk = buckets[static_cast<size_t>(bin)];
+                bk.w += w;
+                bk.r += w * r;
+                bk.g += w * g;
+                bk.b += w * b;
+                bk.chroma_w += w * d;
+            }
+        }
+        if (count == 0) {
+            return out;
+        }
+        const Rgb mean{static_cast<float>(all_r / count), static_cast<float>(all_g / count), static_cast<float>(all_b / count)};
+        out.luma = static_cast<float>(all_luma / count);
+        out.valid = true;
+
+        auto cluster_rgb = [&](int center) -> Rgb {
+            double w = 0, r = 0, g = 0, b = 0;
+            for (int k = -1; k <= 1; ++k) {
+                const auto &bk = buckets[static_cast<size_t>((center + k + hue_bins) % hue_bins)];
+                w += bk.w;
+                r += bk.r;
+                g += bk.g;
+                b += bk.b;
+            }
+            return w > 1e-6 ? Rgb{static_cast<float>(r / w), static_cast<float>(g / w), static_cast<float>(b / w)} : mean;
+        };
+        auto bin_dist = [](int a, int b) {
+            const int d = std::abs(a - b);
+            return std::min(d, hue_bins - d);
+        };
+
+        double hue_total = 0;
+        int best0 = -1;
+        double best0_score = 0;
+        for (int i = 0; i < hue_bins; ++i) {
+            hue_total += buckets[static_cast<size_t>(i)].w;
+            const double score =
+                buckets[static_cast<size_t>((i + hue_bins - 1) % hue_bins)].w * 0.5 + buckets[static_cast<size_t>(i)].w + buckets[static_cast<size_t>((i + 1) % hue_bins)].w * 0.5;
+            if (score > best0_score) {
+                best0_score = score;
+                best0 = i;
+            }
+        }
+        const double total_w = hue_total + neutral.w;
+        const bool colourless = hue_total < 0.14 * total_w || best0 < 0;
+        out.colors[0] = colourless ? mean : cluster_rgb(best0);
+
+        auto pick_accent = [&](int avoid_a, int avoid_b) -> int {
+            int best = -1;
+            double best_s = 0;
+            for (int i = 0; i < hue_bins; ++i) {
+                if ((avoid_a >= 0 && bin_dist(i, avoid_a) <= 1) || (avoid_b >= 0 && bin_dist(i, avoid_b) <= 1)) {
+                    continue;
+                }
+                const double s = buckets[static_cast<size_t>(i)].chroma_w;
+                if (s > best_s) {
+                    best_s = s;
+                    best = i;
+                }
+            }
+            return best_s > 0.008 * total_w ? best : -1;
+        };
+        const int best1 = colourless ? -1 : pick_accent(best0, -1);
+        const int best2 = colourless ? -1 : pick_accent(best0, best1);
+        out.colors[1] = best1 >= 0 ? cluster_rgb(best1) : out.colors[0];
+        out.colors[2] = best2 >= 0 ? cluster_rgb(best2)
+                                   : Rgb{(out.colors[0].r + out.colors[1].r) * 0.5f, (out.colors[0].g + out.colors[1].g) * 0.5f, (out.colors[0].b + out.colors[1].b) * 0.5f};
+        return out;
+    }
+
     namespace {
         bool write_png_rows(png_structp png, png_infop info, uint32_t w, uint32_t h, const uint8_t *rgba) {
             if (setjmp(png_jmpbuf(png))) {

@@ -16,7 +16,7 @@ namespace lyren {
         static constexpr float height = 88, margin = 8;
         struct Layout {
             ui::Rect card;    // the console
-            ui::Rect left;    // song info on pages; lyric aux & active sleep timer on the stage
+            ui::Rect left;    // song info on pages; active sleep timer on the stage
             ui::Rect cover;   // the current song's cover
             ui::Rect caption; // its title and artist, the heart at their right end
             ui::Rect centre;  // the transport and the string
@@ -27,9 +27,8 @@ namespace lyren {
         explicit PlayerBar(Shell &shell)
         : Part(shell) {}
 
-        // stage: how far the now-playing stage is up; on it the console holds lyric aux and active timer on the left,
-        // and song comments beside the queue on the right.
-        void draw(ui::Ui &ui, ui::Rect strip, float stage);
+        // stage: how far the now-playing stage is up; chrome: visibility factor (fades during fullscreen idle).
+        void draw(ui::Ui &ui, ui::Rect strip, float stage, float chrome = 1.f);
 
     private:
         void stage_left(ui::Ui &ui, ui::Rect r, float stage);

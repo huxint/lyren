@@ -186,7 +186,6 @@ add_library(
     src/app/view/side_panel.cpp
     src/app/view/comments_view.cpp
     src/app/view/player_bar.cpp
-    src/app/view/mini_player.cpp
     src/app/view/lyric_card.cpp
     src/app/view/stage.cpp
     src/app/view/desktop.cpp
@@ -200,9 +199,7 @@ add_wayland_protocols(
     ${WP_DIR}/staging/cursor-shape/cursor-shape-v1.xml
     ${WP_DIR}/staging/fractional-scale/fractional-scale-v1.xml
     ${WP_DIR}/staging/xdg-activation/xdg-activation-v1.xml
-    ${WP_DIR}/staging/xdg-toplevel-tag/xdg-toplevel-tag-v1.xml
     ${WP_DIR}/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml
-    ${WP_DIR}/unstable/xdg-output/xdg-output-unstable-v1.xml
     ${WP_DIR}/unstable/text-input/text-input-unstable-v3.xml
     ${CMAKE_SOURCE_DIR}/protocols/wlr-layer-shell-unstable-v1.xml)
 add_shaders(lyren_ui shaders/ui.vert shaders/ui.frag)

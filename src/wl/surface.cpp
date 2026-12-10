@@ -1,7 +1,5 @@
 #include "wl/surface.hpp"
 
-#include <algorithm>
-
 #include "wl/display.hpp"
 
 namespace lyren::wl {
@@ -9,22 +7,7 @@ namespace lyren::wl {
     static Surface *self(void *data) {
         return static_cast<Surface *>(data);
     }
-    static Surface *from_sink(void *data) {
-        return static_cast<Surface *>(static_cast<SurfaceSink *>(data));
-    }
 
-    static const wl_surface_listener surface_listener{
-        .enter =
-            [](void *d, wl_surface *, wl_output *out) {
-                from_sink(d)->output_enter(out);
-            },
-        .leave =
-            [](void *d, wl_surface *, wl_output *out) {
-                from_sink(d)->output_leave(out);
-            },
-        .preferred_buffer_scale = [](void *, wl_surface *, int32_t) {},
-        .preferred_buffer_transform = [](void *, wl_surface *, uint32_t) {},
-    };
     static const wp_fractional_scale_v1_listener fractional_listener{
         .preferred_scale =
             [](void *d, wp_fractional_scale_v1 *, uint32_t scale) {
@@ -42,7 +25,7 @@ namespace lyren::wl {
     Surface::Surface(Display &display)
     : display_(display) {
         surface_ = wl_compositor_create_surface(display_.compositor);
-        wl_surface_add_listener(surface_, &surface_listener, static_cast<SurfaceSink *>(this));
+        wl_surface_set_user_data(surface_, static_cast<SurfaceSink *>(this));
         viewport_ = wp_viewporter_get_viewport(display_.viewporter, surface_);
         fractional_ = wp_fractional_scale_manager_v1_get_fractional_scale(display_.fractional_scale, surface_);
         wp_fractional_scale_v1_add_listener(fractional_, &fractional_listener, this);
@@ -58,21 +41,6 @@ namespace lyren::wl {
         wp_fractional_scale_v1_destroy(fractional_);
         wp_viewport_destroy(viewport_);
         wl_surface_destroy(surface_);
-    }
-
-    void Surface::output_enter(wl_output *out) {
-        if (!out) {
-            return;
-        }
-        std::erase(outputs_, out);
-        if (outputs_.size() == outputs_.capacity()) {
-            outputs_.erase(outputs_.begin());
-        }
-        outputs_.push_back(out);
-    }
-
-    void Surface::output_leave(wl_output *out) {
-        std::erase(outputs_, out);
     }
 
     void Surface::preferred_scale(uint32_t scale120) {

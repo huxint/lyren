@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -36,6 +37,17 @@ namespace lyren::gfx {
 
     // The cover's most prominent hue (0..1), or a negative value for a colourless image.
     float dominant_hue(const Image &img);
+
+    struct Rgb {
+        float r = 0, g = 0, b = 0;
+    };
+    struct Palette {
+        std::array<Rgb, 3> colors{}; // [0] base wash, [1] primary accent cloud, [2] secondary accent cloud
+        float luma = 0.3f;           // mean perceived brightness 0..1 for backdrop gain calibration
+        bool valid = false;
+    };
+    // Extracts 3 representative cover colours and average brightness for the stage backdrop.
+    Palette extract_palette(const Image &img);
 
     // Encodes a premultiplied RGBA8 image to PNG bytes in memory (empty on error).
     std::string encode_png(const Image &img);

@@ -12,6 +12,7 @@ namespace lyren::wl {
     class Display;
 
     enum class Cursor : uint32_t {
+        hidden = 0,
         arrow = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT,
         pointer = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER,
         text = WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_TEXT,

@@ -118,7 +118,7 @@ namespace lyren {
         if (next && !silent_) {
             enqueue_missing();
         }
-        env_.notify(std::string(lyren::tr(next ? "Pinned for offline playback" : "Removed offline pin")), next ? "pin" : "pin-off");
+        env_.notify_keyed("offline", std::string(lyren::tr(next ? "Cached for offline playback" : "Removed offline cache")), next ? "pin" : "pin-off");
     }
 
     void Pins::pin_tracks(std::span<const Track> tracks) {
@@ -130,7 +130,7 @@ namespace lyren {
         if (!silent_) {
             enqueue_missing();
         }
-        env_.notify(std::string(lyren::tr("Pinned for offline playback")), "pin");
+        env_.notify_keyed("offline", std::string(lyren::tr("Cached for offline playback")), "pin");
     }
 
     void Pins::unpin_tracks(std::span<const Track> tracks) {
@@ -139,7 +139,7 @@ namespace lyren {
         }
         env_.store->set_track_pins(tracks, false);
         reload();
-        env_.notify(std::string(lyren::tr("Removed offline pin")), "pin-off");
+        env_.notify_keyed("offline", std::string(lyren::tr("Removed offline cache")), "pin-off");
     }
 
     void Pins::toggle_pin_list(const Card &list, std::span<const Track> tracks) {
@@ -152,7 +152,7 @@ namespace lyren {
         if (next && !silent_) {
             enqueue_missing();
         }
-        env_.notify(std::string(lyren::tr(next ? "Pinned for offline playback" : "Removed offline pin")), next ? "pin" : "pin-off");
+        env_.notify_keyed("offline", std::string(lyren::tr(next ? "Cached for offline playback" : "Removed offline cache")), next ? "pin" : "pin-off");
     }
 
     void Pins::note_cached(const Track &track, std::string_view cache_key) {

@@ -365,16 +365,24 @@ namespace lyren {
             }
             const ui::Id art_id = ui.id("island-artwork");
             const auto press = ui.interact(art_id, a.inset(-4));
-            if (press.hovered && track && open < 0.5f) {
+            const bool can_toggle = track && open < 0.5f;
+            const bool can_open = movable && open >= 0.5f && bool(shell_.window.show);
+            if (press.hovered && (can_toggle || can_open)) {
                 ui.cursor = wl::Cursor::pointer;
             }
-            if (const float ahot = ui.anim_zero(art_id, press.hovered && track && open < 0.5f ? 1.f : 0.f, ui::pace::quick); ahot > 0.01f) {
+            if (const float ahot = ui.anim_zero(art_id, press.hovered && (can_toggle || can_open) ? 1.f : 0.f, ui::pace::quick); ahot > 0.01f) {
                 p.rect(a, {0, 0, 0, 0.35f * ahot}, r);
-                p.icon(playback_.playing() ? "pause-fill" : "play-fill", ui::center(a, 12, 12), white.with_alpha(ahot));
+                const std::string_view icon = can_toggle ? (playback_.playing() ? "pause-fill" : "play-fill") : "maximize";
+                const float isz = can_toggle ? 12.f : 16.f;
+                p.icon(icon, ui::center(a, isz, isz), white.with_alpha(ahot));
             }
             drag_island(press);
-            if (press.clicked && track && open < 0.5f && !island_.dragged) {
-                playback_.toggle();
+            if (press.clicked && !island_.dragged) {
+                if (can_toggle) {
+                    playback_.toggle();
+                } else if (can_open) {
+                    shell_.window.show();
+                }
             }
         }
 

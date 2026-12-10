@@ -117,10 +117,6 @@ namespace lyren {
         if (has_update) {
             p.rect({settings_btn.right() - 7, settings_btn.y + 3, 6, 6}, t.accent, 3);
         }
-        const Rect mini_btn = ui::cut_right(r, 38);
-        if (ui.icon_button(ui.id("mini-player"), ui::center(mini_btn, 30, 30), "mini-player", 17, false, lyren::tr("Mini player"))) {
-            shell_.set_mini(true);
-        }
         if (any_accounts) {
             const Rect account = ui::cut_right(r, 38);
             if (const auto &mine = shelf().account; mine && env_.has_account(browser_.active(), browser_.active_key().instance)) {
@@ -289,7 +285,7 @@ namespace lyren {
             {Page::liked, "heart", "Liked songs"},
             {Page::recent, "history", "Recently played"},
             {Page::collection, "star", "My collection"},
-            {Page::pinned, "pin", "Pinned offline"},
+            {Page::pinned, "pin", "Offline songs"},
             {Page::local, "folder", "Local library"},
             {Page::stats, "bar-chart", "Listening stats"},
             {Page::settings, "settings", "Settings"},
@@ -608,7 +604,7 @@ namespace lyren {
                                                  {Page::liked, "heart", lyren::tr("Liked songs")},
                                                  {Page::recent, "history", lyren::tr("Recently played")},
                                                  {Page::collection, "star", lyren::tr("My collection")},
-                                                 {Page::pinned, "pin", lyren::tr("Pinned offline")},
+                                                 {Page::pinned, "pin", lyren::tr("Offline songs")},
                                                  {Page::cloud, "cloud", lyren::tr("My cloud")}});
         constexpr size_t discover = 5; // the entries before "My music"
         std::inplace_vector<Nav, entries.size()> nav;

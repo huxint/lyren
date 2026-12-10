@@ -34,6 +34,9 @@ namespace lyren::ui {
     // An accent for a cover's hue (0..1): calibrated OKLab lightness and chroma per hue band so dark mode stays calm
     // without neon spikes and light mode preserves crisp contrast.
     Color accent_for_hue(float hue, bool dark);
+    // Calibrates a cover colour for the stage backdrop: clamps OKLab lightness to [min_l, max_l] so white lyrics remain
+    // legible on both pale and pitch-black covers while preserving the cover's hue character.
+    Color backdrop_tone(Color c, float min_l = 0.22f, float max_l = 0.36f, float max_c = 0.11f);
 
     // Complete surface & text palette for a built-in or user-supplied color scheme.
     struct ColorScheme {

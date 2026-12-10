@@ -24,6 +24,7 @@ namespace lyren {
             bool error = false;
             std::string action_label;
             std::move_only_function<void()> on_action;
+            std::string key;
         };
 
         Loop &loop;
@@ -85,9 +86,13 @@ namespace lyren {
                 prefetch_image(card.cover, 160, true);
             }
         }
-        void notify(std::string text, std::string icon = "info", bool error = false, std::string action_label = {}, std::move_only_function<void()> on_action = {}) {
-            notices.push_back({std::move(text), std::move(icon), error, std::move(action_label), std::move(on_action)});
+        void notify(std::string text, std::string icon = "info", bool error = false, std::string action_label = {}, std::move_only_function<void()> on_action = {},
+                    std::string key = {}) {
+            notices.push_back({std::move(text), std::move(icon), error, std::move(action_label), std::move(on_action), std::move(key)});
             redraw();
+        }
+        void notify_keyed(std::string key, std::string text, std::string icon = "info", bool error = false) {
+            notify(std::move(text), std::move(icon), error, {}, {}, std::move(key));
         }
     };
 

@@ -262,7 +262,7 @@ namespace lyren {
                 case Page::stats:
                     return {.title = "Listening stats", .subtitle = "Local listening across all platforms"};
                 case Page::pinned:
-                    return {.title = "Pinned offline", .subtitle = "Kept in local audio cache"};
+                    return {.title = "Offline songs", .subtitle = "Cached locally for offline playback"};
                 case Page::local:
                     return {.title = "Local library", .subtitle = "Audio files on this device"};
                 case Page::fm:

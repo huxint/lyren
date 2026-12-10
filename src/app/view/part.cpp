@@ -370,16 +370,16 @@ namespace lyren {
         return song;
     }
 
-    void Part::play_mode_button(ui::Ui &ui, ui::Id id, Rect r, float icon_size, bool toast) {
+    void Part::play_mode_button(ui::Ui &ui, ui::Id id, Rect r, float icon_size) {
         static constexpr std::array<std::string_view, 3> icons{"repeat", "repeat-1", "shuffle"};
         static constexpr std::array<std::string_view, 3> names{"Repeat all", "Repeat one", "Shuffle"};
+        const bool radio = playback_.radio();
+        ui::Enabled live(ui, !radio);
         const auto mode = static_cast<size_t>(playback_.mode());
-        if (ui.icon_button(id, r, icons[mode], icon_size, playback_.mode() != PlayMode::list, lyren::tr(names[mode]))) {
+        if (ui.icon_button(id, r, icons[mode], icon_size, !radio && playback_.mode() != PlayMode::list, lyren::tr(names[mode]))) {
             const size_t next = (mode + 1) % icons.size();
             playback_.set_mode(static_cast<PlayMode>(next));
-            if (toast) {
-                ui.toast(std::string(lyren::tr(names[next])), std::string(icons[next]));
-            }
+            ui.tooltip(id, r, lyren::tr(names[next]), true);
         }
     }
 

@@ -823,10 +823,28 @@ namespace lyren::ui {
                    });
     }
 
-    void Ui::toast(std::string text, std::string icon, bool error, std::string action_label, std::move_only_function<void()> on_action) {
-        toasts_.push_back({++toast_serial_, std::move(text), std::move(icon), error, std::move(action_label), std::move(on_action)});
-        if (toasts_.size() > 3) {
-            toasts_.erase(toasts_.begin());
+    void Ui::toast(std::string text, std::string icon, bool error, std::string action_label, std::move_only_function<void()> on_action, std::string key) {
+        auto it = std::ranges::find_if(toasts_, [&](const Toast &ts) {
+            if (ts.dismissing) {
+                return false;
+            }
+            if (!key.empty()) {
+                return ts.key == key;
+            }
+            return ts.key.empty() && ts.text == text && ts.icon == icon && ts.error == error && ts.action_label.empty() && action_label.empty();
+        });
+        if (it != toasts_.end()) {
+            it->text = std::move(text);
+            it->icon = std::move(icon);
+            it->error = error;
+            it->action_label = std::move(action_label);
+            it->on_action = std::move(on_action);
+            it->reset_timer = true;
+        } else {
+            toasts_.push_back({++toast_serial_, std::move(key), std::move(text), std::move(icon), error, std::move(action_label), std::move(on_action)});
+            if (toasts_.size() > 3) {
+                toasts_.erase(toasts_.begin());
+            }
         }
         redraw_ = true;
     }
@@ -844,8 +862,14 @@ namespace lyren::ui {
         for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
             Toast &ts = *it;
             const bool has_action = !ts.action_label.empty() && (bool(ts.on_action) || ts.dismissing);
+            const double dur = ts.error ? 6 : has_action ? 5 : 3;
             if (ts.start < 0) {
-                ts.start = now, ts.until = now + (ts.error ? 6 : has_action ? 5 : 3);
+                ts.start = now;
+                ts.until = now + dur;
+                ts.reset_timer = false;
+            } else if (ts.reset_timer) {
+                ts.until = now + dur;
+                ts.reset_timer = false;
             }
             float in = progress(ts.start, 320);
             float out = 1;
@@ -858,14 +882,17 @@ namespace lyren::ui {
             const float extra = has_action ? action_w + 4.f : 0.f;
             const float max_tw = std::max(80.f, width - 160 - extra);
             const float tw = std::min(p_->measure(ts.text, st), max_tw);
-            const float total_w = tw + 56 + extra;
+            const float target_w = tw + 56 + extra;
+            const float total_w = ts.sized ? spring(sub_id(id("toast-w"), ts.serial), target_w, 180.f) : target_w;
+            ts.sized = true;
             Rect r{(width - total_w) / 2, y - 40 + (1 - in) * 16, total_w, 40};
             p_->set_alpha(in * out);
             p_->shadow({r.x, r.y + 6, r.w, r.h}, t.round(r.h), 24, t.shadow.with_alpha(0.8f));
             p_->shadow({r.x, r.y + 1.5f, r.w, r.h}, t.round(r.h), 4, t.shadow.with_alpha(0.42f));
             p_->rect(r, t.elevated, t.round(r.h), t.surface_edge(1.3f), 1);
             p_->icon(ts.icon, {r.x + 16, r.y + 12, 16, 16}, ts.error ? t.danger : t.accent);
-            p_->text_in({r.x + 40, r.y, tw + 1, r.h}, ts.text, st);
+            const float text_w = std::max(0.f, total_w - 56 - extra);
+            p_->text_in({r.x + 40, r.y, text_w + 1, r.h}, ts.text, st);
             if (has_action) {
                 layer_ = Layer::toast;
                 if (!ts.dismissing) {
@@ -903,15 +930,21 @@ namespace lyren::ui {
         }
     }
 
-    void Ui::tooltip(Id id, Rect anchor, std::string_view text) {
+    void Ui::tooltip(Id id, Rect anchor, std::string_view text, bool immediate) {
         if (text.empty()) {
             return;
         }
         tip_asked_ = true;
         if (tip_.id != id) {
-            tip_ = {id, anchor, std::string(text), now};
+            tip_ = {id, anchor, std::string(text), immediate ? now - 10.0 : now};
         } else {
             tip_.anchor = anchor;
+            if (tip_.text != text) {
+                tip_.text.assign(text);
+            }
+            if (immediate) {
+                tip_.since = now - 10.0;
+            }
         }
     }
 
@@ -930,6 +963,9 @@ namespace lyren::ui {
                 tip_shown_ = tip_;
             } else {
                 tip_shown_.anchor = tip_.anchor;
+                if (tip_shown_.text != tip_.text) {
+                    tip_shown_.text = tip_.text;
+                }
             }
         }
         const float shown = anim_zero(id("tooltip"), due ? 1 : 0, due ? 140 : 100);

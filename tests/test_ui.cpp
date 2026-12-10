@@ -474,3 +474,68 @@ TEST_CASE("confirm dialog keyboard focus ring gating and critically-damped wheel
     }
     CHECK(prev_off == doctest::Approx(240.f));
 }
+
+TEST_CASE("tooltips refresh text in place, honour immediate mode, and keyed toasts replace without stacking") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    Painter painter(shaper, fonts);
+    painter.record(true);
+    std::string theme_errors;
+    Theme theme = Theme::from(Config{}, theme_errors);
+    theme.motion = 0.f;
+    Ui ui;
+    double now = 1.0;
+
+    auto drew_text = [&](std::string_view s) {
+        return std::ranges::any_of(painter.runs(), [&](const Painter::Run &r) {
+            return !r.icon && r.text == s && r.alpha > 0.5f;
+        });
+    };
+    auto count_text = [&](std::string_view s) {
+        return std::ranges::count_if(painter.runs(), [&](const Painter::Run &r) {
+            return !r.icon && r.text == s && r.alpha > 0.5f;
+        });
+    };
+
+    const Rect btn{100.f, 200.f, 32.f, 32.f};
+    auto tip_frame = [&](Id id, std::string_view text, bool immediate, double dt) {
+        now += dt;
+        FrameInput in{.x = btn.x + 16.f, .y = btn.y + 16.f, .inside = true};
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 640.f, 480.f, now, in);
+        if (!text.empty()) {
+            ui.tooltip(id, btn, text, immediate);
+        }
+        ui.end();
+    };
+
+    // 1. Live text update on the same hovered id (e.g. play mode, mute, sleep countdown).
+    const Id mode_id = ui.id("mode");
+    tip_frame(mode_id, "Repeat all", false, 0.016);
+    CHECK_FALSE(drew_text("Repeat all"));
+    tip_frame(mode_id, "Repeat all", false, 0.65);
+    CHECK(drew_text("Repeat all"));
+    tip_frame(mode_id, "Repeat one", false, 0.016);
+    CHECK(drew_text("Repeat one"));
+    CHECK_FALSE(drew_text("Repeat all"));
+
+    // 2. Immediate mode bypasses the 0.6s hover delay on a fresh widget.
+    tip_frame(0, {}, false, 1.0); // let previous tooltip clear and cool down past 0.4s
+    const Id fresh_id = ui.id("fresh-mode");
+    tip_frame(fresh_id, "Shuffle", true, 0.016);
+    CHECK(drew_text("Shuffle"));
+
+    // 3. Keyed toasts replace in place without stacking or evicting unrelated toasts, and duplicate unkeyed toasts dedupe.
+    ui.toast("Network error", "circle-alert", true);
+    ui.replace_toast("sleep", "Sleep timer set for 15 min", "clock");
+    ui.replace_toast("sleep", "Sleep timer set for 30 min", "clock");
+    ui.replace_toast("sleep", "Sleep timer cancelled", "clock");
+    ui.toast("Copied to clipboard", "copy");
+    ui.toast("Copied to clipboard", "copy");
+    tip_frame(0, {}, false, 0.016);
+    CHECK(drew_text("Network error"));
+    CHECK(drew_text("Sleep timer cancelled"));
+    CHECK_FALSE(drew_text("Sleep timer set for 15 min"));
+    CHECK_FALSE(drew_text("Sleep timer set for 30 min"));
+    CHECK(count_text("Copied to clipboard") == 1);
+}

@@ -76,26 +76,13 @@ namespace lyren {
         double now() const {
             return elapsed(Clock::now());
         }
-        bool has_primary() const {
-            return window_ || mini_layer_;
-        }
-        bool use_mini_layer() const {
-            return shell_.mini() && display_.layer_shell != nullptr && script_.empty();
-        }
         void open_external(std::string_view target);
-        wl::LayerSurface::Callbacks mini_layer_callbacks();
-        wl_output *current_mini_output() const;
-        void switch_mini_drag_output(wl_output *target_out);
-        void release_mini_grab();
-        void sync_mini_output();
-        void create_primary(wl_surface *activation_source = nullptr, wl_output *preferred_output = nullptr);
-        void destroy_primary(std::unique_ptr<wl::Window> *keep_win = nullptr, std::unique_ptr<wl::LayerSurface> *keep_layer = nullptr);
+        void create_window();
+        void destroy_window();
         void handle_close();
         void hide_window();
         void show_window(std::string_view token, wl_surface *source = nullptr);
         void toggle_window();
-        void schedule_mode_sync();
-        void sync_window_mode(wl_surface *activation_source = nullptr);
         void update_tray();
         ui::Theme resolve_theme(double now, bool &accent_moving);
         void on_playback_publish();
@@ -108,7 +95,7 @@ namespace lyren {
         template <class Pass>
         bool run_passes(Surface &surf, Pass &&pass);
         void render();
-        ui::Rect build(double now);
+        void build(double now);
         // stage: how far the now-playing stage is up; the title bar keeps only the window buttons on it.
         void titlebar(ui::Rect bar, float stage);
         bool window_button(ui::Id id, ui::Rect r, std::string_view icon, float size, bool close, float active);
@@ -127,7 +114,6 @@ namespace lyren {
         void on_tray_pointer(const wl::PointerEvent &e);
         void on_tray_key(const wl::KeyEvent &e);
         void on_pointer(const wl::PointerEvent &e);
-        void on_mini_pointer(const wl::PointerEvent &e, bool from_grab = false);
         void on_key(const wl::KeyEvent &e);
         void on_text_input(const wl::TextInputEvent &e);
         void note_input();
@@ -155,14 +141,7 @@ namespace lyren {
         text::FontSpec loaded_fonts_;
         std::optional<text::FontSpec> font_preview_;
         bool closing_ = false;
-        bool mode_sync_pending_ = false;
         std::unique_ptr<wl::Window> window_;
-        std::unique_ptr<wl::LayerSurface> mini_layer_;
-        wl_output *mini_layer_output_ = nullptr;
-        std::unique_ptr<wl::LayerSurface> mini_grab_layer_;
-        gfx::Target *mini_grab_target_ = nullptr;
-        wl_output *mini_grab_output_ = nullptr;
-        wl_output *mini_pending_output_ = nullptr;
         std::unique_ptr<wl::LayerSurface> lyrics_;
         std::unique_ptr<wl::LayerSurface> tray_menu_;
         ConfigWatcher watcher_;

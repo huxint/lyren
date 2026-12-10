@@ -23,6 +23,7 @@ namespace lyren {
             bool ready = false, failed = false;
             double ready_at = 0; // for the fade-in; for failures, when to try again
             float hue = -1;      // dominant hue, negative for colourless images
+            gfx::Palette palette{};
             uint32_t px = 0;
             uint32_t w = 0, h = 0; // texture size; a picture keeps its aspect
             size_t bytes = 0;      // pixel bytes, reserved until decoding completes
@@ -104,8 +105,8 @@ namespace lyren {
         size_t budget() const;
         void mark_tier(std::string_view url, uint32_t extra, bool present);
         // transient: the download failed in the network or on the server, not in the image itself.
-        void complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const std::string &error,
-                      bool transient);
+        void complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const gfx::Palette &palette,
+                      const std::string &error, bool transient);
         void start_rgba_http(uint64_t id, std::string req_url, uint32_t px, bool upgraded);
         void complete_rgba(uint64_t id, gfx::Image image);
 

@@ -2435,7 +2435,7 @@ namespace lyren {
         std::inplace_vector<ActionSpec, 6> actions;
         auto add_pin = [&](std::string_view id, const Card &card_ref) {
             const bool pinned = pins_.is_list_pinned(card_ref);
-            actions.push_back({id, pinned ? "pin-off" : "pin", lyren::tr(pinned ? "Unpin offline" : "Pin offline"),
+            actions.push_back({id, pinned ? "pin-off" : "pin", lyren::tr(pinned ? "Remove offline cache" : "Cache offline"),
                                [this, card = card_ref, list](Rect) {
                                    if (list) {
                                        pins_.toggle_pin_list(card, list->tracks);
@@ -3138,7 +3138,7 @@ namespace lyren {
             } else if (tracks.empty()) {
                 list_was_loading_ = false;
                 if (page == Page::pinned) {
-                    empty(ui, body, "pin", lyren::tr("No pinned songs yet"), lyren::tr("Pin songs or playlists to keep them available offline"));
+                    empty(ui, body, "pin", lyren::tr("No offline songs yet"), lyren::tr("Cache songs or playlists to keep them available offline"));
                 } else if (page == Page::local_playlist) {
                     empty(ui, body, "list-music", lyren::tr("No songs here yet"), lyren::tr("Add songs from any platform or import a playlist"));
                 } else {

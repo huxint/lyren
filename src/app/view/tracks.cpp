@@ -954,7 +954,7 @@ namespace lyren {
                 const bool all_pinned = std::ranges::all_of(*songs, [&](const Track &tr) {
                     return tr.source == Source::local || pins_.is_pinned(tr);
                 });
-                add(all_pinned ? "pin-off" : "pin", all_pinned ? "Unpin offline" : "Pin offline", [this, songs, all_pinned] {
+                add(all_pinned ? "pin-off" : "pin", all_pinned ? "Remove offline cache" : "Cache offline", [this, songs, all_pinned] {
                     if (all_pinned) {
                         pins_.unpin_tracks(*songs);
                     } else {
@@ -1110,7 +1110,7 @@ namespace lyren {
         });
         if (track.source != Source::local) {
             const bool pinned = pins_.is_pinned(track);
-            add(pinned ? "pin-off" : "pin", pinned ? "Unpin offline" : "Pin offline", [this, track] {
+            add(pinned ? "pin-off" : "pin", pinned ? "Remove offline cache" : "Cache offline", [this, track] {
                 pins_.toggle_pin(track);
             });
         }

@@ -32,6 +32,10 @@ namespace lyren {
         void cancel_selection();
         // How far the stage is up, 0..1.
         float raised(ui::Ui &ui);
+        // Fullscreen chrome visibility, 0..1 (always 1 outside fullscreen).
+        float chrome() const {
+            return chrome_;
+        }
         // Secondary lyric tracks (none / translation / romanization / both).
         LyricAux aux() const {
             return aux_;
@@ -46,8 +50,8 @@ namespace lyren {
         // page: the space the stage has for its cover and lyrics. Returns how far its wide layout is in, 0..1: a large
         // cover beside the lyrics, rather than a small one above them.
         float fit(ui::Ui &ui, ui::Rect page);
-        // The stage over the window, k of the way up.
-        void draw(ui::Ui &ui, ui::Rect window, ui::Rect page, float k, float wide);
+        // The stage over the window, k of the way up; strip is the player bar's area (container-transform origin).
+        void draw(ui::Ui &ui, ui::Rect window, ui::Rect strip, ui::Rect page, float k, float wide);
         // The cover, title, artist and heart of the current song, which move between the player (np 0) and the stage
         // (np 1). strip: the player's.
         void art(ui::Ui &ui, ui::Rect strip, ui::Rect page, float np, float wide);
@@ -80,14 +84,19 @@ namespace lyren {
         };
 
         // centered: 0 lines start at the left, 1 they are centred. wrap_w: settled column width for lyric wrapping.
-        void lyrics(ui::Ui &ui, ui::Rect r, float centered, float wrap_w);
+        void lyrics(ui::Ui &ui, ui::Rect r, float centered, float wrap_w, float stage_k);
+        void update_chrome(ui::Ui &ui, ui::Rect strip, float up);
         void show_audio_info(ui::Ui &ui);
         void show_lyric_card(ui::Ui &ui);
         void export_lyric_card(std::shared_ptr<LyricCard> card, bool copy, uint32_t serial);
 
         std::shared_ptr<int> life_ = std::make_shared<int>(0);
-        bool open_ = false, wide_ = true, fullscreen_ = false;
+        bool open_ = false, wide_ = true, fullscreen_ = false, was_fullscreen_ = false;
         FullscreenOrigin fullscreen_origin_ = FullscreenOrigin::none;
+        float fs_k_ = 0.f, chrome_ = 1.f;
+        double last_activity_ = -10.0;
+        float last_px_ = -1.f, last_py_ = -1.f;
+        ui::Rect aux_rect_{};
         bool selecting_ = false, need_scroll_freeze_ = false, exporting_ = false;
         std::inplace_vector<size_t, 10> selected_;
         uint64_t selection_revision_ = 0;

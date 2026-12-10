@@ -41,30 +41,19 @@ namespace lyren::wl {
             },
     };
 
-    Window::Window(Display &display, Callbacks cb, int width, int height, int normal_w, int normal_h, bool mini)
+    Window::Window(Display &display, Callbacks cb, int width, int height)
     : Surface(display),
       cb_(std::move(cb)),
       width_(width),
       height_(height),
-      normal_w_(normal_w > 0 ? normal_w : width),
-      normal_h_(normal_h > 0 ? normal_h : height),
-      mini_w_(mini ? width : 360),
-      mini_h_(mini ? height : 136),
-      mini_(mini) {
+      normal_w_(width),
+      normal_h_(height) {
         xdg_surface_ = xdg_wm_base_get_xdg_surface(display_.wm_base, surface_);
         xdg_surface_add_listener(xdg_surface_, &xdg_surface_listener_, this);
         toplevel_ = xdg_surface_get_toplevel(xdg_surface_);
         xdg_toplevel_add_listener(toplevel_, &toplevel_listener, this);
         xdg_toplevel_set_app_id(toplevel_, "lyren");
-        if (display_.toplevel_tag) {
-            xdg_toplevel_tag_manager_v1_set_toplevel_tag(display_.toplevel_tag, toplevel_, mini_ ? "mini-player" : "main");
-        }
-        if (mini_) {
-            xdg_toplevel_set_min_size(toplevel_, mini_w_, mini_h_);
-            xdg_toplevel_set_max_size(toplevel_, mini_w_, mini_h_);
-        } else {
-            xdg_toplevel_set_min_size(toplevel_, 720, 480);
-        }
+        xdg_toplevel_set_min_size(toplevel_, 720, 480);
         if (display_.decoration) {
             decoration_ = zxdg_decoration_manager_v1_get_toplevel_decoration(display_.decoration, toplevel_);
             zxdg_toplevel_decoration_v1_add_listener(decoration_, &decoration_listener, this);
@@ -187,7 +176,7 @@ namespace lyren::wl {
 
     // The work area; only the initial size has to fit inside it.
     void Window::configure_bounds(int w, int h) {
-        if (!configured_ && !mini_ && w > 0 && h > 0) {
+        if (!configured_ && w > 0 && h > 0) {
             width_ = normal_w_ = std::min(width_, w), height_ = normal_h_ = std::min(height_, h);
         }
     }
@@ -198,20 +187,10 @@ namespace lyren::wl {
 
     void Window::surface_configure(uint32_t serial) {
         const bool normal = !pending_max_ && !pending_full_ && !pending_tiled_;
-        if (mini_) {
-            if (normal) {
-                width_ = mini_w_;
-                height_ = mini_h_;
-            } else {
-                width_ = pending_w_ > 0 ? pending_w_ : mini_w_;
-                height_ = pending_h_ > 0 ? pending_h_ : mini_h_;
-            }
-        } else {
-            width_ = pending_w_ > 0 ? pending_w_ : normal ? normal_w_ : width_;
-            height_ = pending_h_ > 0 ? pending_h_ : normal ? normal_h_ : height_;
-            if (normal) {
-                normal_w_ = width_, normal_h_ = height_;
-            }
+        width_ = pending_w_ > 0 ? pending_w_ : normal ? normal_w_ : width_;
+        height_ = pending_h_ > 0 ? pending_h_ : normal ? normal_h_ : height_;
+        if (normal) {
+            normal_w_ = width_, normal_h_ = height_;
         }
         maximized_ = pending_max_, fullscreen_ = pending_full_, activated_ = pending_act_, tiled_ = pending_tiled_;
         ack_serial_ = serial;

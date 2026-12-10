@@ -12,7 +12,6 @@ namespace lyren {
             none,
             dismiss,
             show_window,
-            toggle_mini,
             quit,
         };
 

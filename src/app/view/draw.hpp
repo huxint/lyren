@@ -597,7 +597,7 @@ namespace lyren {
         ui.pop_clip();
     }
 
-    // Alignment snap guides drawn while dragging a floating desktop overlay (lyrics or mini player).
+    // Alignment snap guides drawn while dragging a floating desktop lyrics overlay.
     inline void draw_snap_guides(ui::Ui &ui, ui::Id id, ui::Rect panel, float radius, float surface_w, float surface_h, DesktopSnap snap, bool dragging) {
         const float visible = ui.anim(id, dragging && (snap.x != DesktopAnchor::none || snap.y != DesktopAnchor::none) ? 1.f : 0.f, 140);
         if (visible <= 0.f) {

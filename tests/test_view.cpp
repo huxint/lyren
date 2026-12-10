@@ -86,7 +86,7 @@ TEST_CASE("navigation renders the current page and content in both themes") {
         scene.shell.stage.show(true);
         scene.draw();
         const auto stage = scene.draw();
-        CHECK(drew(stage, "Now playing"));
+        CHECK(scene.find("chevron-down", true) != nullptr);
         CHECK(drew(stage, "Paper Planes Over the Harbour at Dawn"));
         scene.trace("stage-" + tag);
     }
@@ -1383,7 +1383,7 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     CHECK(drew(narrow_settled, "Most played"));
     scene.draw(1180, 760);
 
-    // 3. Offline pinning: pin an album from its header button and inspect Pinned offline page.
+    // 3. Offline caching: cache an album from its header button and inspect Offline songs page.
     scene.shell.browser.open(Card{.kind = CardKind::album, .source = Source::netease, .id = "alb-1", .title = "Harbour Tapes"});
     scene.draw();
     const auto *pin_icon = scene.find("pin", true);
@@ -1402,7 +1402,7 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
 
     scene.shell.browser.open(Page::pinned);
     const auto pinned_runs = scene.draw();
-    CHECK(drew(pinned_runs, "Pinned offline"));
+    CHECK(drew(pinned_runs, "Offline songs"));
     CHECK(drew(pinned_runs, "Night Train"));
 
     // 4. Accountless Local source does not appear in AccountDialog.
@@ -2271,9 +2271,8 @@ TEST_CASE("stage lyric card selection previews and exports PNG to clipboard and 
     };
 
     for (size_t expected = 1; expected <= 2; ++expected) {
-        const auto *bar_btn = scene.find("image", true);
-        REQUIRE(bar_btn != nullptr);
-        scene.click(*bar_btn);
+        scene.shell.stage.start_selection(0);
+        scene.draw();
         REQUIRE(scene.shell.stage.selecting());
         create_btn = scene.find("Create card");
         REQUIRE(create_btn != nullptr);
@@ -2319,45 +2318,19 @@ TEST_CASE("stage lyric card selection previews and exports PNG to clipboard and 
     CHECK_FALSE(scene.shell.stage.selecting());
 }
 
-TEST_CASE("mini player mode, customizable shortcuts, single-key toggle, CLI copy, and track notifications setting") {
+TEST_CASE("customizable shortcuts, single-key toggle, CLI copy, and track notifications setting") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene({.queue = {test::Service::song(0), test::Service::song(1)}, .current = 0});
     scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
         co_return Stream{.url = "", .level = "lossless"};
     };
     scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
-        co_return std::vector<LyricLine>{{0.0, "Mini lyric line", "", ""}};
+        co_return std::vector<LyricLine>{{0.0, "Sample lyric line", "", ""}};
     };
     scene.shell.playback.jump(0);
     scene.draw();
 
-    // 1. Enter Mini Player from top bar button, verify compact content, exit via Esc, then re-enter via P and exit via Expand button.
-    const auto *mini_btn = scene.find("mini-player", true);
-    REQUIRE(mini_btn != nullptr);
-    const auto mini_runs = scene.click(*mini_btn);
-    CHECK(scene.shell.mini());
-    CHECK(scene.mini);
-    CHECK(drew(mini_runs, "Night Train"));
-    CHECK(drew(mini_runs, "Mini lyric line"));
-    CHECK(scene.find("maximize", true) != nullptr);
-
-    const auto *mini_close = scene.find("x", true);
-    REQUIRE(mini_close != nullptr);
-    scene.click(*mini_close, MiniPlayer::width, MiniPlayer::height);
-    CHECK(scene.close_calls == 1);
-
-    scene.key(XKB_KEY_Escape, 0, MiniPlayer::width, MiniPlayer::height);
-    CHECK_FALSE(scene.shell.mini());
-    CHECK_FALSE(scene.mini);
-
-    scene.key(XKB_KEY_p);
-    CHECK(scene.shell.mini());
-    const auto *expand_btn = scene.find("maximize", true);
-    REQUIRE(expand_btn != nullptr);
-    scene.click(*expand_btn, MiniPlayer::width, MiniPlayer::height);
-    CHECK_FALSE(scene.shell.mini());
-
-    // 2. Shortcuts modal shows CLI remote commands with one-click copy and supports interactive keybinding & conflict resolution.
+    // 1. Shortcuts modal shows CLI remote commands with one-click copy and supports interactive keybinding & conflict resolution.
     const auto sc_modal = scene.key(XKB_KEY_question);
     REQUIRE(scene.ui.modal_open());
     CHECK(drew(sc_modal, "Single-key shortcuts"));
@@ -2445,15 +2418,13 @@ TEST_CASE("mini player mode, customizable shortcuts, single-key toggle, CLI copy
     CHECK(scene.ui.focus != scene.ui.id("search"));
     scene.config().shortcuts.mute.clear();
 
-    // 4. Disabling single-key shortcuts suppresses single keys (P, D, L, /, ?) while keeping F11, Ctrl+F, Ctrl+Q, and rebound Ctrl+Shift+M.
+    // 4. Disabling single-key shortcuts suppresses single keys (D, L, /, ?) while keeping F11, Ctrl+F, Ctrl+Q, and rebound Ctrl+Shift+M.
     scene.config().shortcuts.single_key = false;
     scene.shell.reload_shortcuts();
     const auto no_single_runs = scene.draw();
     CHECK(drew(no_single_runs, "Ctrl+F"));
     CHECK_FALSE(drew(no_single_runs, "/"));
 
-    scene.key(XKB_KEY_p);
-    CHECK_FALSE(scene.shell.mini());
     scene.key(XKB_KEY_d);
     CHECK_FALSE(scene.shell.desktop.enabled());
     scene.key(XKB_KEY_question);
@@ -2468,22 +2439,7 @@ TEST_CASE("mini player mode, customizable shortcuts, single-key toggle, CLI copy
     scene.key(XKB_KEY_q, wl::mod_ctrl);
     CHECK(scene.quit_calls == 2);
 
-    // 5. Entering mini mode from outside (e.g. tray) clears hidden search focus and dismisses any open modal so mini shortcuts work immediately.
-    scene.config().shortcuts.single_key = true;
-    scene.shell.reload_shortcuts();
-    scene.shell.panel.show(SidePanel::Kind::none);
-    scene.ui.focus = scene.ui.id("search");
-    scene.shell.show_shortcuts(scene.ui);
-    scene.draw();
-    REQUIRE(scene.ui.modal_open());
-    scene.shell.set_mini(true);
-    scene.draw(MiniPlayer::width, MiniPlayer::height);
-    CHECK(scene.ui.focus == 0);
-    CHECK_FALSE(scene.ui.modal_open());
-    scene.key(XKB_KEY_p, 0, MiniPlayer::width, MiniPlayer::height);
-    CHECK_FALSE(scene.shell.mini());
-
-    // 6. DesktopLyrics::visible() reflects floating auto-hide when no lyrics are active.
+    // 5. DesktopLyrics::visible() reflects floating auto-hide when no lyrics are active.
     scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
         co_return std::vector<LyricLine>{};
     };
@@ -2588,10 +2544,6 @@ TEST_CASE("tray popup anchors cleanly around screen edges, controls playback, an
     const auto *title_lbl = scene.find(test::Service::song(1).title);
     REQUIRE(title_lbl != nullptr);
     CHECK(click_run(*title_lbl) == TrayMenu::Action::show_window);
-
-    const auto *mini_btn = scene.find("mini-player", true);
-    REQUIRE(mini_btn != nullptr);
-    CHECK(click_run(*mini_btn) == TrayMenu::Action::toggle_mini);
 
     const auto *quit_btn = scene.find("log-out", true);
     REQUIRE(quit_btn != nullptr);
@@ -3160,12 +3112,12 @@ TEST_CASE("list and artist headers adapt without clipping actions and fold overf
         }
     }
 
-    // Clicking the More button exposes overflowed Pin offline & Refresh alongside Export, and Pin offline works.
+    // Clicking the More button exposes overflowed Cache offline & Refresh alongside Export, and Cache offline works.
     const auto menu = scene.click(*hdr_more, 720, 600);
-    CHECK(drew(menu, "Pin offline"));
+    CHECK(drew(menu, "Cache offline"));
     CHECK(drew(menu, "Refresh"));
     CHECK(drew(menu, "Export"));
-    const auto *pin_item = scene.find("Pin offline");
+    const auto *pin_item = scene.find("Cache offline");
     REQUIRE(pin_item != nullptr);
     scene.click(*pin_item, 720, 600);
     CHECK(scene.shell.pins.count() > 0);
@@ -3403,53 +3355,11 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "motion", "0.0"});
 }
 
-TEST_CASE("mini player overlay snaps to screen edges and center, exits on double-click, and Settings displays version and update actions") {
+TEST_CASE("Settings displays version and update actions") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene({.queue = {test::Service::song(0)}, .current = 0});
 
-    // 1. Mini overlay starts docked at bottom-right, drags & snaps to horizontal center + top edge, and exits on double-click.
-    scene.shell.set_mini(true);
-    const ui::Rect initial = scene.draw_mini_overlay(1280, 720);
-    CHECK(initial.x == doctest::Approx(1280.f - desktop_edge - MiniPlayer::width));
-    CHECK(initial.y == doctest::Approx(720.f - desktop_edge - MiniPlayer::height));
-    CHECK(initial.w == doctest::Approx(static_cast<float>(MiniPlayer::width)));
-    CHECK(initial.h == doctest::Approx(static_cast<float>(MiniPlayer::height)));
-
-    // Grab an empty spot near the top-center of the card and drag close to horizontal center + top edge.
-    const float grab_x = initial.x + 120.f, grab_y = initial.y + 8.f;
-    {
-        ui::FrameInput press{.x = grab_x, .y = grab_y, .inside = true, .left_down = true};
-        press.actions.push_back({.x = grab_x, .y = grab_y, .button = BTN_LEFT, .press = true});
-        const ui::Rect dragging_hit = scene.draw_mini_overlay(1280, 720, std::move(press), 0.016);
-        CHECK(dragging_hit.w == doctest::Approx(1280.f));
-        CHECK(dragging_hit.h == doctest::Approx(720.f));
-    }
-    const float target_center_x = (1280.f - MiniPlayer::width) / 2.f + 120.f + 6.f; // within 16px magnetic capture of center
-    const float target_top_y = desktop_edge + 8.f + 5.f;                            // within 16px magnetic capture of top edge
-    {
-        ui::FrameInput drag{.x = target_center_x, .y = target_top_y, .inside = true, .left_down = true};
-        scene.draw_mini_overlay(1280, 720, std::move(drag), 0.016);
-    }
-    ui::Rect settled;
-    {
-        ui::FrameInput rel{.x = target_center_x, .y = target_top_y, .inside = true, .left_down = false};
-        rel.actions.push_back({.x = target_center_x, .y = target_top_y, .button = BTN_LEFT, .press = false});
-        settled = scene.draw_mini_overlay(1280, 720, std::move(rel), 0.016);
-    }
-    CHECK(settled.x == doctest::Approx((1280.f - MiniPlayer::width) / 2.f));
-    CHECK(settled.y == doctest::Approx(desktop_edge));
-    CHECK(settled.w == doctest::Approx(static_cast<float>(MiniPlayer::width)));
-
-    // Double-clicking empty space on the overlay card exits mini mode.
-    {
-        const float dx = settled.x + 120.f, dy = settled.y + 8.f;
-        ui::FrameInput dbl{.x = dx, .y = dy, .inside = true};
-        dbl.actions = {{.x = dx, .y = dy, .button = BTN_LEFT, .press = true, .double_click = true}, {.x = dx, .y = dy, .button = BTN_LEFT, .press = false}};
-        scene.draw_mini_overlay(1280, 720, std::move(dbl), 0.1);
-    }
-    CHECK_FALSE(scene.shell.mini());
-
-    // 2. Settings -> General displays current version, checks for updates, and opens the release page when available.
+    // Settings -> General displays current version, checks for updates, and opens the release page when available.
     test::Server server([](std::string_view) {
         return std::string("HTTP/1.1 302 Found\r\nLocation: https://github.com/huxint/lyren/releases/tag/v99.0.0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     });
@@ -3628,4 +3538,117 @@ TEST_CASE("stage multi-selected contiguous lyric lines join seamlessly without p
     REQUIRE(s3 != nullptr);
     CHECK(s1->radii[2] > 0.f);
     CHECK(s3->radii[0] > 0.f);
+}
+
+TEST_CASE("play mode uses immediate tooltip without stacking toasts, fullscreen stage auto-hides, offline page hides on local, and island cover raises window") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(0), test::Service::song(1)}, .current = 0});
+    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "", .level = "lossless"};
+    };
+    scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return std::vector<LyricLine>{{0.0, "Original line", "Translated line", "Romaji line"}};
+    };
+    scene.shell.playback.jump(0);
+    scene.draw();
+
+    // 1. Rapidly clicking the play mode button updates its immediate tooltip in place without stacking mode toasts.
+    const auto *mode_btn = scene.find("repeat", true);
+    REQUIRE(mode_btn != nullptr);
+    const float mx = mode_btn->box.x + mode_btn->box.w * 0.5f, my = mode_btn->box.y + mode_btn->box.h * 0.5f;
+    auto click_mode = [&](double dt) {
+        ui::FrameInput in{.x = mx, .y = my, .inside = true};
+        in.actions = {{.x = mx, .y = my, .button = BTN_LEFT, .press = true}, {.x = mx, .y = my, .button = BTN_LEFT, .press = false}};
+        return scene.step(1180, 760, std::move(in), dt);
+    };
+    const auto r1 = click_mode(0.05);
+    CHECK(scene.shell.playback.mode() == PlayMode::one);
+    CHECK(drew(r1, "Repeat one"));
+    CHECK_FALSE(drew(r1, "Repeat all"));
+    const auto r2 = click_mode(0.05);
+    CHECK(scene.shell.playback.mode() == PlayMode::shuffle);
+    CHECK(drew(r2, "Shuffle"));
+    CHECK_FALSE(drew(r2, "Repeat one"));
+    const auto r3 = click_mode(0.05);
+    CHECK(scene.shell.playback.mode() == PlayMode::list);
+    CHECK(drew(r3, "Repeat all"));
+    CHECK_FALSE(drew(r3, "Shuffle"));
+
+    // Radio mode disables the play mode button.
+    scene.shell.playback.play_radio(Source::netease, {test::Service::song(0)}, 0);
+    scene.draw();
+    click_mode(0.05);
+    CHECK(scene.shell.playback.mode() == PlayMode::list);
+
+    // 2. Stage lyrics corner hosts translation toggle; right-click lyric menu toggles translation & romanization independently.
+    scene.shell.playback.jump(0);
+    scene.shell.stage.show(true);
+    scene.draw();
+    const auto stage_runs = scene.draw();
+    CHECK(drew(stage_runs, "Original line"));
+    CHECK(drew(stage_runs, "Translated line"));
+    const auto *aux_btn = scene.find("languages", true);
+    REQUIRE(aux_btn != nullptr);
+    CHECK(aux_btn->box.y < 760.f - PlayerBar::height); // in lyrics corner, not bottom player bar
+    CHECK(scene.find("image", true) == nullptr);       // share lyric card button removed from player bar
+
+    const auto *lyric_run = scene.find("Original line");
+    REQUIRE(lyric_run != nullptr);
+    const auto lmenu = scene.click(lyric_run->box.x + 20.f, lyric_run->box.y + 10.f, 1180, 760, BTN_RIGHT);
+    CHECK(drew(lmenu, "Translation"));
+    CHECK(drew(lmenu, "Romanization"));
+    const auto *roma_item = scene.find("Romanization");
+    REQUIRE(roma_item != nullptr);
+    scene.click(*roma_item);
+    CHECK(scene.shell.stage.aux() == LyricAux::both);
+
+    // 3. Fullscreen stage auto-hides chrome and cursor after idle while playing, wakes on motion, and never hides windowed.
+    scene.point(600.f, 360.f);
+    scene.draw_dt(1180, 760, 4.0);
+    CHECK(scene.shell.stage.chrome() == doctest::Approx(1.f)); // windowed stage stays visible
+
+    scene.shell.stage.toggle_fullscreen();
+    REQUIRE(scene.fullscreen);
+    if (!scene.shell.playback.playing()) {
+        scene.shell.playback.toggle();
+    }
+    scene.draw_dt(1180, 760, 0.1);
+    CHECK(scene.shell.stage.chrome() == doctest::Approx(1.f));
+    scene.draw_dt(1180, 760, 3.0);
+    scene.draw_dt(1180, 760, 1.0);
+    CHECK(scene.shell.stage.chrome() == doctest::Approx(0.f));
+    CHECK(scene.ui.cursor == wl::Cursor::hidden);
+
+    scene.point(620.f, 360.f);
+    scene.draw_dt(1180, 760, 0.2);
+    CHECK(scene.shell.stage.chrome() == doctest::Approx(1.f));
+    CHECK(scene.ui.cursor != wl::Cursor::hidden);
+    scene.shell.stage.show(false);
+    scene.draw();
+
+    // 4. Local library hides Offline songs from sidebar and redirects away from Page::pinned when switching to Local.
+    test::Service local_srv;
+    local_srv.capabilities.accounts = false;
+    scene.shell.env.providers.add(Source::local, local_srv);
+    scene.shell.browser.open(Page::pinned);
+    CHECK(scene.shell.browser.route().page == Page::pinned);
+    scene.shell.browser.switch_platform(Source::local);
+    CHECK(scene.shell.browser.route().page == Page::local);
+    const auto local_runs = scene.draw();
+    CHECK_FALSE(drew(local_runs, "Offline songs"));
+
+    // 5. Clicking the cover on an expanded Dynamic Island raises the main window.
+    scene.shell.desktop.set_island(true);
+    scene.shell.desktop.set_enabled(true);
+    const ui::Rect pill = scene.draw_desktop(1280, 720, {}, 0.1);
+    const float cx = pill.x + pill.w * 0.5f, cy = pill.y + pill.h * 0.5f;
+    scene.draw_desktop(1280, 720, {.x = cx, .y = cy, .inside = true}, 0.05);
+    scene.draw_desktop(1280, 720, {.x = cx, .y = cy, .inside = true}, 0.4);
+    const ui::Rect expanded = scene.draw_desktop(1280, 720, {.x = cx, .y = cy, .inside = true}, 0.6);
+    REQUIRE(expanded.h > 180.f);
+    const float ax = expanded.x + 44.f, ay = expanded.y + 44.f;
+    ui::FrameInput click_art{.x = ax, .y = ay, .inside = true};
+    click_art.actions = {{.x = ax, .y = ay, .button = BTN_LEFT, .press = true}, {.x = ax, .y = ay, .button = BTN_LEFT, .press = false}};
+    scene.draw_desktop(1280, 720, std::move(click_art), 0.05);
+    CHECK(scene.show_calls == 1);
 }

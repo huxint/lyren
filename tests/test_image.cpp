@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "gfx/image.hpp"
+#include "ui/theme.hpp"
 
 using namespace lyren::gfx;
 
@@ -271,5 +272,57 @@ TEST_CASE("streaming PNG converts linear gAMA chunks to sRGB and decodes large A
         CHECK(big_decoded.w == 64);
         CHECK(big_decoded.h == 64);
         CHECK(big_decoded.px[0] == 200);
+    }
+}
+
+TEST_CASE("extract_palette captures dominant and accent hues and backdrop_tone preserves white-text contrast") {
+    // 1. Pastel mint background (80%) + golden yellow accent (15%) + cool lavender (5%).
+    Image pastel{20, 20, std::vector<uint8_t>(20 * 20 * 4, 255)};
+    for (uint32_t y = 0; y < 20; ++y) {
+        for (uint32_t x = 0; x < 20; ++x) {
+            uint8_t *p = &pastel.px[(y * 20 + x) * 4];
+            if (y < 3) {
+                p[0] = 246, p[1] = 184, p[2] = 80; // warm gold (15%)
+            } else if (y == 3) {
+                p[0] = 122, p[1] = 140, p[2] = 214; // lavender (5%)
+            } else {
+                p[0] = 200, p[1] = 223, p[2] = 219; // pale mint (80%)
+            }
+            p[3] = 255;
+        }
+    }
+    const Palette pal = extract_palette(pastel);
+    REQUIRE(pal.valid);
+    CHECK(pal.luma > 0.7f);
+    CHECK(pal.colors[0].g > pal.colors[0].r);
+    CHECK(pal.colors[1].r > pal.colors[1].b + 0.25f);
+
+    // 2. Monochrome / B&W cover stays neutral without false hue tinting.
+    Image mono{16, 16, std::vector<uint8_t>(16 * 16 * 4, 255)};
+    for (size_t i = 0; i < 16 * 16; ++i) {
+        const uint8_t v = i % 2 == 0 ? 235 : 35;
+        mono.px[i * 4 + 0] = mono.px[i * 4 + 1] = mono.px[i * 4 + 2] = v;
+        mono.px[i * 4 + 3] = 255;
+    }
+    const Palette mono_pal = extract_palette(mono);
+    REQUIRE(mono_pal.valid);
+    for (const auto &c : mono_pal.colors) {
+        const float spread = std::max({c.r, c.g, c.b}) - std::min({c.r, c.g, c.b});
+        CHECK(spread < 0.05f);
+    }
+
+    // 3. backdrop_tone clamps extreme covers into a readable contrast band against white lyrics.
+    const float white_lum = lyren::ui::Color{0.96f, 0.96f, 0.96f, 1.f}.luminance();
+    for (const lyren::ui::Color src :
+         {lyren::ui::Color{1, 1, 1, 1}, lyren::ui::Color{0, 0, 0, 1}, lyren::ui::Color{0, 1, 0, 1}, lyren::ui::Color{pal.colors[0].r, pal.colors[0].g, pal.colors[0].b, 1}}) {
+        const auto toned = lyren::ui::backdrop_tone(src, 0.21f, 0.35f, 0.10f);
+        CHECK(toned.r >= 0.f);
+        CHECK(toned.r <= 1.f);
+        CHECK(toned.g >= 0.f);
+        CHECK(toned.g <= 1.f);
+        CHECK(toned.b >= 0.f);
+        CHECK(toned.b <= 1.f);
+        const float contrast = (white_lum + 0.05f) / (toned.luminance() + 0.05f);
+        CHECK(contrast >= 7.0f);
     }
 }

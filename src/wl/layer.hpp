@@ -15,7 +15,6 @@ namespace lyren::wl {
 
     enum class LayerKeyboard : uint8_t {
         none,
-        on_demand, // regular click-to-focus when compositor supports layer-shell v4+
         exclusive, // grabs keyboard focus (e.g. Esc to dismiss popups)
     };
 
@@ -44,10 +43,6 @@ namespace lyren::wl {
 
         LayerSurface(Display &display, Callbacks cb, Options options = {});
         ~LayerSurface() override;
-
-        void set_callbacks(Callbacks cb) {
-            cb_ = std::move(cb);
-        }
 
         int width() const {
             return width_;

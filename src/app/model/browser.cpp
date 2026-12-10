@@ -143,7 +143,7 @@ namespace lyren {
         if (page == Page::local) {
             return source == Source::local;
         }
-        if (page == Page::recommend) {
+        if (page == Page::recommend || page == Page::pinned) {
             return source != Source::local;
         }
         if (page == Page::local_playlist) {
@@ -344,8 +344,9 @@ namespace lyren {
             }
             return;
         }
-        // Search keeps each platform's cached results and scroll positions; settings, stats, pinned and local playlists are cross-platform.
-        if (route_.page == Page::search || route_.page == Page::settings || route_.page == Page::stats || route_.page == Page::pinned || route_.page == Page::local_playlist) {
+        // Search keeps each platform's cached results and scroll positions; settings, stats, offline songs (on online sources) and local playlists are cross-platform.
+        if (route_.page == Page::search || route_.page == Page::settings || route_.page == Page::stats || (route_.page == Page::pinned && target.source != Source::local) ||
+            route_.page == Page::local_playlist) {
             tab_direction = target.source > active_.source ? 1 : -1;
             active_ = target;
             if (route_.page != Page::local_playlist) {

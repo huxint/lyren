@@ -1808,7 +1808,7 @@ namespace lyren {
             });
         }
         const std::string cache_hint = pinned_cache_bytes_ > 0
-                                           ? lyren::trf("Audio {} (Pinned {}), Images {}", std::string_view(format_bytes(audio_cache_bytes_)),
+                                           ? lyren::trf("Audio {} (Offline {}), Images {}", std::string_view(format_bytes(audio_cache_bytes_)),
                                                         std::string_view(format_bytes(pinned_cache_bytes_)), std::string_view(format_bytes(images_.bytes())))
                                            : lyren::trf("Audio {}, Images {}", std::string_view(format_bytes(audio_cache_bytes_)), std::string_view(format_bytes(images_.bytes())));
         if (rows.button("clear-cache", lyren::tr("Cache"), cache_hint, lyren::tr("Clear"), "trash", true, false)) {
@@ -1818,7 +1818,7 @@ namespace lyren {
             audio_cache_bytes_ = remaining.total;
             pinned_cache_bytes_ = remaining.pinned;
             cache_checked_ = ui.now;
-            ui.toast(std::string(lyren::tr(remaining.pinned > 0 ? "Cache cleared (pinned songs kept)" : "Cache cleared")), "trash");
+            ui.toast(std::string(lyren::tr(remaining.pinned > 0 ? "Cache cleared (offline songs kept)" : "Cache cleared")), "trash");
             ui.redraw();
         }
         if (rows.button("shortcuts", lyren::tr("Keyboard shortcuts"), lyren::tr("Customize bindings, single-key toggle, and CLI commands"), lyren::tr("Open"), "keyboard", false,

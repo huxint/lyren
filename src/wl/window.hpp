@@ -23,7 +23,7 @@ namespace lyren::wl {
             std::move_only_function<void(const TextInputEvent &)> text_input;
         };
 
-        Window(Display &display, Callbacks cb, int width, int height, int normal_w = 0, int normal_h = 0, bool mini = false);
+        Window(Display &display, Callbacks cb, int width, int height);
         ~Window() override;
 
         int width() const {
@@ -59,9 +59,6 @@ namespace lyren::wl {
         bool fullscreen() const {
             return fullscreen_;
         }
-        bool mini() const {
-            return mini_;
-        }
         bool activated() const {
             return activated_;
         }
@@ -78,10 +75,7 @@ namespace lyren::wl {
         void resize(uint32_t xdg_edges);
         // Takes another size, as a floating window may; the compositor follows the next commit (scripted runs).
         void set_size(int width, int height) {
-            width_ = width, height_ = height, geometry_dirty_ = true;
-            if (!mini_) {
-                normal_w_ = width, normal_h_ = height;
-            }
+            width_ = normal_w_ = width, height_ = normal_h_ = height, geometry_dirty_ = true;
         }
         void show_menu(int x, int y);
         void minimize();
@@ -129,10 +123,9 @@ namespace lyren::wl {
 
         int width_, height_;
         int normal_w_, normal_h_;
-        int mini_w_ = 360, mini_h_ = 136;
         int pending_w_ = 0, pending_h_ = 0;
         bool pending_max_ = false, pending_full_ = false, pending_act_ = false, pending_tiled_ = false;
-        bool maximized_ = false, fullscreen_ = false, activated_ = false, tiled_ = false, mini_ = false;
+        bool maximized_ = false, fullscreen_ = false, activated_ = false, tiled_ = false;
         bool csd_ = true;
         int shadow_ = 0, resize_border_ = 0, margin_ = 0;
         uint32_t ack_serial_ = 0;

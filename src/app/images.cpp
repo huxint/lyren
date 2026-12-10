@@ -71,12 +71,13 @@ namespace lyren {
             return bytes;
         }
 
-        gfx::Image decode_cached_image(std::span<const uint8_t> bytes, uint32_t variant, float &hue, std::string &error) {
+        gfx::Image decode_cached_image(std::span<const uint8_t> bytes, uint32_t variant, float &hue, gfx::Palette &palette, std::string &error) {
             if (variant & whole) {
                 return gfx::decode_fit(bytes, variant & ~whole, error);
             }
             auto img = gfx::decode_square(bytes, variant ? variant : 96, error);
             if (img.w && !variant) {
+                palette = gfx::extract_palette(img);
                 img = gfx::downscale(img, blur_px, blur_px);
                 gfx::blur(img, 9);
             } else if (img.w) {
@@ -515,19 +516,20 @@ namespace lyren {
                         gfx::Image img;
                         std::string error;
                         float hue = -1;
+                        gfx::Palette palette;
                         if (auto bytes = read_image_file(path, error); !bytes.empty()) {
-                            img = decode_cached_image(bytes, key.variant, hue, error);
+                            img = decode_cached_image(bytes, key.variant, hue, palette, error);
                         }
-                        loader->loop.post([loader, key = std::move(key), ticket, background, img = std::move(img), hue, error = std::move(error)] {
+                        loader->loop.post([loader, key = std::move(key), ticket, background, img = std::move(img), hue, palette, error = std::move(error)] {
                             if (loader->owner) {
-                                loader->owner->complete(key, ticket, background, false, false, img, hue, error, false);
+                                loader->owner->complete(key, ticket, background, false, false, img, hue, palette, error, false);
                             }
                         });
                     });
                 if (!submitted && submitted.error() != submit_error::stopped) {
                     loader_->loop.post([loader = loader_, key = CacheKey(it->first), ticket, background] {
                         if (loader->owner) {
-                            loader->owner->complete(key, ticket, background, false, false, {}, -1.f, "Image decode queue busy", true);
+                            loader->owner->complete(key, ticket, background, false, false, {}, -1.f, {}, "Image decode queue busy", true);
                         }
                     });
                 }
@@ -548,7 +550,7 @@ namespace lyren {
                         std::string error = r.error.empty() ? "HTTP " + std::to_string(r.status) : std::move(r.error);
                         loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, tls_error, error = std::move(error), transient] {
                             if (loader->owner) {
-                                loader->owner->complete(key, ticket, background, upgraded, tls_error, {}, -1.f, error, transient);
+                                loader->owner->complete(key, ticket, background, upgraded, tls_error, {}, -1.f, {}, error, transient);
                             }
                         });
                         return;
@@ -559,18 +561,19 @@ namespace lyren {
                                                                                                                   body = std::move(r.body)]() mutable noexcept {
                         std::string error;
                         float hue = -1;
+                        gfx::Palette palette;
                         const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(body.data()), body.size()};
-                        gfx::Image img = decode_cached_image(bytes, key.variant, hue, error);
-                        loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, img = std::move(img), hue, error = std::move(error)] {
+                        gfx::Image img = decode_cached_image(bytes, key.variant, hue, palette, error);
+                        loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, img = std::move(img), hue, palette, error = std::move(error)] {
                             if (loader->owner) {
-                                loader->owner->complete(key, ticket, background, upgraded, false, img, hue, error, false);
+                                loader->owner->complete(key, ticket, background, upgraded, false, img, hue, palette, error, false);
                             }
                         });
                     });
                     if (!submitted && submitted.error() != submit_error::stopped) {
                         loader->loop.post([loader, key = std::move(fallback_key), ticket, background, upgraded] {
                             if (loader->owner) {
-                                loader->owner->complete(key, ticket, background, upgraded, false, {}, -1.f, "Image decode queue busy", true);
+                                loader->owner->complete(key, ticket, background, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
                             }
                         });
                     }
@@ -578,8 +581,8 @@ namespace lyren {
         }
     }
 
-    void Images::complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &img, float hue, const std::string &error,
-                          bool transient) {
+    void Images::complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &img, float hue, const gfx::Palette &palette,
+                          const std::string &error, bool transient) {
         --in_flight_;
         background_in_flight_ -= background;
         auto it = entries_.find(key);
@@ -604,6 +607,7 @@ namespace lyren {
                 e.ready_at = upgrading ? now_() - 10.0 : now_();
                 e.w = img.w, e.h = img.h;
                 e.hue = hue;
+                e.palette = palette;
                 e.retries = 0;
                 mark_tier(key.text, key.variant, true);
             } else if (upgraded && tls_error) {

@@ -77,7 +77,6 @@ namespace lyren {
       panel(*this),
       comments_view(*this),
       bar(*this),
-      mini_player(*this, saved),
       stage(*this, saved),
       desktop(*this, saved),
       set_settings_(std::move(d.set_settings)),
@@ -159,7 +158,6 @@ namespace lyren {
         playback.save(state);
         stage.save(state);
         desktop.save(state);
-        mini_player.save(state);
         updates.save(state);
         if (flush_accounts) {
             save_state(state, &state_cache_, playback.queue_version(), playback.recent_version());
@@ -357,54 +355,17 @@ namespace lyren {
 
     void Shell::sync_frame(ui::Ui &ui) {
         for (auto &notice : env.notices) {
-            ui.toast(std::move(notice.text), std::move(notice.icon), notice.error, std::move(notice.action_label), std::move(notice.on_action));
+            ui.toast(std::move(notice.text), std::move(notice.icon), notice.error, std::move(notice.action_label), std::move(notice.on_action), std::move(notice.key));
         }
         env.notices.clear();
-        if (std::exchange(reset_mini_ui_, false)) {
-            ui.dismiss_overlays();
-            recording_shortcut_ = false;
-        }
         if (!ui.modal_open()) {
             recording_shortcut_ = false;
         }
-        // A closed account dialog cannot install a late sign-in (whether in normal or mini view).
+        // A closed account dialog cannot install a late sign-in.
         if (accounts.sign_in().source && !ui.modal_open()) {
             accounts.cancel();
             images.erase("qr");
         }
-    }
-
-    void Shell::set_mini(bool on) {
-        if (mini_ == on) {
-            return;
-        }
-        if (on) {
-            stage.show(false);
-            panel.show(SidePanel::Kind::none);
-            reset_mini_ui_ = true;
-            recording_shortcut_ = false;
-        }
-        mini_player.cancel_drag();
-        mini_ = on;
-        if (window.set_mini) {
-            window.set_mini(on);
-        }
-        env.redraw();
-    }
-
-    void Shell::draw_mini(ui::Ui &ui, Rect area) {
-        sync_frame(ui);
-        mini_player.draw(ui, area);
-        keys(ui);
-        images.end_frame();
-    }
-
-    ui::Rect Shell::draw_mini_overlay(ui::Ui &ui, float surface_w, float surface_h) {
-        sync_frame(ui);
-        const Rect hit = mini_player.draw_overlay(ui, surface_w, surface_h);
-        keys(ui);
-        images.end_frame();
-        return hit;
     }
 
     void Shell::draw(ui::Ui &ui, Rect area, const ui::Theme &stage_theme) {
@@ -454,7 +415,7 @@ namespace lyren {
         const float wide = stage.fit(ui, stage_page);
         if (up > 0) {
             UseTheme on_stage(ui, stage_theme);
-            stage.draw(ui, {0, 0, ui.width, ui.height}, stage_page, up, wide);
+            stage.draw(ui, {0, 0, ui.width, ui.height}, strip, stage_page, up, wide);
         }
         {
             // The panel and the player take the stage's colours as it comes up.
@@ -463,7 +424,7 @@ namespace lyren {
             if (slot.w > 0) {
                 panel.draw(ui, slot, up);
             }
-            bar.draw(ui, strip, up);
+            bar.draw(ui, strip, up, up > 0 ? stage.chrome() : 1.f);
             stage.art(ui, strip, stage_page, up, wide);
         }
         keys(ui);
@@ -519,9 +480,6 @@ namespace lyren {
     }
 
     void Shell::show_shortcuts(ui::Ui &ui) {
-        if (mini_) {
-            set_mini(false);
-        }
         struct State {
             std::optional<ShortcutAction> recording;
         };
@@ -812,17 +770,15 @@ namespace lyren {
         if (ui.modal_open()) {
             return;
         }
-        if (!mini_) {
-            for (auto &action : ui.input().actions) {
-                if (action.press && !action.consumed && (action.button == BTN_SIDE || action.button == BTN_EXTRA)) {
-                    action.consumed = true;
-                    if (action.button == BTN_SIDE) {
-                        back();
-                    } else {
-                        forward();
-                    }
-                    ui.redraw();
+        for (auto &action : ui.input().actions) {
+            if (action.press && !action.consumed && (action.button == BTN_SIDE || action.button == BTN_EXTRA)) {
+                action.consumed = true;
+                if (action.button == BTN_SIDE) {
+                    back();
+                } else {
+                    forward();
                 }
+                ui.redraw();
             }
         }
         for (auto key = pressed.begin(); key != pressed.end();) {
@@ -845,32 +801,25 @@ namespace lyren {
                 if (!stage.exit_fullscreen()) {
                     stage.show(false);
                 }
-            } else if (escape && mini_) {
-                set_mini(false);
             } else if (escape && browser.selection().choosing) {
                 browser.reset_selection();
             } else if (escape && tracks.filtering()) {
                 tracks.clear_filter();
             } else if (escape && browser.selection().selected >= 0) {
                 browser.selection().selected = -1;
-            } else if (!mini_ && mods == wl::mod_ctrl && (key->keysym == XKB_KEY_a || key->keysym == XKB_KEY_A) && tracks.has_list() && no_input && !stage.open()) {
+            } else if (mods == wl::mod_ctrl && (key->keysym == XKB_KEY_a || key->keysym == XKB_KEY_A) && tracks.has_list() && no_input && !stage.open()) {
                 tracks.select_all();
-            } else if (!mini_ && mods == wl::mod_alt && key->keysym == XKB_KEY_Left) {
+            } else if (mods == wl::mod_alt && key->keysym == XKB_KEY_Left) {
                 back();
-            } else if (!mini_ && mods == wl::mod_alt && key->keysym == XKB_KEY_Right) {
+            } else if (mods == wl::mod_alt && key->keysym == XKB_KEY_Right) {
                 forward();
-            } else if (!mini_ && mods == 0 && no_input && enter_key && !key->repeat && !stage.open() && tracks.has_selected()) {
+            } else if (mods == 0 && no_input && enter_key && !key->repeat && !stage.open() && tracks.has_selected()) {
                 tracks.play_selected();
-            } else if (!mini_ && plain && no_input && (up_key || down_key) && !stage.open() && tracks.has_selected()) {
+            } else if (plain && no_input && (up_key || down_key) && !stage.open() && tracks.has_selected()) {
                 tracks.move_selection(ui, up_key ? -1 : 1);
             } else if (match(ShortcutAction::fullscreen)) {
-                if (mini_) {
-                    set_mini(false);
-                }
                 stage.toggle_fullscreen();
-            } else if (match(ShortcutAction::mini_player)) {
-                set_mini(!mini_);
-            } else if (!mini_ && !stage.open() && match(ShortcutAction::search)) {
+            } else if (!stage.open() && match(ShortcutAction::search)) {
                 ui.focus = ui.id("search");
             } else if (match(ShortcutAction::play_pause)) {
                 playback.toggle();
@@ -894,13 +843,10 @@ namespace lyren {
             } else if (match(ShortcutAction::mute)) {
                 playback.toggle_mute();
             } else if (match(ShortcutAction::stage)) {
-                if (mini_) {
-                    set_mini(false);
-                }
                 stage.show(!stage.open());
-            } else if (!mini_ && match(ShortcutAction::queue)) {
+            } else if (match(ShortcutAction::queue)) {
                 panel.toggle(SidePanel::Kind::queue);
-            } else if (!mini_ && match(ShortcutAction::comments)) {
+            } else if (match(ShortcutAction::comments)) {
                 if (panel.kind() == SidePanel::Kind::comments) {
                     panel.show(SidePanel::Kind::none);
                 } else if (const Track *track = playback.current(); track && env.provider(*track).capabilities.comments[0]) {
@@ -918,7 +864,7 @@ namespace lyren {
                 desktop.set_enabled(!desktop.enabled());
             } else if (match(ShortcutAction::shortcuts)) {
                 show_shortcuts(ui);
-            } else if (!mini_ && !stage.open() && !ui.menu_open() && shortcuts.search_alias(*key)) {
+            } else if (!stage.open() && !ui.menu_open() && shortcuts.search_alias(*key)) {
                 ui.focus = ui.id("search");
             } else {
                 used = false;

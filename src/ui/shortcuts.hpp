@@ -33,7 +33,6 @@ namespace lyren {
         mute,
         stage,
         fullscreen,
-        mini_player,
         queue,
         comments,
         desktop_lyrics,

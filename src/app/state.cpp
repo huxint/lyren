@@ -37,7 +37,7 @@ namespace lyren {
         if (std::to_underlying(s.mode) > std::to_underlying(PlayMode::shuffle)) {
             return std::unexpected("Unknown playback mode in saved state");
         }
-        for (const auto snap : {s.lyrics_snap, s.island_snap, s.mini_snap}) {
+        for (const auto snap : {s.lyrics_snap, s.island_snap}) {
             if (std::to_underlying(snap.x) > std::to_underlying(DesktopAnchor::end) || std::to_underlying(snap.y) > std::to_underlying(DesktopAnchor::end)) {
                 return std::unexpected("Unknown desktop lyrics anchor in saved state");
             }
@@ -53,7 +53,6 @@ namespace lyren {
         s.position = std::max(0.0, s.position);
         s.lyrics_bottom = std::max(0.f, s.lyrics_bottom);
         s.island_y = std::max(0.f, s.island_y); // screen bounds are applied when drawing
-        s.mini_x = std::max(0.f, s.mini_x), s.mini_y = std::max(0.f, s.mini_y);
         if (s.recent.size() > 200) {
             s.recent.resize(200);
         }
@@ -121,10 +120,6 @@ namespace lyren {
                 .lyrics_enabled = s.lyrics_enabled,
                 .lyrics_island = s.lyrics_island,
                 .lyrics_aux = s.lyrics_aux,
-                .mini_x = s.mini_x,
-                .mini_y = s.mini_y,
-                .mini_snap = s.mini_snap,
-                .mini_output = s.mini_output,
                 .notified_version = s.notified_version,
             };
             text.reserve(cache->queue_json.size() + cache->recent_json.size() + 384);

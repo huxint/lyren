@@ -349,7 +349,7 @@ namespace lyren {
             pop_id_ = track.id;
             pop_time_ = env_.now();
         }
-        env_.notify(std::string(lyren::tr(on ? "Added to liked songs" : "Removed from liked songs")), on ? "heart-fill" : "heart-off");
+        env_.notify_keyed("like", std::string(lyren::tr(on ? "Added to liked songs" : "Removed from liked songs")), on ? "heart-fill" : "heart-off");
         const Source source = track.source;
         set(source, Preference::song, std::move(track), {}, on);
     }

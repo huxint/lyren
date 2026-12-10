@@ -162,16 +162,6 @@ namespace lyren::test {
             input.consumed();
             return hit;
         }
-        // Renders one frame of the pinned mini-player overlay and returns its input rect.
-        ui::Rect draw_mini_overlay(float w = 1280, float h = 720, ui::FrameInput input = {}, double dt = 1.0) {
-            now += dt;
-            painter.begin(1, 0, 0);
-            ui.begin(painter, theme_, w, h, now, input);
-            const ui::Rect hit = shell.draw_mini_overlay(ui, w, h);
-            ui.end();
-            input.consumed();
-            return hit;
-        }
         Config &config() {
             return config_;
         }
@@ -213,7 +203,7 @@ namespace lyren::test {
         };
         bool fullscreen = false;
         bool reject_fullscreen = false;
-        bool mini = false;
+        int show_calls = 0;
         int close_calls = 0;
         int quit_calls = 0;
         std::vector<std::string> opened_urls;
@@ -328,9 +318,9 @@ namespace lyren::test {
                                        fullscreen = on && !reject_fullscreen;
                                        shell.stage.on_window_configure(fullscreen);
                                    },
-                               .set_mini =
-                                   [this](bool on) {
-                                       mini = on;
+                               .show =
+                                   [this] {
+                                       ++show_calls;
                                    },
                                .close =
                                    [this] {
@@ -366,25 +356,17 @@ namespace lyren::test {
         }
         std::span<const ui::Painter::Run> draw(float w, float h, ui::FrameInput &input, double dt = 1.0) {
             now += dt;
-            if (shell.mini() && w == 1180 && h == 760) {
-                w = static_cast<float>(MiniPlayer::width);
-                h = static_cast<float>(MiniPlayer::height);
-            }
             painter.begin(1, 0, 0);
             ui.begin(painter, theme_, w, h, now, input);
-            if (shell.mini()) {
-                shell.draw_mini(ui, {0, 0, w, h});
-            } else {
-                ui::Rect area{0, 0, w, h};
-                ui::Rect bar = ui::cut_top(area, titlebar);
-                // As the app does: the title bar takes input first and is drawn over the page.
-                painter.defer(true);
-                ui::cut_left(bar, 8);
-                shell.chrome.top_bar(ui, bar, w / 2);
-                painter.defer(false);
-                shell.draw(ui, area, stage_);
-                painter.draw_deferred();
-            }
+            ui::Rect area{0, 0, w, h};
+            ui::Rect bar = ui::cut_top(area, titlebar);
+            // As the app does: the title bar takes input first and is drawn over the page.
+            painter.defer(true);
+            ui::cut_left(bar, 8);
+            shell.chrome.top_bar(ui, bar, w / 2);
+            painter.defer(false);
+            shell.draw(ui, area, stage_);
+            painter.draw_deferred();
             ui.end();
             input.consumed();
             return painter.runs();

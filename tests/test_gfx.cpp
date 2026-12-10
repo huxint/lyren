@@ -1112,78 +1112,6 @@ TEST_CASE("wayland window toggles xdg_toplevel fullscreen state and drops CSD sh
     g.renderer.destroy_target(target);
 }
 
-TEST_CASE("wayland mini mode uses independent window or top-layer overlay and restores normal window cleanly") {
-    gfx::select_driver(GpuChoice::integrated);
-    Graphics g;
-    auto present_window = [&](wl::Window &win, gfx::Target &target) {
-        g.renderer.resize(target, win.buffer_width(), win.buffer_height());
-        g.renderer.draw(target, {}, {0.05f, 0.05f, 0.06f, 1.f}, [&] {
-            win.prepare_present();
-        });
-        wl_display_roundtrip(g.display.display);
-    };
-
-    // 1. Pinned mini overlay on Layer::top with on-demand keyboard interactivity maps and presents under kwin_wayland.
-    REQUIRE(g.display.layer_shell != nullptr);
-    {
-        wl::LayerSurface mini_layer(
-            g.display, {.configure = [] {}, .closed = [] {}, .frame = [] {}, .pointer = [](const wl::PointerEvent &) {}, .key = [](const wl::KeyEvent &) {}, .focus = [](bool) {}},
-            {.layer = wl::Layer::top, .name = "lyren-mini", .keyboard = wl::LayerKeyboard::on_demand});
-        CHECK(mini_layer.width() > 0);
-        CHECK(mini_layer.height() > 0);
-        gfx::Target *target = g.renderer.create_target(g.display.display, mini_layer.surface());
-        REQUIRE(target != nullptr);
-        g.renderer.resize(*target, mini_layer.buffer_width(), mini_layer.buffer_height());
-        mini_layer.set_input(16, 16, 360, 136);
-        g.renderer.draw(*target, {}, {}, [&] {
-            mini_layer.prepare_present();
-        });
-        wl_display_roundtrip(g.display.display);
-        g.renderer.destroy_target(target);
-    }
-
-    // 2. Unpinned mini Window is a separate tagged toplevel preserving normal_size; closing it and creating a fresh normal
-    // Window restores 900x600 with activation handoff and no stale size bleed.
-    std::pair<int, int> preserved{};
-    {
-        wl::Window mini(g.display,
-                        {.configure = [](std::optional<bool>) {},
-                         .pointer = [](const wl::PointerEvent &) {},
-                         .key = [](const wl::KeyEvent &) {},
-                         .focus = [](bool) {},
-                         .text_input = [](const wl::TextInputEvent &) {}},
-                        360, 136, 900, 600, true);
-        mini.set_title("Lyren Mini");
-        mini.set_shadow(28, 8);
-        auto *target = g.renderer.create_target(g.display.display, mini.surface());
-        present_window(mini, *target);
-        CHECK(mini.mini());
-        CHECK(mini.width() == 360);
-        CHECK(mini.height() == 136);
-        CHECK(mini.normal_size() == std::pair{900, 600});
-        preserved = mini.normal_size();
-        g.renderer.destroy_target(target);
-
-        wl::Window normal(g.display,
-                          {.configure = [](std::optional<bool>) {},
-                           .pointer = [](const wl::PointerEvent &) {},
-                           .key = [](const wl::KeyEvent &) {},
-                           .focus = [](bool) {},
-                           .text_input = [](const wl::TextInputEvent &) {}},
-                          preserved.first, preserved.second);
-        normal.set_title("Lyren");
-        normal.set_shadow(28, 8);
-        normal.activate("", mini.surface());
-        auto *normal_target = g.renderer.create_target(g.display.display, normal.surface());
-        present_window(normal, *normal_target);
-        CHECK_FALSE(normal.mini());
-        CHECK(normal.width() == 900);
-        CHECK(normal.height() == 600);
-        g.renderer.destroy_target(normal_target);
-    }
-    wl_display_roundtrip(g.display.display);
-}
-
 TEST_CASE("overlay layer surface for tray popup maps and presents under kwin_wayland") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
@@ -1379,28 +1307,4 @@ TEST_CASE("optical pipeline preserves circular SDF isotropy, dithers gradients w
     }
     CHECK(light_fringe < dark_fringe);
     CHECK(light_icon_peak > 200);
-}
-
-TEST_CASE("wayland display reports output logical geometry and layer surface tracks its output") {
-    gfx::select_driver(GpuChoice::integrated);
-    Graphics g;
-    REQUIRE_FALSE(g.display.outputs().empty());
-    const auto &out = g.display.outputs().front();
-    CHECK(out.w == 1600);
-    CHECK(out.h == 1000);
-    CHECK(g.display.output_at(out.x + 10, out.y + 10) == &out);
-    CHECK(g.display.output_at(out.x - 1, out.y) == nullptr);
-    CHECK(g.display.output_at(out.x + out.w, out.y) == nullptr);
-
-    if (g.display.layer_shell) {
-        wl::LayerSurface layer(g.display, {}, {.layer = wl::Layer::top, .name = "lyren-test-out", .output = out.output});
-        auto *target = g.renderer.create_target(g.display.display, layer.surface());
-        g.renderer.resize(*target, layer.buffer_width(), layer.buffer_height());
-        g.renderer.draw(*target, {}, {}, [&] {
-            layer.prepare_present();
-        });
-        wl_display_roundtrip(g.display.display);
-        CHECK(layer.output() == out.output);
-        g.renderer.destroy_target(target);
-    }
 }

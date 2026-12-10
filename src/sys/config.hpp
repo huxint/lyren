@@ -121,7 +121,6 @@ namespace lyren {
             std::string mute = "M";
             std::string stage = "L";
             std::string fullscreen = "F11";
-            std::string mini_player = "P";
             std::string queue = "Q";
             std::string comments = "C";
             std::string desktop_lyrics = "D";

@@ -260,7 +260,14 @@ namespace lyren::wl {
             return;
         }
         cursor_ = c;
-        if (cursor_device_ && pointer_focus_) {
+        if (!pointer_focus_) {
+            return;
+        }
+        if (c == Cursor::hidden) {
+            if (pointer_) {
+                wl_pointer_set_cursor(pointer_, enter_serial_, nullptr, 0, 0);
+            }
+        } else if (cursor_device_) {
             wp_cursor_shape_device_v1_set_shape(cursor_device_, enter_serial_, static_cast<uint32_t>(c));
         }
     }
@@ -269,7 +276,11 @@ namespace lyren::wl {
         pointer_focus_ = sink(s);
         enter_serial_ = serial;
         px_ = x, py_ = y;
-        if (cursor_device_) {
+        if (cursor_ == Cursor::hidden) {
+            if (pointer_) {
+                wl_pointer_set_cursor(pointer_, serial, nullptr, 0, 0);
+            }
+        } else if (cursor_device_) {
             wp_cursor_shape_device_v1_set_shape(cursor_device_, serial, static_cast<uint32_t>(cursor_));
         }
         if (pointer_focus_) {

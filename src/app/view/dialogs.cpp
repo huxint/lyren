@@ -298,7 +298,7 @@ namespace lyren {
                 const float cw = u.chip_width(lbl);
                 if (u.chip(u.id(static_cast<uint64_t>(m)), {cx, cy, cw, 28}, lbl, false)) {
                     playback_.set_sleep_timer(std::chrono::minutes(m));
-                    u.toast(lyren::trf("Sleep timer set for {} min", m), "clock");
+                    u.replace_toast("sleep", lyren::trf("Sleep timer set for {} min", m), "clock");
                     u.close_modal();
                     return;
                 }
@@ -307,7 +307,7 @@ namespace lyren {
             const float row2_y = r.y + 150;
             if (u.chip(u.id("sleep-after-track"), {r.x, row2_y, after_w, 28}, after_lbl, smode == Playback::SleepMode::after_track, "skip-forward")) {
                 playback_.set_sleep_after_track();
-                u.toast(std::string(lyren::tr("Will pause after current song")), "clock");
+                u.replace_toast("sleep", std::string(lyren::tr("Will pause after current song")), "clock");
                 u.close_modal();
                 return;
             }
@@ -315,7 +315,7 @@ namespace lyren {
                 const Rect cancel_r = wrap_cancel ? Rect{r.x, row2_y + 36, cancel_w, 28} : Rect{r.x + after_w + 8, row2_y, cancel_w, 28};
                 if (u.chip(u.id("sleep-cancel"), cancel_r, cancel_lbl, false, "x")) {
                     playback_.cancel_sleep_timer();
-                    u.toast(std::string(lyren::tr("Sleep timer cancelled")), "clock");
+                    u.replace_toast("sleep", std::string(lyren::tr("Sleep timer cancelled")), "clock");
                     u.close_modal();
                     return;
                 }
@@ -327,7 +327,7 @@ namespace lyren {
             submit |= dialog_actions(u, r, lyren::tr("Start"), valid);
             if (submit && valid && u.modal_open()) {
                 playback_.set_sleep_timer(std::chrono::minutes(mins));
-                u.toast(lyren::trf("Sleep timer set for {} min", mins), "clock");
+                u.replace_toast("sleep", lyren::trf("Sleep timer set for {} min", mins), "clock");
                 u.close_modal();
             }
         });
