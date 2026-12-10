@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.4](https://github.com/huxint/lyren/compare/v0.1.3...v0.1.4) (2026-12-10)
+
+
+### Features
+
+* **ui:** allow dragging mini player across multiple monitors ([19dd50a](https://github.com/huxint/lyren/commit/19dd50a6812490be4e9c57b7c1442734e7736261))
+
+
+### Bug Fixes
+
+* **ui:** keep mini player always on top and remove unpin toggle ([2e546c4](https://github.com/huxint/lyren/commit/2e546c4d44e902e91b1c76c278cb7a98f11310e7)), closes [#26](https://github.com/huxint/lyren/issues/26)
+
 ## [0.1.3](https://github.com/huxint/lyren/compare/v0.1.2...v0.1.3) (2026-12-10)
 
 
