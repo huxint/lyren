@@ -11,6 +11,7 @@
 
 #include "app/env.hpp"
 #include "async.hpp"
+#include "http_server.hpp"
 #include "service.hpp"
 #include "temp_dir.hpp"
 #include "app/model/browser.hpp"
@@ -21,6 +22,7 @@
 #include "app/model/pins.hpp"
 #include "app/model/playback.hpp"
 #include "app/model/social.hpp"
+#include "app/model/updates.hpp"
 #include "app/state.hpp"
 #include "app/store.hpp"
 #include "local/local.hpp"
@@ -1946,4 +1948,104 @@ TEST_CASE("paginated listings deduplicate overlapping batches while preserving o
     CHECK(cards[0].id == "c1");
     CHECK(cards[1].id == "c2");
     CHECK(cards[2].id == "c3");
+}
+
+TEST_CASE("version comparison, release tag extraction, update checks, and state persistence") {
+    // SemVer parsing and ordering, including numeric multi-digit components and prerelease precedence.
+    REQUIRE(parse_version(app_version()).has_value());
+    const auto v019 = parse_version("v0.1.9"), v0110 = parse_version("0.1.10"), v020 = parse_version("V0.2.0+build.4");
+    const auto v100_a2 = parse_version("1.0.0-alpha.2"), v100_a10 = parse_version("1.0.0-alpha.10"), v100 = parse_version("1.0.0");
+    REQUIRE((v019 && v0110 && v020 && v100_a2 && v100_a10 && v100));
+    CHECK(*v019 < *v0110);
+    CHECK(*v0110 < *v020);
+    CHECK(*v100_a2 < *v100_a10);
+    CHECK(*v100_a10 < *v100);
+    CHECK_FALSE(parse_version("0.1").has_value());
+    CHECK_FALSE(parse_version("v0.1.2-").has_value());
+    CHECK_FALSE(parse_version("abc").has_value());
+
+    CHECK(extract_release_tag("https://github.com/huxint/lyren/releases/tag/v0.1.3") == "v0.1.3");
+    CHECK(extract_release_tag("/huxint/lyren/releases/tag/v1.2.0?foo=bar") == "v1.2.0");
+    CHECK_FALSE(extract_release_tag("https://github.com/huxint/lyren/releases").has_value());
+
+    // State persistence for mini overlay placement/pin and notified_version.
+    {
+        SavedStateView view;
+        view.mini_x = 120.f;
+        view.mini_y = 240.f;
+        view.mini_snap = {DesktopAnchor::center, DesktopAnchor::start};
+        view.mini_pinned = false;
+        view.notified_version = "0.2.0";
+        const auto parsed = parse_state(format_state(view));
+        REQUIRE(parsed.has_value());
+        CHECK(parsed->mini_x == doctest::Approx(120.f));
+        CHECK(parsed->mini_y == doctest::Approx(240.f));
+        CHECK(parsed->mini_snap.x == DesktopAnchor::center);
+        CHECK(parsed->mini_snap.y == DesktopAnchor::start);
+        CHECK_FALSE(parsed->mini_pinned);
+        CHECK(parsed->notified_version == "0.2.0");
+    }
+
+    // End-to-end Updates check against loopback HTTP server: 302 redirect, deduplicated startup toast, prerelease skip, and silent vs manual errors.
+    std::string response;
+    test::Server server([&](std::string_view) {
+        return response;
+    });
+    ModelRig<test::Service> rig;
+    auto run_check = [&](Updates &upd, bool automatic) {
+        upd.check(automatic);
+        auto timeout = rig.loop.after(2s, [&] {
+            rig.loop.quit();
+        });
+        rig.env.redraw = [&] {
+            if (upd.status() != Updates::Status::checking) {
+                rig.loop.quit();
+            }
+        };
+        rig.loop.run();
+        rig.loop.cancel(timeout);
+    };
+
+    Updates upd(rig.env, "0.1.2", {}, server.url() + "/releases/latest");
+    int saved_calls = 0;
+    std::string opened_url;
+    upd.on_change = [&] {
+        ++saved_calls;
+    };
+    upd.on_open = [&](std::string_view url) {
+        opened_url.assign(url);
+    };
+
+    // 1. Automatic check discovers v0.2.0 via 302 redirect -> emits one actionable toast and records notified_version.
+    response = "HTTP/1.1 302 Found\r\nLocation: https://evil.example/huxint/lyren/releases/tag/v0.2.0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    run_check(upd, true);
+    CHECK(upd.status() == Updates::Status::available);
+    CHECK(upd.latest() == "0.2.0");
+    // Release URL is always anchored to the official GitHub repo regardless of redirect host.
+    CHECK(upd.release_url() == "https://github.com/huxint/lyren/releases/tag/v0.2.0");
+    CHECK(upd.notified_version() == "0.2.0");
+    CHECK(saved_calls == 1);
+    REQUIRE(rig.env.notices.size() == 1);
+    REQUIRE(rig.env.notices[0].on_action);
+    rig.env.notices[0].on_action();
+    CHECK(opened_url == "https://github.com/huxint/lyren/releases/tag/v0.2.0");
+    rig.env.notices.clear();
+
+    // 2. Repeating automatic check for the same version does not spam another toast.
+    run_check(upd, true);
+    CHECK(upd.status() == Updates::Status::available);
+    CHECK(rig.env.notices.empty());
+
+    // 3. Prerelease tags are ignored and treated as up-to-date.
+    response = test::ok(R"({"tag_name":"v0.3.0-rc.1"})");
+    run_check(upd, false);
+    CHECK(upd.status() == Updates::Status::up_to_date);
+    CHECK_FALSE(upd.has_update());
+
+    // 4. Failure is silent on automatic checks and surfaced as failed on manual checks.
+    response = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    run_check(upd, true);
+    CHECK(upd.status() == Updates::Status::idle);
+    run_check(upd, false);
+    CHECK(upd.status() == Updates::Status::failed);
 }

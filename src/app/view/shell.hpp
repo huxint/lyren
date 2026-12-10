@@ -18,6 +18,7 @@
 #include "app/model/pins.hpp"
 #include "app/model/playback.hpp"
 #include "app/model/social.hpp"
+#include "app/model/updates.hpp"
 #include "app/state.hpp"
 #include "app/store.hpp"
 #include "app/view/account_dialog.hpp"
@@ -46,6 +47,8 @@ namespace lyren {
     struct WindowActions {
         std::move_only_function<void(bool)> set_fullscreen;
         std::move_only_function<void(bool)> set_mini;
+        std::move_only_function<void(bool)> set_mini_pinned;
+        bool can_pin_mini = false;
         std::move_only_function<void()> close;
         std::move_only_function<void()> quit;
         std::move_only_function<uint32_t() const> input_serial;
@@ -67,13 +70,14 @@ namespace lyren {
         // Live in-memory font preview while picking fonts; nullopt reverts to the saved config.
         std::move_only_function<void(std::optional<text::FontSpec>)> preview_fonts;
         std::move_only_function<void()> desktop_changed;
-        std::move_only_function<void()> open_config;                 // in the user's editor
-        std::move_only_function<void()> redraw;                      // async results arrived
-        std::move_only_function<double()> now;                       // the UI clock
-        bool silent;                                                 // scripted runs: the stream volume stays 0
-        Bus &bus;                                                    // for the media controls; get() is null without a session bus
-        std::move_only_function<void(std::string_view token)> raise; // bring the window forward
-        local::LocalProvider *local = nullptr;                       // local music library provider (optional in tests)
+        std::move_only_function<void()> open_config;                  // in the user's editor
+        std::move_only_function<void(std::string_view url)> open_url; // in the user's browser
+        std::move_only_function<void()> redraw;                       // async results arrived
+        std::move_only_function<double()> now;                        // the UI clock
+        bool silent;                                                  // scripted runs: the stream volume stays 0
+        Bus &bus;                                                     // for the media controls; get() is null without a session bus
+        std::move_only_function<void(std::string_view token)> raise;  // bring the window forward
+        local::LocalProvider *local = nullptr;                        // local music library provider (optional in tests)
         std::move_only_function<std::vector<std::pair<std::string, std::string>>()> list_outputs;
         WindowActions window;
     };
@@ -91,6 +95,8 @@ namespace lyren {
         void draw(ui::Ui &ui, ui::Rect area, const ui::Theme &stage_theme);
         // Compact mini-player layout filling the window when mini() is true.
         void draw_mini(ui::Ui &ui, ui::Rect area);
+        // Pinned mini-player overlay on a full-output layer surface; returns where it takes pointer input.
+        ui::Rect draw_mini_overlay(ui::Ui &ui, float surface_w, float surface_h);
         bool mini() const {
             return mini_;
         }
@@ -137,6 +143,11 @@ namespace lyren {
         void open_config() {
             open_config_();
         }
+        void open_url(std::string_view url) {
+            if (open_url_) {
+                open_url_(url);
+            }
+        }
         void desktop_changed() {
             desktop_changed_();
         }
@@ -166,6 +177,7 @@ namespace lyren {
         Browser browser;
         Accounts accounts;
         LocalPlaylists local_playlists;
+        Updates updates;
         local::LocalProvider *local = nullptr;
         GlobalShortcuts *global_shortcuts = nullptr;
 
@@ -202,6 +214,7 @@ namespace lyren {
         std::move_only_function<void(std::span<const SettingChange>)> set_settings_;
         std::move_only_function<void(std::optional<text::FontSpec>)> preview_fonts_;
         std::move_only_function<void()> open_config_, desktop_changed_;
+        std::move_only_function<void(std::string_view)> open_url_;
         std::move_only_function<std::vector<std::pair<std::string, std::string>>()> list_outputs_;
         std::optional<PendingImport> pending_import_;
         const ui::Theme *stage_theme_ = nullptr;
@@ -215,6 +228,7 @@ namespace lyren {
         float page_alpha_ = 1.f;
         float page_dx_ = 0.f;
         Loop::TimerId save_timer_ = 0;
+        Loop::TimerId update_timer_ = 0;
         StateCache state_cache_;
         std::optional<std::pair<int, int>> window_;
 

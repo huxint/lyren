@@ -162,6 +162,16 @@ namespace lyren::test {
             input.consumed();
             return hit;
         }
+        // Renders one frame of the pinned mini-player overlay and returns its input rect.
+        ui::Rect draw_mini_overlay(float w = 1280, float h = 720, ui::FrameInput input = {}, double dt = 1.0) {
+            now += dt;
+            painter.begin(1, 0, 0);
+            ui.begin(painter, theme_, w, h, now, input);
+            const ui::Rect hit = shell.draw_mini_overlay(ui, w, h);
+            ui.end();
+            input.consumed();
+            return hit;
+        }
         Config &config() {
             return config_;
         }
@@ -204,8 +214,10 @@ namespace lyren::test {
         bool fullscreen = false;
         bool reject_fullscreen = false;
         bool mini = false;
+        bool mini_pinned = true;
         int close_calls = 0;
         int quit_calls = 0;
+        std::vector<std::string> opened_urls;
         uint32_t input_serial = 42;
         std::optional<CopiedData> copied_data;
         std::vector<ui::Painter::Run> last_offscreen_runs;
@@ -295,6 +307,10 @@ namespace lyren::test {
                         },
                     .desktop_changed = [] {},
                     .open_config = [] {},
+                    .open_url =
+                        [this](std::string_view url) {
+                            opened_urls.emplace_back(url);
+                        },
                     .redraw =
                         [this] {
                             if (on_redraw_) {
@@ -317,6 +333,11 @@ namespace lyren::test {
                                    [this](bool on) {
                                        mini = on;
                                    },
+                               .set_mini_pinned =
+                                   [this](bool on) {
+                                       mini_pinned = on;
+                                   },
+                               .can_pin_mini = true,
                                .close =
                                    [this] {
                                        ++close_calls;

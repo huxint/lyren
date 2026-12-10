@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "app/app.hpp"
+#include "app/model/updates.hpp"
 #include "core/log.hpp"
 #include "gfx/context.hpp"
 #include "media/types.hpp"
@@ -47,7 +48,11 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
         if (a == "--help" || a == "-h") {
-            std::println("Usage: lyren [--toggle | --next | --prev | --lyrics | --open URL|PATH] [--debug] [--script FILE] [URL|PATH...]");
+            std::println("Usage: lyren [--version] [--toggle | --next | --prev | --lyrics | --open URL|PATH] [--debug] [--script FILE] [URL|PATH...]");
+            return 0;
+        }
+        if (a == "--version" || a == "-v") {
+            std::println("lyren {}", lyren::app_version());
             return 0;
         }
         if (a == "--debug") {

@@ -1112,144 +1112,74 @@ TEST_CASE("wayland window toggles xdg_toplevel fullscreen state and drops CSD sh
     g.renderer.destroy_target(target);
 }
 
-TEST_CASE("wayland window enters and exits mini player mode while preserving normal window size") {
+TEST_CASE("wayland mini mode uses independent window or top-layer overlay and restores normal window cleanly") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
-    auto run_until = [&](auto &&pred, auto &&step) {
-        bool expired = false;
-        auto timeout = g.loop.after(2s, [&] {
-            expired = true;
-            g.loop.quit();
+    auto present_window = [&](wl::Window &win, gfx::Target &target) {
+        g.renderer.resize(target, win.buffer_width(), win.buffer_height());
+        g.renderer.draw(target, {}, {0.05f, 0.05f, 0.06f, 1.f}, [&] {
+            win.prepare_present();
         });
-        while (!expired && !pred()) {
-            step();
-            if (!pred()) {
-                g.loop.run();
-            }
-        }
-        g.loop.cancel(timeout);
-        return pred();
-    };
-
-    int configures = 0;
-    wl::Window window(g.display,
-                      {.configure =
-                           [&](std::optional<bool>) {
-                               ++configures;
-                               g.loop.quit();
-                           },
-                       .pointer = [](const wl::PointerEvent &) {},
-                       .key = [](const wl::KeyEvent &) {},
-                       .focus = [](bool) {},
-                       .text_input = [](const wl::TextInputEvent &) {}},
-                      900, 600);
-    window.set_shadow(28, 8);
-    auto *target = g.renderer.create_target(g.display.display, window.surface());
-    auto present_once = [&] {
-        g.renderer.resize(*target, window.buffer_width(), window.buffer_height());
-        g.renderer.draw(*target, {}, {0.05f, 0.05f, 0.06f, 1.f}, [&] {
-            window.prepare_present();
-        });
-    };
-    auto settle = [&] {
-        present_once();
-        wl_display_roundtrip(g.display.display);
-        auto t = g.loop.after(60ms, [&] {
-            g.loop.quit();
-        });
-        g.loop.run();
-        g.loop.cancel(t);
-        present_once();
         wl_display_roundtrip(g.display.display);
     };
 
-    settle();
-    REQUIRE(window.width() == 900);
-    REQUIRE(window.height() == 600);
-    REQUIRE(window.normal_size() == std::pair{900, 600});
-
-    // 1. Enter and exit mini mode from normal state.
-    const int before_mini = configures;
-    window.set_mini(true, 360, 136);
-    CHECK(window.mini());
-    settle();
-    CHECK(configures >= before_mini);
-    CHECK(window.width() == 360);
-    CHECK(window.height() == 136);
-    CHECK(window.normal_size() == std::pair{900, 600});
-
-    window.set_mini(false);
-    CHECK_FALSE(window.mini());
-    settle();
-    CHECK(window.width() == 900);
-    CHECK(window.height() == 600);
-
-    // 2. Enter mini mode from maximized state: compositor's unmaximize configure must not stretch mini back to 900x600.
-    window.toggle_maximize();
-    REQUIRE(run_until(
-        [&] {
-            return window.maximized();
-        },
-        present_once));
-    const int before_max_mini = configures;
-    window.set_mini(true, 360, 136);
-    REQUIRE(run_until(
-        [&] {
-            return !window.maximized() && configures > before_max_mini;
-        },
-        present_once));
-    settle();
-    CHECK(window.mini());
-    CHECK_FALSE(window.maximized());
-    CHECK(window.width() == 360);
-    CHECK(window.height() == 136);
-    CHECK(window.normal_size() == std::pair{900, 600});
-    window.set_mini(false);
-    settle();
-    CHECK(window.width() == 900);
-    CHECK(window.height() == 600);
-
-    // 3. Enter mini mode from fullscreen state: compositor's unfullscreen configure must not stretch mini back to 900x600.
-    window.set_fullscreen(true);
-    REQUIRE(run_until(
-        [&] {
-            return window.fullscreen();
-        },
-        present_once));
-    const int before_fs_mini = configures;
-    window.set_mini(true, 360, 136);
-    REQUIRE(run_until(
-        [&] {
-            return !window.fullscreen() && configures > before_fs_mini;
-        },
-        present_once));
-    settle();
-    CHECK(window.mini());
-    CHECK_FALSE(window.fullscreen());
-    CHECK(window.width() == 360);
-    CHECK(window.height() == 136);
-    CHECK(window.normal_size() == std::pair{900, 600});
-    window.set_mini(false);
-    settle();
-    CHECK(window.width() == 900);
-    CHECK(window.height() == 600);
-
-    g.renderer.destroy_target(target);
-
-    // 4. Destroying a Window while an async xdg_activation_token_v1 request is in flight must not trigger a dangling callback.
+    // 1. Pinned mini overlay on Layer::top with on-demand keyboard interactivity maps and presents under kwin_wayland.
+    REQUIRE(g.display.layer_shell != nullptr);
     {
-        wl::Window ephemeral(g.display,
-                             {.configure = [](std::optional<bool>) {},
-                              .pointer = [](const wl::PointerEvent &) {},
-                              .key = [](const wl::KeyEvent &) {},
-                              .focus = [](bool) {},
-                              .text_input = [](const wl::TextInputEvent &) {}},
-                             360, 136, 960, 640, true);
-        CHECK(ephemeral.mini());
-        CHECK(ephemeral.width() == 360);
-        CHECK(ephemeral.height() == 136);
-        CHECK(ephemeral.normal_size() == std::pair{960, 640});
-        ephemeral.activate("");
+        wl::LayerSurface mini_layer(
+            g.display, {.configure = [] {}, .closed = [] {}, .frame = [] {}, .pointer = [](const wl::PointerEvent &) {}, .key = [](const wl::KeyEvent &) {}, .focus = [](bool) {}},
+            {.layer = wl::Layer::top, .name = "lyren-mini", .keyboard = wl::LayerKeyboard::on_demand});
+        CHECK(mini_layer.width() > 0);
+        CHECK(mini_layer.height() > 0);
+        gfx::Target *target = g.renderer.create_target(g.display.display, mini_layer.surface());
+        REQUIRE(target != nullptr);
+        g.renderer.resize(*target, mini_layer.buffer_width(), mini_layer.buffer_height());
+        mini_layer.set_input(16, 16, 360, 136);
+        g.renderer.draw(*target, {}, {}, [&] {
+            mini_layer.prepare_present();
+        });
+        wl_display_roundtrip(g.display.display);
+        g.renderer.destroy_target(target);
+    }
+
+    // 2. Unpinned mini Window is a separate tagged toplevel preserving normal_size; closing it and creating a fresh normal
+    // Window restores 900x600 with activation handoff and no stale size bleed.
+    std::pair<int, int> preserved{};
+    {
+        wl::Window mini(g.display,
+                        {.configure = [](std::optional<bool>) {},
+                         .pointer = [](const wl::PointerEvent &) {},
+                         .key = [](const wl::KeyEvent &) {},
+                         .focus = [](bool) {},
+                         .text_input = [](const wl::TextInputEvent &) {}},
+                        360, 136, 900, 600, true);
+        mini.set_title("Lyren Mini");
+        mini.set_shadow(28, 8);
+        auto *target = g.renderer.create_target(g.display.display, mini.surface());
+        present_window(mini, *target);
+        CHECK(mini.mini());
+        CHECK(mini.width() == 360);
+        CHECK(mini.height() == 136);
+        CHECK(mini.normal_size() == std::pair{900, 600});
+        preserved = mini.normal_size();
+        g.renderer.destroy_target(target);
+
+        wl::Window normal(g.display,
+                          {.configure = [](std::optional<bool>) {},
+                           .pointer = [](const wl::PointerEvent &) {},
+                           .key = [](const wl::KeyEvent &) {},
+                           .focus = [](bool) {},
+                           .text_input = [](const wl::TextInputEvent &) {}},
+                          preserved.first, preserved.second);
+        normal.set_title("Lyren");
+        normal.set_shadow(28, 8);
+        normal.activate("", mini.surface());
+        auto *normal_target = g.renderer.create_target(g.display.display, normal.surface());
+        present_window(normal, *normal_target);
+        CHECK_FALSE(normal.mini());
+        CHECK(normal.width() == 900);
+        CHECK(normal.height() == 600);
+        g.renderer.destroy_target(normal_target);
     }
     wl_display_roundtrip(g.display.display);
 }
@@ -1261,7 +1191,7 @@ TEST_CASE("overlay layer surface for tray popup maps and presents under kwin_way
 
     wl::LayerSurface layer(
         g.display, {.configure = [] {}, .closed = [] {}, .frame = [] {}, .pointer = [](const wl::PointerEvent &) {}, .key = [](const wl::KeyEvent &) {}, .focus = [](bool) {}},
-        {.layer = wl::Layer::overlay, .name = "lyren-tray-menu", .cover_panels = true, .keyboard = true});
+        {.layer = wl::Layer::overlay, .name = "lyren-tray-menu", .cover_panels = true, .keyboard = wl::LayerKeyboard::exclusive});
     CHECK(layer.width() > 0);
     CHECK(layer.height() > 0);
 

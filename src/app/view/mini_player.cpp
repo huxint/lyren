@@ -1,5 +1,7 @@
 #include "app/view/mini_player.hpp"
 
+#include <linux/input-event-codes.h>
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -14,6 +16,101 @@ namespace lyren {
     using ui::Rect;
     namespace type = ui::type;
     namespace pace = ui::pace;
+
+    MiniPlayer::MiniPlayer(Shell &shell, const SavedState &saved)
+    : Part(shell),
+      x_(saved.mini_x),
+      y_(saved.mini_y),
+      snap_(saved.mini_snap),
+      pinned_(saved.mini_pinned) {}
+
+    void MiniPlayer::set_pinned(bool on) {
+        if (pinned_ == on) {
+            return;
+        }
+        pinned_ = on;
+        dragging_ = false;
+        shell_.changed();
+        if (shell_.window.set_mini_pinned) {
+            shell_.window.set_mini_pinned(on);
+        }
+        env_.redraw();
+    }
+
+    void MiniPlayer::save(SavedStateView &to) const {
+        to.mini_x = x_;
+        to.mini_y = y_;
+        to.mini_snap = snap_;
+        to.mini_pinned = pinned_;
+    }
+
+    ui::Rect MiniPlayer::draw_overlay(ui::Ui &ui, float surface_w, float surface_h) {
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        const float cw = static_cast<float>(width), ch = static_cast<float>(height);
+
+        if (dragging_) {
+            if (!ui.input().left_down) {
+                dragging_ = false;
+                shell_.changed();
+            } else {
+                x_ = ui.input().x - grab_x_;
+                y_ = ui.input().y - grab_y_;
+                ui.cursor = wl::Cursor::grabbing;
+            }
+        }
+        x_ = desktop_axis(x_, cw, surface_w, snap_.x, dragging_);
+        y_ = desktop_axis(y_, ch, surface_h, snap_.y, dragging_);
+        const Rect card{std::round(x_), std::round(y_), cw, ch};
+
+        const float radius = t.radius_l();
+        const float guide_a = ui.anim(ui.id("mini-snap-guides"), dragging_ && (snap_.x != DesktopAnchor::none || snap_.y != DesktopAnchor::none) ? 1.f : 0.f, 140);
+        if (guide_a > 0.f) {
+            const auto color = t.accent.with_alpha(guide_a * 0.45f);
+            auto coord = [](DesktopAnchor anchor, float extent) {
+                return anchor == DesktopAnchor::start ? desktop_edge : anchor == DesktopAnchor::center ? extent / 2 : extent - desktop_edge;
+            };
+            if (snap_.x != DesktopAnchor::none) {
+                p.rect({coord(snap_.x, surface_w) - 0.5f, desktop_edge, 1, surface_h - 2 * desktop_edge}, color);
+            }
+            if (snap_.y != DesktopAnchor::none) {
+                p.rect({desktop_edge, coord(snap_.y, surface_h) - 0.5f, surface_w - 2 * desktop_edge, 1}, color);
+            }
+            p.rect(card.inset(-3), {}, radius + 3, color.with_alpha(guide_a * 0.3f), 1);
+        }
+
+        ui.window_radius = radius;
+        p.shadow(card, radius, 22, t.shadow, true);
+        p.rect(card, t.bg, radius, t.surface_edge(1.1f), 1);
+
+        draw(ui, card);
+
+        for (auto &a : ui.input().actions) {
+            if (a.button != BTN_LEFT) {
+                continue;
+            }
+            if (!a.press) {
+                if (dragging_) {
+                    dragging_ = false;
+                    shell_.changed();
+                }
+                continue;
+            }
+            if (!a.consumed && card.contains(a.x, a.y)) {
+                a.consumed = true;
+                if (a.double_click) {
+                    dragging_ = false;
+                    shell_.set_mini(false);
+                } else if (ui.input().left_down) {
+                    dragging_ = true;
+                    grab_x_ = a.x - card.x;
+                    grab_y_ = a.y - card.y;
+                    ui.cursor = wl::Cursor::grabbing;
+                }
+            }
+        }
+        return dragging_ ? Rect{0, 0, surface_w, surface_h} : card;
+    }
 
     void MiniPlayer::draw(ui::Ui &ui, Rect area) {
         auto &p = ui.painter();
@@ -66,8 +163,16 @@ namespace lyren {
             if (ui.icon_button(ui.id("mini-expand"), exp_r, "maximize", 14, false, lyren::tr("Exit mini player"))) {
                 shell_.set_mini(false);
             }
-            right = exp_r.x - 8;
+            right = exp_r.x - 4;
         }
+        if (shell_.window.can_pin_mini) {
+            const Rect pin_r{right - 24, inner.y - 2, 24, 24};
+            if (ui.icon_button(ui.id("mini-pin"), pin_r, pinned_ ? "pin" : "pin-off", 14, pinned_, lyren::tr(pinned_ ? "Unpin" : "Always on top"))) {
+                set_pinned(!pinned_);
+            }
+            right = pin_r.x - 4;
+        }
+        right -= 4;
 
         const float tx = art.right() + 12;
         const float tw = std::max(0.f, right - tx);

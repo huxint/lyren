@@ -868,7 +868,11 @@ namespace lyren {
                 }
                 p.icon(categories[i].icon, {item.x + 14, item.y + (item.h - 16) / 2, 16, 16}, t.text_dim.mix(t.text, hot * 0.7f).mix(t.accent, active_k));
                 const ui::Color ink_color = t.text_dim.mix(t.text, 0.45f + 0.55f * std::max(hot, active_k));
-                ui.label({item.x + 40, item.y, item.w - 48, item.h}, tab_labels[i], t.style(type::body, ink_color, on ? text::medium : 0));
+                const bool show_dot = i == 4 && shell_.updates.has_update();
+                ui.label({item.x + 40, item.y, item.w - (show_dot ? 62 : 48), item.h}, tab_labels[i], t.style(type::body, ink_color, on ? text::medium : 0));
+                if (show_dot) {
+                    p.rect({item.right() - 18, item.y + (item.h - 6) / 2, 6, 6}, t.accent, 3);
+                }
                 if (it.clicked) {
                     select_tab(static_cast<int>(i));
                 }
@@ -1815,8 +1819,12 @@ namespace lyren {
         }
         bool track_notif = env_.config.interface.track_notifications;
         if (rows.toggle("track-notifications", lyren::tr("Track notifications"), lyren::tr("Silent desktop notification on track change when in the background"), track_notif,
-                        false, true)) {
+                        false, false)) {
             shell_.set_setting("interface", "track_notifications", track_notif ? "true" : "false");
+        }
+        bool check_updates = env_.config.interface.check_updates;
+        if (rows.toggle("check-updates", lyren::tr("Automatic update checks"), lyren::tr("Check GitHub Releases for new versions on startup"), check_updates, false, true)) {
+            shell_.set_setting("interface", "check_updates", check_updates ? "true" : "false");
         }
 
         if (!cache_query_pending_ && (cache_checked_ < 0 || ui.now - cache_checked_ >= 5.0)) {
@@ -1853,6 +1861,81 @@ namespace lyren {
         }
         if (rows.button("config-file", lyren::tr("Config file"), lyren::tr("Corner radius and custom color overrides live here"), lyren::tr("Open"), "file-cog", false, true)) {
             shell_.open_config();
+        }
+
+        // About & version status card.
+        {
+            const Rect rr = rows.row(68, true, true);
+            if (rows.visible(rr)) {
+                auto &p = ui.painter();
+                const auto &t = ui.theme();
+                auto &upd = shell_.updates;
+                const auto st = upd.status();
+
+                float right = rr.right() - 20;
+                if (st == Updates::Status::checking) {
+                    const Rect spin{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
+                    ui.spinner(ui::center(spin, 16, 16), t.text_dim, 2);
+                    right = spin.x - 10;
+                } else if (st == Updates::Status::available) {
+                    const Rect recheck{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
+                    if (ui.icon_button(ui.id("update-recheck"), recheck, "refresh-cw", 15, false, lyren::tr("Check for updates"))) {
+                        upd.check(false);
+                    }
+                    right = recheck.x - 8;
+                    const auto view_lbl = lyren::tr("View release");
+                    const float vw = ui.button_width(view_lbl, true);
+                    const Rect vbtn{right - vw, rr.y + (rr.h - control::medium) / 2, vw, control::medium};
+                    if (ui.button(ui.id("update-open"), vbtn, view_lbl, ui::ButtonKind::tonal, "download")) {
+                        upd.open_release();
+                    }
+                    right = vbtn.x - 14;
+                } else {
+                    const auto check_lbl = lyren::tr("Check for updates");
+                    const float cw = ui.button_width(check_lbl, true);
+                    const Rect cbtn{right - cw, rr.y + (rr.h - control::medium) / 2, cw, control::medium};
+                    if (ui.button(ui.id("update-check"), cbtn, check_lbl, ui::ButtonKind::secondary, "refresh-cw")) {
+                        upd.check(false);
+                    }
+                    right = cbtn.x - 14;
+                }
+
+                const float tx = rr.x + 20, text_w = std::max(0.f, right - tx);
+                const float mid = rr.y + rr.h / 2;
+                const auto title_st = t.style(type::body, t.text, text::semibold);
+                const float name_w = std::min(std::ceil(p.measure("Lyren", title_st)) + 1, text_w);
+                p.text(tx, mid - 3, "Lyren", title_st, name_w);
+                const auto ver_text = small_format<32>("v{}", upd.current());
+                const auto ver_st = t.style(type::micro, t.text_dim, text::medium | text::tabular_nums);
+                const float vw = std::ceil(p.measure(ver_text, ver_st)) + 14;
+                if (name_w + 8 + vw <= text_w) {
+                    const Rect pill{tx + name_w + 8, mid - 16, vw, 18};
+                    p.rect(pill, t.fill(1.25f), 9);
+                    ui.label(pill, ver_text, ver_st, Align::center);
+                }
+
+                std::string status_str;
+                ui::Color status_col = t.text_dim;
+                switch (st) {
+                    case Updates::Status::idle:
+                        status_str = "GitHub Releases";
+                        break;
+                    case Updates::Status::checking:
+                        status_str = std::string(lyren::tr("Checking for updates..."));
+                        break;
+                    case Updates::Status::up_to_date:
+                        status_str = std::string(lyren::tr("Up to date"));
+                        break;
+                    case Updates::Status::available:
+                        status_str = lyren::trf("Update available: v{}", upd.latest());
+                        status_col = t.accent;
+                        break;
+                    case Updates::Status::failed:
+                        status_str = std::string(lyren::tr("Could not check for updates"));
+                        break;
+                }
+                p.text(tx, mid + 16, status_str, t.style(type::caption, status_col), text_w);
+            }
         }
     }
 

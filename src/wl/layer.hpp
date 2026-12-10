@@ -13,12 +13,18 @@ namespace lyren::wl {
         overlay,
     };
 
+    enum class LayerKeyboard : uint8_t {
+        none,
+        on_demand, // regular click-to-focus when compositor supports layer-shell v4+
+        exclusive, // grabs keyboard focus (e.g. Esc to dismiss popups)
+    };
+
     struct LayerOptions {
         Layer layer = Layer::top;
         const char *name = "lyren-layer";
         wl_output *output = nullptr;
         bool cover_panels = false; // exclusive_zone = -1 (extends over panels and docks)
-        bool keyboard = false;     // request exclusive keyboard focus (e.g. Esc to dismiss)
+        LayerKeyboard keyboard = LayerKeyboard::none;
     };
 
     // A wlr-layer-shell surface covering an output (for desktop lyrics or overlay popups).

@@ -76,12 +76,21 @@ namespace lyren {
         double now() const {
             return elapsed(Clock::now());
         }
-        void create_window();
+        bool has_primary() const {
+            return window_ || mini_layer_;
+        }
+        bool use_mini_layer() const {
+            return shell_.mini() && shell_.mini_player.pinned() && display_.layer_shell != nullptr && script_.empty();
+        }
+        void open_external(std::string_view target);
+        void create_primary(wl_surface *activation_source = nullptr);
+        void destroy_primary(std::unique_ptr<wl::Window> *keep_win = nullptr, std::unique_ptr<wl::LayerSurface> *keep_layer = nullptr);
         void handle_close();
         void hide_window();
         void show_window(std::string_view token, wl_surface *source = nullptr);
         void toggle_window();
-        void apply_mini(bool on);
+        void schedule_mode_sync();
+        void sync_window_mode(wl_surface *activation_source = nullptr);
         void update_tray();
         ui::Theme resolve_theme(double now, bool &accent_moving);
         void on_playback_publish();
@@ -92,7 +101,7 @@ namespace lyren {
         template <class Prepare>
         void present(Surface &surf, uint32_t bw, uint32_t bh, bool force, Prepare &&prepare);
         void render();
-        void build(double now);
+        ui::Rect build(double now);
         // stage: how far the now-playing stage is up; the title bar keeps only the window buttons on it.
         void titlebar(ui::Rect bar, float stage);
         bool window_button(ui::Id id, ui::Rect r, std::string_view icon, float size, bool close, float active);
@@ -111,6 +120,7 @@ namespace lyren {
         void on_tray_pointer(const wl::PointerEvent &e);
         void on_tray_key(const wl::KeyEvent &e);
         void on_pointer(const wl::PointerEvent &e);
+        void on_mini_pointer(const wl::PointerEvent &e);
         void on_key(const wl::KeyEvent &e);
         void on_text_input(const wl::TextInputEvent &e);
         void note_input();
@@ -138,7 +148,9 @@ namespace lyren {
         text::FontSpec loaded_fonts_;
         std::optional<text::FontSpec> font_preview_;
         bool closing_ = false;
+        bool mode_sync_pending_ = false;
         std::unique_ptr<wl::Window> window_;
+        std::unique_ptr<wl::LayerSurface> mini_layer_;
         std::unique_ptr<wl::LayerSurface> lyrics_;
         std::unique_ptr<wl::LayerSurface> tray_menu_;
         ConfigWatcher watcher_;

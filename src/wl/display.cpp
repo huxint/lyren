@@ -61,6 +61,8 @@ namespace lyren::wl {
             bind(reg, name, &zwp_text_input_manager_v3_interface, ver, 1, d->text_input);
         } else if (is(xdg_activation_v1_interface) && !d->activation) {
             bind(reg, name, &xdg_activation_v1_interface, ver, 1, d->activation);
+        } else if (is(xdg_toplevel_tag_manager_v1_interface) && !d->toplevel_tag) {
+            bind(reg, name, &xdg_toplevel_tag_manager_v1_interface, ver, 1, d->toplevel_tag);
         } else if (is(zwlr_layer_shell_v1_interface) && !d->layer_shell) {
             bind(reg, name, &zwlr_layer_shell_v1_interface, ver, 4, d->layer_shell);
         } else if (is(wl_data_device_manager_interface) && !d->data_device_manager) {
@@ -230,6 +232,7 @@ namespace lyren::wl {
             }
         };
         release(layer_shell);
+        release(toplevel_tag);
         release(activation);
         release(text_input);
         release(decoration);

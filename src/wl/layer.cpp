@@ -46,8 +46,14 @@ namespace lyren::wl {
         if (options.cover_panels) {
             zwlr_layer_surface_v1_set_exclusive_zone(layer_, -1);
         }
-        zwlr_layer_surface_v1_set_keyboard_interactivity(layer_, options.keyboard ? ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE
-                                                                                  : ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE);
+        uint32_t kb = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE;
+        if (options.keyboard == LayerKeyboard::exclusive) {
+            kb = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_EXCLUSIVE;
+        } else if (options.keyboard == LayerKeyboard::on_demand &&
+                   wl_proxy_get_version(reinterpret_cast<wl_proxy *>(display_.layer_shell)) >= ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND_SINCE_VERSION) {
+            kb = ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_ON_DEMAND;
+        }
+        zwlr_layer_surface_v1_set_keyboard_interactivity(layer_, kb);
         wl_surface_commit(surface_);
         while (!needs_ack_) {
             if (wl_display_dispatch(display_.display) < 0) {

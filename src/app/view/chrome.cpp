@@ -99,12 +99,18 @@ namespace lyren {
 
         const Rect settings = ui::cut_right(r, 38);
         const bool on_settings = browser_.route().page == Page::settings;
-        if (ui.icon_button(ui.id("settings"), ui::center(settings, 30, 30), "settings", 17, on_settings, lyren::tr("Settings"))) {
+        const bool has_update = shell_.updates.has_update();
+        const Rect settings_btn = ui::center(settings, 30, 30);
+        const std::string settings_tip = has_update ? lyren::trf("Update available: v{}", shell_.updates.latest()) : std::string(lyren::tr("Settings"));
+        if (ui.icon_button(ui.id("settings"), settings_btn, "settings", 17, on_settings, settings_tip)) {
             if (on_settings) {
                 shell_.back();
             } else {
                 browser_.open(Page::settings);
             }
+        }
+        if (has_update) {
+            p.rect({settings_btn.right() - 7, settings_btn.y + 3, 6, 6}, t.accent, 3);
         }
         const Rect mini_btn = ui::cut_right(r, 38);
         if (ui.icon_button(ui.id("mini-player"), ui::center(mini_btn, 30, 30), "mini-player", 17, false, lyren::tr("Mini player"))) {

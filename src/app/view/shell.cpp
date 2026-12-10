@@ -64,6 +64,7 @@ namespace lyren {
       browser(env, library, social, saved.source, std::move(saved.source_instance)),
       accounts(env, library, browser),
       local_playlists(env),
+      updates(env, app_version(), std::move(saved.notified_version)),
       local(d.local),
       chrome(*this),
       pages(*this),
@@ -76,13 +77,14 @@ namespace lyren {
       panel(*this),
       comments_view(*this),
       bar(*this),
-      mini_player(*this),
+      mini_player(*this, saved),
       stage(*this, saved),
       desktop(*this, saved),
       set_settings_(std::move(d.set_settings)),
       preview_fonts_(std::move(d.preview_fonts)),
       open_config_(std::move(d.open_config)),
       desktop_changed_(std::move(d.desktop_changed)),
+      open_url_(std::move(d.open_url)),
       list_outputs_(std::move(d.list_outputs)) {
         set_language(env.config.interface.language);
         if (saved.width > 0) {
@@ -117,10 +119,25 @@ namespace lyren {
             [this] {
                 desktop.set_enabled(!desktop.enabled());
             });
+        updates.on_change = [this] {
+            changed();
+        };
+        updates.on_open = [this](std::string_view url) {
+            open_url(url);
+        };
+        if (!d.silent && env.config.interface.check_updates) {
+            update_timer_ = env.loop.after(3s, [this] {
+                update_timer_ = 0;
+                if (env.config.interface.check_updates) {
+                    updates.check(true);
+                }
+            });
+        }
     }
 
     Shell::~Shell() {
         env.loop.cancel(save_timer_);
+        env.loop.cancel(update_timer_);
     }
 
     void Shell::changed() {
@@ -142,6 +159,8 @@ namespace lyren {
         playback.save(state);
         stage.save(state);
         desktop.save(state);
+        mini_player.save(state);
+        updates.save(state);
         if (flush_accounts) {
             save_state(state, &state_cache_, playback.queue_version(), playback.recent_version());
             accounts.flush();
@@ -338,7 +357,7 @@ namespace lyren {
 
     void Shell::sync_frame(ui::Ui &ui) {
         for (auto &notice : env.notices) {
-            ui.toast(std::move(notice.text), std::move(notice.icon), notice.error);
+            ui.toast(std::move(notice.text), std::move(notice.icon), notice.error, std::move(notice.action_label), std::move(notice.on_action));
         }
         env.notices.clear();
         if (std::exchange(reset_mini_ui_, false)) {
@@ -365,6 +384,7 @@ namespace lyren {
             reset_mini_ui_ = true;
             recording_shortcut_ = false;
         }
+        mini_player.cancel_drag();
         mini_ = on;
         if (window.set_mini) {
             window.set_mini(on);
@@ -377,6 +397,14 @@ namespace lyren {
         mini_player.draw(ui, area);
         keys(ui);
         images.end_frame();
+    }
+
+    ui::Rect Shell::draw_mini_overlay(ui::Ui &ui, float surface_w, float surface_h) {
+        sync_frame(ui);
+        const Rect hit = mini_player.draw_overlay(ui, surface_w, surface_h);
+        keys(ui);
+        images.end_frame();
+        return hit;
     }
 
     void Shell::draw(ui::Ui &ui, Rect area, const ui::Theme &stage_theme) {

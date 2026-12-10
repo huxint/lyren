@@ -123,7 +123,7 @@ namespace lyren {
       images_(
           loop, http_, renderer_,
           [this] {
-              if (window_) {
+              if (has_primary()) {
                   main_.frames.request();
               }
               if (lyrics_) {
@@ -169,13 +169,11 @@ namespace lyren {
                            },
                        .open_config =
                            [this] {
-                               if (!script_.empty()) {
-                                   return log::info("open config requested");
-                               }
-                               pid_t pid;
-                               std::string path = config_.path.string();
-                               std::array<const char *, 3> argv = {"xdg-open", path.c_str(), nullptr};
-                               posix_spawnp(&pid, "xdg-open", nullptr, nullptr, const_cast<char *const *>(argv.data()), environ);
+                               open_external(config_.path.string());
+                           },
+                       .open_url =
+                           [this](std::string_view url) {
+                               open_external(url);
                            },
                        .redraw =
                            [this] {
@@ -209,9 +207,14 @@ namespace lyren {
                                           }
                                       },
                                   .set_mini =
-                                      [this](bool on) {
-                                          apply_mini(on);
+                                      [this](bool) {
+                                          schedule_mode_sync();
                                       },
+                                  .set_mini_pinned =
+                                      [this](bool) {
+                                          schedule_mode_sync();
+                                      },
+                                  .can_pin_mini = display_.layer_shell != nullptr && script.empty(),
                                   .close =
                                       [this] {
                                           handle_close();
@@ -239,7 +242,7 @@ namespace lyren {
       main_(
           loop,
           [this] {
-              return window_ && window_->frame_pending();
+              return (window_ && window_->frame_pending()) || (mini_layer_ && mini_layer_->frame_pending());
           },
           [this] {
               render();
@@ -261,7 +264,7 @@ namespace lyren {
               render_tray_menu();
           }) {
         local_.on_change = [this] {
-            if (window_) {
+            if (has_primary()) {
                 main_.frames.request();
             }
         };
@@ -354,7 +357,7 @@ namespace lyren {
         }
         reload_custom_schemes();
         load_text();
-        create_window();
+        create_primary();
         apply_config();
         if (!config_.error.empty()) {
             toast(describe_config_error(config_.error));
@@ -373,7 +376,67 @@ namespace lyren {
         }
     }
 
-    void App::create_window() {
+    void App::open_external(std::string_view target) {
+        if (target.empty()) {
+            return;
+        }
+        if (!script_.empty()) {
+            return log::info("open external requested: {}", target);
+        }
+        pid_t pid;
+        std::string arg(target);
+        std::array<const char *, 3> argv = {"xdg-open", arg.c_str(), nullptr};
+        posix_spawnp(&pid, "xdg-open", nullptr, nullptr, const_cast<char *const *>(argv.data()), environ);
+    }
+
+    void App::create_primary(wl_surface *activation_source) {
+        if (use_mini_layer()) {
+            wl::LayerSurface::Callbacks cb{
+                .configure =
+                    [this] {
+                        note_input();
+                        main_.frames.request();
+                    },
+                .closed =
+                    [this] {
+                        loop_.defer([this] {
+                            if (mini_layer_) {
+                                handle_close();
+                            }
+                        });
+                    },
+                .frame =
+                    [this] {
+                        main_.frames.frame_done();
+                    },
+                .pointer =
+                    [this](const wl::PointerEvent &e) {
+                        on_mini_pointer(e);
+                    },
+                .key =
+                    [this](const wl::KeyEvent &e) {
+                        on_key(e);
+                    },
+                .focus =
+                    [this](bool focused) {
+                        if (focused) {
+                            cancel_pending_notification();
+                        }
+                        request_redraw();
+                    },
+            };
+            mini_layer_ = std::make_unique<wl::LayerSurface>(display_, std::move(cb),
+                                                             wl::LayerOptions{
+                                                                 .layer = wl::Layer::top,
+                                                                 .name = "lyren-mini",
+                                                                 .keyboard = wl::LayerKeyboard::on_demand,
+                                                             });
+            main_.target = renderer_.create_target(display_.display, mini_layer_->surface());
+            main_.hash = 0;
+            cancel_pending_notification();
+            return;
+        }
+
         wl::Window::Callbacks cb{
             .configure =
                 [this](std::optional<bool> fullscreen) {
@@ -420,13 +483,46 @@ namespace lyren {
         const int w = saved_w_ > 0 ? std::max(saved_w_, 720) : 1180, h = saved_h_ > 0 ? std::max(saved_h_, 480) : 760;
         if (shell_.mini()) {
             window_ = std::make_unique<wl::Window>(display_, std::move(cb), MiniPlayer::width, MiniPlayer::height, w, h, true);
+            window_->set_title("Lyren Mini");
         } else {
             window_ = std::make_unique<wl::Window>(display_, std::move(cb), w, h);
+            window_->set_title("Lyren");
         }
-        window_->set_title("Lyren");
         window_->set_shadow(shadow_margin, resize_border);
         main_.target = renderer_.create_target(display_.display, window_->surface());
         main_.hash = 0;
+        if (activation_source) {
+            window_->activate("", activation_source);
+        }
+    }
+
+    void App::destroy_primary(std::unique_ptr<wl::Window> *keep_win, std::unique_ptr<wl::LayerSurface> *keep_layer) {
+        if (window_) {
+            std::tie(saved_w_, saved_h_) = window_->normal_size();
+        }
+        shell_.stage.on_window_configure(false);
+        shell_.mini_player.cancel_drag();
+        main_.ui.dismiss_overlays();
+        main_.frames.reset();
+        if (main_.target) {
+            renderer_.destroy_target(main_.target);
+            main_.target = nullptr;
+        }
+        if (keep_win) {
+            *keep_win = std::move(window_);
+        } else {
+            window_.reset();
+        }
+        if (keep_layer) {
+            *keep_layer = std::move(mini_layer_);
+        } else {
+            mini_layer_.reset();
+        }
+        main_.input = {};
+        main_.hash = 0;
+        resize_edges_ = 0;
+        display_.input->set_text_input({});
+        text_->shaper.release_surface(text::Shaper::Surface::window);
     }
 
     void App::handle_close() {
@@ -440,22 +536,11 @@ namespace lyren {
     }
 
     void App::hide_window() {
-        if (!window_) {
+        if (!has_primary()) {
             return;
         }
-        std::tie(saved_w_, saved_h_) = window_->normal_size();
-        shell_.stage.on_window_configure(false);
+        destroy_primary();
         shell_.save(std::pair{saved_w_, saved_h_}, false);
-        main_.ui.dismiss_overlays();
-        main_.frames.reset();
-        renderer_.destroy_target(main_.target);
-        main_.target = nullptr;
-        window_.reset();
-        main_.input = {};
-        main_.hash = 0;
-        resize_edges_ = 0;
-        display_.input->set_text_input({});
-        text_->shaper.release_surface(text::Shaper::Surface::window);
         log::info("window hidden to background");
     }
 
@@ -463,30 +548,55 @@ namespace lyren {
         if (!script_.empty()) {
             return log::info("raise requested ({})", token.empty() ? "no token" : token);
         }
-        if (!window_) {
-            create_window();
+        if (!has_primary()) {
+            create_primary();
             note_input();
             request_redraw();
             log::info("window restored from background");
         }
-        window_->activate(std::string(token), source);
+        if (window_) {
+            window_->activate(std::string(token), source);
+        }
     }
 
     void App::toggle_window() {
-        if (window_) {
+        if (has_primary()) {
             hide_window();
         } else {
             show_window("");
         }
     }
 
-    void App::apply_mini(bool on) {
-        if (window_) {
-            window_->set_mini(on, MiniPlayer::width, MiniPlayer::height);
-            main_.hash = 0;
-            resize_edges_ = 0;
-            request_redraw();
+    void App::schedule_mode_sync() {
+        if (closing_ || mode_sync_pending_) {
+            return;
         }
+        mode_sync_pending_ = true;
+        loop_.defer([this] {
+            if (!closing_ && mode_sync_pending_) {
+                sync_window_mode();
+            }
+        });
+    }
+
+    void App::sync_window_mode(wl_surface *activation_source) {
+        mode_sync_pending_ = false;
+        if (!has_primary()) {
+            return;
+        }
+        const bool want_layer = use_mini_layer();
+        const bool want_mini = shell_.mini();
+        const bool matches = want_layer ? static_cast<bool>(mini_layer_) : (window_ && window_->mini() == want_mini);
+        if (matches) {
+            return;
+        }
+        std::unique_ptr<wl::Window> old_win;
+        std::unique_ptr<wl::LayerSurface> old_layer;
+        destroy_primary(&old_win, &old_layer);
+        wl_surface *source = activation_source ? activation_source : old_win ? old_win->surface() : old_layer ? old_layer->surface() : nullptr;
+        create_primary(source);
+        note_input();
+        request_redraw();
     }
 
     void App::update_tray() {
@@ -516,7 +626,7 @@ namespace lyren {
         if (!notifier_ || !config_.config.interface.track_notifications || shell_.desktop.visible()) {
             return false;
         }
-        if (window_ && window_->activated()) {
+        if ((window_ && window_->activated()) || mini_layer_) {
             return false;
         }
         if (shell_.playback.player().state() != audio::Player::State::playing) {
@@ -604,14 +714,17 @@ namespace lyren {
         closing_ = true;
         cancel_pending_notification();
         shell_.global_shortcuts = nullptr;
-        shell_.save(window_ ? std::optional{window_->normal_size()} : std::nullopt, true);
+        shell_.save(window_ ? std::optional{window_->normal_size()} : std::optional{std::pair{saved_w_, saved_h_}}, true);
         if (lyrics_) {
             close_desktop_lyrics();
         }
         close_tray_menu();
         if (main_.target) {
             renderer_.destroy_target(main_.target);
+            main_.target = nullptr;
         }
+        mini_layer_.reset();
+        window_.reset();
         loop_.cancel(idle_timer_);
         audio::Spool::shutdown_cache();
     }
@@ -729,7 +842,7 @@ namespace lyren {
     }
 
     void App::request_redraw() {
-        if (window_) {
+        if (has_primary()) {
             main_.frames.request();
         }
         if (lyrics_) {
@@ -773,24 +886,29 @@ namespace lyren {
     }
 
     void App::render() {
-        if (!window_ || !main_.frames.begin()) {
+        if (!has_primary() || !main_.frames.begin()) {
             return;
         }
         auto start = Clock::now();
         double t = elapsed(start);
-        const uint32_t bw = window_->buffer_width(), bh = window_->buffer_height();
+        const uint32_t bw = window_ ? window_->buffer_width() : mini_layer_->buffer_width();
+        const uint32_t bh = window_ ? window_->buffer_height() : mini_layer_->buffer_height();
         renderer_.resize(*main_.target, bw, bh);
         main_.input.mods = display_.input->mods();
         text_->shaper.begin_frame(text::Shaper::Surface::window);
         // A full atlas is cleared mid-frame, or transport input switches tracks after the stage already drew;
         // redraw once with the events already handled so no torn frame is presented.
         bool track_switched = false;
+        ui::Rect mini_input{};
         for (int pass = 0; pass < 3; ++pass) {
             const uint64_t lyric_before = shell_.playback.lyrics_serial();
             const double track_before = shell_.playback.changed_at();
             text_->atlas.begin_frame();
-            build(t);
+            mini_input = build(t);
             main_.input.consumed();
+            if (mode_sync_pending_) {
+                return;
+            }
             const bool switched = shell_.playback.lyrics_serial() != lyric_before || shell_.playback.changed_at() != track_before;
             track_switched |= switched;
             if (!text_->atlas.reset() && !switched) {
@@ -800,22 +918,46 @@ namespace lyren {
         if (track_switched) {
             overlay_.frames.request();
         }
-        present(main_, bw, bh, window_->configure_pending(), [this] {
-            window_->prepare_present();
-        });
+        if (mini_layer_) {
+            mini_layer_->set_input(static_cast<int>(std::floor(mini_input.x)), static_cast<int>(std::floor(mini_input.y)), static_cast<int>(std::ceil(mini_input.w)),
+                                   static_cast<int>(std::ceil(mini_input.h)));
+            present(main_, bw, bh, mini_layer_->needs_commit(), [this] {
+                mini_layer_->prepare_present();
+            });
+        } else {
+            present(main_, bw, bh, window_->configure_pending(), [this] {
+                window_->prepare_present();
+            });
+        }
         after_frame(start);
     }
 
-    void App::build(double now) {
-        float m = static_cast<float>(window_->margin()), w = static_cast<float>(window_->width()), h = static_cast<float>(window_->height());
+    ui::Rect App::build(double now) {
         auto &p = text_->painter;
         auto &ui = main_.ui;
-        const float scale = static_cast<float>(window_->scale());
-        images_.set_scale(scale);
-        p.begin(scale, m, m);
         bool accent_moving = false;
         frame_theme_ = resolve_theme(now, accent_moving);
         stage_theme_ = frame_theme_.stage(frame_theme_.stage_accent);
+
+        if (mini_layer_) {
+            const float w = static_cast<float>(mini_layer_->width()), h = static_cast<float>(mini_layer_->height());
+            const float scale = static_cast<float>(mini_layer_->scale());
+            images_.set_scale(scale);
+            p.begin(scale, 0, 0);
+            ui.toast_bottom = 24;
+            ui.begin(p, frame_theme_, w, h, now, main_.input);
+            if (accent_moving) {
+                ui.keep_animating();
+            }
+            const ui::Rect input = shell_.draw_mini_overlay(ui, w, h);
+            ui.end();
+            return input;
+        }
+
+        float m = static_cast<float>(window_->margin()), w = static_cast<float>(window_->width()), h = static_cast<float>(window_->height());
+        const float scale = static_cast<float>(window_->scale());
+        images_.set_scale(scale);
+        p.begin(scale, m, m);
 
         bool floating = window_->client_side() && m > 0;
         float radius = floating ? frame_theme_.radius_l() : 0;
@@ -838,7 +980,7 @@ namespace lyren {
                     caption_press(a);
                 }
             }
-            return;
+            return {};
         }
         ui.toast_bottom = PlayerBar::height + 12;
         ui.begin(p, frame_theme_, w, h, now, main_.input);
@@ -859,6 +1001,7 @@ namespace lyren {
                 caption_press(a);
             }
         }
+        return {};
     }
 
     void App::titlebar(ui::Rect bar, float stage) {
@@ -946,10 +1089,11 @@ namespace lyren {
 
     void App::after_frame(Clock::time_point frame_start) {
         auto &ui = main_.ui;
-        if (display_.input->pointer_focus() == window_.get()) {
+        wl::Surface *primary = window_ ? static_cast<wl::Surface *>(window_.get()) : static_cast<wl::Surface *>(mini_layer_.get());
+        if (display_.input->pointer_focus() == primary) {
             display_.input->set_cursor(resize_edges_ ? cursor_for(resize_edges_) : ui.cursor);
         }
-        if (ui.text_input.enabled) {
+        if (ui.text_input.enabled && window_) {
             ui.text_input.x += window_->margin(), ui.text_input.y += window_->margin();
         }
         display_.input->set_text_input(ui.text_input);
@@ -1184,7 +1328,7 @@ namespace lyren {
                                                             .layer = wl::Layer::overlay,
                                                             .name = "lyren-tray-menu",
                                                             .cover_panels = true,
-                                                            .keyboard = true,
+                                                            .keyboard = wl::LayerKeyboard::exclusive,
                                                         });
         tray_surface_.target = renderer_.create_target(display_.display, tray_menu_->surface());
         tray_surface_.hash = 0;
@@ -1243,7 +1387,7 @@ namespace lyren {
         }
 
         const float scale = static_cast<float>(tray_menu_->scale());
-        if (!window_) {
+        if (!has_primary()) {
             images_.set_scale(scale);
         }
         tray_surface_.input.mods = display_.input->mods();
@@ -1282,7 +1426,9 @@ namespace lyren {
                 case TrayMenu::Action::toggle_mini: {
                     const bool next = !shell_.mini();
                     shell_.set_mini(next);
-                    if (next) {
+                    if (has_primary()) {
+                        sync_window_mode(source);
+                    } else if (next) {
                         show_window("", source);
                     }
                     close_tray_menu();
@@ -1309,7 +1455,7 @@ namespace lyren {
         }
 
         if (track_switched || tray_surface_.ui.needs_redraw()) {
-            if (window_) {
+            if (has_primary()) {
                 main_.frames.request();
             }
             if (lyrics_) {
@@ -1413,13 +1559,33 @@ namespace lyren {
         main_.frames.request();
     }
 
+    void App::on_mini_pointer(const wl::PointerEvent &e) {
+        if (!mini_layer_) {
+            return;
+        }
+        auto &in = main_.input;
+        if (e.type == wl::PointerEvent::press) {
+            const bool dbl = e.button == last_press_button_ && e.time - last_press_time_ < 400 && std::abs(e.x - last_press_x_) < 4 && std::abs(e.y - last_press_y_) < 4;
+            last_press_time_ = dbl ? 0 : e.time, last_press_button_ = e.button;
+            last_press_x_ = e.x, last_press_y_ = e.y;
+            in.actions.push_back({.x = e.x, .y = e.y, .button = e.button, .press = true, .double_click = dbl, .mods = display_.input->mods()});
+            if (e.button == BTN_LEFT) {
+                in.left_down = true;
+            }
+        } else {
+            feed_pointer(in, e, display_.input->mods());
+        }
+        note_input();
+        main_.frames.request();
+    }
+
     void App::on_key(const wl::KeyEvent &e) {
         if (!e.pressed) {
             return;
         }
         note_input();
         main_.input.keys.push_back(e);
-        if (window_) {
+        if (has_primary()) {
             main_.frames.request();
         }
     }

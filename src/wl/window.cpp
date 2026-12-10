@@ -56,6 +56,9 @@ namespace lyren::wl {
         toplevel_ = xdg_surface_get_toplevel(xdg_surface_);
         xdg_toplevel_add_listener(toplevel_, &toplevel_listener, this);
         xdg_toplevel_set_app_id(toplevel_, "lyren");
+        if (display_.toplevel_tag) {
+            xdg_toplevel_tag_manager_v1_set_toplevel_tag(display_.toplevel_tag, toplevel_, mini_ ? "mini-player" : "main");
+        }
         if (mini_) {
             xdg_toplevel_set_min_size(toplevel_, mini_w_, mini_h_);
             xdg_toplevel_set_max_size(toplevel_, mini_w_, mini_h_);
@@ -158,39 +161,6 @@ namespace lyren::wl {
         }
     }
 
-    void Window::set_mini(bool on, int mini_w, int mini_h) {
-        if (mini_ == on) {
-            return;
-        }
-        mini_ = on;
-        if (on) {
-            leaving_mini_ = false;
-            if (fullscreen_) {
-                xdg_toplevel_unset_fullscreen(toplevel_);
-            }
-            if (maximized_) {
-                xdg_toplevel_unset_maximized(toplevel_);
-            }
-            mini_w_ = mini_w > 0 ? mini_w : 360;
-            mini_h_ = mini_h > 0 ? mini_h : 136;
-            xdg_toplevel_set_min_size(toplevel_, mini_w_, mini_h_);
-            xdg_toplevel_set_max_size(toplevel_, mini_w_, mini_h_);
-            // While maximized or fullscreen, defer shrinking until the compositor acknowledges unmaximize/unfullscreen;
-            // otherwise apply the compact floating size right away.
-            if (!fullscreen_ && !maximized_ && !tiled_) {
-                width_ = mini_w_;
-                height_ = mini_h_;
-            }
-        } else {
-            leaving_mini_ = true;
-            xdg_toplevel_set_min_size(toplevel_, 720, 480);
-            xdg_toplevel_set_max_size(toplevel_, 0, 0);
-            width_ = std::max(normal_w_, 720);
-            height_ = std::max(normal_h_, 480);
-        }
-        geometry_dirty_ = true;
-    }
-
     void Window::toplevel_configure(int w, int h, wl_array *states) {
         pending_w_ = w, pending_h_ = h;
         pending_max_ = pending_full_ = pending_act_ = pending_tiled_ = false;
@@ -229,8 +199,6 @@ namespace lyren::wl {
     void Window::surface_configure(uint32_t serial) {
         const bool normal = !pending_max_ && !pending_full_ && !pending_tiled_;
         if (mini_) {
-            // In floating mini mode, enforce the compact size even if the compositor sends the pre-maximize/fullscreen
-            // geometry while unmaximizing; tiled/constrained states still honor the compositor's size.
             if (normal) {
                 width_ = mini_w_;
                 height_ = mini_h_;
@@ -239,14 +207,10 @@ namespace lyren::wl {
                 height_ = pending_h_ > 0 ? pending_h_ : mini_h_;
             }
         } else {
-            const bool stale_mini = leaving_mini_ && normal && pending_w_ > 0 && (pending_w_ < 720 || pending_h_ < 480);
-            if (!stale_mini) {
-                leaving_mini_ = false;
-                width_ = pending_w_ > 0 ? pending_w_ : normal ? normal_w_ : width_;
-                height_ = pending_h_ > 0 ? pending_h_ : normal ? normal_h_ : height_;
-                if (normal) {
-                    normal_w_ = width_, normal_h_ = height_;
-                }
+            width_ = pending_w_ > 0 ? pending_w_ : normal ? normal_w_ : width_;
+            height_ = pending_h_ > 0 ? pending_h_ : normal ? normal_h_ : height_;
+            if (normal) {
+                normal_w_ = width_, normal_h_ = height_;
             }
         }
         maximized_ = pending_max_, fullscreen_ = pending_full_, activated_ = pending_act_, tiled_ = pending_tiled_;

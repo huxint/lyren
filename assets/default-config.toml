@@ -10,6 +10,8 @@ progress = "wave"
 close_to_background = false
 # Show silent desktop notifications on track change while in the background and desktop lyrics are off.
 track_notifications = false
+# Check GitHub Releases for new versions on startup.
+check_updates = true
 
 [gpu]
 # integrated: lower power use; discrete: dedicated GPU. Requires a restart.

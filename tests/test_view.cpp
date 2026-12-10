@@ -7,6 +7,7 @@
 
 #include "app/view/tray_menu.hpp"
 #include "gfx/image.hpp"
+#include "http_server.hpp"
 #include "scene.hpp"
 #include "temp_dir.hpp"
 
@@ -3399,4 +3400,92 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     scene.click(*reduced, 1180, 1080);
     REQUIRE_FALSE(scene.setting_changes.empty());
     CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "motion", "0.0"});
+}
+
+TEST_CASE("pinned mini player snaps to screen edges and center, toggles pin, and Settings displays version and update actions") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(0)}, .current = 0});
+
+    // 1. Pinned mini overlay starts docked at bottom-right, drags & snaps to horizontal center, toggles pin, and exits on double-click.
+    scene.shell.set_mini(true);
+    const ui::Rect initial = scene.draw_mini_overlay(1280, 720);
+    CHECK(initial.x == doctest::Approx(1280.f - desktop_edge - MiniPlayer::width));
+    CHECK(initial.y == doctest::Approx(720.f - desktop_edge - MiniPlayer::height));
+    CHECK(initial.w == doctest::Approx(static_cast<float>(MiniPlayer::width)));
+    CHECK(initial.h == doctest::Approx(static_cast<float>(MiniPlayer::height)));
+
+    // Grab an empty spot near the top-center of the card and drag close to horizontal center + top edge.
+    const float grab_x = initial.x + 120.f, grab_y = initial.y + 8.f;
+    {
+        ui::FrameInput press{.x = grab_x, .y = grab_y, .inside = true, .left_down = true};
+        press.actions.push_back({.x = grab_x, .y = grab_y, .button = BTN_LEFT, .press = true});
+        const ui::Rect dragging_hit = scene.draw_mini_overlay(1280, 720, std::move(press), 0.016);
+        CHECK(dragging_hit.w == doctest::Approx(1280.f));
+        CHECK(dragging_hit.h == doctest::Approx(720.f));
+    }
+    const float target_center_x = (1280.f - MiniPlayer::width) / 2.f + 120.f + 6.f; // within 16px magnetic capture of center
+    const float target_top_y = desktop_edge + 8.f + 5.f;                            // within 16px magnetic capture of top edge
+    {
+        ui::FrameInput drag{.x = target_center_x, .y = target_top_y, .inside = true, .left_down = true};
+        scene.draw_mini_overlay(1280, 720, std::move(drag), 0.016);
+    }
+    ui::Rect settled;
+    {
+        ui::FrameInput rel{.x = target_center_x, .y = target_top_y, .inside = true, .left_down = false};
+        rel.actions.push_back({.x = target_center_x, .y = target_top_y, .button = BTN_LEFT, .press = false});
+        settled = scene.draw_mini_overlay(1280, 720, std::move(rel), 0.016);
+    }
+    CHECK(settled.x == doctest::Approx((1280.f - MiniPlayer::width) / 2.f));
+    CHECK(settled.y == doctest::Approx(desktop_edge));
+    CHECK(settled.w == doctest::Approx(static_cast<float>(MiniPlayer::width)));
+
+    // Pin button toggles always-on-top state and notifies the window host.
+    const auto *pin_btn = scene.find("pin", true);
+    REQUIRE(pin_btn != nullptr);
+    {
+        const float px = pin_btn->box.x + pin_btn->box.w * 0.5f, py = pin_btn->box.y + pin_btn->box.h * 0.5f;
+        ui::FrameInput clk{.x = px, .y = py, .inside = true};
+        clk.actions = {{.x = px, .y = py, .button = BTN_LEFT, .press = true}, {.x = px, .y = py, .button = BTN_LEFT, .press = false}};
+        scene.draw_mini_overlay(1280, 720, std::move(clk), 0.1);
+    }
+    CHECK_FALSE(scene.shell.mini_player.pinned());
+    CHECK_FALSE(scene.mini_pinned);
+
+    // Double-clicking empty space on the overlay card exits mini mode.
+    {
+        const float dx = settled.x + 120.f, dy = settled.y + 8.f;
+        ui::FrameInput dbl{.x = dx, .y = dy, .inside = true};
+        dbl.actions = {{.x = dx, .y = dy, .button = BTN_LEFT, .press = true, .double_click = true}, {.x = dx, .y = dy, .button = BTN_LEFT, .press = false}};
+        scene.draw_mini_overlay(1280, 720, std::move(dbl), 0.1);
+    }
+    CHECK_FALSE(scene.shell.mini());
+
+    // 2. Settings -> General displays current version, checks for updates, and opens the release page when available.
+    test::Server server([](std::string_view) {
+        return std::string("HTTP/1.1 302 Found\r\nLocation: https://github.com/huxint/lyren/releases/tag/v99.0.0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+    scene.shell.updates.set_endpoint(server.url() + "/releases/latest");
+    scene.shell.browser.open(Page::settings);
+    scene.draw(1180, 900);
+    const auto *gen = scene.find("General");
+    REQUIRE(gen != nullptr);
+    const auto gen_runs = scene.click(*gen, 1180, 900);
+    CHECK(drew(gen_runs, std::format("v{}", app_version())));
+    CHECK(drew(gen_runs, "Check for updates"));
+
+    const auto *check_btn = scene.find("Check for updates");
+    REQUIRE(check_btn != nullptr);
+    scene.click(*check_btn, 1180, 900);
+    REQUIRE(scene.wait_until([&] {
+        return scene.shell.updates.status() != Updates::Status::checking;
+    }));
+    const auto avail_runs = scene.draw(1180, 900);
+    CHECK(drew(avail_runs, "Update available: v99.0.0"));
+    CHECK(drew(avail_runs, "View release"));
+
+    const auto *view_btn = scene.find("View release");
+    REQUIRE(view_btn != nullptr);
+    scene.click(*view_btn, 1180, 900);
+    REQUIRE(scene.opened_urls.size() == 1);
+    CHECK(scene.opened_urls[0] == "https://github.com/huxint/lyren/releases/tag/v99.0.0");
 }

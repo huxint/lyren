@@ -87,7 +87,6 @@ namespace lyren::wl {
         void minimize();
         void toggle_maximize();
         void set_fullscreen(bool on);
-        void set_mini(bool on, int mini_w = 360, int mini_h = 136);
         // Asks to be focused. A launcher's token is honoured; without one, requests a token from source (default: this
         // window's surface) using the latest input serial.
         void activate(const std::string &token, wl_surface *source = nullptr);
@@ -134,7 +133,6 @@ namespace lyren::wl {
         int pending_w_ = 0, pending_h_ = 0;
         bool pending_max_ = false, pending_full_ = false, pending_act_ = false, pending_tiled_ = false;
         bool maximized_ = false, fullscreen_ = false, activated_ = false, tiled_ = false, mini_ = false;
-        bool leaving_mini_ = false;
         bool csd_ = true;
         int shadow_ = 0, resize_border_ = 0, margin_ = 0;
         uint32_t ack_serial_ = 0;
