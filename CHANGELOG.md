@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.3](https://github.com/huxint/lyren/compare/v0.1.2...v0.1.3) (2026-12-10)
+
+
+### Features
+
+* **app:** pin mini player on top with snapping and add update checks ([c7bcc42](https://github.com/huxint/lyren/commit/c7bcc42fa34e4112ea6b476f5a2d4843381dd464)), closes [#24](https://github.com/huxint/lyren/issues/24) [#23](https://github.com/huxint/lyren/issues/23)
+
+
+### Bug Fixes
+
+* **store:** bump SQLite schema version to 2 for normalized listening tables ([ecd0f67](https://github.com/huxint/lyren/commit/ecd0f67e59f5a261f8718d34272a95b376bb1564))
+
 ## [0.1.2](https://github.com/huxint/lyren/compare/v0.1.1...v0.1.2) (2026-12-09)
 
 
