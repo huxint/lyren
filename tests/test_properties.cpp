@@ -607,8 +607,13 @@ TEST_CASE("playback state machine invariants and post-edit prefetch rescheduling
         return pred();
     };
     REQUIRE(wait_for([&] {
-        return std::ranges::find(tone_svc.stream_requests, std::string("t2")) != tone_svc.stream_requests.end();
+        return std::ranges::find(tone_svc.stream_requests, std::string("t2")) != tone_svc.stream_requests.end() || tone_player.state() == audio::Player::State::failed;
     }));
+    if (tone_player.state() == audio::Player::State::failed && tone_player.error() == "PipeWire is not running") {
+        tone_pb.stop();
+        return;
+    }
+    REQUIRE(std::ranges::find(tone_svc.stream_requests, std::string("t2")) != tone_svc.stream_requests.end());
     tone_svc.stream_requests.clear();
     tone_pb.play_next({make_track(Source::netease, 99)});
     CHECK(wait_for([&] {
