@@ -1968,13 +1968,12 @@ TEST_CASE("version comparison, release tag extraction, update checks, and state 
     CHECK(extract_release_tag("/huxint/lyren/releases/tag/v1.2.0?foo=bar") == "v1.2.0");
     CHECK_FALSE(extract_release_tag("https://github.com/huxint/lyren/releases").has_value());
 
-    // State persistence for mini overlay placement/pin and notified_version.
+    // State persistence for mini overlay placement and notified_version.
     {
         SavedStateView view;
         view.mini_x = 120.f;
         view.mini_y = 240.f;
         view.mini_snap = {DesktopAnchor::center, DesktopAnchor::start};
-        view.mini_pinned = false;
         view.notified_version = "0.2.0";
         const auto parsed = parse_state(format_state(view));
         REQUIRE(parsed.has_value());
@@ -1982,7 +1981,6 @@ TEST_CASE("version comparison, release tag extraction, update checks, and state 
         CHECK(parsed->mini_y == doctest::Approx(240.f));
         CHECK(parsed->mini_snap.x == DesktopAnchor::center);
         CHECK(parsed->mini_snap.y == DesktopAnchor::start);
-        CHECK_FALSE(parsed->mini_pinned);
         CHECK(parsed->notified_version == "0.2.0");
     }
 

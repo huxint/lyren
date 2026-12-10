@@ -21,27 +21,12 @@ namespace lyren {
     : Part(shell),
       x_(saved.mini_x),
       y_(saved.mini_y),
-      snap_(saved.mini_snap),
-      pinned_(saved.mini_pinned) {}
-
-    void MiniPlayer::set_pinned(bool on) {
-        if (pinned_ == on) {
-            return;
-        }
-        pinned_ = on;
-        dragging_ = false;
-        shell_.changed();
-        if (shell_.window.set_mini_pinned) {
-            shell_.window.set_mini_pinned(on);
-        }
-        env_.redraw();
-    }
+      snap_(saved.mini_snap) {}
 
     void MiniPlayer::save(SavedStateView &to) const {
         to.mini_x = x_;
         to.mini_y = y_;
         to.mini_snap = snap_;
-        to.mini_pinned = pinned_;
     }
 
     ui::Rect MiniPlayer::draw_overlay(ui::Ui &ui, float surface_w, float surface_h) {
@@ -151,13 +136,6 @@ namespace lyren {
                 shell_.set_mini(false);
             }
             right = exp_r.x - 4;
-        }
-        if (shell_.window.can_pin_mini) {
-            const Rect pin_r{right - 24, inner.y - 2, 24, 24};
-            if (ui.icon_button(ui.id("mini-pin"), pin_r, pinned_ ? "pin" : "pin-off", 14, pinned_, lyren::tr(pinned_ ? "Unpin" : "Always on top"))) {
-                set_pinned(!pinned_);
-            }
-            right = pin_r.x - 4;
         }
         right -= 4;
 

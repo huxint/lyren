@@ -210,11 +210,6 @@ namespace lyren {
                                       [this](bool) {
                                           schedule_mode_sync();
                                       },
-                                  .set_mini_pinned =
-                                      [this](bool) {
-                                          schedule_mode_sync();
-                                      },
-                                  .can_pin_mini = display_.layer_shell != nullptr && script.empty(),
                                   .close =
                                       [this] {
                                           handle_close();

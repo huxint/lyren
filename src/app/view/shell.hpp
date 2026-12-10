@@ -47,8 +47,6 @@ namespace lyren {
     struct WindowActions {
         std::move_only_function<void(bool)> set_fullscreen;
         std::move_only_function<void(bool)> set_mini;
-        std::move_only_function<void(bool)> set_mini_pinned;
-        bool can_pin_mini = false;
         std::move_only_function<void()> close;
         std::move_only_function<void()> quit;
         std::move_only_function<uint32_t() const> input_serial;

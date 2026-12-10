@@ -804,8 +804,6 @@
   "Select up to {} lines": "最多选择 {} 句歌词",
   "Mini player": "迷你窗口",
   "Exit mini player": "退出迷你窗口",
-  "Always on top": "置顶显示",
-  "Unpin": "取消置顶",
   "Automatic update checks": "自动检查更新",
   "Check GitHub Releases for new versions on startup": "启动时检查 GitHub 新版本",
   "Check for updates": "检查更新",

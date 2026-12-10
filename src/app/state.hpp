@@ -33,10 +33,9 @@ namespace lyren {
         bool lyrics_locked = false;
         bool lyrics_enabled = false, lyrics_island = false;
         LyricAux lyrics_aux = LyricAux::translation;
-        // Mini player overlay placement and pin state (used when pinned via wlr-layer-shell).
+        // Mini player overlay placement (used when floating via wlr-layer-shell).
         float mini_x = 0, mini_y = 0;
         DesktopSnap mini_snap{DesktopAnchor::end, DesktopAnchor::end};
-        bool mini_pinned = true;
         std::string notified_version{};
     };
 

@@ -80,7 +80,7 @@ namespace lyren {
             return window_ || mini_layer_;
         }
         bool use_mini_layer() const {
-            return shell_.mini() && shell_.mini_player.pinned() && display_.layer_shell != nullptr && script_.empty();
+            return shell_.mini() && display_.layer_shell != nullptr && script_.empty();
         }
         void open_external(std::string_view target);
         void create_primary(wl_surface *activation_source = nullptr);

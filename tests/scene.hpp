@@ -214,7 +214,6 @@ namespace lyren::test {
         bool fullscreen = false;
         bool reject_fullscreen = false;
         bool mini = false;
-        bool mini_pinned = true;
         int close_calls = 0;
         int quit_calls = 0;
         std::vector<std::string> opened_urls;
@@ -333,11 +332,6 @@ namespace lyren::test {
                                    [this](bool on) {
                                        mini = on;
                                    },
-                               .set_mini_pinned =
-                                   [this](bool on) {
-                                       mini_pinned = on;
-                                   },
-                               .can_pin_mini = true,
                                .close =
                                    [this] {
                                        ++close_calls;

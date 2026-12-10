@@ -3403,11 +3403,11 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "motion", "0.0"});
 }
 
-TEST_CASE("pinned mini player snaps to screen edges and center, toggles pin, and Settings displays version and update actions") {
+TEST_CASE("mini player overlay snaps to screen edges and center, exits on double-click, and Settings displays version and update actions") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene({.queue = {test::Service::song(0)}, .current = 0});
 
-    // 1. Pinned mini overlay starts docked at bottom-right, drags & snaps to horizontal center, toggles pin, and exits on double-click.
+    // 1. Mini overlay starts docked at bottom-right, drags & snaps to horizontal center + top edge, and exits on double-click.
     scene.shell.set_mini(true);
     const ui::Rect initial = scene.draw_mini_overlay(1280, 720);
     CHECK(initial.x == doctest::Approx(1280.f - desktop_edge - MiniPlayer::width));
@@ -3439,18 +3439,6 @@ TEST_CASE("pinned mini player snaps to screen edges and center, toggles pin, and
     CHECK(settled.x == doctest::Approx((1280.f - MiniPlayer::width) / 2.f));
     CHECK(settled.y == doctest::Approx(desktop_edge));
     CHECK(settled.w == doctest::Approx(static_cast<float>(MiniPlayer::width)));
-
-    // Pin button toggles always-on-top state and notifies the window host.
-    const auto *pin_btn = scene.find("pin", true);
-    REQUIRE(pin_btn != nullptr);
-    {
-        const float px = pin_btn->box.x + pin_btn->box.w * 0.5f, py = pin_btn->box.y + pin_btn->box.h * 0.5f;
-        ui::FrameInput clk{.x = px, .y = py, .inside = true};
-        clk.actions = {{.x = px, .y = py, .button = BTN_LEFT, .press = true}, {.x = px, .y = py, .button = BTN_LEFT, .press = false}};
-        scene.draw_mini_overlay(1280, 720, std::move(clk), 0.1);
-    }
-    CHECK_FALSE(scene.shell.mini_player.pinned());
-    CHECK_FALSE(scene.mini_pinned);
 
     // Double-clicking empty space on the overlay card exits mini mode.
     {
