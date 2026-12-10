@@ -528,6 +528,7 @@ namespace lyren {
                 shuffle_next_ = current_ + 1;
             }
             invalidate_gapless();
+            schedule_prefetch();
         }
         touch();
     }
@@ -551,6 +552,7 @@ namespace lyren {
             start_lyrics(*current());
         } else {
             invalidate_gapless();
+            schedule_prefetch();
         }
         touch();
     }
@@ -592,6 +594,7 @@ namespace lyren {
             idx = remap(idx);
         }
         invalidate_gapless();
+        schedule_prefetch();
         touch();
         env_.redraw();
     }
@@ -608,6 +611,7 @@ namespace lyren {
         radio_ = false;
         reset_shuffle(false);
         invalidate_gapless();
+        schedule_prefetch();
         touch();
         env_.redraw();
     }
@@ -678,6 +682,7 @@ namespace lyren {
         if (i < current_) {
             --current_;
             invalidate_gapless();
+            schedule_prefetch();
         } else if (i == current_) {
             // The playing song goes: carry on with the one after it.
             current_ = queue_.empty() ? -1 : std::min(current_, static_cast<int>(queue_.size()) - 1);
@@ -696,6 +701,7 @@ namespace lyren {
             }
         } else {
             invalidate_gapless();
+            schedule_prefetch();
         }
         touch();
     }
@@ -853,6 +859,7 @@ namespace lyren {
         mode_ = mode;
         reset_shuffle(false);
         invalidate_gapless();
+        schedule_prefetch();
         touch();
     }
 
@@ -931,8 +938,9 @@ namespace lyren {
             return shuffle_next_;
         }
         if (failed_.empty()) {
-            shuffle_next_ = n == 1 ? 0 : static_cast<int>(random() % static_cast<uint64_t>(n - 1));
-            if (shuffle_next_ >= current_ && n > 1) {
+            const bool exclude_cur = n > 1 && current_ >= 0 && current_ < n;
+            shuffle_next_ = n == 1 ? 0 : static_cast<int>(random() % static_cast<uint64_t>(exclude_cur ? n - 1 : n));
+            if (exclude_cur && shuffle_next_ >= current_) {
                 ++shuffle_next_;
             }
             return shuffle_next_;
@@ -1013,7 +1021,7 @@ namespace lyren {
             if (i < 0) {
                 return stop_skip_run();
             }
-            if (!std::ranges::contains(failed_, current_)) {
+            if (current_ >= 0 && !std::ranges::contains(failed_, current_)) {
                 if (shuffle_history_.size() >= 512) {
                     shuffle_history_.erase(shuffle_history_.begin(), shuffle_history_.begin() + 256);
                 }
@@ -1091,6 +1099,15 @@ namespace lyren {
         touch();
     }
 
+    std::shared_ptr<audio::Spool> Playback::open_stream_spool(const Track &t, const Stream &s) {
+        const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
+        std::move_only_function<void(bool)> on_cached;
+        if (pins_ && !cache_key.empty() && !s.trial && !s.decrypt_key && !s.url.starts_with("file://")) {
+            on_cached = pins_->on_stream_download(t, cache_key);
+        }
+        return make_spool(t, s, std::move(on_cached));
+    }
+
     Task<void> Playback::load_track(uint64_t gen, Track t) {
         std::shared_ptr<audio::Spool> spool;
         Stream s;
@@ -1102,12 +1119,7 @@ namespace lyren {
             if (!prefetch_.spool->closed()) {
                 spool = std::move(prefetch_.spool);
             } else {
-                const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
-                std::move_only_function<void(bool)> on_cached;
-                if (pins_ && !cache_key.empty() && !s.trial && !s.decrypt_key && !s.url.starts_with("file://")) {
-                    on_cached = pins_->on_stream_download(t, cache_key);
-                }
-                spool = make_spool(t, s, std::move(on_cached));
+                spool = open_stream_spool(t, s);
             }
             prefetch_ = {};
         } else {
@@ -1154,12 +1166,7 @@ namespace lyren {
                 }
             } else {
                 s = std::move(*r);
-                const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
-                std::move_only_function<void(bool)> on_cached;
-                if (pins_ && !cache_key.empty() && !s.trial && !s.decrypt_key && !s.url.starts_with("file://")) {
-                    on_cached = pins_->on_stream_download(t, cache_key);
-                }
-                spool = make_spool(t, s, std::move(on_cached));
+                spool = open_stream_spool(t, s);
             }
         }
         fetching_ = false;
@@ -1207,7 +1214,7 @@ namespace lyren {
         }
         report_listen(true);
         if (mode_ == Mode::shuffle) {
-            if (!std::ranges::contains(failed_, current_)) {
+            if (current_ >= 0 && !std::ranges::contains(failed_, current_)) {
                 if (shuffle_history_.size() >= 512) {
                     shuffle_history_.erase(shuffle_history_.begin(), shuffle_history_.begin() + 256);
                 }
@@ -1263,17 +1270,17 @@ namespace lyren {
         const bool signed_in = env_.signed_in(t.source, t.instance);
         const Quality quality = env_.config.playback.quality;
         auto p = co_await env_.provider(t).stream(t, quality);
-        if (request != prefetch_request_ || gen != play_gen_ || sgen != source_gen_[sid] || signed_in != env_.signed_in(t.source, t.instance) || !p ||
-            (p->trial && skip_trials())) {
+        if (request != prefetch_request_ || gen != play_gen_ || sgen != source_gen_[sid] || signed_in != env_.signed_in(t.source, t.instance)) {
+            co_return;
+        }
+        if (!p || (p->trial && skip_trials())) {
+            if (prefetch_.gen == gen) {
+                prefetch_.gen = 0;
+            }
             co_return;
         }
         log::debug("prefetch: {}", t.title);
-        const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, *p);
-        std::move_only_function<void(bool)> on_cached;
-        if (pins_ && !cache_key.empty() && !p->trial && !p->decrypt_key && !p->url.starts_with("file://")) {
-            on_cached = pins_->on_stream_download(t, cache_key);
-        }
-        auto spool = make_spool(t, *p, std::move(on_cached));
+        auto spool = open_stream_spool(t, *p);
         prefetch_ = {
             .key = key(t),
             .source = t.source,

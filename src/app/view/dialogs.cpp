@@ -8,7 +8,6 @@
 #include <fstream>
 #include <optional>
 #include <span>
-#include <sstream>
 
 #include "app/model/local_playlists.hpp"
 #include "app/model/matcher.hpp"
@@ -59,74 +58,60 @@ namespace lyren {
         edit_source_ = card.id.empty() ? tracks.empty() ? browser_.active() : tracks.front().source : card.source;
         const bool with_privacy = card.id.empty() && provider(edit_source_).capabilities.private_playlists;
         ui.open_modal(400, with_privacy ? 290 : 226, [this, card = std::move(card), tracks = std::move(tracks)](ui::Ui &u, Rect r) mutable {
-            editor(u, r, card, tracks);
+            editor(u, r, card, tracks, false);
         });
-    }
-
-    void Dialogs::editor(ui::Ui &ui, Rect r, const Card &card, std::vector<Track> &tracks) {
-        const auto &t = ui.theme();
-        const bool create = card.id.empty();
-        dialog_title(ui, r, create ? lyren::tr("New playlist") : lyren::tr("Rename playlist"), lyren::tr(platform(edit_source_).name));
-        const ui::Id field = ui.id("playlist-name");
-        if (std::exchange(edit_focus_, false)) {
-            ui.focus = field;
-        }
-        bool submit = ui.text_box(field, {r.x, r.y + 66, r.w, 38}, edit_name_, lyren::tr("Playlist name"));
-        if (create && provider(edit_source_).capabilities.private_playlists) {
-            const float y = r.y + 122;
-            ui.label({r.x, y, r.w - 60, 20}, lyren::tr("Private playlist"), t.style(type::body, t.text));
-            ui.label({r.x, y + 22, r.w - 60, 18}, lyren::tr("Only you can see it"), t.style(type::caption, t.text_dim));
-            ui.toggle(ui.id("playlist-hidden"), {r.right() - 40, y + 9, 40, 22}, edit_hidden_);
-        }
-        const auto name = trim(edit_name_);
-        const bool busy = library_.writing(edit_source_, card.id);
-        submit |= dialog_actions(ui, r, create ? lyren::tr("Create") : lyren::tr("Save changes"), !busy && !name.empty());
-        if (!submit || name.empty() || busy || !ui.modal_open()) {
-            return;
-        }
-        ui.close_modal();
-        if (create) {
-            spawn(library_.create_playlist(edit_source_, std::string(name), edit_hidden_, std::move(tracks)));
-        } else if (name != card.title) {
-            spawn(library_.rename_playlist(card, std::string(name)));
-        }
     }
 
     void Dialogs::edit_local_playlist(ui::Ui &ui, Card card, std::vector<Track> tracks) {
         edit_name_ = card.title;
         edit_focus_ = true;
         ui.open_modal(400, 220, [this, card = std::move(card), tracks = std::move(tracks)](ui::Ui &u, Rect r) mutable {
-            local_editor(u, r, card, tracks);
+            editor(u, r, card, tracks, true);
         });
     }
 
-    void Dialogs::local_editor(ui::Ui &ui, Rect r, const Card &card, std::vector<Track> &tracks) {
+    void Dialogs::editor(ui::Ui &ui, Rect r, const Card &card, std::vector<Track> &tracks, bool local) {
+        const auto &t = ui.theme();
         const bool create = card.id.empty();
-        dialog_title(ui, r, create ? lyren::tr("New local playlist") : lyren::tr("Rename playlist"), lyren::tr("Local playlists"));
-        const ui::Id field = ui.id("local-playlist-name");
+        const std::string_view title = create ? lyren::tr(local ? "New local playlist" : "New playlist") : lyren::tr("Rename playlist");
+        const std::string_view sub = local ? lyren::tr("Local playlists") : lyren::tr(platform(edit_source_).name);
+        dialog_title(ui, r, title, sub);
+        const ui::Id field = ui.id(local ? "local-playlist-name" : "playlist-name");
         if (std::exchange(edit_focus_, false)) {
             ui.focus = field;
         }
         bool submit = ui.text_box(field, {r.x, r.y + 66, r.w, 38}, edit_name_, lyren::tr("Playlist name"));
+        if (!local && create && provider(edit_source_).capabilities.private_playlists) {
+            const float y = r.y + 122;
+            ui.label({r.x, y, r.w - 60, 20}, lyren::tr("Private playlist"), t.style(type::body, t.text));
+            ui.label({r.x, y + 22, r.w - 60, 18}, lyren::tr("Only you can see it"), t.style(type::caption, t.text_dim));
+            ui.toggle(ui.id("playlist-hidden"), {r.right() - 40, y + 9, 40, 22}, edit_hidden_);
+        }
         const auto name = trim(edit_name_);
-        submit |= dialog_actions(ui, r, create ? lyren::tr("Create") : lyren::tr("Save changes"), !name.empty());
-        if (!submit || name.empty() || !ui.modal_open()) {
+        const bool busy = !local && library_.writing(edit_source_, card.id);
+        submit |= dialog_actions(ui, r, create ? lyren::tr("Create") : lyren::tr("Save changes"), !busy && !name.empty());
+        if (!submit || name.empty() || busy || !ui.modal_open()) {
             return;
         }
         ui.close_modal();
-        if (create) {
-            const std::string id = local_playlists_.create(name, tracks);
-            if (!id.empty()) {
-                if (tracks.empty()) {
-                    if (auto created = local_playlists_.card(id)) {
-                        browser_.open(*created);
+        if (local) {
+            if (create) {
+                if (const std::string id = local_playlists_.create(name, tracks); !id.empty()) {
+                    if (tracks.empty()) {
+                        if (auto created = local_playlists_.card(id)) {
+                            browser_.open(*created);
+                        }
+                    } else {
+                        env_.notify(lyren::trf("Added {} songs to {}", tracks.size(), name), "folder-plus");
                     }
-                } else {
-                    env_.notify(lyren::trf("Added {} songs to {}", tracks.size(), name), "folder-plus");
                 }
+            } else if (name != card.title) {
+                local_playlists_.rename(card.id, name);
             }
+        } else if (create) {
+            spawn(library_.create_playlist(edit_source_, std::string(name), edit_hidden_, std::move(tracks)));
         } else if (name != card.title) {
-            local_playlists_.rename(card.id, name);
+            spawn(library_.rename_playlist(card, std::string(name)));
         }
     }
 
@@ -392,13 +377,16 @@ namespace lyren {
         ui.open_menu(x, y, std::move(items));
     }
 
-    struct Dialogs::ImportJob {
+    struct Dialogs::TransferJob {
+        bool migrate = false;
         std::string name;
         std::string source_input;
         std::string initial_content;
         std::filesystem::path base_dir;
         std::optional<ParsedImport> initial_parsed;
-        int target_idx = 0; // 0 = Auto, 1..N = online platforms
+        std::vector<Track> tracks;
+        int target_idx = 0; // import: 0 = Auto, 1..N = platform; migrate: 0..N-1 = platform
+        bool create_online = false;
         std::vector<std::pair<SourceKey, std::string>> targets;
         MigrationProgress progress;
         std::string error;
@@ -408,7 +396,7 @@ namespace lyren {
     };
 
     void Dialogs::import_playlist(ui::Ui &ui, std::string initial_content, std::string initial_name, std::filesystem::path base_dir) {
-        auto job = std::make_shared<ImportJob>();
+        auto job = std::make_shared<TransferJob>();
         job->name = std::move(initial_name);
         job->initial_content = std::move(initial_content);
         job->base_dir = std::move(base_dir);
@@ -421,7 +409,7 @@ namespace lyren {
             }
         }
         ui.open_modal(500, 360, [this, job](ui::Ui &u, Rect r) {
-            import_modal(u, r, job);
+            transfer_modal(u, r, job);
         });
         ui.on_modal_close([job] {
             if (!job->done_close) {
@@ -430,200 +418,13 @@ namespace lyren {
         });
     }
 
-    void Dialogs::import_modal(ui::Ui &ui, Rect r, const std::shared_ptr<ImportJob> &job) {
-        if (job->done_close) {
-            ui.close_modal();
-            return;
-        }
-        auto &p = ui.painter();
-        const auto &t = ui.theme();
-        dialog_title(ui, r, lyren::tr("Import playlist"), lyren::tr("M3U8, JSON, or plain text (Artist - Title)"));
-
-        float y = r.y + 66;
-        const bool busy = job->progress.running;
-        {
-            ui::Enabled editable(ui, !busy);
-            const ui::Id name_id = ui.id("import-name");
-            if (std::exchange(job->focus_name, false)) {
-                ui.focus = name_id;
-            }
-            ui.text_box(name_id, {r.x, y, r.w, 38}, job->name, lyren::tr("Playlist name"));
-            y += 48;
-            if (job->initial_parsed) {
-                const Rect info{r.x, y, r.w, 38};
-                p.rect(info, t.fill(0.9f), t.radius_s(), t.surface_edge(), 1);
-                ui.label(info.inset(12, 0), lyren::trf("Loaded {} entries", job->initial_parsed->entries.size()), t.style(type::label, t.text));
-                y += 48;
-            } else {
-                ui.text_box(ui.id("import-source"), {r.x, y, r.w, 38}, job->source_input, lyren::tr("File path (.m3u8 / .json / .txt) or Artist - Title"));
-                y += 48;
-            }
-
-            if (!job->targets.empty()) {
-                ui.label({r.x, y, r.w, 20}, lyren::tr("Match platform"), t.style(type::caption, t.text_dim));
-                y += 24;
-                float cx = r.x;
-                const auto auto_lbl = lyren::tr("Auto");
-                const float aw = ui.chip_width(auto_lbl);
-                if (ui.chip(ui.id("import-auto"), {cx, y, aw, 28}, auto_lbl, job->target_idx == 0)) {
-                    job->target_idx = 0;
-                }
-                cx += aw + 8;
-                for (size_t i = 0; i < job->targets.size(); ++i) {
-                    const float cw = ui.chip_width(job->targets[i].second);
-                    if (cx + cw > r.right()) {
-                        cx = r.x;
-                        y += 34;
-                    }
-                    if (ui.chip(ui.id(static_cast<uint64_t>(0x40 + i)), {cx, y, cw, 28}, job->targets[i].second, job->target_idx == static_cast<int>(i + 1))) {
-                        job->target_idx = static_cast<int>(i + 1);
-                    }
-                    cx += cw + 8;
-                }
-                y += 38;
-            }
-        }
-
-        if (busy) {
-            const float ratio = job->progress.total > 0 ? static_cast<float>(job->progress.done) / static_cast<float>(job->progress.total) : 0.f;
-            const float shown_ratio = std::clamp(ui.spring_zero(ui.id("import-progress"), ratio, 220.f), 0.f, 1.f);
-            const Rect track_r{r.x, y + 6, r.w, 4};
-            p.rect(track_r, t.fill(1.4f), 2);
-            if (shown_ratio > 0.002f) {
-                p.rect({track_r.x, track_r.y, track_r.w * shown_ratio, 4}, t.accent, 2);
-            }
-            ui.label({r.x, y + 16, r.w, 18}, lyren::trf("Matching {}/{} ({} matched)", job->progress.done, job->progress.total, job->progress.matched),
-                     t.style(type::caption, t.text_dim, text::tabular_nums));
-            if (!job->progress.current.empty()) {
-                ui.label({r.x, y + 36, r.w, 18}, job->progress.current, t.style(type::caption, t.faint()));
-            }
-            y += 62;
-        } else if (!job->error.empty()) {
-            ui.label({r.x, y, r.w, 22}, lyren::tr(job->error), t.style(type::caption, t.danger));
-            y += 28;
-        }
-
-        ui.resize_modal(500, std::clamp(y - r.y + 84, 290.f, ui.height - 96));
-
-        const bool has_input = !job->initial_content.empty() || !trim(job->source_input).empty();
-        if (busy) {
-            const auto cancel_lbl = lyren::tr("Cancel");
-            const float cw = ui.button_width(cancel_lbl);
-            if (ui.button(ui.id("import-cancel"), {r.right() - cw, r.bottom() - ui::control::large, cw, ui::control::large}, cancel_lbl, ui::ButtonKind::secondary)) {
-                job->cancelled = true;
-                ui.close_modal();
-            }
-            return;
-        }
-        if (dialog_actions(ui, r, lyren::tr("Import"), has_input)) {
-            std::string auto_name = std::string(trim(job->name));
-            ParsedImport parsed;
-            if (job->initial_parsed) {
-                parsed = *job->initial_parsed;
-            } else {
-                std::string content;
-                std::filesystem::path base = job->base_dir;
-                const std::string_view raw = trim(job->source_input);
-                if (raw.find('\n') == std::string_view::npos) {
-                    const auto path = paths::expand_user_path(raw);
-                    std::error_code ec;
-                    if (std::filesystem::is_regular_file(path, ec)) {
-                        std::ifstream in(path, std::ios::binary);
-                        if (in) {
-                            std::ostringstream ss;
-                            ss << in.rdbuf();
-                            content = ss.str();
-                            base = path.parent_path();
-                            if (auto_name.empty()) {
-                                auto_name = path.stem().string();
-                            }
-                        }
-                    }
-                }
-                if (content.empty()) {
-                    content = std::string(raw);
-                }
-                parsed = parse_playlist_import(content, PlaylistFormat::auto_detect, base);
-            }
-            if (parsed.entries.empty()) {
-                job->error = "No songs found in input";
-                return;
-            }
-            if (auto_name.empty()) {
-                auto_name = parsed.name.empty() ? std::string(lyren::tr("Imported playlist")) : parsed.name;
-            }
-            job->error.clear();
-            job->cancelled = false;
-            job->progress = {.done = 0, .total = parsed.entries.size(), .matched = 0, .skipped = 0, .running = true};
-            std::optional<SourceKey> target;
-            if (job->target_idx > 0 && static_cast<size_t>(job->target_idx - 1) < job->targets.size()) {
-                target = job->targets[static_cast<size_t>(job->target_idx - 1)].first;
-            }
-            spawn(run_import(job, std::move(auto_name), std::move(parsed.entries), std::move(target)));
-        }
-    }
-
-    Task<void> Dialogs::run_import(std::weak_ptr<ImportJob> weak, std::string name, std::vector<ImportEntry> entries, std::optional<SourceKey> target) {
-        const std::weak_ptr<int> alive = life_;
-        if (weak.expired()) {
-            co_return;
-        }
-        auto is_cancelled = [alive, weak] {
-            auto st = weak.lock();
-            return alive.expired() || !st || st->cancelled;
-        };
-        auto resolved = co_await resolve_import_entries(
-            env_, std::move(entries), std::move(target),
-            [this, alive, weak](const MigrationProgress &pr) {
-                if (alive.expired()) {
-                    return;
-                }
-                if (auto st = weak.lock()) {
-                    st->progress = pr;
-                    env_.redraw();
-                }
-            },
-            is_cancelled);
-        if (is_cancelled()) {
-            co_return;
-        }
-        if (auto st = weak.lock()) {
-            st->progress.running = false;
-            if (resolved.empty()) {
-                st->error = "No matching songs found";
-                env_.redraw();
-                co_return;
-            }
-            const std::string id = local_playlists_.create(name, resolved);
-            if (!id.empty()) {
-                if (auto created = local_playlists_.card(id)) {
-                    browser_.open(*created);
-                }
-            }
-            env_.notify(lyren::trf("Imported {} songs", resolved.size()), "upload");
-            st->done_close = true;
-            env_.redraw();
-        }
-    }
-
-    struct Dialogs::MigrateJob {
-        std::string name;
-        std::vector<Track> tracks;
-        int target_idx = 0;
-        bool create_online = false;
-        std::vector<std::pair<SourceKey, std::string>> targets;
-        MigrationProgress progress;
-        std::string error;
-        bool done_close = false;
-        bool cancelled = false;
-    };
-
     void Dialogs::migrate_playlist(ui::Ui &ui, std::string name, std::vector<Track> tracks) {
         if (tracks.empty()) {
             ui.toast(std::string(lyren::tr("No songs here yet")), "arrow-left-right");
             return;
         }
-        auto job = std::make_shared<MigrateJob>();
+        auto job = std::make_shared<TransferJob>();
+        job->migrate = true;
         job->name = std::move(name);
         job->tracks = std::move(tracks);
         for (const auto &entry : env_.providers.entries()) {
@@ -636,7 +437,7 @@ namespace lyren {
             return;
         }
         ui.open_modal(480, 320, [this, job](ui::Ui &u, Rect r) {
-            migrate_modal(u, r, job);
+            transfer_modal(u, r, job);
         });
         ui.on_modal_close([job] {
             if (!job->done_close) {
@@ -645,53 +446,84 @@ namespace lyren {
         });
     }
 
-    void Dialogs::migrate_modal(ui::Ui &ui, Rect r, const std::shared_ptr<MigrateJob> &job) {
+    void Dialogs::transfer_modal(ui::Ui &ui, Rect r, const std::shared_ptr<TransferJob> &job) {
         if (job->done_close) {
             ui.close_modal();
             return;
         }
         auto &p = ui.painter();
         const auto &t = ui.theme();
-        dialog_title(ui, r, lyren::tr("Migrate to platform"), lyren::trf("{} ({} songs)", job->name, job->tracks.size()));
+        const bool mig = job->migrate;
+        dialog_title(ui, r, lyren::tr(mig ? "Migrate to platform" : "Import playlist"),
+                     mig ? lyren::trf("{} ({} songs)", job->name, job->tracks.size()) : std::string(lyren::tr("M3U8, JSON, or plain text (Artist - Title)")));
 
         float y = r.y + 66;
         const bool busy = job->progress.running;
-        const auto &chosen = job->targets[static_cast<size_t>(std::clamp(job->target_idx, 0, static_cast<int>(job->targets.size()) - 1))];
-        const bool can_online = env_.provider(chosen.first.source, chosen.first.instance).capabilities.playlist_edit && env_.signed_in(chosen.first.source, chosen.first.instance);
+        const auto *chosen = mig ? &job->targets[static_cast<size_t>(std::clamp(job->target_idx, 0, static_cast<int>(job->targets.size()) - 1))] : nullptr;
+        const bool can_online =
+            chosen && env_.provider(chosen->first.source, chosen->first.instance).capabilities.playlist_edit && env_.signed_in(chosen->first.source, chosen->first.instance);
         if (!can_online) {
             job->create_online = false;
         }
         {
             ui::Enabled editable(ui, !busy);
-            ui.label({r.x, y, r.w, 20}, lyren::tr("Target platform"), t.style(type::caption, t.text_dim));
-            y += 24;
-            float cx = r.x;
-            for (size_t i = 0; i < job->targets.size(); ++i) {
-                const float cw = ui.chip_width(job->targets[i].second);
-                if (cx + cw > r.right()) {
-                    cx = r.x;
-                    y += 34;
+            if (!mig) {
+                const ui::Id name_id = ui.id("import-name");
+                if (std::exchange(job->focus_name, false)) {
+                    ui.focus = name_id;
                 }
-                if (ui.chip(ui.id(static_cast<uint64_t>(0x80 + i)), {cx, y, cw, 28}, job->targets[i].second, job->target_idx == static_cast<int>(i))) {
-                    job->target_idx = static_cast<int>(i);
+                ui.text_box(name_id, {r.x, y, r.w, 38}, job->name, lyren::tr("Playlist name"));
+                y += 48;
+                if (job->initial_parsed) {
+                    const Rect info{r.x, y, r.w, 38};
+                    p.rect(info, t.fill(0.9f), t.radius_s(), t.surface_edge(), 1);
+                    ui.label(info.inset(12, 0), lyren::trf("Loaded {} entries", job->initial_parsed->entries.size()), t.style(type::label, t.text));
+                } else {
+                    ui.text_box(ui.id("import-source"), {r.x, y, r.w, 38}, job->source_input, lyren::tr("File path (.m3u8 / .json / .txt) or Artist - Title"));
                 }
-                cx += cw + 8;
+                y += 48;
             }
-            y += 42;
-            {
+            if (!job->targets.empty()) {
+                ui.label({r.x, y, r.w, 20}, lyren::tr(mig ? "Target platform" : "Match platform"), t.style(type::caption, t.text_dim));
+                y += 24;
+                float cx = r.x;
+                if (!mig) {
+                    const auto auto_lbl = lyren::tr("Auto");
+                    const float aw = ui.chip_width(auto_lbl);
+                    if (ui.chip(ui.id("import-auto"), {cx, y, aw, 28}, auto_lbl, job->target_idx == 0)) {
+                        job->target_idx = 0;
+                    }
+                    cx += aw + 8;
+                }
+                const int offset = mig ? 0 : 1;
+                const uint64_t chip_base = mig ? 0x80 : 0x40;
+                for (size_t i = 0; i < job->targets.size(); ++i) {
+                    const float cw = ui.chip_width(job->targets[i].second);
+                    if (cx + cw > r.right()) {
+                        cx = r.x;
+                        y += 34;
+                    }
+                    if (ui.chip(ui.id(chip_base + i), {cx, y, cw, 28}, job->targets[i].second, job->target_idx == static_cast<int>(i) + offset)) {
+                        job->target_idx = static_cast<int>(i) + offset;
+                    }
+                    cx += cw + 8;
+                }
+                y += mig ? 42 : 38;
+            }
+            if (mig) {
                 ui::Enabled allow(ui, can_online);
                 ui.label({r.x, y, r.w - 56, 20}, lyren::tr("Create playlist on target platform"), t.style(type::body, can_online ? t.text : t.text_dim));
                 ui.label({r.x, y + 21, r.w - 56, 18},
                          can_online ? lyren::tr("Otherwise saves as a new local playlist") : lyren::tr("Sign in on the target platform to create online"),
                          t.style(type::caption, t.text_dim));
                 ui.toggle(ui.id("migrate-online"), {r.right() - 40, y + 8, 40, 22}, job->create_online);
+                y += 50;
             }
-            y += 50;
         }
 
         if (busy) {
             const float ratio = job->progress.total > 0 ? static_cast<float>(job->progress.done) / static_cast<float>(job->progress.total) : 0.f;
-            const float shown_ratio = std::clamp(ui.spring_zero(ui.id("migrate-progress"), ratio, 220.f), 0.f, 1.f);
+            const float shown_ratio = std::clamp(ui.spring_zero(ui.id(mig ? "migrate-progress" : "import-progress"), ratio, 220.f), 0.f, 1.f);
             const Rect track_r{r.x, y + 4, r.w, 4};
             p.rect(track_r, t.fill(1.4f), 2);
             if (shown_ratio > 0.002f) {
@@ -708,32 +540,84 @@ namespace lyren {
             y += 28;
         }
 
-        ui.resize_modal(480, std::clamp(y - r.y + 80, 270.f, ui.height - 96));
+        ui.resize_modal(mig ? 480.f : 500.f, std::clamp(y - r.y + (mig ? 80.f : 84.f), mig ? 270.f : 290.f, ui.height - 96));
 
         if (busy) {
             const auto cancel_lbl = lyren::tr("Cancel");
             const float cw = ui.button_width(cancel_lbl);
-            if (ui.button(ui.id("migrate-cancel"), {r.right() - cw, r.bottom() - ui::control::large, cw, ui::control::large}, cancel_lbl, ui::ButtonKind::secondary)) {
+            if (ui.button(ui.id(mig ? "migrate-cancel" : "import-cancel"), {r.right() - cw, r.bottom() - ui::control::large, cw, ui::control::large}, cancel_lbl,
+                          ui::ButtonKind::secondary)) {
                 job->cancelled = true;
                 ui.close_modal();
             }
             return;
         }
-        if (dialog_actions(ui, r, lyren::tr("Start migration"), true)) {
-            std::vector<ImportEntry> entries;
+        const bool ready = mig || !job->initial_content.empty() || !trim(job->source_input).empty();
+        if (!dialog_actions(ui, r, lyren::tr(mig ? "Start migration" : "Import"), ready)) {
+            return;
+        }
+        std::vector<ImportEntry> entries;
+        std::string target_name;
+        std::optional<SourceKey> target;
+        if (mig) {
             entries.reserve(job->tracks.size());
             for (const auto &tr : job->tracks) {
                 entries.push_back({.title = tr.title, .artist = tr.artist, .duration = static_cast<int>(tr.duration)});
             }
-            job->error.clear();
-            job->cancelled = false;
-            job->progress = {.done = 0, .total = entries.size(), .matched = 0, .skipped = 0, .running = true};
-            const std::string target_name = std::format("{} ({})", job->name, chosen.second);
-            spawn(run_migrate(job, target_name, std::move(entries), chosen.first, job->create_online && can_online));
+            target_name = std::format("{} ({})", job->name, chosen->second);
+            target = chosen->first;
+        } else {
+            target_name = std::string(trim(job->name));
+            ParsedImport parsed;
+            if (job->initial_parsed) {
+                parsed = *job->initial_parsed;
+            } else {
+                std::string content;
+                std::filesystem::path base = job->base_dir;
+                const std::string_view raw = trim(job->source_input);
+                if (raw.find('\n') == std::string_view::npos) {
+                    const auto path = paths::expand_user_path(raw);
+                    std::error_code ec;
+                    if (std::filesystem::is_regular_file(path, ec)) {
+                        std::ifstream in(path, std::ios::binary | std::ios::ate);
+                        if (in) {
+                            const auto sz = in.tellg();
+                            if (sz > 0) {
+                                content.resize(static_cast<size_t>(sz));
+                                in.seekg(0);
+                                in.read(content.data(), sz);
+                            }
+                            base = path.parent_path();
+                            if (target_name.empty()) {
+                                target_name = path.stem().string();
+                            }
+                        }
+                    }
+                }
+                if (content.empty()) {
+                    content = std::string(raw);
+                }
+                parsed = parse_playlist_import(content, PlaylistFormat::auto_detect, base);
+            }
+            if (parsed.entries.empty()) {
+                job->error = "No songs found in input";
+                return;
+            }
+            if (target_name.empty()) {
+                target_name = parsed.name.empty() ? std::string(lyren::tr("Imported playlist")) : parsed.name;
+            }
+            entries = std::move(parsed.entries);
+            if (job->target_idx > 0 && static_cast<size_t>(job->target_idx - 1) < job->targets.size()) {
+                target = job->targets[static_cast<size_t>(job->target_idx - 1)].first;
+            }
         }
+        job->error.clear();
+        job->cancelled = false;
+        job->progress = {.done = 0, .total = entries.size(), .matched = 0, .skipped = 0, .running = true};
+        spawn(run_transfer(job, std::move(target_name), std::move(entries), std::move(target), mig && job->create_online && can_online));
     }
 
-    Task<void> Dialogs::run_migrate(std::weak_ptr<MigrateJob> weak, std::string name, std::vector<ImportEntry> entries, SourceKey target, bool create_online) {
+    Task<void> Dialogs::run_transfer(std::weak_ptr<TransferJob> weak, std::string name, std::vector<ImportEntry> entries, std::optional<SourceKey> target, bool create_online) {
         const std::weak_ptr<int> alive = life_;
         if (weak.expired()) {
             co_return;
@@ -764,16 +648,16 @@ namespace lyren {
                 env_.redraw();
                 co_return;
             }
-            if (create_online) {
-                spawn(library_.create_playlist(target.source, name, false, std::move(resolved)));
+            if (create_online && target) {
+                spawn(library_.create_playlist(target->source, name, false, std::move(resolved)));
             } else {
-                const std::string id = local_playlists_.create(name, resolved);
-                if (!id.empty()) {
+                if (const std::string id = local_playlists_.create(name, resolved); !id.empty()) {
                     if (auto created = local_playlists_.card(id)) {
                         browser_.open(*created);
                     }
                 }
-                env_.notify(lyren::trf("Migrated {} songs", resolved.size()), "arrow-left-right");
+                env_.notify(st->migrate ? lyren::trf("Migrated {} songs", resolved.size()) : lyren::trf("Imported {} songs", resolved.size()),
+                            st->migrate ? "arrow-left-right" : "upload");
             }
             st->done_close = true;
             env_.redraw();
@@ -955,62 +839,61 @@ namespace lyren {
         ui.open_menu(x, y, std::move(items));
     }
 
-    void Dialogs::copy_image(std::string url) {
+    void Dialogs::fetch_image(std::string url, std::move_only_function<std::string(std::string)> process, std::move_only_function<void(std::string)> done) {
         if (url.empty()) {
             return;
         }
         Loop *loop = &env_.loop;
-        const uint32_t serial = shell_.window.input_serial();
         std::weak_ptr<int> alive = life_;
-        env_.http.request({.url = std::move(url)}, [this, loop, serial, alive = std::move(alive)](net::Response r) {
-            std::string png;
+        env_.http.request({.url = std::move(url)}, [loop, alive = std::move(alive), process = std::move(process), done = std::move(done)](net::Response r) mutable {
+            std::string result;
             if (r.error.empty() && r.status >= 200 && r.status < 300 && !r.body.empty()) {
-                const auto raw = std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size());
-                if (gfx::image_extension(raw) == "png") {
-                    png = std::move(r.body);
-                } else {
-                    std::string err;
-                    if (const gfx::Image img = gfx::decode_fit(raw, 4096, err); img.w > 0 && img.h > 0 && !img.px.empty()) {
-                        png = gfx::encode_png(img);
-                    }
-                }
+                result = process(std::move(r.body));
             }
-            loop->post([this, alive, serial, png = std::move(png)]() mutable {
-                if (alive.expired()) {
-                    return;
+            loop->post([alive, done = std::move(done), result = std::move(result)]() mutable {
+                if (!alive.expired()) {
+                    done(std::move(result));
                 }
+            });
+        });
+    }
+
+    void Dialogs::copy_image(std::string url) {
+        const uint32_t serial = shell_.window.input_serial();
+        fetch_image(
+            std::move(url),
+            [](std::string body) {
+                const auto raw = std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(body.data()), body.size());
+                if (gfx::image_extension(raw) == "png") {
+                    return body;
+                }
+                std::string err;
+                const gfx::Image img = gfx::decode_fit(raw, 4096, err);
+                return img.w > 0 && img.h > 0 && !img.px.empty() ? gfx::encode_png(img) : std::string{};
+            },
+            [this, serial](std::string png) {
                 if (png.empty() || !shell_.window.copy_png(std::move(png), serial)) {
                     env_.notify(std::string(lyren::tr("Could not copy image")), "triangle-alert", true);
                     return;
                 }
                 env_.notify(std::string(lyren::tr("Image copied")), "copy");
             });
-        });
     }
 
     void Dialogs::save_image(std::string url) {
-        if (url.empty()) {
-            return;
-        }
-        Loop *loop = &env_.loop;
-        std::weak_ptr<int> alive = life_;
-        env_.http.request({.url = std::move(url)}, [this, loop, alive = std::move(alive)](net::Response r) {
-            std::string saved_name;
-            if (r.error.empty() && r.status >= 200 && r.status < 300 && !r.body.empty()) {
-                const auto raw = std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(r.body.data()), r.body.size());
-                saved_name = paths::save_unique_file(paths::pictures_dir(), "lyren", gfx::image_extension(raw), r.body);
-            }
-            loop->post([this, alive, saved_name = std::move(saved_name)]() mutable {
-                if (alive.expired()) {
-                    return;
-                }
+        fetch_image(
+            std::move(url),
+            [](std::string body) {
+                const auto raw = std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(body.data()), body.size());
+                return paths::save_unique_file(paths::pictures_dir(), "lyren", gfx::image_extension(raw), body);
+            },
+            [this](std::string saved_name) {
                 if (saved_name.empty()) {
                     env_.notify(std::string(lyren::tr("Could not save image")), "triangle-alert", true);
                     return;
                 }
                 env_.notify(lyren::trf("Image saved: {}", saved_name), "download");
             });
-        });
     }
 
     struct Dialogs::Alternatives {

@@ -9,6 +9,7 @@
 #include <string>
 #include <utility>
 
+#include "app/desktop_snap.hpp"
 #include "core/i18n.hpp"
 #include "core/time.hpp"
 #include "core/utf8.hpp"
@@ -419,13 +420,15 @@ namespace lyren {
         static constexpr float gap = 20, caption = 54, reflow_ms = 280;
         ui::Ui &ui;
         ui::Id id;
-        int cols;
+        int cols, prev_cols = 1;
         float cw, ch;
         bool reflowing = false;
         CardGrid(ui::Ui &ui, ui::Id id, float width, float min_w = 150)
         : ui(ui),
           id(id) {
             cols = columns(width, min_w);
+            const float prev = ui.spring_value(ui::sub_id(id, 0xc0), static_cast<float>(cols));
+            prev_cols = std::max(1, static_cast<int>(std::lround(prev)));
             const float count = ui.spring(ui::sub_id(id, 0xc0), static_cast<float>(cols), reflow_ms);
             reflowing = std::abs(count - static_cast<float>(cols)) > 0.01f;
             cw = (width + gap) / count - gap;
@@ -451,8 +454,15 @@ namespace lyren {
             return last * (ch + gap) + ch;
         }
         ui::Rect cell(float x, float y, size_t i, ui::Id item) const {
-            const float col = ui.spring(ui::sub_id(item, 0xc0), static_cast<float>(i % static_cast<size_t>(cols)), reflow_ms);
-            const float row = ui.spring(ui::sub_id(item, 0xc1), static_cast<float>(i / static_cast<size_t>(cols)), reflow_ms);
+            const float target_col = static_cast<float>(i % static_cast<size_t>(cols));
+            const float target_row = static_cast<float>(i / static_cast<size_t>(cols));
+            if (!reflowing) {
+                return {x + target_col * (cw + gap), y + target_row * (ch + gap), cw, ch};
+            }
+            const float init_col = static_cast<float>(i % static_cast<size_t>(prev_cols));
+            const float init_row = static_cast<float>(i / static_cast<size_t>(prev_cols));
+            const float col = ui.spring_from(ui::sub_id(item, 0xc0), init_col, target_col, reflow_ms);
+            const float row = ui.spring_from(ui::sub_id(item, 0xc1), init_row, target_row, reflow_ms);
             return {x + col * (cw + gap), y + row * (ch + gap), cw, ch};
         }
     };
@@ -585,6 +595,40 @@ namespace lyren {
             ui.label({r.x, r.y + 10 * (1 - turn), r.w, r.h}, to, style, align);
         }
         ui.pop_clip();
+    }
+
+    // Alignment snap guides drawn while dragging a floating desktop overlay (lyrics or mini player).
+    inline void draw_snap_guides(ui::Ui &ui, ui::Id id, ui::Rect panel, float radius, float surface_w, float surface_h, DesktopSnap snap, bool dragging) {
+        const float visible = ui.anim(id, dragging && (snap.x != DesktopAnchor::none || snap.y != DesktopAnchor::none) ? 1.f : 0.f, 140);
+        if (visible <= 0.f) {
+            return;
+        }
+        auto &p = ui.painter();
+        const auto color = ui.theme().accent.with_alpha(visible * 0.45f);
+        auto coord = [](DesktopAnchor anchor, float extent) {
+            return anchor == DesktopAnchor::start ? desktop_edge : anchor == DesktopAnchor::center ? extent / 2 : extent - desktop_edge;
+        };
+        if (snap.x != DesktopAnchor::none) {
+            p.rect({coord(snap.x, surface_w) - 0.5f, desktop_edge, 1, surface_h - 2 * desktop_edge}, color);
+        }
+        if (snap.y != DesktopAnchor::none) {
+            p.rect({desktop_edge, coord(snap.y, surface_h) - 0.5f, surface_w - 2 * desktop_edge, 1}, color);
+        }
+        p.rect(panel.inset(-3), {}, radius, color.with_alpha(visible * 0.3f), 1);
+    }
+
+    // Subtle scroll-edge fade gradient when a scroll container has content scrolled past its edge.
+    inline void scroll_fade(ui::Painter &p, ui::Rect r, ui::Color bg, float off, float h = 12.f, float max_a = 0.9f, bool bottom = false) {
+        if (off <= 0.5f || bg.a <= 0.9f) {
+            return;
+        }
+        const float a = std::clamp(off / 16.f, 0.f, 1.f) * max_a;
+        const ui::Color solid = bg.with_alpha(a), clear = bg.with_alpha(0);
+        if (bottom) {
+            p.gradient({r.x, r.bottom() - h, r.w, h}, clear, solid);
+        } else {
+            p.gradient({r.x, r.y, r.w, h}, solid, clear);
+        }
     }
 
 } // namespace lyren

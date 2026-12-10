@@ -67,6 +67,8 @@ namespace lyren {
             return last_completed_;
         }
         void clear();
+        // Evicts idle entries down to target_bytes (used when hiding the main window to tray).
+        void trim_to(size_t target_bytes);
         void end_frame();
 
     private:
@@ -82,9 +84,9 @@ namespace lyren {
         };
         struct Cached : Entry {
             uint64_t seq = 0;
-            Priority queued = Priority::none;
             net::Http::Id request = 0;
             uint64_t ticket = 0;
+            Priority queued = Priority::none;
             uint8_t retries = 0; // quick retries spent on dropped connections and server errors
             bool plain_http = false;
         };
@@ -98,8 +100,9 @@ namespace lyren {
         void clear_now();
         void pump();
         void schedule_evict();
-        void evict(bool idle_timer);
+        void evict(bool idle_timer, size_t target_bytes = 0);
         size_t budget() const;
+        void mark_tier(std::string_view url, uint32_t extra, bool present);
         // transient: the download failed in the network or on the server, not in the image itself.
         void complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const std::string &error,
                       bool transient);
@@ -112,8 +115,9 @@ namespace lyren {
         std::move_only_function<void()> redraw_;
         std::move_only_function<double()> now_;
         CacheMap<Cached> entries_;
-        StringHashSet http_only_hosts_; // hosts whose opportunistic http->https upgrade failed TLS
-        std::vector<CacheKey> queue_;   // newest visible image first
+        StringHashMap<uint16_t> ready_tiers_; // per-URL bitmask of ready square (bits 0..4) and picture (bits 5..9) tiers
+        StringHashSet http_only_hosts_;       // hosts whose opportunistic http->https upgrade failed TLS
+        std::vector<CacheKey> queue_;         // newest visible image first
         std::deque<CacheKey> preloads_;
         std::vector<RgbaReq> rgba_reqs_;
         uint64_t rgba_seq_ = 0;

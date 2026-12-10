@@ -212,16 +212,16 @@ namespace lyren {
         void set_dislike(Dislike item, bool on);
 
         // What the platform offers.
-        Task<void> load_recommended(Source source);
-        Task<void> load_toplists(Source source);
+        Task<void> load_recommended(Source source, bool prefetch = true);
+        Task<void> load_toplists(Source source, bool prefetch = true);
         Task<void> load_daily_lists(Source source);
         Task<void> load_categories(Source source);
         void set_category(Source source, Category category);
-        void load_square(Source source);
+        void load_square(Source source, bool prefetch = true);
         void set_release_category(Source source, int category);
-        void load_releases(Source source);
-        void ensure_collection(Source source);
-        Task<void> load_collection(Source source, bool force = true);
+        void load_releases(Source source, bool prefetch = true);
+        void ensure_collection(Source source, bool prefetch = true);
+        Task<void> load_collection(Source source, bool force = true, bool prefetch = true);
         void ensure_recent_plays(Source source);
         Task<void> load_recent_plays(Source source, bool force = false);
         void note_cloud_play(const Track &track, bool settled);
@@ -232,7 +232,7 @@ namespace lyren {
         void dislike_radio(Track track);
 
         // Appends a page to a listing.
-        void arrived(Listing &listing, Result<Batch> batch);
+        void arrived(Listing &listing, Result<Batch> batch, bool prefetch = true);
 
     private:
         static const Shelf &empty_shelf() {
@@ -245,9 +245,9 @@ namespace lyren {
         void set(Source source, Preference kind, Track track, Card card, bool on);
         Task<void> write(Source source, Preference kind, std::string id, uint64_t account_gen);
         void apply_playlists(Source source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision);
-        Task<void> load_cards(Source source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request);
-        Task<void> fetch_square(Source source, uint64_t gen, std::string category, int offset);
-        Task<void> fetch_releases(Source source, int tab, uint64_t gen, std::string category, int offset);
+        Task<void> load_cards(Source source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request, bool prefetch = true);
+        Task<void> fetch_square(Source source, uint64_t gen, std::string category, int offset, bool prefetch);
+        Task<void> fetch_releases(Source source, int tab, uint64_t gen, std::string category, int offset, bool prefetch);
 
         Env &env_;
         mutable std::array<std::unique_ptr<Shelf>, source_kinds.size()> builtin_shelves_;

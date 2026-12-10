@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -177,30 +178,67 @@ namespace lyren {
         return e;
     }
 
+    namespace {
+        constexpr std::array<uint32_t, 5> tier_sizes{64u, 128u, 256u, 512u, 1024u};
+
+        int tier_index(uint32_t px) {
+            for (size_t i = 0; i < tier_sizes.size(); ++i) {
+                if (tier_sizes[i] == px) {
+                    return static_cast<int>(i);
+                }
+            }
+            return -1;
+        }
+
+        uint16_t tier_bit(uint32_t extra) {
+            const bool is_whole = (extra & whole) != 0;
+            const int idx = tier_index(extra & ~whole);
+            return idx >= 0 ? static_cast<uint16_t>(1u << (idx + (is_whole ? 5 : 0))) : uint16_t{0};
+        }
+    } // namespace
+
+    void Images::mark_tier(std::string_view url, uint32_t extra, bool present) {
+        const uint16_t bit = tier_bit(extra);
+        if (!bit) {
+            return;
+        }
+        if (present) {
+            if (auto it = ready_tiers_.find(url); it != ready_tiers_.end()) {
+                it->second |= bit;
+            } else {
+                ready_tiers_.emplace(std::string(url), bit);
+            }
+        } else if (auto it = ready_tiers_.find(url); it != ready_tiers_.end()) {
+            it->second &= static_cast<uint16_t>(~bit);
+            if (it->second == 0) {
+                ready_tiers_.erase(it);
+            }
+        }
+    }
+
     const Images::Entry *Images::other_tier(std::string_view url, uint32_t px, uint32_t flags, bool larger) {
-        constexpr std::array sizes{64u, 128u, 256u, 512u, 1024u};
-        auto pick = [&](uint32_t size) -> const Entry * {
-            if (larger ? size > px : size < px) {
-                if (auto it = entries_.find(CacheKey::View{url, size | flags}); it != entries_.end() && it->second.ready) {
-                    it->second.used = frame_;
-                    it->second.seq = ++touch_;
-                    return &it->second;
-                }
-            }
+        const auto tit = ready_tiers_.find(url);
+        if (tit == ready_tiers_.end()) {
             return nullptr;
-        };
-        if (larger) {
-            for (uint32_t size : sizes) {
-                if (const Entry *e = pick(size)) {
-                    return e;
-                }
+        }
+        const uint8_t sub = static_cast<uint8_t>((tit->second >> (flags ? 5 : 0)) & 0x1fu);
+        if (!sub) {
+            return nullptr;
+        }
+        uint8_t cand = 0;
+        for (size_t i = 0; i < tier_sizes.size(); ++i) {
+            if ((sub & (1u << i)) && (larger ? tier_sizes[i] > px : tier_sizes[i] < px)) {
+                cand |= static_cast<uint8_t>(1u << i);
             }
-        } else {
-            for (uint32_t size : sizes | std::views::reverse) {
-                if (const Entry *e = pick(size)) {
-                    return e;
-                }
-            }
+        }
+        if (!cand) {
+            return nullptr;
+        }
+        const size_t idx = larger ? static_cast<size_t>(std::countr_zero(cand)) : static_cast<size_t>(std::bit_width(cand) - 1);
+        if (auto it = entries_.find(CacheKey::View{url, tier_sizes[idx] | flags}); it != entries_.end() && it->second.ready) {
+            it->second.used = frame_;
+            it->second.seq = ++touch_;
+            return &it->second;
         }
         return nullptr;
     }
@@ -259,6 +297,7 @@ namespace lyren {
 
     void Images::erase(CacheMap<Cached>::iterator it) {
         if (it->second.ready) {
+            mark_tier(it->first.text, it->first.variant, false);
             renderer_.destroy_texture(it->second.tex);
         }
         bytes_ -= it->second.bytes;
@@ -300,11 +339,15 @@ namespace lyren {
             // its stale ticket is ignored and bytes_ drops to 0 cleanly.
             erase(it++);
         }
+        ready_tiers_.clear();
         last_completed_ = {};
         redraw_();
     }
 
     void Images::put(std::string_view key, uint32_t px, const gfx::Image &img) {
+        if (img.w == 0 || img.h == 0 || img.px.empty()) {
+            return;
+        }
         const CacheKey::View lookup{key, px};
         if (auto it = entries_.find(lookup); it != entries_.end()) {
             erase(it);
@@ -320,6 +363,7 @@ namespace lyren {
         e.tex = renderer_.create_texture(img.w, img.h, VK_FORMAT_R8G8B8A8_UNORM, false);
         renderer_.upload(e.tex, 0, 0, img.w, img.h, img.px.data(), img.w * 4);
         bytes_ += e.bytes;
+        mark_tier(key, px, true);
         schedule_evict();
     }
 
@@ -547,13 +591,21 @@ namespace lyren {
             e.bytes = img.px.size();
             bytes_ += e.bytes;
             if (img.w) {
+                // If another tier of the same image is already visible, swap in immediately without flashing a skeleton.
+                bool upgrading = false;
+                if (tier_bit(key.variant) != 0) {
+                    if (auto tit = ready_tiers_.find(key.text); tit != ready_tiers_.end()) {
+                        upgrading = ((tit->second >> ((key.variant & whole) ? 5 : 0)) & 0x1fu) != 0;
+                    }
+                }
                 e.tex = renderer_.create_texture(img.w, img.h, VK_FORMAT_R8G8B8A8_UNORM, true);
                 renderer_.upload(e.tex, 0, 0, img.w, img.h, img.px.data(), img.w * 4);
                 e.ready = true;
-                e.ready_at = now_();
+                e.ready_at = upgrading ? now_() - 10.0 : now_();
                 e.w = img.w, e.h = img.h;
                 e.hue = hue;
                 e.retries = 0;
+                mark_tier(key.text, key.variant, true);
             } else if (upgraded && tls_error) {
                 // Only fall back when the upstream service gave an http:// URL and our opportunistic HTTPS upgrade
                 // failed TLS verification or handshake (e.g. legacy avatar CDN nodes or LAN HTTP servers).
@@ -609,6 +661,10 @@ namespace lyren {
         });
     }
 
+    void Images::trim_to(size_t target_bytes) {
+        evict(true, target_bytes);
+    }
+
     void Images::end_frame() {
         loop_.cancel(evict_timer_);
         evict_timer_ = 0;
@@ -616,8 +672,9 @@ namespace lyren {
         evict(false);
     }
 
-    void Images::evict(bool idle_timer) {
-        const size_t cap = budget();
+    void Images::evict(bool idle_timer, size_t target_bytes) {
+        const bool forced = target_bytes > 0;
+        const size_t cap = forced ? target_bytes : budget();
         if (bytes_ <= cap && entries_.size() <= max_entries) {
             return;
         }
@@ -643,8 +700,10 @@ namespace lyren {
             }
             return a->second.seq < b->second.seq;
         });
+        const size_t goal_bytes = forced ? cap : cap * 7 / 8;
+        const size_t goal_entries = max_entries * 7 / 8;
         for (auto it : old) {
-            if (bytes_ <= cap * 7 / 8 && entries_.size() <= max_entries * 7 / 8) {
+            if (bytes_ <= goal_bytes && entries_.size() <= goal_entries) {
                 break;
             }
             erase(it);

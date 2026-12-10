@@ -141,12 +141,7 @@ namespace lyren {
         {
             const float mid_x = std::round(card.x + card.w * 0.5f);
             const float mid_y = y + transport_h * 0.5f;
-            static constexpr std::array<std::string_view, 3> mode_icons{"repeat", "repeat-1", "shuffle"};
-            static constexpr std::array<std::string_view, 3> mode_names{"Repeat all", "Repeat one", "Shuffle"};
-            const auto mode = static_cast<size_t>(playback_.mode());
-            if (ui.icon_button(ui.id("tray-mode"), {card.x + pad, mid_y - 15.f, 30.f, 30.f}, mode_icons[mode], 15, playback_.mode() != PlayMode::list, tr(mode_names[mode]))) {
-                playback_.set_mode(static_cast<PlayMode>((mode + 1) % mode_icons.size()));
-            }
+            play_mode_button(ui, ui.id("tray-mode"), {card.x + pad, mid_y - 15.f, 30.f, 30.f}, 15);
 
             const size_t qn = playback_.queue().size();
             const bool can_prev = qn > 1;

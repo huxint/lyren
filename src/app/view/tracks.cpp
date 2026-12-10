@@ -626,8 +626,11 @@ namespace lyren {
                     drag_to_ = std::clamp(static_cast<int>(std::floor((drag_content_y + track_row_h * 0.5f) / track_row_h)), 0, count - 1);
                 }
             } else {
-                if (dragging_ && drag_to_ >= 0 && drag_to_ < count && drag_from_ != drag_to_) {
-                    move_track_op = {drag_from_, drag_to_};
+                if (dragging_) {
+                    drag_settle_until_ = ui.now + 0.5;
+                    if (drag_to_ >= 0 && drag_to_ < count && drag_from_ != drag_to_) {
+                        move_track_op = {drag_from_, drag_to_};
+                    }
                 }
                 drag_from_ = drag_to_ = -1;
                 dragging_ = false;
@@ -684,6 +687,7 @@ namespace lyren {
             ui.push_clip({host->viewport.x, vis_top, host->viewport.w, std::max(0.f, vis_bottom - vis_top)});
         }
         ui.push_id(ui::sub_id(id, std::bit_cast<uint64_t>(row_since)));
+        const bool animate_rows = dragging_ || ui.now < drag_settle_until_;
         for (int slot = first; slot <= last && slot < count; ++slot) {
             const int i = source_of(slot);
             if (dragging_ && i == drag_from_) {
@@ -693,11 +697,15 @@ namespace lyren {
             Fade fade(p, in);
             const ui::Id item_base = unique_row_key(shown[static_cast<size_t>(i)]);
             const float target_y = static_cast<float>(slot) * track_row_h;
-            const float dist = dragging_ ? (target_y - drag_content_y) / track_row_h : 0.f;
-            const float y_resp = dragging_ ? std::clamp(180.f + 22.f * std::abs(dist), 180.f, 280.f) : pace::glide;
-            const float y = ui.spring(ui::sub_id(item_base, 0x70), target_y, y_resp);
-            const float x_wave = dragging_ ? 5.f * std::exp(-0.22f * dist * dist) : 0.f;
-            const float x_off = ui.spring(ui::sub_id(item_base, 0x71), x_wave, 180.f);
+            float y = target_y;
+            float x_off = 0.f;
+            if (animate_rows) {
+                const float dist = dragging_ ? (target_y - drag_content_y) / track_row_h : 0.f;
+                const float y_resp = dragging_ ? std::clamp(180.f + 22.f * std::abs(dist), 180.f, 280.f) : pace::glide;
+                y = ui.spring(ui::sub_id(item_base, 0x70), target_y, y_resp);
+                const float x_wave = dragging_ ? 5.f * std::exp(-0.22f * dist * dist) : 0.f;
+                x_off = ui.spring_zero(ui::sub_id(item_base, 0x71), x_wave, 180.f);
+            }
             row(ui, {r.x + x_off, rows_origin_y + y + (1 - in) * 12, r.w - x_off, track_row_h}, item_base, shown, i, slot, toggled_like, draggable, album_k);
         }
         if (dragging_ && drag_from_ >= 0 && drag_from_ < count) {
@@ -725,10 +733,7 @@ namespace lyren {
             }
         }
         if (!host) {
-            if (off > 0.5f && t.surface.a > 0.9f) {
-                const float g = std::clamp(off / 16.f, 0.f, 1.f);
-                p.gradient({r.x, r.y, r.w, 12}, t.surface.with_alpha(0.9f * g), t.surface.with_alpha(0));
-            }
+            scroll_fade(p, r, t.surface, off);
             ui.end_scroll();
         } else if (pin_head) {
             p.raise(head_mark, head_end);
@@ -1063,27 +1068,14 @@ namespace lyren {
                     linked.push_back(a);
                 }
             }
-            if (linked.size() == 1) {
-                const auto a = linked.front();
-                add("mic-vocal", "View artist", [this, source = track.source, inst = track.instance, a] {
-                    browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
-                });
-            } else if (linked.size() > 1) {
-                // Keep the main menu compact: one "View artist" row opens a focused collaborator picker.
+            if (!linked.empty()) {
                 std::vector<ArtistRef> list(linked.begin(), linked.end());
+                const bool multi = list.size() > 1;
                 items.push_back({"mic-vocal", std::string(lyren::tr("View artist")),
                                  [this, &ui, x, y, source = track.source, inst = track.instance, list = std::move(list)] {
-                                     std::vector<ui::MenuItem> pick;
-                                     pick.reserve(list.size());
-                                     for (const auto &a : list) {
-                                         pick.push_back({"mic-vocal", a.name, [this, source, inst, a] {
-                                                             browser_.open(Page::artist,
-                                                                           {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
-                                                         }});
-                                     }
-                                     ui.open_menu(x, y, std::move(pick));
+                                     open_artist_menu(ui, x, y, source, inst, list);
                                  },
-                                 false, true});
+                                 false, multi});
             }
         }
         if (env_.providers.entries().size() > 1) {

@@ -115,6 +115,10 @@ namespace lyren::audio {
         explicit BufferedSpool(Spool &s) noexcept
         : spool_(s) {}
 
+        uint64_t size() const {
+            return spool_.size();
+        }
+
         size_t read(uint64_t off, void *dst, size_t n) {
             if (n == 0) {
                 return 0;

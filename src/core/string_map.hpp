@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <charconv>
 #include <concepts>
 #include <cstdint>
 #include <functional>
@@ -58,6 +59,30 @@ namespace lyren {
 
     inline std::string trimmed(const std::same_as<std::optional<std::string>> auto &text) {
         return text ? std::string(trim(*text)) : std::string{};
+    }
+
+    template <class T>
+        requires std::integral<T> || std::floating_point<T>
+    std::optional<T> parse_number(std::string_view text) {
+        text = trim(text);
+        if (text.empty()) {
+            return std::nullopt;
+        }
+        T value{};
+        const auto [ptr, ec] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (ec != std::errc{} || ptr != text.data() + text.size()) {
+            return std::nullopt;
+        }
+        return value;
+    }
+
+    inline std::string https_url(std::string url) {
+        if (url.starts_with("//")) {
+            url.insert(0, "https:");
+        } else if (url.starts_with("http://")) {
+            url.insert(4, 1, 's');
+        }
+        return url;
     }
 
     struct StringHash {

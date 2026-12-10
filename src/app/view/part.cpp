@@ -370,4 +370,35 @@ namespace lyren {
         return song;
     }
 
+    void Part::play_mode_button(ui::Ui &ui, ui::Id id, Rect r, float icon_size, bool toast) {
+        static constexpr std::array<std::string_view, 3> icons{"repeat", "repeat-1", "shuffle"};
+        static constexpr std::array<std::string_view, 3> names{"Repeat all", "Repeat one", "Shuffle"};
+        const auto mode = static_cast<size_t>(playback_.mode());
+        if (ui.icon_button(id, r, icons[mode], icon_size, playback_.mode() != PlayMode::list, lyren::tr(names[mode]))) {
+            const size_t next = (mode + 1) % icons.size();
+            playback_.set_mode(static_cast<PlayMode>(next));
+            if (toast) {
+                ui.toast(std::string(lyren::tr(names[next])), std::string(icons[next]));
+            }
+        }
+    }
+
+    void Part::open_artist_menu(ui::Ui &ui, float x, float y, Source source, std::string_view instance, std::span<const ArtistRef> artists) {
+        if (artists.empty()) {
+            return;
+        }
+        if (artists.size() == 1) {
+            browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = std::string(instance), .id = artists[0].id, .title = artists[0].name});
+            return;
+        }
+        std::vector<ui::MenuItem> pick;
+        pick.reserve(artists.size());
+        for (const auto &a : artists) {
+            pick.push_back({"mic-vocal", a.name, [this, source, inst = std::string(instance), a] {
+                                browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
+                            }});
+        }
+        ui.open_menu(x, y, std::move(pick));
+    }
+
 } // namespace lyren

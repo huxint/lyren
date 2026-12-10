@@ -321,13 +321,7 @@ namespace lyren {
 
     void PlayerBar::transport(ui::Ui &ui, Rect r) {
         const float cx = std::round(r.x + r.w / 2), cy = r.y + r.h / 2;
-        static constexpr std::array<std::string_view, 3> mode_icons{"repeat", "repeat-1", "shuffle"}, mode_names{"Repeat all", "Repeat one", "Shuffle"};
-        const auto mode = static_cast<size_t>(playback_.mode());
-        if (ui.icon_button(ui.id("mode"), {cx - 110, cy - 16, 32, 32}, mode_icons[mode], 17, playback_.mode() != PlayMode::list, lyren::tr(mode_names[mode]))) {
-            const size_t next = (mode + 1) % mode_icons.size();
-            playback_.set_mode(static_cast<PlayMode>(next));
-            ui.toast(std::string(lyren::tr(mode_names[next])), std::string(mode_icons[next]));
-        }
+        play_mode_button(ui, ui.id("mode"), {cx - 110, cy - 16, 32, 32}, 17, true);
         // With nothing queued the rest of the transport is dimmed and does not respond.
         ui::Enabled live(ui, playback_.current() != nullptr);
         if (ui.icon_button(ui.id("prev"), {cx - 66, cy - 16, 32, 32}, "skip-back-fill", 17, false, lyren::tr("Previous"))) {

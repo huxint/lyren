@@ -1,8 +1,10 @@
 #include "sys/paths.hpp"
 
 #include <systemd/sd-path.h>
+#include <unistd.h>
 
 #include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <format>
 #include <fstream>
@@ -25,6 +27,14 @@ namespace lyren::paths {
             std::filesystem::path dir;
         };
 
+        std::filesystem::path system_path(uint64_t type, const char *suffix = nullptr) {
+            std::unique_ptr<char, decltype(&std::free)> path(nullptr, &std::free);
+            if (int r = sd_path_lookup(type, suffix, std::out_ptr(path)); r < 0) {
+                throw std::system_error(-r, std::generic_category(), "sd_path_lookup");
+            }
+            return path.get();
+        }
+
         std::filesystem::path cached_xdg(CachedXdg &slot, uint64_t type, const char *env_var) {
             const char *v = std::getenv(env_var);
             const char *h = std::getenv("HOME");
@@ -35,11 +45,7 @@ namespace lyren::paths {
                 std::string_view(slot.env_key).substr(sv.size() + 1) == hv) {
                 return slot.dir;
             }
-            std::unique_ptr<char, decltype(&std::free)> raw(nullptr, &std::free);
-            if (int r = sd_path_lookup(type, "lyren", std::out_ptr(raw)); r < 0) {
-                throw std::system_error(-r, std::generic_category(), "sd_path_lookup");
-            }
-            std::filesystem::path dir = raw.get();
+            std::filesystem::path dir = system_path(type, "lyren");
             std::error_code ec;
             std::filesystem::create_directories(dir, ec);
             slot.env_key.clear();
@@ -67,14 +73,6 @@ namespace lyren::paths {
             }
         }
         return input;
-    }
-
-    static std::filesystem::path system_path(uint64_t type, const char *suffix = nullptr) {
-        std::unique_ptr<char, decltype(&std::free)> path(nullptr, &std::free);
-        if (int r = sd_path_lookup(type, suffix, std::out_ptr(path)); r < 0) {
-            throw std::system_error(-r, std::generic_category(), "sd_path_lookup");
-        }
-        return path.get();
     }
 
     static std::filesystem::path xdg_user_dir(const char *name, std::string_view fallback) {
@@ -148,6 +146,27 @@ namespace lyren::paths {
             }
             std::filesystem::remove(target, ec);
             return {};
+        }
+        return {};
+    }
+
+    std::string atomic_write_file(const std::filesystem::path &path, std::string_view bytes) {
+        auto tmp = path;
+        tmp += std::format(".tmp.{}", ::getpid());
+        {
+            std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+            out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+            out.close();
+            if (!out) {
+                std::error_code ec;
+                std::filesystem::remove(tmp, ec);
+                return "could not write " + tmp.string();
+            }
+        }
+        if (std::rename(tmp.c_str(), path.c_str()) != 0) {
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
+            return "could not replace " + path.string();
         }
         return {};
     }

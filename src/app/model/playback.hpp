@@ -293,6 +293,7 @@ namespace lyren {
         float crossfade_for(int next_i) const;
         float gain_for(float track_gain, float track_peak) const;
         std::shared_ptr<audio::Spool> make_spool(const Track &t, const Stream &s, std::move_only_function<void(bool)> on_cached = {});
+        std::shared_ptr<audio::Spool> open_stream_spool(const Track &t, const Stream &s);
         void sort_history();
         void record_recent(const Track &track);
         void publish(); // the state the media controls show

@@ -111,6 +111,39 @@ namespace lyren {
     std::vector<ArtistRef> track_artists(const Track &track);
     // Iterates the track's artists without allocating a vector or strings.
     void for_each_track_artist(const Track &track, std::function_ref<void(std::string_view id, std::string_view name)> fn);
+    // Populates Track::artist, Track::artist_id, and (when multi-artist or containing " / ") Track::artists.
+    template <class Range, class IdFn, class NameFn>
+    void set_track_artists(Track &track, const Range &items, IdFn &&get_id, NameFn &&get_name) {
+        const size_t n = std::ranges::size(items);
+        if (n == 0) {
+            return;
+        }
+        bool keep_list = n > 1;
+        size_t idx = 0;
+        for (const auto &item : items) {
+            const std::string_view name = get_name(item);
+            if (idx == 0) {
+                if (n == 1 && name.contains(" / ")) {
+                    keep_list = true;
+                }
+                if (keep_list) {
+                    track.artists.reserve(n);
+                }
+                track.artist_id = std::string(get_id(item));
+            }
+            if (!track.artist.empty()) {
+                track.artist += " / ";
+            }
+            track.artist += name;
+            if (keep_list) {
+                auto id = get_id(item);
+                if (!name.empty() || !std::string_view(id).empty()) {
+                    track.artists.push_back({std::string(std::move(id)), std::string(name)});
+                }
+            }
+            ++idx;
+        }
+    }
 
     inline bool same(const Track &a, const Track &b) {
         return a.source == b.source && a.instance == b.instance && a.id == b.id;

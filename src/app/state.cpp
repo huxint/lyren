@@ -61,11 +61,17 @@ namespace lyren {
     }
 
     SavedState load_state() {
-        std::ifstream in(paths::state_dir() / "state.json");
+        std::ifstream in(paths::state_dir() / "state.json", std::ios::binary | std::ios::ate);
         if (!in) {
             return {};
         }
-        std::string text{std::istreambuf_iterator<char>(in), {}};
+        std::string text;
+        if (const auto sz = in.tellg(); sz > 0) {
+            text.resize(static_cast<size_t>(sz));
+            in.seekg(0);
+            in.read(text.data(), sz);
+            text.resize(static_cast<size_t>(in.gcount()));
+        }
         auto state = parse_state(text);
         if (!state) {
             log::warn("state.json: {}", state.error());
@@ -131,22 +137,8 @@ namespace lyren {
 
     namespace {
         void write_state_file(const std::filesystem::path &path, std::string_view text) {
-            auto tmp = path;
-            tmp += std::format(".tmp.{}", ::getpid());
-            {
-                std::ofstream out(tmp, std::ios::trunc);
-                out.write(text.data(), static_cast<std::streamsize>(text.size()));
-                out.close();
-                if (!out) {
-                    std::error_code ec;
-                    std::filesystem::remove(tmp, ec);
-                    return log::warn("cannot write {}", tmp.string());
-                }
-            }
-            if (std::rename(tmp.c_str(), path.c_str()) != 0) {
-                std::error_code ec;
-                std::filesystem::remove(tmp, ec);
-                log::warn("cannot replace {}", path.string());
+            if (const std::string err = paths::atomic_write_file(path, text); !err.empty()) {
+                log::warn("state save failed: {}", err);
             }
         }
 

@@ -108,6 +108,8 @@ namespace lyren {
         std::vector<Track> local_pl_tracks_;
         uint64_t list_visit_ = 0, artist_visit_ = 0;
         bool list_compact_ = false, list_stacked_ = false, list_recent_wrap_ = false;
+        bool list_was_loading_ = false;
+        std::string list_art_prev_;
         bool artist_compact_ = false, artist_stacked_ = false;
         ui::Rect last_card_cov_{};
         bool last_card_round_ = false;

@@ -357,7 +357,7 @@ namespace lyren::ui {
         }
         s.target = t, s.time = now, s.frame = frame_;
         const double eps = std::max(0.005, std::abs(t) * 1e-9);
-        if (response == 0 || (std::abs(s.motion.value - t) < eps && std::abs(s.motion.velocity) < eps * 10.0)) {
+        if (response <= 0 || (std::abs(s.motion.value - t) < eps && std::abs(s.motion.velocity) < eps * 10.0)) {
             if (t == 0.0) {
                 springs_.erase(it);
                 return 0.f;
@@ -378,7 +378,7 @@ namespace lyren::ui {
         }
         s.target = target, s.time = now, s.frame = frame_;
         const double eps = std::max(0.005, std::abs(target) * 1e-9);
-        if (response == 0 || (std::abs(s.motion.value - target) < eps && std::abs(s.motion.velocity) < eps * 10.0)) {
+        if (response <= 0 || (std::abs(s.motion.value - target) < eps && std::abs(s.motion.velocity) < eps * 10.0)) {
             s.motion = {target};
         } else {
             animating_ = true;
@@ -401,7 +401,8 @@ namespace lyren::ui {
     constexpr float bar_hit = 10;
 
     static Rect thumb_rect(Rect view, float offset, float content, float max) {
-        float h = std::max(28.f, view.h * view.h / content);
+        const float ratio = content > 0.f && view.h > 0.f ? view.h * view.h / content : view.h;
+        float h = std::min(std::max(0.f, view.h), std::max(28.f, ratio));
         return {view.right() - bar_hit, view.y + (view.h - h) * (max > 0 ? offset / max : 0), bar_hit, h};
     }
 
@@ -446,7 +447,7 @@ namespace lyren::ui {
                 s.grab = thumb.contains(in_->x, in_->y) ? in_->y - thumb.y : thumb.h / 2;
             }
             if ((it.pressed || it.held) && s.grab >= 0) {
-                float travel = view.h - thumb_rect(view, 0, content, max).h;
+                float travel = std::max(0.f, view.h - thumb_rect(view, 0, content, max).h);
                 float y = std::clamp(in_->y - s.grab - view.y, 0.f, travel);
                 s.offset = s.target = travel > 0 ? y / travel * max : 0;
                 s.wheel_vel = 0;

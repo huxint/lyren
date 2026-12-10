@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -44,17 +45,14 @@ namespace lyren {
 
     private:
         struct Alternatives;
-        struct ImportJob;
-        struct MigrateJob;
-        void editor(ui::Ui &ui, ui::Rect r, const Card &card, std::vector<Track> &tracks);
-        void local_editor(ui::Ui &ui, ui::Rect r, const Card &card, std::vector<Track> &tracks);
+        struct TransferJob;
+        void editor(ui::Ui &ui, ui::Rect r, const Card &card, std::vector<Track> &tracks, bool local);
         void picker(ui::Ui &ui, ui::Rect r, std::optional<Source> online_source, std::string_view sub, std::vector<Track> &tracks, uint64_t selection_tag);
-        void import_modal(ui::Ui &ui, ui::Rect r, const std::shared_ptr<ImportJob> &job);
-        void migrate_modal(ui::Ui &ui, ui::Rect r, const std::shared_ptr<MigrateJob> &job);
+        void transfer_modal(ui::Ui &ui, ui::Rect r, const std::shared_ptr<TransferJob> &job);
         void folders_modal(ui::Ui &ui, ui::Rect r);
         void alternatives_modal(ui::Ui &ui, ui::Rect r, const std::shared_ptr<Alternatives> &state);
-        Task<void> run_import(std::weak_ptr<ImportJob> weak, std::string name, std::vector<ImportEntry> entries, std::optional<SourceKey> target);
-        Task<void> run_migrate(std::weak_ptr<MigrateJob> weak, std::string name, std::vector<ImportEntry> entries, SourceKey target, bool create_online);
+        Task<void> run_transfer(std::weak_ptr<TransferJob> weak, std::string name, std::vector<ImportEntry> entries, std::optional<SourceKey> target, bool create_online);
+        void fetch_image(std::string url, std::move_only_function<std::string(std::string)> process, std::move_only_function<void(std::string)> done);
         Task<void> probe_alternative(std::weak_ptr<Alternatives> state, size_t index, Track target, SourceKey source, Quality quality);
 
         std::shared_ptr<int> life_ = std::make_shared<int>(0);

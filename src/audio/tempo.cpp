@@ -1,11 +1,46 @@
 #include "audio/tempo.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <span>
 
 namespace lyren::audio {
+
+    namespace {
+        // 8-lane unrolled dot product allows auto-vectorization (SSE/AVX FMA) without -ffast-math.
+        float dot_unit(const float *a, const float *b, size_t n) {
+            std::array<float, 8> acc{};
+            size_t i = 0;
+            for (; i + 8 <= n; i += 8) {
+                for (size_t u = 0; u < 8; ++u) {
+                    acc[u] += a[i + u] * b[i + u];
+                }
+            }
+            float sum = ((acc[0] + acc[1]) + (acc[2] + acc[3])) + ((acc[4] + acc[5]) + (acc[6] + acc[7]));
+            for (; i < n; ++i) {
+                sum += a[i] * b[i];
+            }
+            return sum;
+        }
+
+        float dot_stride2(const float *a, const float *b, size_t n) {
+            std::array<float, 4> acc{};
+            size_t i = 0;
+            for (; i + 8 <= n; i += 8) {
+                acc[0] += a[i] * b[i];
+                acc[1] += a[i + 2] * b[i + 2];
+                acc[2] += a[i + 4] * b[i + 4];
+                acc[3] += a[i + 6] * b[i + 6];
+            }
+            float sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+            for (; i < n; i += 2) {
+                sum += a[i] * b[i];
+            }
+            return sum;
+        }
+    } // namespace
 
     float clamp_speed(float speed) {
         return std::isfinite(speed) ? std::clamp(speed, min_speed, max_speed) : 1.f;
@@ -35,6 +70,10 @@ namespace lyren::audio {
         prev_tail_.shrink_to_fit();
         analysis_.clear();
         analysis_.shrink_to_fit();
+        ref_dec_.clear();
+        ref_dec_.shrink_to_fit();
+        search_dec_.clear();
+        search_dec_.shrink_to_fit();
         prefix_.clear();
         prefix_.shrink_to_fit();
         out_.shrink_to_fit();
@@ -126,34 +165,51 @@ namespace lyren::audio {
         const size_t coarse = std::max<size_t>(4, half_ / 240);
         const size_t fine = std::max<size_t>(2, coarse / 2);
 
-        // Signed squared normalized correlation: dot*|dot| / power preserves exact cosine ordering with zero sqrt calls.
+        // Decimate ref and search onto contiguous unit-stride buffers aligned with center so the coarse
+        // sweep compiles to SIMD FMA dot products and O(1) prefix-sum energy lookups.
+        const size_t clamped_center = std::clamp(center, lo, hi);
+        const size_t phase = (clamped_center - lo) % coarse;
+        const size_t coarse_lo = lo + phase;
+        const size_t taps = (half_ + coarse - 1) / coarse;
+        ref_dec_.resize(taps);
         double ref_energy = 0.0;
-        for (size_t i = 0; i < half_; i += coarse) {
-            ref_energy += static_cast<double>(ref[i]) * ref[i];
+        for (size_t j = 0; j < taps; ++j) {
+            const float v = ref[j * coarse];
+            ref_dec_[j] = v;
+            ref_energy += static_cast<double>(v) * v;
         }
-        size_t best = std::clamp(center, lo, hi);
+        size_t best = clamped_center;
         if (ref_energy <= 1e-18) {
             return best;
         }
-        auto coarse_score = [&](size_t start) {
-            const float *samples = search.data() + (start - lo);
-            float dot = 0.f, power = 0.f;
-            for (size_t i = 0; i < half_; i += coarse) {
-                dot += ref[i] * samples[i];
-                power += samples[i] * samples[i];
+        const size_t steps = (hi - coarse_lo) / coarse + 1;
+        const size_t dec_len = steps + taps - 1;
+        search_dec_.resize(dec_len);
+        prefix_.resize(dec_len + 1);
+        prefix_[0] = 0.0;
+        for (size_t j = 0; j < dec_len; ++j) {
+            const float v = search[phase + j * coarse];
+            search_dec_[j] = v;
+            prefix_[j + 1] = prefix_[j] + static_cast<double>(v) * v;
+        }
+        const float *ref_d = ref_dec_.data();
+        const float *search_d = search_dec_.data();
+        double best_score = -1e30;
+        for (size_t k = 0; k < steps; ++k) {
+            const double power = prefix_[k + taps] - prefix_[k];
+            if (power <= 1e-12) {
+                continue;
             }
-            return power > 1e-12f ? (static_cast<double>(dot) * std::abs(static_cast<double>(dot))) / static_cast<double>(power) : -1e30;
-        };
-        double best_score = coarse_score(best);
-        for (size_t pos = lo; pos <= hi; pos += coarse) {
-            const double s = coarse_score(pos);
-            if (s > best_score) {
-                best_score = s;
-                best = pos;
+            const float *s_d = search_d + k;
+            const float dot = dot_unit(ref_d, s_d, taps);
+            const double score = (static_cast<double>(dot) * std::abs(static_cast<double>(dot))) / power;
+            if (score > best_score) {
+                best_score = score;
+                best = coarse_lo + k * coarse;
             }
         }
         if (best_score <= -1e29) {
-            return std::clamp(center, lo, hi);
+            return clamped_center;
         }
 
         // Prefix sum gives O(1) exact window energy for fine refinement around the coarse peak.
@@ -176,13 +232,21 @@ namespace lyren::audio {
             }
             const float *samples = search.data() + (start - lo);
             float dot = 0.f;
-            for (size_t i = 0; i < half_; i += fine) {
-                dot += ref[i] * samples[i];
+            if (fine == 2) {
+                dot = dot_stride2(ref.data(), samples, half_);
+            } else {
+                for (size_t i = 0; i < half_; i += fine) {
+                    dot += ref[i] * samples[i];
+                }
             }
             return (static_cast<double>(dot) * std::abs(static_cast<double>(dot))) / power;
         };
+        const size_t coarse_best = best;
         best_score = fine_score(best);
         for (size_t pos = fine_lo; pos <= fine_hi; ++pos) {
+            if (pos == coarse_best) {
+                continue;
+            }
             const double s = fine_score(pos);
             if (s > best_score) {
                 best_score = s;
@@ -230,11 +294,23 @@ namespace lyren::audio {
             const float *grain = in_base + best * ch;
             const size_t base = out_.size();
             out_.resize(base + half_ * ch);
-            for (size_t i = 0; i < half_; ++i) {
-                const float w_out = window_[half_ + i], w_in = window_[i];
-                for (size_t c = 0; c < ch; ++c) {
-                    const size_t k = i * ch + c;
-                    out_[base + k] = prev_tail_[k] * w_out + grain[k] * w_in;
+            float *dst = out_.data() + base;
+            const float *prev = prev_tail_.data();
+            const float *w_in_p = window_.data();
+            const float *w_out_p = window_.data() + half_;
+            if (ch == 2) {
+                for (size_t i = 0; i < half_; ++i) {
+                    const float w_out = w_out_p[i], w_in = w_in_p[i];
+                    dst[i * 2] = prev[i * 2] * w_out + grain[i * 2] * w_in;
+                    dst[i * 2 + 1] = prev[i * 2 + 1] * w_out + grain[i * 2 + 1] * w_in;
+                }
+            } else {
+                for (size_t i = 0; i < half_; ++i) {
+                    const float w_out = w_out_p[i], w_in = w_in_p[i];
+                    for (size_t c = 0; c < ch; ++c) {
+                        const size_t k = i * ch + c;
+                        dst[k] = prev[k] * w_out + grain[k] * w_in;
+                    }
                 }
             }
             std::copy_n(grain + half_ * ch, half_ * ch, prev_tail_.data());

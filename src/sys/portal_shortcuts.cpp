@@ -88,33 +88,6 @@ namespace lyren {
             return *static_cast<GlobalShortcuts *>(u);
         }
 
-        static int on_owner_changed(sd_bus_message *m, void *u, sd_bus_error *) {
-            const char *name = nullptr, *old_owner = nullptr, *new_owner = nullptr;
-            if (sd_bus_message_read(m, "sss", &name, &old_owner, &new_owner) < 0) {
-                return 0;
-            }
-            if (!name || std::string_view(name) != portal_bus) {
-                return 0;
-            }
-            auto &gs = self(u);
-            const bool had_owner = old_owner && *old_owner;
-            const bool has_owner = new_owner && *new_owner;
-            // On-demand D-Bus activation emits ("", ":1.x") while our initial CreateSession is already in flight.
-            if (!had_owner && has_owner && (!gs.session_.empty() || gs.pending_ != GlobalShortcuts::PendingOp::none)) {
-                return 0;
-            }
-            gs.close_session(false);
-            gs.portal_version_ = 1;
-            gs.portal_available_ = false;
-            gs.pending_configure_ = false;
-            if (has_owner) {
-                gs.query_version();
-                gs.start_session();
-            }
-            gs.notify_change();
-            return 0;
-        }
-
         static int on_version_reply(sd_bus_message *m, void *u, sd_bus_error *) {
             auto &gs = self(u);
             gs.version_slot_.reset();
@@ -296,10 +269,21 @@ namespace lyren {
             return nullptr;
         }
         std::unique_ptr<GlobalShortcuts> gs(new GlobalShortcuts(bus, std::move(h)));
-        sd_bus_add_match_async(bus.get(), std::out_ptr(gs->owner_slot_),
-                               "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
-                               "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'",
-                               PSC::on_owner_changed, nullptr, gs.get());
+        gs->owner_slot_ = bus.watch_owner(portal_bus, [g = gs.get()](std::string_view old_owner, std::string_view new_owner) {
+            // On-demand D-Bus activation emits ("", ":1.x") while our initial CreateSession is already in flight.
+            if (old_owner.empty() && !new_owner.empty() && (!g->session_.empty() || g->pending_ != GlobalShortcuts::PendingOp::none)) {
+                return;
+            }
+            g->close_session(false);
+            g->portal_version_ = 1;
+            g->portal_available_ = false;
+            g->pending_configure_ = false;
+            if (!new_owner.empty()) {
+                g->query_version();
+                g->start_session();
+            }
+            g->notify_change();
+        });
         gs->query_version();
         gs->start_session();
         bus.arm();

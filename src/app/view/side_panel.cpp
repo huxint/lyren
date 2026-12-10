@@ -530,10 +530,7 @@ namespace lyren {
         if (animating) {
             ui.keep_animating();
         }
-        if (off > 0.5f && t.surface.a > 0.9f) {
-            const float g = std::clamp(off / 16.f, 0.f, 1.f);
-            p.gradient({view.x, view.y, view.w, 12}, t.surface.with_alpha(0.9f * g), t.surface.with_alpha(0));
-        }
+        scroll_fade(p, view, t.surface, off);
         ui.end_scroll();
         if (row_motion_.empty() && (drag_from_ >= 0 || remove >= 0)) {
             sync_rows();

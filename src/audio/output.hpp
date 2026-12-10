@@ -199,6 +199,7 @@ namespace lyren::audio {
         friend struct RegistryEvents;
         bool ensure_core_locked();
         void disconnect_core_locked();
+        void destroy_stream_locked();
         Result<void> create_stream_locked();
         void reconnect_stream_locked();
         void publish_timing(const TimingSnapshot &snap);
@@ -208,6 +209,7 @@ namespace lyren::audio {
         TimingSnapshot read_timing() const;
         void sync_eq();
         void apply_flush_state(uint32_t s);
+        void wake_if_waiting();
         void process();
         void apply_volume();
         void publish(Levels l);

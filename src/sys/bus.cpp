@@ -5,6 +5,8 @@
 #include <systemd/sd-bus.h>
 
 #include <cstring>
+#include <format>
+#include <string>
 
 #include "core/log.hpp"
 
@@ -65,6 +67,40 @@ namespace lyren {
         arm();
     }
 
+    SdBusSlot Bus::watch_owner(std::string_view name, std::move_only_function<void(std::string_view, std::string_view)> on_change) {
+        if (!bus_ || name.empty() || !on_change) {
+            return {};
+        }
+        struct Watch {
+            std::string name;
+            std::move_only_function<void(std::string_view, std::string_view)> cb;
+        };
+        auto *w = new Watch{std::string(name), std::move(on_change)};
+        const std::string rule =
+            std::format("type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='{}'", name);
+        SdBusSlot slot;
+        if (sd_bus_add_match_async(
+                bus_, std::out_ptr(slot), rule.c_str(),
+                [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
+                    const char *bus_name = nullptr, *old_owner = nullptr, *new_owner = nullptr;
+                    if (sd_bus_message_read(m, "sss", &bus_name, &old_owner, &new_owner) >= 0) {
+                        auto *watch = static_cast<Watch *>(u);
+                        if (bus_name && std::string_view(bus_name) == watch->name) {
+                            watch->cb(old_owner ? old_owner : "", new_owner ? new_owner : "");
+                        }
+                    }
+                    return 0;
+                },
+                nullptr, w) < 0) {
+            delete w;
+            return {};
+        }
+        sd_bus_slot_set_destroy_callback(slot.get(), [](void *u) {
+            delete static_cast<Watch *>(u);
+        });
+        return slot;
+    }
+
     void Bus::watch_color_scheme(std::move_only_function<void(bool dark)> on_change) {
         if (!bus_) {
             return;
@@ -83,18 +119,11 @@ namespace lyren {
                 return 0;
             },
             nullptr, this);
-        sd_bus_add_match_async(
-            bus_, std::out_ptr(portal_owner_slot_),
-            "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
-            "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.portal.Desktop'",
-            [](sd_bus_message *m, void *u, sd_bus_error *) -> int {
-                const char *owner = nullptr;
-                if (sd_bus_message_skip(m, "ss") > 0 && sd_bus_message_read(m, "s", &owner) > 0 && *owner) {
-                    static_cast<Bus *>(u)->read_color_scheme();
-                }
-                return 0;
-            },
-            nullptr, this);
+        portal_owner_slot_ = watch_owner("org.freedesktop.portal.Desktop", [this](std::string_view, std::string_view new_owner) {
+            if (!new_owner.empty()) {
+                read_color_scheme();
+            }
+        });
         read_color_scheme();
     }
 

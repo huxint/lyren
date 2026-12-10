@@ -558,7 +558,7 @@ namespace lyren::audio {
                 }
             }
 
-            Spool &spool_;
+            BufferedSpool spool_;
             SyncGuard sync_;
             StreamGuard stream_{0};
             std::unique_ptr<OpusMSDecoder, decltype(&opus_multistream_decoder_destroy)> dec_{nullptr, opus_multistream_decoder_destroy};

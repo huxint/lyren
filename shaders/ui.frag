@@ -21,10 +21,15 @@ float sd_rrect(vec2 p, vec2 half_size, vec4 r) {
         vec2 d = abs(p) - half_size;
         return min(max(d.x, d.y), 0.0) + length(max(d, 0.0));
     }
+    vec2 d = abs(p) - half_size;
+    // For n in [2, 3], a / r0 = (1 - 2^-0.5) / (1 - 2^(-1/n)) <= 1.41975; outside the corner box a cancels out.
+    if (d.x <= -r0 * 1.42 || d.y <= -r0 * 1.42) {
+        return max(d.x, d.y);
+    }
     float s = smoothstep(0.0, 0.4, 1.0 - r0 / min_half);
     float n = 2.0 + s;
-    float a = s > 0.0 ? r0 * (1.0 - exp2(-0.5)) / (1.0 - exp2(-1.0 / n)) : r0;
-    vec2 q = abs(p) - half_size + a;
+    float a = s > 0.0 ? r0 * (1.0 - 0.70710678) / (1.0 - exp2(-1.0 / n)) : r0;
+    vec2 q = d + a;
     if (q.x <= 0.0 || q.y <= 0.0) {
         return max(q.x, q.y) - a;
     }
@@ -121,9 +126,15 @@ void main() {
             c = mix(p.color, p.color2, smoothstep(p.params.x - p.params.y, p.params.x + p.params.y, v_pos.x));
         }
         float cov = texture(textures[nonuniformEXT(p.info.y)], v_uv).r;
-        vec3 fg = clamp(c.rgb / max(c.a, 1e-4), 0.0, 1.0);
-        float gamma = mix(0.96, 1.22, dot(fg, vec3(0.2126, 0.7152, 0.0722)));
-        o = c * (cov > 0.0 ? pow(cov, gamma) : 0.0);
+        if (cov <= 0.0) {
+            o = vec4(0.0);
+        } else if (cov >= 1.0) {
+            o = c;
+        } else {
+            vec3 fg = clamp(c.rgb / max(c.a, 1e-4), 0.0, 1.0);
+            float gamma = mix(0.96, 1.22, dot(fg, vec3(0.2126, 0.7152, 0.0722)));
+            o = c * pow(cov, gamma);
+        }
     } else if (kind == KIND_ARC) {
         // Rotate so the middle of the arc points up (+y with y flipped to point up).
         float mid = p.params.y + p.params.z * 0.5, half_sweep = min(p.params.z * 0.5, 3.14159265);

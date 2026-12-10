@@ -105,6 +105,10 @@ namespace lyren {
         };
         // Compact timestamped seek bar shared by MiniPlayer and TrayMenu; returns displayed song time.
         double seek_bar(ui::Ui &ui, ui::Id id, ui::Rect row, SeekState &state);
+        // Play mode cycle button (Repeat all / Repeat one / Shuffle) shared across PlayerBar, MiniPlayer and TrayMenu.
+        void play_mode_button(ui::Ui &ui, ui::Id id, ui::Rect r, float icon_size, bool toast = false);
+        // Opens the artist page directly when a track has one linked artist, or a collaborator picker menu when multiple.
+        void open_artist_menu(ui::Ui &ui, float x, float y, Source source, std::string_view instance, std::span<const ArtistRef> artists);
         // Draws cards in responsive columns from r's top-left; returns the clicked index or -1.
         int card_grid(ui::Ui &ui, ui::Rect r, ui::Id id, std::span<const Card> cards, bool round, double since);
         bool card(ui::Ui &ui, ui::Id id, ui::Rect r, const Card &c, bool round);

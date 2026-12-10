@@ -23,22 +23,7 @@ namespace lyren {
         }
 
         void desktop_guides(ui::Ui &ui, Rect panel, DesktopSnap snap, bool dragging) {
-            const float visible = ui.anim(ui.id("desktop-snap-guides"), dragging && (snap.x != DesktopAnchor::none || snap.y != DesktopAnchor::none) ? 1 : 0, 140);
-            if (visible <= 0) {
-                return;
-            }
-            auto &p = ui.painter();
-            const auto color = ui.theme().accent.with_alpha(visible * 0.45f);
-            auto coordinate = [](DesktopAnchor anchor, float extent) {
-                return anchor == DesktopAnchor::start ? desktop_edge : anchor == DesktopAnchor::center ? extent / 2 : extent - desktop_edge;
-            };
-            if (snap.x != DesktopAnchor::none) {
-                p.rect({coordinate(snap.x, ui.width) - 0.5f, desktop_edge, 1, ui.height - 2 * desktop_edge}, color);
-            }
-            if (snap.y != DesktopAnchor::none) {
-                p.rect({desktop_edge, coordinate(snap.y, ui.height) - 0.5f, ui.width - 2 * desktop_edge, 1}, color);
-            }
-            p.rect(panel.inset(-3), {}, 16, color.with_alpha(visible * 0.3f), 1);
+            draw_snap_guides(ui, ui.id("desktop-snap-guides"), panel, 16, ui.width, ui.height, snap, dragging);
         }
 
         float reveal(float value, float from, float to) {
@@ -249,9 +234,17 @@ namespace lyren {
         const float pill_w = ui.spring(ui.id("island-w"), std::clamp(left + text_w + right, 230.f, 460.f), 420, 0.2f);
         const float was = std::clamp(ui.spring_value(ui.id("island-open"), 0), 0.f, 1.f);
         auto &lines = island_.wrapped;
-        lines.clear();
         if (lyric_text && (was > 0.001f || t.motion == 0 || ui.pointing({center - pill_w / 2 - 2, top - 2, pill_w + 4, pill_h + 4}))) {
-            p.wrap_into(lines, text, 16, open_w - 2 * pad, lyric_feat, true);
+            if (!island_.wrapped_valid || island_.wrapped_feat != lyric_feat || island_.wrapped_text != text) {
+                island_.wrapped_text.assign(text);
+                island_.wrapped_feat = lyric_feat;
+                island_.wrapped_valid = true;
+                lines.clear();
+                p.wrap_into(lines, island_.wrapped_text, 16, open_w - 2 * pad, lyric_feat, true);
+            }
+        } else if (island_.wrapped_valid) {
+            lines.clear();
+            island_.wrapped_valid = false;
         }
         const size_t shown_lines = std::max<size_t>(1, std::min(lines.size(), size_t{2}));
         const bool has_trans = lyric_text && options.translation && (playback_.has_translation() || !trans.empty());

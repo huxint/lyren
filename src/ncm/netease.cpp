@@ -379,33 +379,20 @@ namespace lyren::ncm {
         }
 
         std::string https(std::string url) {
-            if (url.starts_with("http://")) {
-                url.insert(4, "s");
-            }
-            return url;
+            return https_url(std::move(url));
         }
 
         Track track(const NSong &s) {
             Track t{.id = std::to_string(s.id), .title = s.name.value_or("")};
-            const auto &ar = s.ar ? s.ar : s.artists;
-            if (ar) {
-                const bool keep_list = ar->size() > 1 || (ar->size() == 1 && ar->front().name && ar->front().name->contains(" / "));
-                if (keep_list) {
-                    t.artists.reserve(ar->size());
-                }
-                for (const auto &a : *ar) {
-                    const std::string_view name = a.name ? std::string_view(*a.name) : std::string_view{};
-                    if (!t.artist.empty()) {
-                        t.artist += " / ";
-                    }
-                    t.artist += name;
-                    if (keep_list && (!name.empty() || a.id)) {
-                        t.artists.push_back({a.id ? std::to_string(a.id) : std::string{}, std::string(name)});
-                    }
-                }
-                if (!ar->empty()) {
-                    t.artist_id = std::to_string(ar->front().id);
-                }
+            if (const auto &ar = s.ar ? s.ar : s.artists) {
+                set_track_artists(
+                    t, *ar,
+                    [](const NArtist &a) {
+                        return a.id ? std::to_string(a.id) : std::string{};
+                    },
+                    [](const NArtist &a) -> std::string_view {
+                        return a.name ? std::string_view(*a.name) : std::string_view{};
+                    });
             }
             if (const auto &al = s.al ? s.al : s.album) {
                 t.album = al->name.value_or("");
@@ -938,28 +925,28 @@ namespace lyren::ncm {
         }
     }
 
-    Task<Result<std::vector<Card>>> Netease::recommended_playlists() {
-        co_return parse<PlaylistsReply>(co_await client.call("/api/personalized/playlist", R"("limit":30,"total":true,"n":1000)", Api::weapi))
-            .transform([&](auto r) -> std::vector<Card> {
-                std::vector<Card> out;
-                if (r.result) {
-                    for (const auto &p : *r.result) {
-                        out.push_back(playlist_card(p));
-                    }
-                }
-                return out;
-            });
-    }
-
-    Task<Result<std::vector<Card>>> Netease::toplists() {
-        co_return parse<PlaylistsReply>(co_await client.call("/api/toplist", "")).transform([&](auto r) -> std::vector<Card> {
+    namespace {
+        std::vector<Card> playlist_cards(const std::optional<std::vector<NPlaylist>> &items) {
             std::vector<Card> out;
-            if (r.list) {
-                for (const auto &p : *r.list) {
+            if (items) {
+                out.reserve(items->size());
+                for (const auto &p : *items) {
                     out.push_back(playlist_card(p));
                 }
             }
             return out;
+        }
+    } // namespace
+
+    Task<Result<std::vector<Card>>> Netease::recommended_playlists() {
+        co_return parse<PlaylistsReply>(co_await client.call("/api/personalized/playlist", R"("limit":30,"total":true,"n":1000)", Api::weapi)).transform([](auto r) {
+            return playlist_cards(r.result);
+        });
+    }
+
+    Task<Result<std::vector<Card>>> Netease::toplists() {
+        co_return parse<PlaylistsReply>(co_await client.call("/api/toplist", "")).transform([](auto r) {
+            return playlist_cards(r.list);
         });
     }
 
@@ -1001,14 +988,8 @@ namespace lyren::ncm {
     }
 
     Task<Result<std::vector<Card>>> Netease::daily_playlists() {
-        co_return parse<PlaylistsReply>(co_await client.call("/api/v1/discovery/recommend/resource", "", Api::weapi)).transform([&](auto r) -> std::vector<Card> {
-            std::vector<Card> out;
-            if (r.recommend) {
-                for (const auto &p : *r.recommend) {
-                    out.push_back(playlist_card(p));
-                }
-            }
-            return out;
+        co_return parse<PlaylistsReply>(co_await client.call("/api/v1/discovery/recommend/resource", "", Api::weapi)).transform([](auto r) {
+            return playlist_cards(r.recommend);
         });
     }
 

@@ -92,7 +92,8 @@ namespace lyren {
 
     static size_t value_size(std::string_view text) {
         char quote = 0;
-        int brackets = 0;
+        bool multiline = false;
+        int depth = 0;
         bool in_comment = false;
         size_t end = 0;
         for (; end < text.size(); ++end) {
@@ -100,32 +101,50 @@ namespace lyren {
             if (in_comment) {
                 if (c == '\n') {
                     in_comment = false;
-                    if (brackets == 0) {
+                    if (depth == 0) {
                         break;
                     }
                 }
                 continue;
             }
             if (quote) {
-                if (c == quote) {
-                    quote = 0;
-                } else if (quote == '"' && c == '\\' && end + 1 < text.size()) {
-                    ++end;
+                if (multiline) {
+                    if (c == quote && end + 2 < text.size() && text[end + 1] == quote && text[end + 2] == quote) {
+                        end += 2;
+                        // TOML allows 1 or 2 trailing quotes directly before the closing delimiter.
+                        while (end + 1 < text.size() && text[end + 1] == quote) {
+                            ++end;
+                        }
+                        quote = 0;
+                        multiline = false;
+                    } else if (quote == '"' && c == '\\' && end + 1 < text.size()) {
+                        ++end;
+                    }
+                } else {
+                    if (c == quote) {
+                        quote = 0;
+                    } else if (quote == '"' && c == '\\' && end + 1 < text.size()) {
+                        ++end;
+                    }
                 }
                 continue;
             }
             if (c == '#') {
-                if (brackets == 0) {
+                if (depth == 0) {
                     break;
                 }
                 in_comment = true;
             } else if (c == '"' || c == '\'') {
                 quote = c;
-            } else if (c == '[') {
-                ++brackets;
-            } else if (c == ']' && brackets > 0) {
-                --brackets;
-            } else if (c == '\n' && brackets == 0) {
+                if (end + 2 < text.size() && text[end + 1] == c && text[end + 2] == c) {
+                    multiline = true;
+                    end += 2;
+                }
+            } else if (c == '[' || c == '{') {
+                ++depth;
+            } else if ((c == ']' || c == '}') && depth > 0) {
+                --depth;
+            } else if (c == '\n' && depth == 0) {
                 break;
             }
         }
@@ -144,8 +163,8 @@ namespace lyren {
                 if (current == section) {
                     insert = end;
                 }
-            } else if (current == section && !l.empty() && !l.starts_with('#')) {
-                if (l.starts_with(key) && trim(l.substr(key.size())).starts_with('=')) {
+            } else if (!l.empty() && !l.starts_with('#')) {
+                if (current == section && l.starts_with(key) && trim(l.substr(key.size())).starts_with('=')) {
                     auto old = l.substr(l.find('=') + 1);
                     old.remove_prefix(std::min(old.find_first_not_of(" \t"), old.size()));
                     const size_t begin = static_cast<size_t>(old.data() - toml.data());
@@ -156,7 +175,7 @@ namespace lyren {
                     }
                     return std::format("{}{}{}", toml.substr(0, begin), value, toml.substr(begin + span));
                 }
-                // Advance past multiline array values so lines inside [...] aren't misread as headers or keys.
+                // Advance past multiline array/string values in EVERY section so inner lines aren't misread as headers or keys.
                 if (const size_t eq = l.find('='); eq != std::string_view::npos) {
                     auto rhs = l.substr(eq + 1);
                     rhs.remove_prefix(std::min(rhs.find_first_not_of(" \t"), rhs.size()));
@@ -164,7 +183,9 @@ namespace lyren {
                     const size_t span = value_size(toml.substr(begin));
                     end = std::min(toml.find('\n', begin + span), toml.size());
                 }
-                insert = end;
+                if (current == section) {
+                    insert = end;
+                }
             }
             pos = end + 1;
         }
@@ -239,8 +260,13 @@ namespace lyren {
             std::ofstream(f.path) << default_config_text();
             log::info("wrote default config to {}", f.path.string());
         }
-        std::ifstream in(f.path);
-        f.text.assign(std::istreambuf_iterator<char>(in), {});
+        std::ifstream in(f.path, std::ios::binary | std::ios::ate);
+        if (const auto sz = in.tellg(); sz > 0) {
+            f.text.resize(static_cast<size_t>(sz));
+            in.seekg(0);
+            in.read(f.text.data(), sz);
+            f.text.resize(static_cast<size_t>(in.gcount()));
+        }
         if (auto c = parse_config(f.text)) {
             f.config = std::move(*c);
         } else {
@@ -263,22 +289,8 @@ namespace lyren {
         if (!c) {
             return std::unexpected(describe_config_error(c.error()));
         }
-        auto tmp = f.path;
-        tmp += std::format(".tmp.{}", ::getpid());
-        {
-            std::ofstream out(tmp, std::ios::trunc);
-            out << text;
-            out.close();
-            if (!out) {
-                std::error_code ec;
-                std::filesystem::remove(tmp, ec);
-                return std::unexpected("Settings were not saved: could not write " + tmp.string());
-            }
-        }
-        if (std::rename(tmp.c_str(), f.path.c_str()) != 0) {
-            std::error_code ec;
-            std::filesystem::remove(tmp, ec);
-            return std::unexpected("Settings were not saved: could not replace " + f.path.string());
+        if (const std::string err = paths::atomic_write_file(f.path, text); !err.empty()) {
+            return std::unexpected("Settings were not saved: " + err);
         }
         f.config = std::move(*c);
         f.error.clear();

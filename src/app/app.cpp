@@ -540,6 +540,9 @@ namespace lyren {
             return;
         }
         destroy_primary();
+        images_.trim_to(2u << 20);
+        renderer_.trim();
+        malloc_trim(0);
         shell_.save(std::pair{saved_w_, saved_h_}, false);
         log::info("window hidden to background");
     }
@@ -737,6 +740,7 @@ namespace lyren {
         loaded_fonts_ = want;
         text_.emplace(renderer_, want);
         shell_.stage.invalidate_text_layout();
+        shell_.desktop.invalidate_text_layout();
         main_.ui.invalidate_text_layout();
         overlay_.ui.invalidate_text_layout();
         tray_surface_.ui.invalidate_text_layout();
@@ -864,6 +868,26 @@ namespace lyren {
         }
     }
 
+    template <class Pass>
+    bool App::run_passes(Surface &surf, Pass &&pass) {
+        // A full atlas is cleared mid-frame, or transport input switches tracks after a view already drew;
+        // redraw once with the events already handled so no torn frame is presented.
+        bool track_switched = false;
+        for (int i = 0; i < 3; ++i) {
+            const uint64_t lyric_before = shell_.playback.lyrics_serial();
+            const double track_before = shell_.playback.changed_at();
+            text_->atlas.begin_frame();
+            const bool stop = pass();
+            surf.input.consumed();
+            const bool switched = shell_.playback.lyrics_serial() != lyric_before || shell_.playback.changed_at() != track_before;
+            track_switched |= switched;
+            if (stop || (!text_->atlas.reset() && !switched)) {
+                break;
+            }
+        }
+        return track_switched;
+    }
+
     // Once input stops for a while, give back font pages and freed heap; glyphs live in the atlas.
     void App::note_input() {
         last_input_ = Clock::now();
@@ -879,6 +903,7 @@ namespace lyren {
                     return;
                 }
                 text_->fonts.trim();
+                renderer_.trim();
                 malloc_trim(0);
             });
         };
@@ -896,24 +921,13 @@ namespace lyren {
         renderer_.resize(*main_.target, bw, bh);
         main_.input.mods = display_.input->mods();
         text_->shaper.begin_frame(text::Shaper::Surface::window);
-        // A full atlas is cleared mid-frame, or transport input switches tracks after the stage already drew;
-        // redraw once with the events already handled so no torn frame is presented.
-        bool track_switched = false;
         ui::Rect mini_input{};
-        for (int pass = 0; pass < 3; ++pass) {
-            const uint64_t lyric_before = shell_.playback.lyrics_serial();
-            const double track_before = shell_.playback.changed_at();
-            text_->atlas.begin_frame();
+        const bool track_switched = run_passes(main_, [&] {
             mini_input = build(t);
-            main_.input.consumed();
-            if (mode_sync_pending_) {
-                return;
-            }
-            const bool switched = shell_.playback.lyrics_serial() != lyric_before || shell_.playback.changed_at() != track_before;
-            track_switched |= switched;
-            if (!text_->atlas.reset() && !switched) {
-                break;
-            }
+            return mode_sync_pending_;
+        });
+        if (mode_sync_pending_) {
+            return;
         }
         if (track_switched) {
             overlay_.frames.request();
@@ -1205,11 +1219,7 @@ namespace lyren {
         overlay_.input.mods = display_.input->mods();
         text_->shaper.begin_frame(text::Shaper::Surface::overlay);
         ui::Rect input;
-        bool track_switched = false;
-        for (int pass = 0; pass < 3; ++pass) {
-            const uint64_t lyric_before = shell_.playback.lyrics_serial();
-            const double track_before = shell_.playback.changed_at();
-            text_->atlas.begin_frame();
+        const bool track_switched = run_passes(overlay_, [&] {
             text_->painter.begin(static_cast<float>(lyrics_->scale()), 0, 0);
             // Desktop lyrics sit over any wallpaper: light on dark, like the stage.
             bool accent_moving = false;
@@ -1220,13 +1230,8 @@ namespace lyren {
             }
             input = shell_.desktop.draw(overlay_.ui, w, h);
             overlay_.ui.end();
-            overlay_.input.consumed();
-            const bool switched = shell_.playback.lyrics_serial() != lyric_before || shell_.playback.changed_at() != track_before;
-            track_switched |= switched;
-            if (!text_->atlas.reset() && !switched) {
-                break;
-            }
-        }
+            return false;
+        });
         if (track_switched) {
             main_.frames.request();
         }
@@ -1394,11 +1399,7 @@ namespace lyren {
         text_->shaper.begin_frame(text::Shaper::Surface::popup);
 
         TrayMenu::Action action = TrayMenu::Action::none;
-        bool track_switched = false;
-        for (int pass = 0; pass < 3; ++pass) {
-            const uint64_t lyric_before = shell_.playback.lyrics_serial();
-            const double track_before = shell_.playback.changed_at();
-            text_->atlas.begin_frame();
+        const bool track_switched = run_passes(tray_surface_, [&] {
             text_->painter.begin(scale, 0, 0);
             bool accent_moving = false;
             tray_theme_ = resolve_theme(t, accent_moving);
@@ -1408,13 +1409,8 @@ namespace lyren {
             }
             action = tray_view_.draw(tray_surface_.ui, w, h);
             tray_surface_.ui.end();
-            tray_surface_.input.consumed();
-            const bool switched = shell_.playback.lyrics_serial() != lyric_before || shell_.playback.changed_at() != track_before;
-            track_switched |= switched;
-            if (action != TrayMenu::Action::none || (!text_->atlas.reset() && !switched)) {
-                break;
-            }
-        }
+            return action != TrayMenu::Action::none;
+        });
 
         if (action != TrayMenu::Action::none) {
             wl_surface *source = tray_menu_->surface();

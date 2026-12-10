@@ -9,7 +9,7 @@
 namespace lyren {
 
     // Keep the service's continuation independent of the number of visible rows.
-    void Library::arrived(Listing &listing, Result<Batch> batch) {
+    void Library::arrived(Listing &listing, Result<Batch> batch, bool prefetch) {
         listing.loading = false;
         if (!batch) {
             listing.error = batch.error();
@@ -19,8 +19,10 @@ namespace lyren {
             listing.since = env_.now();
         }
         listing.loaded = true;
-        env_.prefetch(batch->tracks);
-        env_.prefetch(batch->cards);
+        if (prefetch) {
+            env_.prefetch(batch->tracks);
+            env_.prefetch(batch->cards);
+        }
         listing.next_offset = batch->next_offset;
         auto append_unique = [](auto &dst, auto &src, auto key_fn) {
             if (src.empty()) {
@@ -58,7 +60,7 @@ namespace lyren {
         listing.total = listing.more() ? std::max(batch->total, static_cast<int>(listing.size())) : static_cast<int>(listing.size());
     }
 
-    Task<void> Library::load_cards(Source source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request) {
+    Task<void> Library::load_cards(Source source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request, bool prefetch) {
         Shelf &lib = shelf(source);
         const uint64_t gen = lib.account_gen;
         (lib.*listing).loading = true;
@@ -69,17 +71,18 @@ namespace lyren {
         Listing fresh;
         arrived(fresh, std::move(result).transform([](std::vector<Card> cards) {
             return Batch{.cards = std::move(cards)};
-        }));
+        }),
+                prefetch);
         lib.*listing = std::move(fresh);
         env_.redraw();
     }
 
-    Task<void> Library::load_recommended(Source source) {
-        return load_cards(source, &Shelf::recommended, env_.provider(source).recommended_playlists());
+    Task<void> Library::load_recommended(Source source, bool prefetch) {
+        return load_cards(source, &Shelf::recommended, env_.provider(source).recommended_playlists(), prefetch);
     }
 
-    Task<void> Library::load_toplists(Source source) {
-        return load_cards(source, &Shelf::toplists, env_.provider(source).toplists());
+    Task<void> Library::load_toplists(Source source, bool prefetch) {
+        return load_cards(source, &Shelf::toplists, env_.provider(source).toplists(), prefetch);
     }
 
     Task<void> Library::load_daily_lists(Source source) {
@@ -118,7 +121,7 @@ namespace lyren {
         load_square(source);
     }
 
-    void Library::load_square(Source source) {
+    void Library::load_square(Source source, bool prefetch) {
         Shelf &lib = shelf(source);
         // A first page that failed is asked for again; later pages wait for their retry.
         if (!lib.square.open(!lib.square.loaded)) {
@@ -126,16 +129,16 @@ namespace lyren {
         }
         lib.square.loading = true;
         lib.square.error.clear();
-        spawn(fetch_square(source, lib.square_gen, lib.category.id, lib.square.next_offset));
+        spawn(fetch_square(source, lib.square_gen, lib.category.id, lib.square.next_offset, prefetch));
     }
 
-    Task<void> Library::fetch_square(Source source, uint64_t gen, std::string category, int offset) {
+    Task<void> Library::fetch_square(Source source, uint64_t gen, std::string category, int offset, bool prefetch) {
         auto r = co_await env_.provider(source).square(std::move(category), offset);
         Shelf &lib = shelf(source);
         if (gen != lib.square_gen) {
             co_return;
         }
-        arrived(lib.square, std::move(r));
+        arrived(lib.square, std::move(r), prefetch);
         env_.redraw();
     }
 
@@ -148,7 +151,7 @@ namespace lyren {
         load_releases(source);
     }
 
-    void Library::load_releases(Source source) {
+    void Library::load_releases(Source source, bool prefetch) {
         Shelf &lib = shelf(source);
         const int tab = lib.release_tab;
         Listing &listing = lib.releases[tab];
@@ -159,10 +162,10 @@ namespace lyren {
         listing.loading = true;
         listing.error.clear();
         const auto &category = categories[std::min(static_cast<size_t>(lib.release_category[tab]), categories.size() - 1)];
-        spawn(fetch_releases(source, tab, lib.release_gen[tab], category.id, listing.next_offset));
+        spawn(fetch_releases(source, tab, lib.release_gen[tab], category.id, listing.next_offset, prefetch));
     }
 
-    Task<void> Library::fetch_releases(Source source, int tab, uint64_t gen, std::string category, int offset) {
+    Task<void> Library::fetch_releases(Source source, int tab, uint64_t gen, std::string category, int offset, bool prefetch) {
         // Not a ?: chain: with co_await in its branches GCC 16 also starts the tasks of branches not taken.
         Result<Batch> r;
         if (tab == 0) {
@@ -178,11 +181,11 @@ namespace lyren {
         if (gen != lib.release_gen[tab]) {
             co_return;
         }
-        arrived(lib.releases[tab], std::move(r));
+        arrived(lib.releases[tab], std::move(r), prefetch);
         env_.redraw();
     }
 
-    void Library::ensure_collection(Source source) {
+    void Library::ensure_collection(Source source, bool prefetch) {
         if (!env_.signed_in(source)) {
             return;
         }
@@ -197,11 +200,11 @@ namespace lyren {
         const bool ready = lib.collection[0].loaded && lib.collection[1].loaded && lib.collection[0].error.empty() && lib.collection[1].error.empty();
         const double now = env_.now();
         if (now >= lib.collection_retry_at && (!ready || now - lib.collection_at >= 60.0)) {
-            spawn(load_collection(source, false));
+            spawn(load_collection(source, false, prefetch));
         }
     }
 
-    Task<void> Library::load_collection(Source source, bool force) {
+    Task<void> Library::load_collection(Source source, bool force, bool prefetch) {
         Shelf &lib = shelf(source);
         const uint64_t gen = ++lib.collection_gen, revision = lib.preference_gen;
         for (auto &listing : lib.collection) {
@@ -240,7 +243,7 @@ namespace lyren {
                 continue;
             }
             Listing fresh;
-            arrived(fresh, std::move(results[i]));
+            arrived(fresh, std::move(results[i]), prefetch);
             if (slot.loaded) {
                 fresh.since = slot.since;
             }

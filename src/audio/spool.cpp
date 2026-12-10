@@ -324,6 +324,16 @@ namespace lyren::audio {
             static CacheWriter writer;
             return writer;
         }
+        void drop_pending_files(bool include_pinned) {
+            std::lock_guard lock(cache_files_mutex);
+            if (include_pinned) {
+                pending_files.clear();
+            } else {
+                std::erase_if(pending_files, [](const auto &kv) {
+                    return !pinned_hashes.contains(std::filesystem::path(kv.first).filename().string());
+                });
+            }
+        }
     } // namespace
 
     void Spool::shutdown_cache() {
@@ -333,10 +343,7 @@ namespace lyren::audio {
     void Spool::set_cache_limit(uint64_t bytes) {
         max_cache_bytes.store(bytes, std::memory_order_relaxed);
         if (bytes == 0) {
-            {
-                std::lock_guard lock(cache_files_mutex);
-                pending_files.clear();
-            }
+            drop_pending_files(false);
             prune_audio_cache(audio_cache_dir(), 0);
         }
     }
@@ -465,16 +472,7 @@ namespace lyren::audio {
     }
 
     uint64_t Spool::clear_cache(bool include_pinned, CacheStats *remaining) {
-        {
-            std::lock_guard lock(cache_files_mutex);
-            if (include_pinned) {
-                pending_files.clear();
-            } else {
-                std::erase_if(pending_files, [](const auto &kv) {
-                    return !pinned_hashes.contains(std::filesystem::path(kv.first).filename().string());
-                });
-            }
-        }
+        drop_pending_files(include_pinned);
         const auto res = prune_audio_cache(audio_cache_dir(), 0, {}, include_pinned);
         if (remaining) {
             *remaining = res.remaining;
@@ -543,25 +541,35 @@ namespace lyren::audio {
         return s;
     }
 
+    namespace {
+        std::pair<int, uint64_t> open_ready_cache(const std::string &path) {
+            const int cfd = open_cached(path);
+            struct stat st{};
+            if (cfd < 0 || fstat(cfd, &st) != 0 || st.st_size <= 0) {
+                if (cfd >= 0) {
+                    ::close(cfd);
+                }
+                return {-1, 0};
+            }
+            ::futimens(cfd, nullptr);
+            return {cfd, static_cast<uint64_t>(st.st_size)};
+        }
+    } // namespace
+
     std::shared_ptr<Spool> Spool::cached_file(std::string_view hash) {
         if (hash.empty()) {
             return {};
         }
         const std::string path = (audio_cache_dir() / hash).string();
-        int cfd = open_cached(path);
-        struct stat st{};
-        if (cfd < 0 || fstat(cfd, &st) != 0 || st.st_size <= 0) {
-            if (cfd >= 0) {
-                ::close(cfd);
-            }
+        const auto [cfd, size] = open_ready_cache(path);
+        if (cfd < 0) {
             return {};
         }
-        ::futimens(cfd, nullptr);
         std::shared_ptr<Spool> s(new Spool);
         s->cache_path_ = path;
         s->fd_ = cfd;
-        s->size_ = static_cast<uint64_t>(st.st_size);
-        s->have_.add(0, s->size_);
+        s->size_ = size;
+        s->have_.add(0, size);
         s->cache_hit_ = true;
         return s;
     }
@@ -577,13 +585,10 @@ namespace lyren::audio {
         s->on_complete_ = std::move(on_complete);
         if (persist) {
             s->cache_path_ = (dir / hash).string();
-            int cfd = open_cached(s->cache_path_);
-            struct stat st{};
-            if (cfd >= 0 && fstat(cfd, &st) == 0 && st.st_size > 0) {
-                ::futimens(cfd, nullptr);
+            if (const auto [cfd, size] = open_ready_cache(s->cache_path_); cfd >= 0) {
                 s->fd_ = cfd;
-                s->size_ = static_cast<uint64_t>(st.st_size);
-                s->have_.add(0, s->size_);
+                s->size_ = size;
+                s->have_.add(0, size);
                 s->cache_hit_ = true;
                 log::debug("audio cache hit: {} ({} bytes)", cache_key, s->size_);
                 if (s->on_complete_) {
@@ -591,9 +596,6 @@ namespace lyren::audio {
                     cb(true);
                 }
                 return s;
-            }
-            if (cfd >= 0) {
-                ::close(cfd);
             }
         }
         s->http_ = &http;
@@ -679,9 +681,21 @@ namespace lyren::audio {
                 continue;
             }
             if (n <= 0) {
-                std::lock_guard lk(m_);
-                error_ = std::format("cache write: {}", std::strerror(errno));
-                cv_.notify_all();
+                net::Http::Id cancel_id = 0;
+                std::move_only_function<void(bool)> cb;
+                {
+                    std::lock_guard lk(m_);
+                    error_ = std::format("cache write: {}", std::strerror(errno));
+                    cancel_id = std::exchange(http_id_, 0);
+                    cb = std::move(on_complete_);
+                    cv_.notify_all();
+                }
+                if (http_ && cancel_id) {
+                    http_->cancel(cancel_id);
+                }
+                if (cb) {
+                    cb(false);
+                }
                 return;
             }
             done += static_cast<size_t>(n);
@@ -764,7 +778,7 @@ namespace lyren::audio {
 
     void Spool::on_done(uint64_t req, long status, std::string error) {
         std::unique_lock lk(m_);
-        if (req != req_ || closed_) {
+        if (req != req_ || closed_ || !error_.empty()) {
             return;
         }
         http_id_ = 0;

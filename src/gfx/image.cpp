@@ -38,13 +38,27 @@ namespace lyren::gfx {
 
     // size bounds the shorter side, or the longer one with whole.
     static Image decode_jpeg(std::span<const uint8_t> data, uint32_t size, bool whole, std::string &error) {
-        tjhandle tj = tj3Init(TJINIT_DECOMPRESS);
+        struct TjDecompressor {
+            tjhandle h = tj3Init(TJINIT_DECOMPRESS);
+            ~TjDecompressor() {
+                if (h) {
+                    tj3Destroy(h);
+                }
+            }
+        };
+        thread_local TjDecompressor tj_state;
+        tjhandle tj = tj_state.h;
         Image img;
+        if (!tj) {
+            error = "Could not initialize JPEG decoder";
+            return img;
+        }
+        tj3SetScalingFactor(tj, {1, 1});
+        tj3SetCroppingRegion(tj, {0, 0, 0, 0});
         if (tj3DecompressHeader(tj, data.data(), data.size()) == 0) {
             int w = tj3Get(tj, TJPARAM_JPEGWIDTH), h = tj3Get(tj, TJPARAM_JPEGHEIGHT);
             if (!valid_dimensions(w, h)) {
                 error = "Image dimensions are too large";
-                tj3Destroy(tj);
                 return img;
             }
             // The smallest DCT scaling that still covers the target.
@@ -79,7 +93,6 @@ namespace lyren::gfx {
         } else {
             error = tj3GetErrorStr(tj);
         }
-        tj3Destroy(tj);
         return img;
     }
 
@@ -405,7 +418,7 @@ namespace lyren::gfx {
         }
         int out_w = src_w, out_h = src_h;
         const int side = whole ? std::max(out_w, out_h) : std::min(out_w, out_h);
-        const int target = static_cast<int>(std::max(size, 1u)) * 2;
+        const int target = static_cast<int>(std::max(size, 1u));
         if (side > std::max(target, 256)) {
             if (!whole && out_w != out_h) {
                 const int s = std::min(out_w, out_h);

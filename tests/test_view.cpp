@@ -6,6 +6,7 @@
 #include <iterator>
 
 #include "app/view/tray_menu.hpp"
+#include "async.hpp"
 #include "gfx/image.hpp"
 #include "http_server.hpp"
 #include "scene.hpp"
@@ -3488,4 +3489,155 @@ TEST_CASE("pinned mini player snaps to screen edges and center, toggles pin, and
     scene.click(*view_btn, 1180, 900);
     REQUIRE(scene.opened_urls.size() == 1);
     CHECK(scene.opened_urls[0] == "https://github.com/huxint/lyren/releases/tag/v99.0.0");
+}
+
+TEST_CASE("first-click playlist entry dissolves skeletons without blank flash or cover reload flicker") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.motion = 1.0});
+    // Seed a 128px cover for the playlist card (as already visible on the grid before clicking).
+    gfx::Image img128{.w = 128, .h = 128, .px = std::vector<uint8_t>(128 * 128 * 4, 200)};
+    const std::string card_cover = "https://cdn.example/pl-small.jpg";
+    const std::string detail_cover = "https://cdn.example/pl-detail-large.jpg";
+    scene.shell.images.put(card_cover, 128, img128);
+
+    // Block playlist fetch behind a gate so we observe the exact loading -> loaded transition frame.
+    test::Gate gate;
+    scene.service.on_playlist = [&](Card card) -> Task<Result<PlaylistInfo>> {
+        co_await gate;
+        co_return PlaylistInfo{
+            .title = card.title,
+            .cover = detail_cover,
+            .creator = "Curator",
+            .count = 3,
+            .tracks = {test::Service::song(0), test::Service::song(1), test::Service::song(2)},
+        };
+    };
+
+    const Card pl{.kind = CardKind::playlist, .source = Source::netease, .id = "pl-first-click", .title = "Midnight Mix", .cover = card_cover};
+    scene.shell.browser.open_card(pl, 260, 180, 160, 160, false);
+
+    // Loading frame: header cover uses ready card_cover and skeleton rows fill the body.
+    scene.draw_dt(1180, 760, 0.4);
+    auto is_hero_cover = [](const gfx::Prim &pr) {
+        return static_cast<gfx::Kind>(pr.info[0]) == gfx::Kind::image && pr.rect[0] >= 220.f && pr.rect[1] <= 240.f && pr.rect[2] >= 100.f && pr.rect[3] >= 100.f &&
+               pr.color[3] > 0.5f;
+    };
+    CHECK(std::ranges::any_of(scene.painter.prims(), is_hero_cover));
+
+    // Release the network response: route.card.cover switches to uncached detail_cover and tracks arrive.
+    gate.release();
+    scene.flush_deferred();
+    REQUIRE(scene.shell.browser.route().card.cover == detail_cover);
+
+    // Immediately after arrival (dt = 0.001s):
+    // 1. Cover must NOT flash back to an empty skeleton while detail_cover is uncached — previous ready cover stays drawn.
+    // 2. Body must NOT flash blank white while rows cascade from alpha=0 — cross-dissolving skeletons remain drawn underneath.
+    scene.draw_dt(1180, 760, 0.001);
+    const auto arrival_prims = scene.painter.prims();
+    CHECK(std::ranges::any_of(arrival_prims, is_hero_cover));
+
+    // Count visible skeleton rects inside the main track-list body (right of sidebar, below header, above player bar).
+    const size_t body_rects_on_arrival = static_cast<size_t>(std::ranges::count_if(arrival_prims, [](const gfx::Prim &pr) {
+        return static_cast<gfx::Kind>(pr.info[0]) == gfx::Kind::rect && pr.rect[0] >= 240.f && pr.rect[1] >= 280.f && pr.rect[1] <= 640.f && pr.color[3] > 0.02f;
+    }));
+    CHECK(body_rects_on_arrival >= 10);
+
+    // After the dissolve completes (0.5s later), the real track titles are visible at full opacity.
+    const auto settled_runs = scene.draw_dt(1180, 760, 0.5);
+    CHECK(drew(settled_runs, "Night Train"));
+}
+
+TEST_CASE("stage multi-selected contiguous lyric lines join seamlessly without pinched corners") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.dark = true});
+    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "", .level = "lossless"};
+    };
+    scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return std::vector<LyricLine>{
+            {.time = 0.0, .text = "Line One Lyric"},
+            {.time = 4.0, .text = "Line Two Lyric"},
+            {.time = 8.0, .text = "Line Three Lyric"},
+        };
+    };
+    scene.shell.playback.play({test::Service::song(0)}, 0);
+    scene.flush_deferred();
+    scene.shell.stage.show(true);
+    // Settle stage raise animation and lyrics cascade.
+    scene.draw(1180, 760);
+    scene.draw(1180, 760);
+
+    // Enter lyric selection on line 0, settle the selection bar, then click lines 1 and 2 to select all three rows.
+    scene.shell.stage.start_selection(0);
+    scene.draw(1180, 760);
+    scene.draw(1180, 760);
+    const auto *l2 = scene.find("Line Two Lyric");
+    REQUIRE(l2 != nullptr);
+    const ui::Rect b2 = l2->box;
+    scene.click(b2.x + b2.w * 0.5f, b2.y + b2.h * 0.5f, 1180, 760);
+    const auto *l3 = scene.find("Line Three Lyric");
+    REQUIRE(l3 != nullptr);
+    const ui::Rect b3 = l3->box;
+    scene.click(b3.x + b3.w * 0.5f, b3.y + b3.h * 0.5f, 1180, 760);
+    // Advance past quick selection animation and move pointer away so hover does not perturb fills.
+    scene.step(1180, 760, {.x = 4, .y = 4, .inside = true}, 1.0);
+
+    // Locate the three lyric selection background rects (spanning each lyric line's y band, wide rect).
+    const auto *r1 = scene.find("Line One Lyric");
+    const auto *r2 = scene.find("Line Two Lyric");
+    const auto *r3 = scene.find("Line Three Lyric");
+    REQUIRE(r1 != nullptr);
+    REQUIRE(r2 != nullptr);
+    REQUIRE(r3 != nullptr);
+
+    auto find_sel_rect = [&](float cy) -> const gfx::Prim * {
+        for (const auto &pr : scene.painter.prims()) {
+            if (static_cast<gfx::Kind>(pr.info[0]) == gfx::Kind::rect && pr.color[3] > 0.01f && pr.rect[2] > 200.f && pr.rect[1] <= cy && pr.rect[1] + pr.rect[3] >= cy &&
+                pr.rect[3] < 140.f) {
+                return &pr;
+            }
+        }
+        return nullptr;
+    };
+    const auto *p1 = find_sel_rect(r1->box.y + r1->box.h * 0.5f);
+    const auto *p2 = find_sel_rect(r2->box.y + r2->box.h * 0.5f);
+    const auto *p3 = find_sel_rect(r3->box.y + r3->box.h * 0.5f);
+    REQUIRE(p1 != nullptr);
+    REQUIRE(p2 != nullptr);
+    REQUIRE(p3 != nullptr);
+
+    // Top row: rounded top, flat bottom. Middle row: all flat. Bottom row: flat top, rounded bottom.
+    CHECK(p1->radii[0] > 0.f);
+    CHECK(p1->radii[1] > 0.f);
+    CHECK(p1->radii[2] == 0.f);
+    CHECK(p1->radii[3] == 0.f);
+
+    CHECK(p2->radii[0] == 0.f);
+    CHECK(p2->radii[1] == 0.f);
+    CHECK(p2->radii[2] == 0.f);
+    CHECK(p2->radii[3] == 0.f);
+
+    CHECK(p3->radii[0] == 0.f);
+    CHECK(p3->radii[1] == 0.f);
+    CHECK(p3->radii[2] > 0.f);
+    CHECK(p3->radii[3] > 0.f);
+
+    // Shared boundaries snap exactly with zero gap and zero overlap.
+    CHECK(p1->rect[1] + p1->rect[3] == doctest::Approx(p2->rect[1]));
+    CHECK(p2->rect[1] + p2->rect[3] == doctest::Approx(p3->rect[1]));
+
+    // Deselecting the middle row splits rows 1 and 3 into separate rounded cards with a clean gap.
+    const ui::Rect r2_box = r2->box;
+    scene.click(r2_box.x + r2_box.w * 0.5f, r2_box.y + r2_box.h * 0.5f, 1180, 760);
+    scene.step(1180, 760, {.x = 4, .y = 4, .inside = true}, 1.0);
+    const auto *r1_after = scene.find("Line One Lyric");
+    const auto *r3_after = scene.find("Line Three Lyric");
+    REQUIRE(r1_after != nullptr);
+    REQUIRE(r3_after != nullptr);
+    const auto *s1 = find_sel_rect(r1_after->box.y + r1_after->box.h * 0.5f);
+    const auto *s3 = find_sel_rect(r3_after->box.y + r3_after->box.h * 0.5f);
+    REQUIRE(s1 != nullptr);
+    REQUIRE(s3 != nullptr);
+    CHECK(s1->radii[2] > 0.f);
+    CHECK(s3->radii[0] > 0.f);
 }

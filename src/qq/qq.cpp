@@ -605,24 +605,14 @@ namespace lyren::qq {
                 t.media = s.file->media_mid.value_or("");
             }
             if (s.singer) {
-                const bool keep_list = s.singer->size() > 1 || (s.singer->size() == 1 && s.singer->front().name && s.singer->front().name->contains(" / "));
-                if (keep_list) {
-                    t.artists.reserve(s.singer->size());
-                }
-                for (const auto &a : *s.singer) {
-                    const std::string_view name = a.name ? std::string_view(*a.name) : std::string_view{};
-                    const std::string_view mid = a.mid ? std::string_view(*a.mid) : std::string_view{};
-                    if (!t.artist.empty()) {
-                        t.artist += " / ";
-                    }
-                    t.artist += name;
-                    if (keep_list && (!name.empty() || !mid.empty())) {
-                        t.artists.push_back({std::string(mid), std::string(name)});
-                    }
-                }
-                if (!s.singer->empty()) {
-                    t.artist_id = s.singer->front().mid.value_or("");
-                }
+                set_track_artists(
+                    t, *s.singer,
+                    [](const QSinger &a) -> std::string_view {
+                        return a.mid ? std::string_view(*a.mid) : std::string_view{};
+                    },
+                    [](const QSinger &a) -> std::string_view {
+                        return a.name ? std::string_view(*a.name) : std::string_view{};
+                    });
             }
             if (s.album) {
                 t.album = first_nonempty({nonempty(s.album->title), nonempty(s.album->name)});
@@ -1469,6 +1459,55 @@ namespace lyren::qq {
         });
     }
 
+    namespace {
+        Task<Result<Track>> fetch_song_detail(Client &client, std::string param) {
+            co_return parse_data<QDetail>(co_await client.call({{"music.pf_song_detail_svr", "get_song_detail", std::move(param)}})).and_then([](auto d) -> Result<Track> {
+                if (!d.track_info) {
+                    return std::unexpected("QQ Music returned no details for this song");
+                }
+                return track(*d.track_info);
+            });
+        }
+
+        template <class Fn>
+        void visit_feed_cards(const QFeed &d, Fn &&fn) {
+            if (!d.v_shelf) {
+                return;
+            }
+            for (const auto &shelf : *d.v_shelf) {
+                if (!shelf.v_niche) {
+                    continue;
+                }
+                for (const auto &niche : *shelf.v_niche) {
+                    if (!niche.v_card) {
+                        continue;
+                    }
+                    for (const auto &c : *niche.v_card) {
+                        if (!fn(c)) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+
+        std::pair<int, std::string> comment_target(Subject subject, std::string id) {
+            if (id.starts_with(top_prefix)) {
+                return {4, id.substr(top_prefix.size())};
+            }
+            return {subject == Subject::song ? 1 : subject == Subject::album ? 2 : 3, std::move(id)};
+        }
+
+        std::string song_ref_array(std::span<const Track> tracks) {
+            std::string out = "[";
+            for (size_t i = 0; i < tracks.size(); ++i) {
+                std::format_to(std::back_inserter(out), R"({}{{"songId":{},"songType":{}}})", i ? "," : "", tracks[i].id, tracks[i].type);
+            }
+            out.push_back(']');
+            return out;
+        }
+    } // namespace
+
     Task<Result<Track>> Qq::track_detail(std::string id) {
         if (id.empty()) {
             co_return std::unexpected("Invalid song ID");
@@ -1476,26 +1515,11 @@ namespace lyren::qq {
         const bool numeric = std::ranges::all_of(id, [](unsigned char c) {
             return c >= '0' && c <= '9';
         });
-        if (!numeric) {
-            co_return co_await song_detail(std::move(id));
-        }
-        co_return parse_data<QDetail>(co_await client.call({{"music.pf_song_detail_svr", "get_song_detail", std::format(R"({{"song_id":{}}})", id)}}))
-            .and_then([&](auto d) -> Result<Track> {
-                if (!d.track_info) {
-                    return std::unexpected("QQ Music returned no details for this song");
-                }
-                return track(*d.track_info);
-            });
+        co_return co_await (numeric ? fetch_song_detail(client, std::format(R"({{"song_id":{}}})", id)) : song_detail(std::move(id)));
     }
 
     Task<Result<Track>> Qq::song_detail(std::string mid) {
-        co_return parse_data<QDetail>(co_await client.call({{"music.pf_song_detail_svr", "get_song_detail", std::format(R"({{"song_mid":{}}})", glz::write_json(mid).value())}}))
-            .and_then([&](auto d) -> Result<Track> {
-                if (!d.track_info) {
-                    return std::unexpected("QQ Music returned no details for this song");
-                }
-                return track(*d.track_info);
-            });
+        co_return co_await fetch_song_detail(client, std::format(R"({{"song_mid":{}}})", glz::write_json(mid).value()));
     }
 
     Task<Result<std::vector<LyricLine>>> Qq::lyrics(Track t) {
@@ -1626,29 +1650,20 @@ namespace lyren::qq {
 
     Result<std::string> parse_daily_song_playlist(const Reply &reply) {
         return parse_data<QFeed>(reply).and_then([](const QFeed &d) -> Result<std::string> {
-            if (d.v_shelf) {
-                for (const auto &shelf : *d.v_shelf) {
-                    if (!shelf.v_niche) {
-                        continue;
-                    }
-                    for (const auto &niche : *shelf.v_niche) {
-                        if (!niche.v_card) {
-                            continue;
-                        }
-                        for (const auto &c : *niche.v_card) {
-                            if (c.type != 500 || c.jumptype != 10014 || !c.miscellany || nonempty(c.miscellany->dirid) != "202") {
-                                continue;
-                            }
-                            const auto id = nonempty(c.id);
-                            if (id.empty() || id == "0") {
-                                return std::unexpected("Sign in to QQ Music and try again");
-                            }
-                            return std::string(id);
-                        }
-                    }
+            std::string found;
+            visit_feed_cards(d, [&](const QFeedCard &c) {
+                if (c.type != 500 || c.jumptype != 10014 || !c.miscellany || nonempty(c.miscellany->dirid) != "202") {
+                    return true;
                 }
+                if (const auto id = nonempty(c.id); !id.empty() && id != "0") {
+                    found = std::string(id);
+                }
+                return false;
+            });
+            if (found.empty()) {
+                return std::unexpected("Sign in to QQ Music and try again");
             }
-            return std::unexpected("Sign in to QQ Music and try again");
+            return found;
         });
     }
 
@@ -1656,34 +1671,21 @@ namespace lyren::qq {
         return parse_data<QFeed>(reply).transform([](auto d) -> std::vector<Card> {
             std::vector<Card> out;
             StringHashSet seen;
-            if (!d.v_shelf) {
-                return out;
-            }
-            for (const auto &shelf : *d.v_shelf) {
-                if (!shelf.v_niche) {
-                    continue;
+            visit_feed_cards(d, [&](const QFeedCard &c) {
+                const auto id = nonempty(c.id);
+                // type 500 with jumptype 10014 identifies playable public playlists (virtual collections use 3003; dirid 202 is daily songs).
+                if (c.type == 500 && c.jumptype == 10014 && !id.empty() && id != "0" && !(c.miscellany && nonempty(c.miscellany->dirid) == "202") &&
+                    seen.insert(std::string(id)).second) {
+                    out.push_back({.kind = CardKind::playlist,
+                                   .source = Source::qq,
+                                   .id = std::string(id),
+                                   .title = std::string(nonempty(c.title)),
+                                   .subtitle = std::string(nonempty(c.sub_title)),
+                                   .cover = std::string(nonempty(c.cover)),
+                                   .collectable = true});
                 }
-                for (const auto &niche : *shelf.v_niche) {
-                    if (!niche.v_card) {
-                        continue;
-                    }
-                    for (const auto &c : *niche.v_card) {
-                        const auto id = nonempty(c.id);
-                        // type 500 with jumptype 10014 identifies playable public playlists (virtual collections use 3003; dirid 202 is daily songs).
-                        if (c.type != 500 || c.jumptype != 10014 || id.empty() || id == "0" || (c.miscellany && nonempty(c.miscellany->dirid) == "202") ||
-                            !seen.insert(std::string(id)).second) {
-                            continue;
-                        }
-                        out.push_back({.kind = CardKind::playlist,
-                                       .source = Source::qq,
-                                       .id = std::string(id),
-                                       .title = std::string(nonempty(c.title)),
-                                       .subtitle = std::string(nonempty(c.sub_title)),
-                                       .cover = std::string(nonempty(c.cover)),
-                                       .collectable = true});
-                    }
-                }
-            }
+                return true;
+            });
             return out;
         });
     }
@@ -1872,11 +1874,8 @@ namespace lyren::qq {
     }
 
     Task<Result<CommentPage>> Qq::comments(Subject subject, std::string id, bool hot, int page, std::string cursor) {
-        int biz = subject == Subject::song ? 1 : subject == Subject::album ? 2 : 3;
-        if (id.starts_with(top_prefix)) {
-            biz = 4, id = id.substr(top_prefix.size());
-        }
-        std::string common = std::format(R"("BizType":{},"BizId":{},"LastCommentSeqNo":{},"PageSize":20,"PageNum":{})", biz, glz::write_json(id).value(),
+        auto [biz, biz_id] = comment_target(subject, std::move(id));
+        std::string common = std::format(R"("BizType":{},"BizId":{},"LastCommentSeqNo":{},"PageSize":20,"PageNum":{})", biz, glz::write_json(biz_id).value(),
                                          glz::write_json(glz::escape_bytes_t{cursor}).value(), page - 1);
         Rpc rpc{"music.globalComment.CommentReadServer", hot ? "GetHotCommentList" : "GetNewCommentList",
                 hot ? std::format(R"({{{},"HotType":1,"WithAirborne":0}})", common) : std::format(R"({{{},"FromCommentId":"","WithHot":0}})", common)};
@@ -1998,11 +1997,8 @@ namespace lyren::qq {
     }
 
     Task<Result<std::string>> Qq::post_comment(Subject subject, std::string id, std::string content, std::string reply, std::string) {
-        int biz = subject == Subject::song ? 1 : subject == Subject::album ? 2 : 3;
-        if (id.starts_with(top_prefix)) {
-            biz = 4, id = id.substr(top_prefix.size());
-        }
-        std::string param = std::format(R"({{"BizType":{},"BizId":{},"Content":{})", biz, glz::write_json(id).value(), glz::write_json(glz::escape_bytes_t{content}).value());
+        auto [biz, biz_id] = comment_target(subject, std::move(id));
+        std::string param = std::format(R"({{"BizType":{},"BizId":{},"Content":{})", biz, glz::write_json(biz_id).value(), glz::write_json(glz::escape_bytes_t{content}).value());
         if (!reply.empty()) {
             param += std::format(R"(,"RepliedCmId":{})", glz::write_json(glz::escape_bytes_t{reply}).value());
         }
@@ -2155,11 +2151,7 @@ namespace lyren::qq {
 
     Task<Result<void>> Qq::edit_playlist(std::string id, std::vector<Track> tracks, bool add) {
         const auto directory = co_await ok(directory_id(id));
-        std::string param = std::format(R"({{"dirId":{},"bFmtUtf8":true,"v_songInfo":[)", directory);
-        for (size_t i = 0; i < tracks.size(); ++i) {
-            std::format_to(std::back_inserter(param), R"({}{{"songId":{},"songType":{}}})", i ? "," : "", tracks[i].id, tracks[i].type);
-        }
-        param += "]}";
+        std::string param = std::format(R"({{"dirId":{},"bFmtUtf8":true,"v_songInfo":{}}})", directory, song_ref_array(tracks));
         // These write endpoints otherwise return Chinese messages in GBK, which is not valid UTF-8 JSON.
         co_return written(co_await client.call({{"music.musicasset.PlaylistDetailWrite", add ? "AddSonglist" : "DelSonglist", std::move(param)}}, Comm::app, net::Retry::never))
             .transform([](const auto &) {});
@@ -2167,11 +2159,7 @@ namespace lyren::qq {
 
     Task<Result<void>> Qq::reorder_playlist(std::string id, std::vector<Track> tracks) {
         const auto directory = co_await ok(directory_id(id));
-        std::string param = std::format(R"({{"dirId":{},"v_songPair":[)", directory);
-        for (size_t i = 0; i < tracks.size(); ++i) {
-            std::format_to(std::back_inserter(param), R"({}{{"songId":{},"songType":{}}})", i ? "," : "", tracks[i].id, tracks[i].type);
-        }
-        param += "]}";
+        std::string param = std::format(R"({{"dirId":{},"v_songPair":{}}})", directory, song_ref_array(tracks));
         co_return parse_playlist_order_write(co_await client.call({{"music.musicasset.PlaylistDetailWrite", "SeqSonglist", std::move(param)}}, Comm::app, net::Retry::never));
     }
 

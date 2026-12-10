@@ -337,23 +337,18 @@ namespace lyren::bodian {
                       .source = Source::bodian,
                       .paid = song.isPay != 0 || song.bodianPayAlbum != 0};
             if (song.artists && !song.artists->empty()) {
+                const std::string prev_id = std::move(out.artist_id);
                 out.artist.clear();
-                const bool keep_list = song.artists->size() > 1 || view(song.artists->front().name).contains(" / ");
-                if (keep_list) {
-                    out.artists.reserve(song.artists->size());
-                }
-                for (const auto &artist : *song.artists) {
-                    const std::string_view name = view(artist.name);
-                    if (!out.artist.empty()) {
-                        out.artist += " / ";
-                    }
-                    out.artist += name;
-                    if (keep_list && (!name.empty() || artist.id)) {
-                        out.artists.push_back({artist.id ? std::to_string(artist.id) : std::string{}, std::string(name)});
-                    }
-                }
-                if (song.artists->front().id) {
-                    out.artist_id = std::to_string(song.artists->front().id);
+                set_track_artists(
+                    out, *song.artists,
+                    [](const auto &a) {
+                        return a.id ? std::to_string(a.id) : std::string{};
+                    },
+                    [](const auto &a) {
+                        return view(a.name);
+                    });
+                if (out.artist_id.empty()) {
+                    out.artist_id = prev_id;
                 }
             }
             return out;

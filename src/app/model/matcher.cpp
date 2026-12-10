@@ -4,6 +4,7 @@
 #include <cmath>
 #include <coroutine>
 #include <cstdint>
+#include <inplace_vector>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -27,91 +28,162 @@ namespace lyren {
             return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
         }
 
-        bool contains_word(std::string_view haystack, std::string_view word) {
-            size_t pos = 0;
-            while ((pos = haystack.find(word, pos)) != haystack.npos) {
-                const bool left_ok = pos == 0 || !is_ascii_alnum(static_cast<unsigned char>(haystack[pos - 1]));
-                const size_t end = pos + word.size();
-                const bool right_ok = end == haystack.size() || !is_ascii_alnum(static_cast<unsigned char>(haystack[end]));
-                if (left_ok && right_ok) {
-                    return true;
-                }
-                pos += word.size();
+        bool eq_ci(std::string_view raw, std::string_view lower) {
+            if (raw.size() != lower.size()) {
+                return false;
             }
-            return false;
+            for (size_t i = 0; i < raw.size(); ++i) {
+                if (ascii_fold(static_cast<unsigned char>(raw[i])) != static_cast<unsigned char>(lower[i])) {
+                    return false;
+                }
+            }
+            return true;
         }
 
-        uint8_t version_flags(std::string_view title, std::string_view alias) {
-            std::string combined = ascii_lower(title);
-            if (!alias.empty()) {
-                combined += ' ';
-                combined += ascii_lower(alias);
-            }
+        // Single-pass scan for version qualifiers (exact word-boundary match for ASCII keywords + CJK tags).
+        uint8_t version_flags_one(std::string_view s) {
             uint8_t flags = 0;
-            if (contains_word(combined, "live") || contains_word(combined, "concert") || contains_word(combined, "unplugged") || combined.contains("现场") ||
-                combined.contains("演唱会")) {
-                flags |= ver_live;
-            }
-            if (contains_word(combined, "remix") || contains_word(combined, "dj") || contains_word(combined, "mix") || contains_word(combined, "mashup") ||
-                contains_word(combined, "bootleg") || combined.contains("电音版")) {
-                flags |= ver_remix;
-            }
-            if (contains_word(combined, "instrumental") || contains_word(combined, "karaoke") || contains_word(combined, "off vocal") || contains_word(combined, "inst") ||
-                combined.contains("伴奏") || combined.contains("纯音乐") || combined.contains("消音")) {
-                flags |= ver_instrumental;
-            }
-            if (contains_word(combined, "cover") || combined.contains("翻唱")) {
-                flags |= ver_cover;
-            }
-            if (contains_word(combined, "sped up") || contains_word(combined, "slowed") || contains_word(combined, "nightcore") || combined.contains("变速") ||
-                combined.contains("加速版") || combined.contains("降调")) {
-                flags |= ver_speed;
+            const size_t n = s.size();
+            for (size_t i = 0; i < n;) {
+                const auto c = static_cast<unsigned char>(s[i]);
+                if (c < 0x80) {
+                    if (!is_ascii_alnum(c)) {
+                        ++i;
+                        continue;
+                    }
+                    const size_t start = i++;
+                    while (i < n && is_ascii_alnum(static_cast<unsigned char>(s[i]))) {
+                        ++i;
+                    }
+                    const std::string_view w = s.substr(start, i - start);
+                    const unsigned char c0 = ascii_fold(c);
+                    switch (w.size()) {
+                        case 2:
+                            if (c0 == 'd' && ascii_fold(static_cast<unsigned char>(w[1])) == 'j') {
+                                flags |= ver_remix;
+                            }
+                            break;
+                        case 3:
+                            if (c0 == 'm' && eq_ci(w, "mix")) {
+                                flags |= ver_remix;
+                            } else if (c0 == 'o' && eq_ci(w, "off") && i + 6 <= n && s[i] == ' ' && eq_ci(s.substr(i + 1, 5), "vocal") &&
+                                       (i + 6 == n || !is_ascii_alnum(static_cast<unsigned char>(s[i + 6])))) {
+                                flags |= ver_instrumental;
+                            }
+                            break;
+                        case 4:
+                            if (c0 == 'l' && eq_ci(w, "live")) {
+                                flags |= ver_live;
+                            } else if (c0 == 'i' && eq_ci(w, "inst")) {
+                                flags |= ver_instrumental;
+                            } else if (c0 == 's' && eq_ci(w, "sped") && i + 3 <= n && s[i] == ' ' && eq_ci(s.substr(i + 1, 2), "up") &&
+                                       (i + 3 == n || !is_ascii_alnum(static_cast<unsigned char>(s[i + 3])))) {
+                                flags |= ver_speed;
+                            }
+                            break;
+                        case 5:
+                            if (c0 == 'c' && eq_ci(w, "cover")) {
+                                flags |= ver_cover;
+                            } else if (c0 == 'r' && eq_ci(w, "remix")) {
+                                flags |= ver_remix;
+                            }
+                            break;
+                        case 6:
+                            if (c0 == 'm' && eq_ci(w, "mashup")) {
+                                flags |= ver_remix;
+                            } else if (c0 == 's' && eq_ci(w, "slowed")) {
+                                flags |= ver_speed;
+                            }
+                            break;
+                        case 7:
+                            if (c0 == 'c' && eq_ci(w, "concert")) {
+                                flags |= ver_live;
+                            } else if (c0 == 'b' && eq_ci(w, "bootleg")) {
+                                flags |= ver_remix;
+                            } else if (c0 == 'k' && eq_ci(w, "karaoke")) {
+                                flags |= ver_instrumental;
+                            }
+                            break;
+                        case 9:
+                            if (c0 == 'u' && eq_ci(w, "unplugged")) {
+                                flags |= ver_live;
+                            } else if (c0 == 'n' && eq_ci(w, "nightcore")) {
+                                flags |= ver_speed;
+                            }
+                            break;
+                        case 12:
+                            if (c0 == 'i' && eq_ci(w, "instrumental")) {
+                                flags |= ver_instrumental;
+                            }
+                            break;
+                        default:
+                            break;
+                    }
+                    continue;
+                }
+                const std::string_view tail = s.substr(i);
+                if (c >= 0xe4 && c <= 0xe9 && tail.size() >= 6) {
+                    if (tail.starts_with("现场") || tail.starts_with("演唱会")) {
+                        flags |= ver_live;
+                    } else if (tail.starts_with("电音版")) {
+                        flags |= ver_remix;
+                    } else if (tail.starts_with("伴奏") || tail.starts_with("纯音乐") || tail.starts_with("消音")) {
+                        flags |= ver_instrumental;
+                    } else if (tail.starts_with("翻唱")) {
+                        flags |= ver_cover;
+                    } else if (tail.starts_with("变速") || tail.starts_with("加速版") || tail.starts_with("降调")) {
+                        flags |= ver_speed;
+                    }
+                }
+                // Advance to next UTF-8 codepoint.
+                i += (c < 0xe0) ? 2 : (c < 0xf0) ? 3 : 4;
+                if (i > n) {
+                    break;
+                }
             }
             return flags;
         }
 
-        // Removes bracketed qualifiers such as "(feat. X)", "（Live）", "[Remaster]".
-        std::string strip_brackets(std::string_view input) {
-            std::string out;
-            out.reserve(input.size());
-            int depth = 0;
-            for (size_t i = 0; i < input.size();) {
-                const std::string_view tail = input.substr(i);
-                if (tail[0] == '(' || tail[0] == '[') {
-                    ++depth;
-                    ++i;
-                    continue;
-                }
-                if (tail[0] == ')' || tail[0] == ']') {
-                    depth = std::max(0, depth - 1);
-                    ++i;
-                    continue;
-                }
-                if (tail.starts_with("（") || tail.starts_with("【")) {
-                    ++depth;
-                    i += 3;
-                    continue;
-                }
-                if (tail.starts_with("）") || tail.starts_with("】")) {
-                    depth = std::max(0, depth - 1);
-                    i += 3;
-                    continue;
-                }
-                if (depth == 0) {
-                    out.push_back(input[i]);
-                }
-                ++i;
-            }
-            return out;
+        uint8_t version_flags(std::string_view title, std::string_view alias) {
+            return version_flags_one(title) | version_flags_one(alias);
         }
 
-        // Strips ASCII punctuation/whitespace and common CJK punctuation, lowercasing ASCII.
-        std::string normalize_key(std::string_view input) {
+        // Single-pass normalizer: optionally strips bracketed qualifiers, strips ASCII/CJK punctuation, lowercases ASCII.
+        void normalize_into(std::string &out, std::string_view input, bool strip_br = false) {
             static constexpr std::u32string_view cjk_punct = U"，。！？·’‘“”—～：；、　《》";
-            std::string out;
-            out.reserve(input.size());
+            out.clear();
+            int depth = 0;
             for (size_t i = 0; i < input.size();) {
                 const auto c = static_cast<unsigned char>(input[i]);
+                if (strip_br) {
+                    if (c == '(' || c == '[') {
+                        ++depth;
+                        ++i;
+                        continue;
+                    }
+                    if (c == ')' || c == ']') {
+                        depth = std::max(0, depth - 1);
+                        ++i;
+                        continue;
+                    }
+                    if (c == 0xef && i + 2 < input.size()) {
+                        const std::string_view tri = input.substr(i, 3);
+                        if (tri == "（" || tri == "【") {
+                            ++depth;
+                            i += 3;
+                            continue;
+                        }
+                        if (tri == "）" || tri == "】") {
+                            depth = std::max(0, depth - 1);
+                            i += 3;
+                            continue;
+                        }
+                    }
+                    if (depth > 0) {
+                        ++i;
+                        continue;
+                    }
+                }
                 if (c < 0x80) {
                     if (is_ascii_alnum(c)) {
                         out.push_back(static_cast<char>(ascii_fold(c)));
@@ -124,7 +196,6 @@ namespace lyren {
                     }
                 }
             }
-            return out;
         }
 
         bool loose_contains(std::string_view a, std::string_view b) {
@@ -143,20 +214,48 @@ namespace lyren {
             return shorter.size() * 5 >= longer.size() * 2;
         }
 
-        std::vector<std::string> normalized_artists(const Track &t) {
-            std::vector<std::string> out;
-            for_each_track_artist(t, [&](std::string_view, std::string_view name) {
-                auto norm = normalize_key(strip_brackets(name));
-                if (!norm.empty() && !std::ranges::contains(out, norm)) {
-                    out.push_back(std::move(norm));
+        // Packed normalized artist list in a single contiguous buffer + span offsets (1 alloc max, zero per-artist allocs).
+        struct ArtistBag {
+            std::string buf;
+            std::inplace_vector<std::pair<uint32_t, uint32_t>, 12> spans;
+
+            bool empty() const {
+                return spans.empty();
+            }
+            size_t size() const {
+                return spans.size();
+            }
+            std::string_view at(size_t i) const {
+                return std::string_view(buf).substr(spans[i].first, spans[i].second);
+            }
+        };
+
+        void fill_normalized_artists(ArtistBag &out, const Track &t, std::string &scratch) {
+            out.buf.clear();
+            out.spans.clear();
+            auto push_unique = [&](std::string_view raw) {
+                if (out.spans.size() >= out.spans.capacity()) {
+                    return;
                 }
+                normalize_into(scratch, raw, true);
+                if (scratch.empty()) {
+                    return;
+                }
+                for (size_t i = 0; i < out.spans.size(); ++i) {
+                    if (out.at(i) == scratch) {
+                        return;
+                    }
+                }
+                const auto off = static_cast<uint32_t>(out.buf.size());
+                out.buf.append(scratch);
+                out.spans.push_back({off, static_cast<uint32_t>(scratch.size())});
+            };
+            for_each_track_artist(t, [&](std::string_view, std::string_view name) {
+                push_unique(name);
             });
             if (out.empty()) {
-                if (auto norm = normalize_key(strip_brackets(t.artist)); !norm.empty()) {
-                    out.push_back(std::move(norm));
-                }
+                push_unique(t.artist);
             }
-            return out;
         }
 
         // Pre-normalized target metadata reused across all candidates in a search result.
@@ -165,49 +264,70 @@ namespace lyren {
             uint32_t duration = 0;
             std::string full_title;
             std::string title_key;
-            std::vector<std::string> artists;
+            ArtistBag artists;
             std::string joined_artist;
             std::string album_key;
 
-            explicit NormalizedTarget(const Track &t)
-            : flags(version_flags(t.title, t.alias)),
-              duration(t.duration),
-              full_title(normalize_key(t.title)),
-              artists(normalized_artists(t)),
-              joined_artist(normalize_key(t.artist)),
-              album_key(t.album.empty() ? std::string{} : normalize_key(strip_brackets(t.album))) {
-                std::string base = normalize_key(strip_brackets(t.title));
-                title_key = base.empty() ? full_title : std::move(base);
+            NormalizedTarget() = default;
+            explicit NormalizedTarget(const Track &t) {
+                std::string scratch;
+                assign(t, version_flags(t.title, t.alias), scratch);
+            }
+
+            void assign(const Track &t, uint8_t target_flags, std::string &scratch) {
+                flags = target_flags;
+                duration = t.duration;
+                normalize_into(full_title, t.title, false);
+                normalize_into(title_key, t.title, true);
+                if (title_key.empty()) {
+                    title_key = full_title;
+                }
+                fill_normalized_artists(artists, t, scratch);
+                normalize_into(joined_artist, t.artist, false);
+                if (t.album.empty()) {
+                    album_key.clear();
+                } else {
+                    normalize_into(album_key, t.album, true);
+                }
             }
         };
 
-        MatchScore score_against(const NormalizedTarget &target, const Track &candidate) {
-            // Never cross studio tracks with live, remix, instrumental, cover, or sped-up variants.
-            if (target.flags != version_flags(candidate.title, candidate.alias)) {
-                return {};
-            }
+        struct MatchScratch {
+            std::string full;
+            std::string base;
+            std::string joined;
+            std::string scratch;
+            ArtistBag artists;
+        };
 
+        MatchScore score_against(const NormalizedTarget &target, const Track &candidate, MatchScratch &sc, uint8_t cand_flags) {
             int duration_diff = 0;
             if (target.duration > 0 && candidate.duration > 0) {
-                duration_diff = std::abs(static_cast<int>(target.duration) - static_cast<int>(candidate.duration));
-                if (duration_diff > 6) {
-                    return {.acceptable = false, .score = 0, .duration_diff = duration_diff};
+                const uint32_t diff = target.duration > candidate.duration ? target.duration - candidate.duration : candidate.duration - target.duration;
+                if (diff > 6) {
+                    return {.acceptable = false, .score = 0, .duration_diff = static_cast<int>(std::min<uint32_t>(diff, std::numeric_limits<int>::max()))};
                 }
+                duration_diff = static_cast<int>(diff);
+            }
+
+            // Never cross studio tracks with live, remix, instrumental, cover, or sped-up variants.
+            if (target.flags != cand_flags) {
+                return {};
             }
 
             if (target.title_key.empty()) {
                 return {};
             }
-            const std::string c_full = normalize_key(candidate.title);
-            const std::string c_base = normalize_key(strip_brackets(candidate.title));
-            const std::string &c_key = c_base.empty() ? c_full : c_base;
+            normalize_into(sc.full, candidate.title, false);
+            normalize_into(sc.base, candidate.title, true);
+            const std::string &c_key = sc.base.empty() ? sc.full : sc.base;
             if (c_key.empty()) {
                 return {};
             }
 
             int score = 0;
             bool exact_title = false;
-            if (!target.full_title.empty() && target.full_title == c_full) {
+            if (!target.full_title.empty() && target.full_title == sc.full) {
                 score += 60;
                 exact_title = true;
             } else if (target.title_key == c_key) {
@@ -219,26 +339,26 @@ namespace lyren {
                 return {};
             }
 
-            const auto c_artists = normalized_artists(candidate);
+            fill_normalized_artists(sc.artists, candidate, sc.scratch);
             if (target.artists.empty()) {
                 if (!exact_title) {
                     return {};
                 }
                 score += 10;
             } else {
-                if (c_artists.empty()) {
+                if (sc.artists.empty()) {
                     return {};
                 }
-                const std::string c_joined = normalize_key(candidate.artist);
+                normalize_into(sc.joined, candidate.artist, false);
                 size_t matched = 0;
                 bool primary_matched = false;
                 for (size_t i = 0; i < target.artists.size(); ++i) {
-                    const std::string &ta = target.artists[i];
-                    const bool hit = std::ranges::any_of(c_artists,
-                                                         [&](const std::string &ca) {
-                                                             return ta == ca || loose_contains(ta, ca);
-                                                         }) ||
-                                     (!c_joined.empty() && ta.size() >= 2 && c_joined.contains(ta));
+                    const std::string_view ta = target.artists.at(i);
+                    bool hit = (!sc.joined.empty() && ta.size() >= 2 && sc.joined.contains(ta));
+                    for (size_t j = 0; !hit && j < sc.artists.size(); ++j) {
+                        const std::string_view ca = sc.artists.at(j);
+                        hit = ta == ca || loose_contains(ta, ca);
+                    }
                     if (hit) {
                         ++matched;
                         if (i == 0) {
@@ -247,17 +367,18 @@ namespace lyren {
                     }
                 }
                 if (matched == 0 && !target.joined_artist.empty()) {
-                    const bool reverse_hit = std::ranges::any_of(c_artists, [&](const std::string &ca) {
-                        return ca.size() >= 2 && target.joined_artist.contains(ca);
-                    });
-                    if (reverse_hit) {
-                        matched = 1;
+                    for (size_t j = 0; j < sc.artists.size(); ++j) {
+                        const std::string_view ca = sc.artists.at(j);
+                        if (ca.size() >= 2 && target.joined_artist.contains(ca)) {
+                            matched = 1;
+                            break;
+                        }
                     }
                 }
                 if (matched == 0) {
                     return {};
                 }
-                if (matched == target.artists.size() && target.artists.size() == c_artists.size()) {
+                if (matched == target.artists.size() && target.artists.size() == sc.artists.size()) {
                     score += 40;
                 } else if (primary_matched || matched * 2 >= target.artists.size()) {
                     score += 30;
@@ -267,8 +388,8 @@ namespace lyren {
             }
 
             if (!target.album_key.empty() && !candidate.album.empty()) {
-                const std::string c_alb = normalize_key(strip_brackets(candidate.album));
-                if (target.album_key == c_alb) {
+                normalize_into(sc.scratch, candidate.album, true);
+                if (target.album_key == sc.scratch) {
                     score += 8;
                 }
             }
@@ -279,6 +400,10 @@ namespace lyren {
                 score += 4;
             }
             return {.acceptable = true, .score = score, .duration_diff = duration_diff};
+        }
+
+        MatchScore score_against(const NormalizedTarget &target, const Track &candidate, MatchScratch &sc) {
+            return score_against(target, candidate, sc, version_flags(candidate.title, candidate.alias));
         }
 
         // Races N platform lookup tasks concurrently; stops early as soon as on_slot sets done.
@@ -414,7 +539,21 @@ namespace lyren {
     }
 
     MatchScore score_match(const Track &target, const Track &candidate) {
-        return score_against(NormalizedTarget(target), candidate);
+        if (target.duration > 0 && candidate.duration > 0) {
+            const uint32_t diff = target.duration > candidate.duration ? target.duration - candidate.duration : candidate.duration - target.duration;
+            if (diff > 6) {
+                return {.acceptable = false, .score = 0, .duration_diff = static_cast<int>(std::min<uint32_t>(diff, std::numeric_limits<int>::max()))};
+            }
+        }
+        const uint8_t tf = version_flags(target.title, target.alias);
+        const uint8_t cf = version_flags(candidate.title, candidate.alias);
+        if (tf != cf) {
+            return {};
+        }
+        thread_local NormalizedTarget norm;
+        thread_local MatchScratch sc;
+        norm.assign(target, tf, sc.scratch);
+        return score_against(norm, candidate, sc, cf);
     }
 
     Task<std::optional<Track>> find_best_match(Env &env, const Track &target, SourceKey target_source) {
@@ -431,10 +570,11 @@ namespace lyren {
             co_return std::nullopt;
         }
         const NormalizedTarget norm(target);
+        MatchScratch sc;
         int best_score = -1;
         std::optional<Track> best;
         for (const auto &cand : res->tracks) {
-            if (const auto m = score_against(norm, cand); m.acceptable && m.score > best_score) {
+            if (const auto m = score_against(norm, cand, sc); m.acceptable && m.score > best_score) {
                 best_score = m.score;
                 best = cand;
             }
@@ -457,8 +597,9 @@ namespace lyren {
             }
             std::vector<std::pair<int, size_t>> ranked;
             ranked.reserve(res->tracks.size());
+            MatchScratch sc;
             for (size_t i = 0; i < res->tracks.size(); ++i) {
-                if (const auto m = score_against(norm, res->tracks[i]); m.acceptable) {
+                if (const auto m = score_against(norm, res->tracks[i], sc); m.acceptable) {
                     ranked.emplace_back(m.score, i);
                 }
             }
@@ -490,8 +631,9 @@ namespace lyren {
             }
             std::vector<std::pair<int, size_t>> ranked;
             ranked.reserve(res->tracks.size());
+            MatchScratch sc;
             for (size_t i = 0; i < res->tracks.size(); ++i) {
-                const auto m = score_against(norm, res->tracks[i]);
+                const auto m = score_against(norm, res->tracks[i], sc);
                 // Strict matching so cross-platform lyrics stay synchronized with the playing track.
                 if (m.acceptable && m.score >= 70 && m.duration_diff <= 4) {
                     ranked.emplace_back(m.score, i);

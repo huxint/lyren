@@ -53,25 +53,12 @@ namespace lyren::kugou {
         }
 
         Result<json::Value> decrypt_cloud_json(std::string_view body, std::string_view secret) {
-            // Service errors may be plain JSON; successful encrypted replies are raw or Base64 AES-CBC JSON bytes.
-            if (auto plain = parse_json(body)) {
-                return plain;
-            }
-            const auto digest = crypto::md5_hex(secret);
-            const std::string_view view(digest);
-            if (auto decoded = crypto::aes_cbc_decrypt(view.substr(0, 16), view.substr(16, 16), body)) {
-                if (auto parsed = parse_json(*decoded)) {
-                    return parsed;
+            return decrypt_cloud_response(body, secret).and_then([](std::string text) -> Result<json::Value> {
+                if (auto parsed = parse_json(text)) {
+                    return std::move(*parsed);
                 }
-            }
-            if (const auto raw = encoding::unbase64(body); !raw.empty()) {
-                if (auto decoded = crypto::aes_cbc_decrypt(view.substr(0, 16), view.substr(16, 16), raw)) {
-                    if (auto parsed = parse_json(*decoded)) {
-                        return parsed;
-                    }
-                }
-            }
-            return std::unexpected(std::string(tr("KuGou Music returned an unreadable encrypted response")));
+                return std::unexpected(std::string(tr("KuGou Music returned an unreadable encrypted response")));
+            });
         }
 
         Result<std::string> extract_dfid(const json::Value &value) {

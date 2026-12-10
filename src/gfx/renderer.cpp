@@ -570,8 +570,8 @@ namespace lyren::gfx {
     }
 
     Renderer::DeviceAlloc Renderer::alloc_device(const VkMemoryRequirements &req) {
-        constexpr VkDeviceSize block_size = 8u << 20;
-        if (req.size > block_size / 2) {
+        constexpr VkDeviceSize max_block = 8u << 20;
+        if (req.size > max_block / 2) {
             return {ctx_.allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT), 0, req.size, UINT32_MAX};
         }
         const uint32_t type = ctx_.memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -609,6 +609,15 @@ namespace lyren::gfx {
                 return *a;
             }
         }
+        // Start with 2 MiB -> 4 MiB -> 8 MiB blocks so minimal/startup windows don't commit 8 MiB for the 1 MiB atlas.
+        size_t active_blocks = 0;
+        for (const auto &b : mem_blocks_) {
+            if (b.memory) {
+                ++active_blocks;
+            }
+        }
+        const VkDeviceSize want_block = active_blocks == 0 ? (2u << 20) : active_blocks == 1 ? (4u << 20) : max_block;
+        const VkDeviceSize block_size = std::max(want_block, std::bit_ceil(req.size));
         VkMemoryAllocateInfo ai{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = block_size, .memoryTypeIndex = type};
         VkDeviceMemory mem = VK_NULL_HANDLE;
         check(vkAllocateMemory(ctx_.device, &ai, nullptr, &mem));
@@ -751,6 +760,14 @@ namespace lyren::gfx {
             recycle_staging(st);
         }
         staging_chunks_.clear();
+    }
+
+    void Renderer::trim() {
+        poll_completed();
+        for (const auto &st : staging_pool_) {
+            destroy_staging(st);
+        }
+        staging_pool_.clear();
     }
 
     Renderer::Staging Renderer::acquire_staging(size_t want_bytes) {

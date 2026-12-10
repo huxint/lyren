@@ -101,7 +101,12 @@ namespace lyren {
         const bool on_settings = browser_.route().page == Page::settings;
         const bool has_update = shell_.updates.has_update();
         const Rect settings_btn = ui::center(settings, 30, 30);
-        const std::string settings_tip = has_update ? lyren::trf("Update available: v{}", shell_.updates.latest()) : std::string(lyren::tr("Settings"));
+        SmallText<64> settings_tip_buf;
+        std::string_view settings_tip = lyren::tr("Settings");
+        if (has_update) {
+            settings_tip_buf = small_trf<64>("Update available: v{}", shell_.updates.latest());
+            settings_tip = settings_tip_buf;
+        }
         if (ui.icon_button(ui.id("settings"), settings_btn, "settings", 17, on_settings, settings_tip)) {
             if (on_settings) {
                 shell_.back();
@@ -827,10 +832,7 @@ namespace lyren {
                          t.style(type::caption, t.faint().with_alpha(labels)));
             }
         }
-        if (off > 0.5f) {
-            const float g = std::clamp(off / 16.f, 0.f, 1.f);
-            p.gradient({r.x, r.y, r.w, 12}, t.bg.with_alpha(0.9f * g), t.bg.with_alpha(0));
-        }
+        scroll_fade(p, r, t.bg, off);
         ui.end_scroll();
     }
 

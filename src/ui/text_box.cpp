@@ -36,16 +36,61 @@ namespace lyren::ui {
 
     // Pen x (em) where the cluster containing byte b starts.
     static float x_at(const text::Shaped &sh, size_t size, size_t b) {
+        const auto &gs = sh.glyphs;
+        if (gs.size() >= 2 && gs.front().cluster > gs.back().cluster) {
+            if (b == 0) {
+                return sh.width;
+            }
+            if (b >= size) {
+                return 0.f;
+            }
+            for (size_t i = 0; i < gs.size();) {
+                size_t j = i + 1;
+                while (j < gs.size() && gs[j].cluster == gs[i].cluster) {
+                    ++j;
+                }
+                if (gs[i].cluster < b) {
+                    return gs[i].x;
+                }
+                if (gs[i].cluster == b) {
+                    return j < gs.size() ? gs[j].x : sh.width;
+                }
+                i = j;
+            }
+            return 0.f;
+        }
         if (b >= size) {
             return sh.width;
         }
-        for (auto &g : sh.glyphs) {
+        for (auto &g : gs) {
             if (g.cluster >= b) {
                 return g.x;
             }
         }
         return sh.width;
     }
+
+    namespace {
+        struct ComposedView {
+            std::string composed;
+            std::string_view shown;
+            size_t caret = 0, pre_begin = 0, pre_end = 0;
+            bool show_caret = false;
+        };
+
+        ComposedView compose_preedit(const std::string &text, size_t cursor, const std::string &preedit, int preedit_cursor, bool focused) {
+            ComposedView out{.shown = text, .caret = cursor, .show_caret = focused};
+            if (focused && !preedit.empty()) {
+                out.composed = text.substr(0, cursor) + preedit + text.substr(cursor);
+                out.shown = out.composed;
+                out.pre_begin = cursor;
+                out.pre_end = cursor + preedit.size();
+                out.show_caret = preedit_cursor >= 0;
+                out.caret = out.pre_begin + std::min(static_cast<size_t>(std::max(preedit_cursor, 0)), preedit.size());
+            }
+            return out;
+        }
+    } // namespace
 
     // Cluster boundary nearest to x (em).
     static size_t offset_at(const text::Shaped &sh, size_t size, float x) {
@@ -124,13 +169,13 @@ namespace lyren::ui {
                 used += clusters[i].width;
                 while (i > start && used > width) {
                     size_t cut = word > start ? word : i;
-                    box.lines.push_back({from + clusters[start].byte, from + clusters[cut].byte});
+                    box.lines.push_back({from + (start == 0 ? 0 : clusters[start].byte), from + clusters[cut].byte});
                     while (start < cut) {
                         used -= clusters[start++].width;
                     }
                 }
             }
-            box.lines.push_back({from + (clusters.empty() ? 0 : clusters[start].byte), end});
+            box.lines.push_back({from + (start == 0 || clusters.empty() ? 0 : clusters[start].byte), end});
             if (end == text.size()) {
                 return box.lines;
             }
@@ -140,7 +185,8 @@ namespace lyren::ui {
 
     template <class Line>
     static size_t edit_row(const std::vector<Line> &lines, size_t byte, bool line_end) {
-        size_t row = static_cast<size_t>(std::ranges::upper_bound(lines, byte, {}, &Line::from) - lines.begin() - 1);
+        auto it = std::ranges::upper_bound(lines, byte, {}, &Line::from);
+        size_t row = it == lines.begin() ? 0 : static_cast<size_t>(it - lines.begin() - 1);
         return line_end && row > 0 && lines[row - 1].to == byte ? row - 1 : row;
     }
 
@@ -297,17 +343,10 @@ namespace lyren::ui {
 
         // What is shown: the text with the preedit spliced in at the cursor.
         const TextEdit &e = box.edit;
-        std::string composed;
-        std::string_view shown = text;
-        size_t caret = e.cursor, pre_begin = 0, pre_end = 0;
-        bool show_caret = focused;
-        if (focused && !box.preedit.empty()) {
-            composed = text.substr(0, e.cursor) + box.preedit + text.substr(e.cursor);
-            shown = composed;
-            pre_begin = e.cursor, pre_end = e.cursor + box.preedit.size();
-            show_caret = box.preedit_cursor >= 0;
-            caret = pre_begin + std::min(static_cast<size_t>(std::max(box.preedit_cursor, 0)), box.preedit.size());
-        }
+        const auto cv = compose_preedit(text, e.cursor, box.preedit, box.preedit_cursor, focused);
+        const std::string_view shown = cv.shown;
+        const size_t caret = cv.caret, pre_begin = cv.pre_begin, pre_end = cv.pre_end;
+        const bool show_caret = cv.show_caret;
         const auto &sh = p_->shape(shown, st);
         auto x_of = [&](size_t b) {
             return x_at(sh, shown.size(), b) * st.size;
@@ -335,11 +374,18 @@ namespace lyren::ui {
             if (focused && e.has_selection()) {
                 const size_t sel_shift = e.cursor == e.lo() ? (pre_end - pre_begin) : 0;
                 float x0 = x_of(e.lo() + sel_shift), x1 = x_of(e.hi() + sel_shift);
+                if (x0 > x1) {
+                    std::swap(x0, x1);
+                }
                 p_->rect({ox + x0, line_y, x1 - x0, line_h}, t.accent.with_alpha(0.35f), 2);
             }
             p_->text_shaped(ox, baseline, shown, sh, st);
             if (pre_end > pre_begin) {
-                p_->rect({ox + x_of(pre_begin), baseline + 3, x_of(pre_end) - x_of(pre_begin), 1}, t.text);
+                float p0 = x_of(pre_begin), p1 = x_of(pre_end);
+                if (p0 > p1) {
+                    std::swap(p0, p1);
+                }
+                p_->rect({ox + p0, baseline + 3, p1 - p0, 1}, t.text);
             }
         }
         if (focused) {
@@ -424,17 +470,10 @@ namespace lyren::ui {
         }
 
         const TextEdit &e = box.edit;
-        std::string composed;
-        std::string_view shown = text;
-        size_t caret = e.cursor, pre_begin = 0, pre_end = 0;
-        bool show_caret = focused;
-        if (focused && !box.preedit.empty()) {
-            composed = text.substr(0, e.cursor) + box.preedit + text.substr(e.cursor);
-            shown = composed;
-            pre_begin = e.cursor, pre_end = e.cursor + box.preedit.size();
-            show_caret = box.preedit_cursor >= 0;
-            caret = pre_begin + std::min(static_cast<size_t>(std::max(box.preedit_cursor, 0)), box.preedit.size());
-        }
+        const auto cv = compose_preedit(text, e.cursor, box.preedit, box.preedit_cursor, focused);
+        const std::string_view shown = cv.shown;
+        const size_t caret = cv.caret, pre_begin = cv.pre_begin, pre_end = cv.pre_end;
+        const bool show_caret = cv.show_caret;
         const auto &lines = edit_lines(box, shown, st.size, inner.w);
         size_t caret_row = edit_row(lines, caret, box.line_end);
         float caret_top = static_cast<float>(caret_row) * line_h;
@@ -471,10 +510,16 @@ namespace lyren::ui {
             if (focused && e.has_selection() && sel_lo <= line.to && sel_hi > line.from) {
                 float left = x_of(sel_lo);
                 float right = sel_hi > line.to ? inner.right() : x_of(sel_hi);
+                if (left > right) {
+                    std::swap(left, right);
+                }
                 p_->rect({left, y, right - left, line_h}, t.accent.with_alpha(0.35f), 2);
             }
             if (pre_end > line.from && pre_begin < line.to) {
                 float left = x_of(pre_begin), right = x_of(pre_end);
+                if (left > right) {
+                    std::swap(left, right);
+                }
                 p_->rect({left, y + baseline + 3, right - left, 1}, t.text);
             }
             p_->text_shaped(inner.x, y + baseline, part, sh, st);

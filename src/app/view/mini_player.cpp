@@ -64,20 +64,7 @@ namespace lyren {
         const Rect card{std::round(x_), std::round(y_), cw, ch};
 
         const float radius = t.radius_l();
-        const float guide_a = ui.anim(ui.id("mini-snap-guides"), dragging_ && (snap_.x != DesktopAnchor::none || snap_.y != DesktopAnchor::none) ? 1.f : 0.f, 140);
-        if (guide_a > 0.f) {
-            const auto color = t.accent.with_alpha(guide_a * 0.45f);
-            auto coord = [](DesktopAnchor anchor, float extent) {
-                return anchor == DesktopAnchor::start ? desktop_edge : anchor == DesktopAnchor::center ? extent / 2 : extent - desktop_edge;
-            };
-            if (snap_.x != DesktopAnchor::none) {
-                p.rect({coord(snap_.x, surface_w) - 0.5f, desktop_edge, 1, surface_h - 2 * desktop_edge}, color);
-            }
-            if (snap_.y != DesktopAnchor::none) {
-                p.rect({desktop_edge, coord(snap_.y, surface_h) - 0.5f, surface_w - 2 * desktop_edge, 1}, color);
-            }
-            p.rect(card.inset(-3), {}, radius + 3, color.with_alpha(guide_a * 0.3f), 1);
-        }
+        draw_snap_guides(ui, ui.id("mini-snap-guides"), card, radius + 3, surface_w, surface_h, snap_, dragging_);
 
         ui.window_radius = radius;
         p.shadow(card, radius, 22, t.shadow, true);
@@ -223,12 +210,7 @@ namespace lyren {
         const float mid_y = ctrl.y + ctrl.h / 2;
         const float cx = std::round(ctrl.x + ctrl.w / 2);
 
-        static constexpr std::array<std::string_view, 3> mode_icons{"repeat", "repeat-1", "shuffle"}, mode_names{"Repeat all", "Repeat one", "Shuffle"};
-        const auto mode = static_cast<size_t>(playback_.mode());
-        if (ui.icon_button(ui.id("mini-mode"), {ctrl.x, mid_y - 14, 28, 28}, mode_icons[mode], 15, playback_.mode() != PlayMode::list, lyren::tr(mode_names[mode]))) {
-            const size_t next = (mode + 1) % mode_icons.size();
-            playback_.set_mode(static_cast<PlayMode>(next));
-        }
+        play_mode_button(ui, ui.id("mini-mode"), {ctrl.x, mid_y - 14, 28, 28}, 15);
         if (track) {
             heart(ui, ui.id("mini-like"), {ctrl.x + 32, mid_y - 14, 28, 28}, *track, 15);
         }

@@ -488,6 +488,58 @@ namespace lyren::ui {
             return a < b ? ((b < g.size() ? g[b].x : sh.width) - g[a].x) * size : 0.f;
         };
 
+        bool monotonic = true;
+        for (size_t i = 1; i < g.size(); ++i) {
+            if (g[i].cluster < g[i - 1].cluster) {
+                monotonic = false;
+                break;
+            }
+        }
+        if (!monotonic) {
+            // HarfBuzz emits RTL runs in visual order (descending clusters); wrap in logical byte order so lines aren't dropped.
+            struct Cluster {
+                uint32_t byte;
+                float width;
+            };
+            std::vector<Cluster> clusters;
+            clusters.reserve(g.size());
+            for (size_t i = 0; i < g.size();) {
+                size_t next = i + 1;
+                while (next < g.size() && g[next].cluster == g[i].cluster) {
+                    ++next;
+                }
+                const float right = next < g.size() ? g[next].x : sh.width;
+                clusters.push_back({g[i].cluster, (right - g[i].x) * size});
+                i = next;
+            }
+            std::ranges::sort(clusters, {}, &Cluster::byte);
+            size_t start = 0, candidate = 0;
+            float used = 0.f;
+            char32_t prev_cp = at(clusters[0].byte);
+            bool prev_wide = prev_cp >= 0x2e80;
+            for (size_t i = 0; i < clusters.size(); ++i) {
+                if (i > 0) {
+                    const uint32_t c = clusters[i].byte;
+                    const char32_t cp = at(c);
+                    const bool cur_wide = cp >= 0x2e80;
+                    if (c > 0 && c < s.size() && (s[c - 1] == ' ' || cur_wide || prev_wide) && !is_closing(cp) && !is_opening(prev_cp)) {
+                        candidate = i;
+                    }
+                    prev_cp = cp;
+                    prev_wide = cur_wide;
+                }
+                used += clusters[i].width;
+                if (i > start && used > width && candidate > start) {
+                    emit(start == 0 ? 0 : clusters[start].byte, clusters[candidate].byte);
+                    while (start < candidate) {
+                        used -= clusters[start++].width;
+                    }
+                }
+            }
+            emit(start == 0 ? 0 : clusters[start].byte, s.size());
+            return;
+        }
+
         std::inplace_vector<size_t, 256> cands;
         bool can_balance = balanced && width > 0.f;
         if (can_balance) {
@@ -497,16 +549,14 @@ namespace lyren::ui {
         const size_t base_out = out.size();
         size_t start = 0, candidate = 0;
         uint32_t prev_cluster = g[0].cluster;
-        bool prev_wide = at(prev_cluster) >= 0x2e80;
+        char32_t prev_cp = at(prev_cluster);
+        bool prev_wide = prev_cp >= 0x2e80;
         for (size_t i = 1; i < g.size(); ++i) {
             const uint32_t c = g[i].cluster;
-            if (c < prev_cluster) {
-                can_balance = false;
-            }
             if (c != prev_cluster) {
                 const char32_t cp = at(c);
                 const bool cur_wide = cp >= 0x2e80;
-                if (c > 0 && c < s.size() && (s[c - 1] == ' ' || cur_wide || prev_wide) && !is_closing(cp) && !is_opening(at(utf8::prev(s, c)))) {
+                if (c > 0 && c < s.size() && (s[c - 1] == ' ' || cur_wide || prev_wide) && !is_closing(cp) && !is_opening(prev_cp)) {
                     candidate = i;
                     if (can_balance) {
                         if (span_width(cands.back(), i) <= 0.f) {
@@ -519,6 +569,7 @@ namespace lyren::ui {
                     }
                 }
                 prev_cluster = c;
+                prev_cp = cp;
                 prev_wide = cur_wide;
             }
             float end = (i + 1 < g.size() ? g[i + 1].x : sh.width) - g[start].x;
@@ -540,9 +591,9 @@ namespace lyren::ui {
             if (m >= line_count) {
                 constexpr float inf = std::numeric_limits<float>::infinity();
                 std::array<std::array<float, 256>, 5> dp;
-                std::array<std::array<uint16_t, 256>, 5> prev{};
+                std::array<std::array<uint16_t, 256>, 5> prev;
                 for (size_t l = 0; l <= line_count; ++l) {
-                    dp[l].fill(inf);
+                    std::fill_n(dp[l].begin(), m + 1, inf);
                 }
                 dp[0][0] = 0.f;
                 const float avg = span_width(cands.front(), cands.back()) / static_cast<float>(line_count);

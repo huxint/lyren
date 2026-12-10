@@ -54,6 +54,9 @@ namespace lyren::net {
         bool matches(const CookieFields &fields, std::string_view host, std::string_view path, bool secure, int64_t now) {
             auto domain = fields[0], cookie_path = fields[2];
             domain.remove_prefix(domain.starts_with('.'));
+            if (domain.empty() || cookie_path.empty()) {
+                return false;
+            }
             if (!std::ranges::ends_with(host, domain, {}, ascii_fold, ascii_fold) ||
                 (host.size() != domain.size() && (fields[1] != "TRUE" || host[host.size() - domain.size() - 1] != '.'))) {
                 return false;
@@ -137,14 +140,23 @@ namespace lyren::net {
     std::string CookieJar::get(std::string_view name, std::string_view host, std::string_view path) const {
         std::string_view value;
         size_t domain_size = 0, path_size = 0;
+        bool best_host_only = false;
         const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
         for (const auto &entry : entries_) {
             auto fields = cookie_fields(entry);
-            if (fields[5] == name && matches(fields, host, path, true, now) &&
-                (fields[2].size() > path_size || (fields[2].size() == path_size && fields[0].size() >= domain_size))) {
+            if (fields[5] != name || !matches(fields, host, path, true, now)) {
+                continue;
+            }
+            auto d = fields[0];
+            d.remove_prefix(d.starts_with('.'));
+            const bool host_only = fields[1] != "TRUE";
+            const auto rank = std::tuple(fields[2].size(), d.size(), host_only);
+            const auto best = std::tuple(path_size, domain_size, best_host_only);
+            if (rank >= best) {
                 value = fields[6];
-                domain_size = fields[0].size();
+                domain_size = d.size();
                 path_size = fields[2].size();
+                best_host_only = host_only;
             }
         }
         return std::string(value);
@@ -334,33 +346,37 @@ namespace lyren::net {
             curl_multi_remove_handle(multi_, t->easy);
         }
         live_.clear();
-        for (void *e : easy_pool_) {
-            curl_easy_cleanup(static_cast<CURL *>(e));
+        for (auto &pool : easy_pool_) {
+            for (void *e : pool) {
+                curl_easy_cleanup(static_cast<CURL *>(e));
+            }
+            pool.clear();
         }
-        easy_pool_.clear();
         curl_multi_cleanup(multi_);
     }
 
-    void *Http::acquire_easy() {
-        if (!easy_pool_.empty()) {
-            void *e = easy_pool_.back();
-            easy_pool_.pop_back();
+    void *Http::acquire_easy(bool with_cookies) {
+        auto &pool = easy_pool_[with_cookies ? 1 : 0];
+        if (!pool.empty()) {
+            void *e = pool.back();
+            pool.pop_back();
             return e;
         }
         return curl_easy_init();
     }
 
-    void Http::recycle_easy(void *easy, bool clear_cookies) {
+    void Http::recycle_easy(void *easy, bool with_cookies) {
         if (!easy) {
             return;
         }
         auto *e = static_cast<CURL *>(easy);
-        if (easy_pool_.size() < 16) {
-            if (clear_cookies) {
+        auto &pool = easy_pool_[with_cookies ? 1 : 0];
+        if (pool.size() < 4) {
+            if (with_cookies) {
                 curl_easy_setopt(e, CURLOPT_COOKIELIST, "ALL");
             }
             curl_easy_reset(e);
-            easy_pool_.push_back(e);
+            pool.push_back(e);
         } else {
             curl_easy_cleanup(e);
         }
@@ -524,7 +540,7 @@ namespace lyren::net {
             }
         }
         for (auto &t : due) {
-            t->easy = static_cast<CURL *>(acquire_easy());
+            t->easy = static_cast<CURL *>(acquire_easy(t->keep_cookies));
             prepare(*t);
             curl_multi_add_handle(multi_, t->easy);
             live_.emplace(t->id, std::move(t));

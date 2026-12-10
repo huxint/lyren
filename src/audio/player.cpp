@@ -277,10 +277,11 @@ namespace lyren::audio {
     }
 
     void Player::seek(double seconds) {
-        if (state_ == State::idle || state_ == State::failed) {
+        if (state_ == State::idle || state_ == State::failed || !std::isfinite(seconds)) {
             return;
         }
-        seconds = std::max(0.0, duration_ > 0 ? std::min(seconds, duration_) : seconds);
+        const double max_sec = duration_ > 0 ? duration_ : 1e9;
+        seconds = std::clamp(seconds, 0.0, max_sec);
         cancel_next();
         cancelled_next_gen_ = 0;
         push(CmdSeek{gen_, seconds, ++seek_seq_});
@@ -729,7 +730,7 @@ namespace lyren::audio {
             auto waiting_for_opener = [&] {
                 const size_t half = std::max<size_t>(1, out_.capacity() / 2);
                 return !queued->dec && wait_while(half, [&] {
-                    return out_.queued() > out_.capacity() / 2;
+                    return out_.queued() > out_.capacity() - half;
                 });
             };
             size_t want_src = tempo.bypass() ? std::min(space, chunk) : chunk;
@@ -761,20 +762,25 @@ namespace lyren::audio {
                     pcm_a.resize(rem * ch);
                     const size_t got_a = fade_out->dec->read(pcm_a.data(), rem);
                     std::fill(pcm_a.begin() + static_cast<ptrdiff_t>(got_a * ch), pcm_a.end(), 0.f);
-                    const float inv_total = 1.f / static_cast<float>(fade_out->total);
+                    const double step = (std::numbers::pi * 0.5) / static_cast<double>(fade_out->total);
+                    const double start_angle = (static_cast<double>(fade_out->pos) + 0.5) * step;
+                    double c = std::cos(start_angle), s = std::sin(start_angle);
+                    const double dc = std::cos(step), ds = std::sin(step);
                     for (size_t i = 0; i < rem; ++i) {
-                        const float t = (static_cast<float>(fade_out->pos + i) + 0.5f) * inv_total;
-                        const float angle = t * (std::numbers::pi_v<float> * 0.5f);
-                        const float wa = std::cos(angle) * fade_out->gain_ratio;
-                        const float wb = std::sin(angle);
-                        for (size_t c = 0; c < ch; ++c) {
-                            const size_t k = i * ch + c;
+                        const float wa = static_cast<float>(c) * fade_out->gain_ratio;
+                        const float wb = static_cast<float>(s);
+                        for (size_t k = i * ch, end = k + ch; k < end; ++k) {
                             pcm_b[k] = pcm_a[k] * wa + pcm_b[k] * wb;
                         }
+                        const double nc = c * dc - s * ds;
+                        s = s * dc + c * ds;
+                        c = nc;
                     }
                     fade_out->pos += rem;
                     if (fade_out->pos >= fade_out->total) {
                         fade_out.reset();
+                        pcm_a.clear();
+                        pcm_a.shrink_to_fit();
                     }
                 }
                 if (decoded_now > 0) {
@@ -802,6 +808,13 @@ namespace lyren::audio {
                         continue;
                     }
                     if (queued->dec) {
+                        if (tempo.bypass() && !out_.can_mark_boundary()) {
+                            if (wait_while(std::numeric_limits<size_t>::max(), [&] {
+                                    return !out_.can_mark_boundary();
+                                })) {
+                                continue;
+                            }
+                        }
                         if (splice_next(*queued, false)) {
                             queued.reset();
                             continue;

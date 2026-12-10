@@ -31,6 +31,9 @@ namespace lyren {
         void set_enabled(bool enabled);
         void set_island(bool island);
         void save(SavedStateView &to) const;
+        void invalidate_text_layout() {
+            island_.wrapped_valid = false;
+        }
         // The overlay's content on a surface w by h; returns where it takes input.
         ui::Rect draw(ui::Ui &ui, float w, float h);
         // The island hanging from top at center; floating lyrics across a surface. Both return where they take input.
@@ -80,6 +83,9 @@ namespace lyren {
             bool seeking = false;
             float seek_v = 0; // normalized song position, [0, 1]
             LineChange line;
+            std::string wrapped_text;
+            uint8_t wrapped_feat = 0;
+            bool wrapped_valid = false;
             std::vector<std::string_view> wrapped;
         };
 

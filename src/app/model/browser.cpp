@@ -519,24 +519,24 @@ namespace lyren {
         auto &lib = library_.shelf(source);
         const auto &p = env_.provider(source);
         if (!lib.recommended.loaded && !lib.recommended.loading) {
-            co_await library_.load_recommended(source);
+            co_await library_.load_recommended(source, false);
         }
         if (source == active_.source && p.capabilities.toplists && !lib.toplists.loaded && !lib.toplists.loading) {
-            co_await library_.load_toplists(source);
+            co_await library_.load_toplists(source, false);
         }
         if (source == active_.source && p.capabilities.square) {
             if (!lib.square.loaded) {
-                library_.load_square(source);
+                library_.load_square(source, false);
             }
             if (lib.categories.groups.empty() && !lib.categories_loading) {
                 co_await library_.load_categories(source);
             }
         }
         if (source == active_.source && supports(Page::releases, source) && !lib.releases[static_cast<size_t>(lib.release_tab)].loaded) {
-            library_.load_releases(source);
+            library_.load_releases(source, false);
         }
         if (source == active_.source) {
-            library_.ensure_collection(source);
+            library_.ensure_collection(source, false);
         }
     }
 
@@ -995,18 +995,23 @@ namespace lyren {
         if (selection_.list == &list->tracks) {
             reset_selection();
         }
-        spawn([](Browser *self, std::shared_ptr<TrackList> list, Track track, size_t at) -> Task<void> {
+        const uint64_t list_gen = list->gen;
+        const uint64_t account_gen = library_.shelf(track.source).account_gen;
+        spawn([](Browser *self, std::shared_ptr<TrackList> list, Track track, size_t at, uint64_t list_gen, uint64_t account_gen) -> Task<void> {
             auto r = co_await self->env_.provider(track).features.daily.dislike(track.id);
+            const bool same_list = list->gen == list_gen && self->library_.shelf(track.source).account_gen == account_gen;
             auto pos = list->tracks.begin() + static_cast<std::ptrdiff_t>(std::min(at, list->tracks.size()));
             if (!r) {
-                list->tracks.insert(pos, std::move(track));
+                if (same_list) {
+                    list->tracks.insert(pos, std::move(track));
+                }
                 co_return self->env_.notify(lyren::trf("Could not mark as not interested: {}", r.error()), "triangle-alert", true);
             }
-            if (*r) {
+            if (same_list && *r) {
                 list->tracks.insert(pos, std::move(**r));
             }
             self->env_.notify(std::string(lyren::tr("You will hear fewer songs like this")), "thumbs-down");
-        }(this, std::move(list), std::move(track), at));
+        }(this, std::move(list), std::move(track), at, list_gen, account_gen));
     }
 
     void Browser::add_to_playlist(std::vector<Track> tracks, Card playlist, uint64_t selection_tag) {
@@ -1028,6 +1033,10 @@ namespace lyren {
     }
 
     void Browser::move_track(std::shared_ptr<TrackList> list, Card playlist, int from, int to) {
+        const int n = static_cast<int>(list->tracks.size());
+        if (from < 0 || from >= n || to < 0 || to >= n || from == to) {
+            return;
+        }
         if (!list->error.empty()) {
             return env_.notify(std::string(lyren::tr("Refresh this playlist before reordering")), "refresh-cw");
         }

@@ -251,7 +251,8 @@ if(BUILD_TESTING)
         tests/test_timeline.cpp
         tests/test_lyrics.cpp
         tests/test_image.cpp
-        tests/test_model.cpp)
+        tests/test_model.cpp
+        tests/test_properties.cpp)
     target_link_libraries(lyren_tests PRIVATE lyren_model lyren_ui lyren_deps_image lyren_deps_model doctest glaze)
     target_compile_definitions(lyren_tests PRIVATE LYREN_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
     add_test(NAME unit COMMAND lyren_tests)

@@ -520,7 +520,10 @@ namespace lyren {
             p.text(day_x + (timeline->day_box_w - month_w) / 2, base + timeline->month_offset, month, timeline->month_style);
             p.text(cx, base, small_format<8>("{:%R}", when.time), quiet, std::max(0.f, inner - 40));
         }
-        const auto marks = highlights(post.text);
+        std::vector<std::pair<size_t, size_t>> marks;
+        if (post.text.find_first_of("#@") != std::string::npos) {
+            marks = highlights(post.text);
+        }
         float line_y = text_y;
         for (size_t li = 0; li < lines.size(); ++li) {
             if (const auto hit = rich_line_hit(ui, ui::sub_id(ui.id("post-line"), li), cx, line_y, lh, post.text, lines[li], marks, body, t.accent); !hit.empty()) {

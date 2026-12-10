@@ -151,6 +151,7 @@ namespace lyren {
         std::vector<Track> local_playlist_tracks(std::string_view id) const;
         int add_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
         int remove_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
+        bool move_local_playlist_track(std::string_view id, int from, int to, int64_t now = 0);
         bool replace_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
 
         // Incremental metadata cache for local audio files.

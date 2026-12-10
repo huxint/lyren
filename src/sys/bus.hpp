@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <string_view>
 
 #include "core/loop.hpp"
 
@@ -36,6 +37,8 @@ namespace lyren {
         }
         // After sending outside a bus callback: output that did not fit in the socket waits for it to become writable.
         void arm();
+        // Watches org.freedesktop.DBus NameOwnerChanged for `name` (arg0) until the returned slot is destroyed.
+        SdBusSlot watch_owner(std::string_view name, std::move_only_function<void(std::string_view old_owner, std::string_view new_owner)> on_change);
         // Tracks org.freedesktop.portal.Settings color-scheme asynchronously (1 = dark, 2 = light; other values = no preference).
         void watch_color_scheme(std::move_only_function<void(bool dark)> on_change);
 

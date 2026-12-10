@@ -67,29 +67,6 @@ namespace lyren {
             return *static_cast<Notifier *>(u);
         }
 
-        static int on_owner_changed(sd_bus_message *m, void *u, sd_bus_error *) {
-            const char *name = nullptr, *old_owner = nullptr, *new_owner = nullptr;
-            if (sd_bus_message_read(m, "sss", &name, &old_owner, &new_owner) < 0) {
-                return 0;
-            }
-            if (!name || std::string_view(name) != notify_bus) {
-                return 0;
-            }
-            auto &n = self(u);
-            const bool had_owner = old_owner && *old_owner;
-            const bool has_owner = new_owner && *new_owner;
-            // On-demand D-Bus activation emits ("", ":1.x") while our first Notify call is already in flight.
-            if (!had_owner && has_owner && n.call_slot_) {
-                return 0;
-            }
-            n.call_slot_.reset();
-            n.replaces_id_ = 0;
-            n.pending_token_id_ = 0;
-            n.pending_token_.clear();
-            n.pending_.reset();
-            return 0;
-        }
-
         static int on_notify_reply(sd_bus_message *m, void *u, sd_bus_error *) {
             auto &n = self(u);
             n.call_slot_.reset();
@@ -164,10 +141,17 @@ namespace lyren {
         if (!bus_.get()) {
             return;
         }
-        sd_bus_add_match_async(bus_.get(), std::out_ptr(owner_slot_),
-                               "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/DBus',"
-                               "interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.freedesktop.Notifications'",
-                               NC::on_owner_changed, nullptr, this);
+        owner_slot_ = bus_.watch_owner(notify_bus, [this](std::string_view old_owner, std::string_view new_owner) {
+            // On-demand D-Bus activation emits ("", ":1.x") while our first Notify call is already in flight.
+            if (old_owner.empty() && !new_owner.empty() && call_slot_) {
+                return;
+            }
+            call_slot_.reset();
+            replaces_id_ = 0;
+            pending_token_id_ = 0;
+            pending_token_.clear();
+            pending_.reset();
+        });
         sd_bus_match_signal_async(bus_.get(), std::out_ptr(closed_slot_), notify_bus, notify_path, notify_iface, "NotificationClosed", NC::on_closed, nullptr, this);
         sd_bus_match_signal_async(bus_.get(), std::out_ptr(token_slot_), notify_bus, notify_path, notify_iface, "ActivationToken", NC::on_activation_token, nullptr, this);
         sd_bus_match_signal_async(bus_.get(), std::out_ptr(action_slot_), notify_bus, notify_path, notify_iface, "ActionInvoked", NC::on_action, nullptr, this);

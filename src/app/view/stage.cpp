@@ -428,23 +428,11 @@ namespace lyren {
                         p.rect({ar.x, cap.y + cap.gap + 3, aw, 1}, t.text_dim.with_alpha(0.6f * ahot));
                     }
                     if (ait.clicked) {
-                        if (linked.size() == 1) {
-                            browser_.open(Page::artist, {.kind = CardKind::artist,
-                                                         .source = track->source,
-                                                         .instance = track->instance,
-                                                         .id = std::string(linked[0].first),
-                                                         .title = std::string(linked[0].second)});
-                        } else {
-                            std::vector<ui::MenuItem> items;
-                            items.reserve(linked.size());
-                            for (const auto &[id, name] : linked) {
-                                items.push_back(
-                                    {"mic-vocal", std::string(name), [this, source = track->source, inst = track->instance, aid = std::string(id), aname = std::string(name)] {
-                                         browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = aid, .title = aname});
-                                     }});
-                            }
-                            ui.open_menu(ait.px, ait.py, std::move(items));
+                        std::inplace_vector<ArtistRef, 8> refs;
+                        for (const auto &[id, name] : linked) {
+                            refs.push_back({std::string(id), std::string(name)});
                         }
+                        open_artist_menu(ui, ait.px, ait.py, track->source, track->instance, refs);
                     }
                 }
             }
@@ -824,7 +812,20 @@ namespace lyren {
             const ui::Color unsung = t.text.with_alpha((base + (1 - base) * 0.25f * on) * row_fade * in);
             if (sel_mode > 0.01f) {
                 if (const float fill_k = std::max(picked_k * (1.35f + 0.35f * hot), hot); fill_k > 0.01f) {
-                    p.rect(hit, t.fill(fill_k * sel_mode), t.radius_s());
+                    // Join contiguous selected lyric lines seamlessly without pinched inner corners or seam hairlines.
+                    const bool prev_touch = picked && i > 0 && std::ranges::binary_search(selected_, i - 1) &&
+                                            std::abs((block.y - block.scroll.value) - (blocks[i - 1].y + blocks[i - 1].h + gap - blocks[i - 1].scroll.value)) < 1.f;
+                    const bool next_touch = picked && i + 1 < blocks.size() && std::ranges::binary_search(selected_, i + 1) &&
+                                            std::abs((blocks[i + 1].y - blocks[i + 1].scroll.value) - (block.y + block.h + gap - block.scroll.value)) < 1.f;
+                    const float sc = p.scale();
+                    const auto snap = [sc](float v) {
+                        return std::round(v * sc) / sc;
+                    };
+                    const float y0 = snap(hit.y + (prev_touch ? 0.f : 2.f));
+                    const float y1 = snap(hit.bottom() - (next_touch ? 0.f : 2.f));
+                    const float r_top = prev_touch ? 0.f : t.radius_s();
+                    const float r_bot = next_touch ? 0.f : t.radius_s();
+                    p.rect({hit.x, y0, hit.w, std::max(0.f, y1 - y0)}, t.fill(fill_k * sel_mode), {r_top, r_top, r_bot, r_bot});
                 }
                 const float indicator_x = hit.right() - 28;
                 const float indicator_y = top + (main_lh - 16) / 2;

@@ -6,16 +6,22 @@
 namespace lyren::ui {
 
     void Spring::advance(double target, double dt, double response, double bounce) {
-        if (response <= 0 || dt <= 0) {
-            if (response <= 0) {
+        if (!std::isfinite(target) || !std::isfinite(response) || !std::isfinite(bounce) || std::isnan(dt)) {
+            return;
+        }
+        if (response <= 0 || std::isinf(dt)) {
+            if (response <= 0 || dt > 0) {
                 value = target;
                 velocity = 0;
             }
             return;
         }
+        if (dt <= 0 || (value == target && velocity == 0.0)) {
+            return;
+        }
         const double omega = 6.64 / response;
         const double offset = value - target;
-        if (bounce <= 0) {
+        if (bounce <= 1e-6) {
             const double carry = velocity + omega * offset;
             const double decay = std::exp(-omega * dt);
             value = target + (offset + carry * dt) * decay;
@@ -31,10 +37,10 @@ namespace lyren::ui {
     }
 
     float Bezier::operator()(float x) const {
-        if (x <= 0) {
+        if (!(x > 0)) {
             return 0;
         }
-        if (x >= 1) {
+        if (!(x < 1)) {
             return 1;
         }
         // Polynomial form of each coordinate: ((a t + b) t + c) t.

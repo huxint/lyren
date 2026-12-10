@@ -520,20 +520,7 @@ namespace lyren {
     }
 
     bool LocalPlaylists::move_track(std::string_view id, int from, int to) {
-        if (!env_.store) {
-            return false;
-        }
-        auto list = env_.store->local_playlist_tracks(raw_id(id));
-        const int n = static_cast<int>(list.size());
-        if (from < 0 || from >= n || to < 0 || to >= n || from == to) {
-            return false;
-        }
-        if (from < to) {
-            std::rotate(list.begin() + from, list.begin() + from + 1, list.begin() + to + 1);
-        } else {
-            std::rotate(list.begin() + to, list.begin() + from, list.begin() + from + 1);
-        }
-        if (!env_.store->replace_local_playlist_tracks(raw_id(id), list)) {
+        if (!env_.store || !env_.store->move_local_playlist_track(raw_id(id), from, to)) {
             return false;
         }
         notify();

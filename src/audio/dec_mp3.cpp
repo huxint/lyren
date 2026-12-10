@@ -55,16 +55,29 @@ namespace lyren::audio {
             }
 
             size_t read(float *out, size_t frames) override {
-                size_t stride = format.channels * sizeof(float), done = 0;
-                for (;;) {
-                    int rc = mpg123_read(h_, out, frames * stride, &done);
-                    if (done || rc != MPG123_NEW_FORMAT) {
-                        if (!done && rc != MPG123_DONE) {
+                const size_t stride = format.channels * sizeof(float);
+                size_t total = 0;
+                while (total < frames) {
+                    size_t done = 0;
+                    const int rc = mpg123_read(h_, out + total * format.channels, (frames - total) * stride, &done);
+                    total += done / stride;
+                    if (rc == MPG123_NEW_FORMAT) {
+                        continue;
+                    }
+                    if (rc == MPG123_DONE) {
+                        break;
+                    }
+                    if (rc != MPG123_OK) {
+                        if (total == 0) {
                             error = mpg123_plain_strerror(rc);
                         }
-                        return done / stride;
+                        break;
+                    }
+                    if (done == 0) {
+                        break;
                     }
                 }
+                return total;
             }
 
             bool seek(uint64_t frame) override {

@@ -32,7 +32,7 @@ namespace lyren {
         };
 
         std::string_view trim(std::string_view s) {
-            while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) {
+            while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) {
                 s.remove_prefix(1);
             }
             while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) {
@@ -377,14 +377,19 @@ namespace lyren {
             for (size_t i = 0; i < lines.size(); ++i) {
                 auto &line = lines[i];
                 double best = 0.05;
+                bool matched = false;
                 while (next < extra.size() && extra[next].time <= line.time + 0.05) {
                     auto &candidate = extra[next];
                     const double distance = std::abs(candidate.time - line.time);
-                    if (i + 1 < lines.size() && std::abs(candidate.time - lines[i + 1].time) < distance) {
-                        break;
+                    if (i + 1 < lines.size()) {
+                        const double next_dist = std::abs(candidate.time - lines[i + 1].time);
+                        if (next_dist < distance || (matched && next_dist <= distance)) {
+                            break;
+                        }
                     }
                     if (distance <= best) {
                         best = distance;
+                        matched = true;
                         line.*field = candidate.text == line.text ? std::string{} : std::move(candidate.text);
                     }
                     ++next;
@@ -594,25 +599,21 @@ namespace lyren {
         if (target.empty() || source.empty()) {
             return;
         }
-        if (!has_translation(target) && has_translation(source)) {
-            std::vector<LyricLine> trans;
-            trans.reserve(source.size());
+        auto copy_field = [&](std::string LyricLine::*field) {
+            std::vector<LyricLine> aux;
+            aux.reserve(source.size());
             for (const auto &line : source) {
-                if (!line.translation.empty()) {
-                    trans.push_back({line.time, line.translation, {}, {}});
+                if (!(line.*field).empty()) {
+                    aux.push_back({line.time, line.*field, {}, {}});
                 }
             }
-            attach_secondary(target, std::move(trans), &LyricLine::translation);
+            attach_secondary(target, std::move(aux), field);
+        };
+        if (!has_translation(target) && has_translation(source)) {
+            copy_field(&LyricLine::translation);
         }
         if (!has_romanization(target) && has_romanization(source)) {
-            std::vector<LyricLine> roma;
-            roma.reserve(source.size());
-            for (const auto &line : source) {
-                if (!line.romanization.empty()) {
-                    roma.push_back({line.time, line.romanization, {}, {}});
-                }
-            }
-            attach_secondary(target, std::move(roma), &LyricLine::romanization);
+            copy_field(&LyricLine::romanization);
         }
     }
 
@@ -645,7 +646,8 @@ namespace lyren {
             if (!out.empty()) {
                 out += '\n';
             }
-            const auto cs = static_cast<uint64_t>(std::llround(std::max(0.0, time) * 100.0));
+            const double clamped = std::isfinite(time) ? std::clamp(time, 0.0, 1e9) : 0.0;
+            const auto cs = static_cast<uint64_t>(std::llround(clamped * 100.0));
             std::format_to(std::back_inserter(out), "[{:02}:{:02}.{:02}]{}", cs / 6000, (cs / 100) % 60, cs % 100, text);
         };
         for (const auto &line : lines) {

@@ -18,5 +18,7 @@ namespace lyren::paths {
     // Atomically creates a new unique timestamped file in dir using exclusive creation (never overwrites).
     // Returns the created filename on success, or an empty string on error.
     std::string save_unique_file(const std::filesystem::path &dir, std::string_view prefix, std::string_view ext, std::string_view bytes);
+    // Atomically writes bytes to a temp sibling and renames it over path. Returns an empty string on success, or an error description.
+    std::string atomic_write_file(const std::filesystem::path &path, std::string_view bytes);
 
 } // namespace lyren::paths

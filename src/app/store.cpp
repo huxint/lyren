@@ -53,6 +53,20 @@ namespace lyren {
                 contract_assert(s != nullptr && idx >= 1);
                 sqlite3_bind_int(s, idx, v);
             }
+            template <class... Args>
+            void bind_all(const Args &...args) {
+                int i = 1;
+                (bind(i++, args), ...);
+            }
+            template <class... Args>
+            bool run(const Args &...args) {
+                if (!s) {
+                    return false;
+                }
+                reset();
+                bind_all(args...);
+                return step_done();
+            }
             bool step_row() {
                 return sqlite3_step(s) == SQLITE_ROW;
             }
@@ -80,14 +94,58 @@ namespace lyren {
             }
         };
 
+        bool exec_sql(sqlite3 *db, const char *sql) {
+            if (!db) {
+                return false;
+            }
+            char *err = nullptr;
+            if (sqlite3_exec(db, sql, nullptr, nullptr, &err) != SQLITE_OK) {
+                log::warn("sqlite exec: {}", err ? err : "unknown error");
+                sqlite3_free(err);
+                return false;
+            }
+            return true;
+        }
+
+        // RAII IMMEDIATE transaction; automatically rolls back unless commit() succeeds.
+        struct Txn {
+            sqlite3 *db = nullptr;
+            bool active = false;
+
+            explicit Txn(sqlite3 *d)
+            : db(d),
+              active(exec_sql(d, "BEGIN IMMEDIATE;")) {}
+            ~Txn() {
+                if (active) {
+                    exec_sql(db, "ROLLBACK;");
+                }
+            }
+            Txn(const Txn &) = delete;
+            Txn &operator=(const Txn &) = delete;
+
+            explicit operator bool() const {
+                return active;
+            }
+            bool commit() {
+                if (!active) {
+                    return false;
+                }
+                const bool ok = exec_sql(db, "COMMIT;");
+                if (ok) {
+                    active = false;
+                }
+                return ok;
+            }
+        };
+
         int64_t unix_now(int64_t override_now) {
             return override_now > 0 ? override_now : unix_timestamp();
         }
 
-        std::string encode_track(const Track &t) {
-            std::string json;
-            static_cast<void>(glz::write_json(t, json));
-            return json;
+        std::string_view encode_track(const Track &t, std::string &buf) {
+            buf.clear();
+            static_cast<void>(glz::write_json(t, buf));
+            return buf;
         }
 
         std::optional<Track> decode_track(std::string_view json) {
@@ -123,6 +181,44 @@ namespace lyren {
             }
             return out;
         }
+
+        std::string first_non_empty_cover(sqlite3 *db, std::string_view playlist_id) {
+            Stmt scan(db, "SELECT track_json FROM local_playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC;");
+            if (!scan) {
+                return {};
+            }
+            scan.bind(1, playlist_id);
+            while (scan.step_row()) {
+                if (auto t = decode_track(scan.text_view(0)); t && !t->cover.empty()) {
+                    return std::move(t->cover);
+                }
+            }
+            return {};
+        }
+
+        bool insert_local_playlist_tracks(sqlite3 *db, std::string_view id, std::span<const Track> tracks, int start_pos, StringHashSet *seen_out = nullptr) {
+            Stmt add(db, "INSERT INTO local_playlist_tracks(playlist_id, position, source_id, track_id, track_json) VALUES(?1, ?2, ?3, ?4, ?5);");
+            if (!add) {
+                return false;
+            }
+            StringHashSet local_seen;
+            auto &seen = seen_out ? *seen_out : local_seen;
+            std::string json_buf;
+            int pos = start_pos;
+            for (const auto &t : tracks) {
+                if (t.id.empty()) {
+                    continue;
+                }
+                const std::string sid = source_id(t.source, t.instance);
+                if (!seen.insert(sid + ":" + t.id).second) {
+                    continue;
+                }
+                if (!add.run(id, pos++, std::string_view(sid), std::string_view(t.id), encode_track(t, json_buf))) {
+                    return false;
+                }
+            }
+            return true;
+        }
     } // namespace
 
     Store::Store(std::filesystem::path path) {
@@ -156,16 +252,7 @@ namespace lyren {
     }
 
     bool Store::exec(const char *sql) const {
-        if (!db_) {
-            return false;
-        }
-        char *err = nullptr;
-        if (sqlite3_exec(db_, sql, nullptr, nullptr, &err) != SQLITE_OK) {
-            log::warn("sqlite exec: {}", err ? err : "unknown error");
-            sqlite3_free(err);
-            return false;
-        }
-        return true;
+        return exec_sql(db_, sql);
     }
 
     void Store::migrate() {
@@ -176,7 +263,10 @@ namespace lyren {
         if (version >= 1) {
             return;
         }
-        exec("BEGIN IMMEDIATE;");
+        Txn tx(db_);
+        if (!tx) {
+            return;
+        }
         const bool ok = exec(R"SQL(
             CREATE TABLE IF NOT EXISTS search_history (
                 query TEXT PRIMARY KEY,
@@ -185,23 +275,24 @@ namespace lyren {
             );
             CREATE INDEX IF NOT EXISTS idx_search_history_recent ON search_history(last_used DESC);
 
+            CREATE TABLE IF NOT EXISTS listen_tracks (
+                source_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                artist_id TEXT NOT NULL,
+                cover TEXT NOT NULL,
+                track_json TEXT NOT NULL,
+                PRIMARY KEY (source_id, track_id)
+            );
             CREATE TABLE IF NOT EXISTS listen_events (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 source_id TEXT NOT NULL,
                 track_id TEXT NOT NULL,
-                title TEXT NOT NULL,
-                artist TEXT NOT NULL,
-                album TEXT NOT NULL,
-                artist_id TEXT NOT NULL,
-                album_id TEXT NOT NULL,
-                cover TEXT NOT NULL,
-                duration INTEGER NOT NULL,
                 seconds INTEGER NOT NULL,
                 ended INTEGER NOT NULL,
-                played_at INTEGER NOT NULL,
-                track_json TEXT NOT NULL
+                played_at INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS idx_listen_events_time ON listen_events(played_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_listen_events_stats ON listen_events(played_at, source_id, track_id, seconds, id);
 
             CREATE TABLE IF NOT EXISTS pinned_tracks (
                 source_id TEXT NOT NULL,
@@ -249,6 +340,7 @@ namespace lyren {
                 PRIMARY KEY (playlist_id, position),
                 FOREIGN KEY (playlist_id) REFERENCES local_playlists(id) ON DELETE CASCADE
             );
+            CREATE INDEX IF NOT EXISTS idx_local_playlist_tracks_track ON local_playlist_tracks(playlist_id, source_id, track_id);
             CREATE TABLE IF NOT EXISTS local_tracks (
                 path TEXT PRIMARY KEY,
                 mtime INTEGER NOT NULL,
@@ -257,7 +349,9 @@ namespace lyren {
             );
             PRAGMA user_version = 1;
         )SQL");
-        exec(ok ? "COMMIT;" : "ROLLBACK;");
+        if (ok) {
+            tx.commit();
+        }
     }
 
     void Store::record_search(std::string_view raw, int64_t now) {
@@ -273,23 +367,15 @@ namespace lyren {
             }
         }
         last_search_ts_ = std::max(last_search_ts_, ts);
-        exec("BEGIN IMMEDIATE;");
-        Stmt up(db_, "INSERT INTO search_history(query, count, last_used) VALUES(?1, 1, ?2) "
-                     "ON CONFLICT(query) DO UPDATE SET count = count + 1, last_used = MAX(last_used, excluded.last_used);");
-        if (!up) {
-            exec("ROLLBACK;");
+        Txn tx(db_);
+        if (!tx) {
             return;
         }
-        up.bind(1, q);
-        up.bind(2, ts);
-        if (up.step_done()) {
-            exec("DELETE FROM search_history WHERE query NOT IN "
-                 "(SELECT query FROM search_history ORDER BY last_used DESC LIMIT 100);");
-            exec("COMMIT;");
+        Stmt up(db_, "INSERT INTO search_history(query, count, last_used) VALUES(?1, 1, ?2) "
+                     "ON CONFLICT(query) DO UPDATE SET count = count + 1, last_used = MAX(last_used, excluded.last_used);");
+        if (up.run(q, ts) && exec("DELETE FROM search_history WHERE query NOT IN (SELECT query FROM search_history ORDER BY last_used DESC LIMIT 100);") && tx.commit()) {
             search_cache_.reset();
             ++search_serial_;
-        } else {
-            exec("ROLLBACK;");
         }
     }
 
@@ -301,10 +387,8 @@ namespace lyren {
         if (!search_cache_) {
             std::vector<SearchEntry> cached;
             Stmt st(db_, "SELECT query, count, last_used FROM search_history ORDER BY last_used DESC LIMIT 100;");
-            if (st) {
-                while (st.step_row()) {
-                    cached.push_back({st.text(0), st.i32(1), st.i64(2)});
-                }
+            while (st && st.step_row()) {
+                cached.push_back({st.text(0), st.i32(1), st.i64(2)});
             }
             search_cache_ = std::move(cached);
         }
@@ -339,11 +423,7 @@ namespace lyren {
 
     void Store::remove_search(std::string_view query) {
         Stmt st(db_, "DELETE FROM search_history WHERE query = ?1;");
-        if (!st) {
-            return;
-        }
-        st.bind(1, query);
-        if (st.step_done()) {
+        if (st.run(query)) {
             search_cache_.reset();
             ++search_serial_;
         }
@@ -360,25 +440,19 @@ namespace lyren {
         if (!db_ || track.id.empty() || seconds <= 0) {
             return;
         }
-        Stmt st(db_, "INSERT INTO listen_events(source_id, track_id, title, artist, album, artist_id, album_id, cover, duration, seconds, ended, played_at, track_json) "
-                     "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13);");
-        if (!st) {
+        Txn tx(db_);
+        if (!tx) {
             return;
         }
-        st.bind(1, source_id(track.source, track.instance));
-        st.bind(2, track.id);
-        st.bind(3, track.title);
-        st.bind(4, track.artist);
-        st.bind(5, track.album);
-        st.bind(6, track.artist_id);
-        st.bind(7, track.album_id);
-        st.bind(8, track.cover);
-        st.bind(9, static_cast<int64_t>(track.duration));
-        st.bind(10, seconds);
-        st.bind(11, ended ? 1 : 0);
-        st.bind(12, unix_now(played_at));
-        st.bind(13, encode_track(track));
-        if (st.step_done()) {
+        const std::string sid = source_id(track.source, track.instance);
+        std::string json_buf;
+        Stmt up_track(db_, "INSERT INTO listen_tracks(source_id, track_id, artist, artist_id, cover, track_json) VALUES(?1, ?2, ?3, ?4, ?5, ?6) "
+                           "ON CONFLICT(source_id, track_id) DO UPDATE SET artist = excluded.artist, artist_id = excluded.artist_id, "
+                           "cover = excluded.cover, track_json = excluded.track_json;");
+        Stmt ins_ev(db_, "INSERT INTO listen_events(source_id, track_id, seconds, ended, played_at) VALUES(?1, ?2, ?3, ?4, ?5);");
+        if (up_track.run(std::string_view(sid), std::string_view(track.id), std::string_view(track.artist), std::string_view(track.artist_id), std::string_view(track.cover),
+                         encode_track(track, json_buf)) &&
+            ins_ev.run(std::string_view(sid), std::string_view(track.id), seconds, ended ? 1 : 0, unix_now(played_at)) && tx.commit()) {
             ++stats_serial_;
         }
     }
@@ -392,10 +466,11 @@ namespace lyren {
         const auto window = std::chrono::days(range == StatsRange::week ? 7 : 30);
         const int64_t since = range == StatsRange::all ? 0 : ts - std::chrono::seconds(window).count();
 
-        // 1. Single grouped scan per (source_id, track_id): computes totals, platform breakdown, top 30 tracks, and artist stats.
+        // 1. Covering-index grouped scan per (source_id, track_id) joined once against listen_tracks.
         {
             struct TopTrack {
-                int64_t latest_id = 0;
+                std::string source_id;
+                std::string track_id;
                 int plays = 0;
                 int64_t secs = 0;
             };
@@ -411,13 +486,13 @@ namespace lyren {
             StringHashMap<SourceStat> by_source;
             StringHashMap<ArtistAgg> by_artist;
 
-            Stmt st(db_, "SELECT e.source_id, e.artist, e.artist_id, agg.plays, agg.secs, e.cover, e.id "
+            Stmt st(db_, "SELECT t.source_id, t.artist, t.artist_id, agg.plays, agg.secs, t.cover, t.track_id "
                          "FROM ("
-                         "  SELECT source_id, track_id, COUNT(*) AS plays, SUM(seconds) AS secs, MAX(id) AS latest_id "
+                         "  SELECT source_id, track_id, COUNT(*) AS plays, SUM(seconds) AS secs "
                          "  FROM listen_events WHERE played_at >= ?1 "
                          "  GROUP BY source_id, track_id"
                          ") agg "
-                         "JOIN listen_events e ON e.id = agg.latest_id;");
+                         "JOIN listen_tracks t ON t.source_id = agg.source_id AND t.track_id = agg.track_id;");
             if (st) {
                 st.bind(1, since);
                 while (st.step_row()) {
@@ -427,7 +502,7 @@ namespace lyren {
                     const int plays = st.i32(3);
                     const int64_t secs = st.i64(4);
                     const std::string_view cov = st.text_view(5);
-                    const int64_t latest_id = st.i64(6);
+                    const std::string_view tid = st.text_view(6);
 
                     out.total_plays += plays;
                     out.total_seconds += secs;
@@ -440,10 +515,11 @@ namespace lyren {
                     sit->second.plays += plays;
                     sit->second.seconds += secs;
 
-                    const TopTrack cand{latest_id, plays, secs};
-                    if (top.size() < 30 || better_track(cand, top.back())) {
+                    const bool qualifies = top.size() < 30 || plays > top.back().plays || (plays == top.back().plays && secs > top.back().secs);
+                    if (qualifies) {
+                        TopTrack cand{std::string(sid), std::string(tid), plays, secs};
                         auto pos = std::ranges::lower_bound(top, cand, better_track);
-                        top.insert(pos, cand);
+                        top.insert(pos, std::move(cand));
                         if (top.size() > 30) {
                             top.pop_back();
                         }
@@ -490,11 +566,11 @@ namespace lyren {
                 return a.seconds != b.seconds ? a.seconds > b.seconds : a.plays > b.plays;
             });
 
-            if (Stmt row_st(db_, "SELECT track_json FROM listen_events WHERE id = ?1;"); row_st) {
+            if (Stmt row_st(db_, "SELECT track_json FROM listen_tracks WHERE source_id = ?1 AND track_id = ?2;"); row_st) {
                 out.top_tracks.reserve(top.size());
                 for (const auto &t : top) {
                     row_st.reset();
-                    row_st.bind(1, t.latest_id);
+                    row_st.bind_all(std::string_view(t.source_id), std::string_view(t.track_id));
                     if (row_st.step_row()) {
                         if (auto track = decode_track(row_st.text_view(0))) {
                             out.top_tracks.push_back({std::move(*track), t.plays, t.secs});
@@ -519,7 +595,7 @@ namespace lyren {
             }
         }
 
-        // 2. 24-hour local listening rhythm and active day count.
+        // 2. 24-hour local listening rhythm and active day count (index-only scan).
         {
             std::unordered_set<std::chrono::year_month_day> days;
             Stmt st(db_, "SELECT played_at, seconds FROM listen_events WHERE played_at >= ?1;");
@@ -549,7 +625,8 @@ namespace lyren {
             return;
         }
         const int64_t ts = unix_now(now);
-        if (!exec("BEGIN IMMEDIATE;")) {
+        Txn tx(db_);
+        if (!tx) {
             return;
         }
         bool ok = true;
@@ -558,43 +635,29 @@ namespace lyren {
                          "VALUES(?1, ?2, 1, ?3, ?4) "
                          "ON CONFLICT(source_id, track_id) DO UPDATE SET manual = 1, pinned_at = excluded.pinned_at, track_json = excluded.track_json;");
             ok = static_cast<bool>(up);
-            for (const auto &track : tracks) {
-                if (!ok || track.id.empty()) {
-                    continue;
-                }
-                up.reset();
-                up.bind(1, source_id(track.source, track.instance));
-                up.bind(2, track.id);
-                up.bind(3, ts);
-                up.bind(4, encode_track(track));
-                ok = up.step_done();
-            }
-        } else {
-            Stmt clr(db_, "UPDATE pinned_tracks SET manual = 0 WHERE source_id = ?1 AND track_id = ?2;");
-            Stmt prune(db_, "DELETE FROM pinned_tracks WHERE source_id = ?1 AND track_id = ?2 AND manual = 0 "
-                            "AND NOT EXISTS (SELECT 1 FROM pinned_list_tracks WHERE track_source_id = ?1 AND track_id = ?2);");
-            ok = static_cast<bool>(clr) && static_cast<bool>(prune);
+            std::string json_buf;
             for (const auto &track : tracks) {
                 if (!ok || track.id.empty()) {
                     continue;
                 }
                 const std::string sid = source_id(track.source, track.instance);
-                clr.reset();
-                clr.bind(1, sid);
-                clr.bind(2, track.id);
-                ok = clr.step_done();
-                if (ok) {
-                    prune.reset();
-                    prune.bind(1, sid);
-                    prune.bind(2, track.id);
-                    ok = prune.step_done();
+                ok = up.run(std::string_view(sid), std::string_view(track.id), ts, encode_track(track, json_buf));
+            }
+        } else {
+            Stmt clr(db_, "UPDATE pinned_tracks SET manual = 0 WHERE source_id = ?1 AND track_id = ?2;");
+            Stmt prune(db_, "DELETE FROM pinned_tracks WHERE source_id = ?1 AND track_id = ?2 AND manual = 0 "
+                            "AND NOT EXISTS (SELECT 1 FROM pinned_list_tracks WHERE track_source_id = ?1 AND track_id = ?2);");
+            ok = clr && prune;
+            for (const auto &track : tracks) {
+                if (!ok || track.id.empty()) {
+                    continue;
                 }
+                const std::string sid = source_id(track.source, track.instance);
+                ok = clr.run(std::string_view(sid), std::string_view(track.id)) && prune.run(std::string_view(sid), std::string_view(track.id));
             }
         }
-        if (ok && exec("COMMIT;")) {
+        if (ok && tx.commit()) {
             ++pins_serial_;
-        } else {
-            exec("ROLLBACK;");
         }
     }
 
@@ -605,7 +668,8 @@ namespace lyren {
         const std::string lsid = source_id(list.source, list.instance);
         const int lkind = static_cast<int>(list.kind);
         const int64_t ts = unix_now(now);
-        if (!exec("BEGIN IMMEDIATE;")) {
+        Txn tx(db_);
+        if (!tx) {
             return;
         }
         bool ok = true;
@@ -617,60 +681,27 @@ namespace lyren {
                                "ON CONFLICT(source_id, track_id) DO UPDATE SET track_json = excluded.track_json;");
             Stmt ins_link(db_, "INSERT OR IGNORE INTO pinned_list_tracks(list_source_id, list_kind, list_id, track_source_id, track_id) "
                                "VALUES(?1, ?2, ?3, ?4, ?5);");
-            ok = up_list && del_links && up_track && ins_link;
-            if (ok) {
-                up_list.bind(1, lsid);
-                up_list.bind(2, lkind);
-                up_list.bind(3, list.id);
-                up_list.bind(4, list.title);
-                up_list.bind(5, ts);
-                ok = up_list.step_done();
-            }
-            if (ok) {
-                del_links.bind(1, lsid);
-                del_links.bind(2, lkind);
-                del_links.bind(3, list.id);
-                ok = del_links.step_done();
-            }
+            ok = up_list.run(std::string_view(lsid), lkind, std::string_view(list.id), std::string_view(list.title), ts) &&
+                 del_links.run(std::string_view(lsid), lkind, std::string_view(list.id)) && up_track && ins_link;
+            std::string json_buf;
             for (const auto &t : tracks) {
                 if (!ok || t.id.empty()) {
                     continue;
                 }
                 const std::string tsid = source_id(t.source, t.instance);
-                up_track.reset();
-                up_track.bind(1, tsid);
-                up_track.bind(2, t.id);
-                up_track.bind(3, ts);
-                up_track.bind(4, encode_track(t));
-                ok = up_track.step_done();
-                if (ok) {
-                    ins_link.reset();
-                    ins_link.bind(1, lsid);
-                    ins_link.bind(2, lkind);
-                    ins_link.bind(3, list.id);
-                    ins_link.bind(4, tsid);
-                    ins_link.bind(5, t.id);
-                    ok = ins_link.step_done();
-                }
+                ok = up_track.run(std::string_view(tsid), std::string_view(t.id), ts, encode_track(t, json_buf)) &&
+                     ins_link.run(std::string_view(lsid), lkind, std::string_view(list.id), std::string_view(tsid), std::string_view(t.id));
             }
         } else {
             Stmt del_list(db_, "DELETE FROM pinned_lists WHERE source_id = ?1 AND kind = ?2 AND list_id = ?3;");
-            ok = static_cast<bool>(del_list);
-            if (ok) {
-                del_list.bind(1, lsid);
-                del_list.bind(2, lkind);
-                del_list.bind(3, list.id);
-                ok = del_list.step_done();
-            }
-            if (ok) {
-                ok = exec("DELETE FROM pinned_tracks WHERE manual = 0 "
-                          "AND NOT EXISTS (SELECT 1 FROM pinned_list_tracks p WHERE p.track_source_id = pinned_tracks.source_id AND p.track_id = pinned_tracks.track_id);");
-            }
+            ok = del_list.run(std::string_view(lsid), lkind, std::string_view(list.id));
         }
-        if (ok && exec("COMMIT;")) {
+        if (ok) {
+            ok = exec("DELETE FROM pinned_tracks WHERE manual = 0 "
+                      "AND NOT EXISTS (SELECT 1 FROM pinned_list_tracks p WHERE p.track_source_id = pinned_tracks.source_id AND p.track_id = pinned_tracks.track_id);");
+        }
+        if (ok && tx.commit()) {
             ++pins_serial_;
-        } else {
-            exec("ROLLBACK;");
         }
     }
 
@@ -679,14 +710,8 @@ namespace lyren {
             return;
         }
         Stmt st(db_, "UPDATE pinned_tracks SET cache_key = ?1, cache_hash = ?2 WHERE source_id = ?3 AND track_id = ?4;");
-        if (!st) {
-            return;
-        }
-        st.bind(1, cache_key);
-        st.bind(2, cache_hash);
-        st.bind(3, source_id(track.source, track.instance));
-        st.bind(4, track.id);
-        if (st.step_done() && sqlite3_changes(db_) > 0) {
+        const std::string sid = source_id(track.source, track.instance);
+        if (st.run(cache_key, cache_hash, std::string_view(sid), std::string_view(track.id)) && sqlite3_changes(db_) > 0) {
             ++pins_serial_;
         }
     }
@@ -694,10 +719,7 @@ namespace lyren {
     std::vector<Store::PinnedTrack> Store::pinned_tracks() const {
         std::vector<PinnedTrack> out;
         Stmt st(db_, "SELECT track_json, cache_key, cache_hash, manual, pinned_at FROM pinned_tracks ORDER BY pinned_at DESC;");
-        if (!st) {
-            return out;
-        }
-        while (st.step_row()) {
+        while (st && st.step_row()) {
             if (auto t = decode_track(st.text_view(0))) {
                 out.push_back({std::move(*t), st.text(1), st.text(2), st.i32(3) != 0, st.i64(4)});
             }
@@ -708,10 +730,7 @@ namespace lyren {
     std::vector<Store::PinnedList> Store::pinned_lists() const {
         std::vector<PinnedList> out;
         Stmt st(db_, "SELECT source_id, list_id, title, kind, pinned_at FROM pinned_lists ORDER BY pinned_at DESC;");
-        if (!st) {
-            return out;
-        }
-        while (st.step_row()) {
+        while (st && st.step_row()) {
             out.push_back({st.text(0), st.text(1), st.text(2), static_cast<CardKind>(st.i32(3)), st.i64(4)});
         }
         return out;
@@ -725,49 +744,23 @@ namespace lyren {
         const int64_t ts = unix_now(now);
         const int64_t ms = unix_timestamp<std::chrono::milliseconds>();
         std::string id = std::format("pl_{}_{}", ms, next_playlist_seq_++);
-        std::string cover;
+        std::string_view cover;
         for (const auto &t : initial) {
             if (!t.cover.empty()) {
                 cover = t.cover;
                 break;
             }
         }
-        exec("BEGIN IMMEDIATE;");
+        Txn tx(db_);
+        if (!tx) {
+            return {};
+        }
         Stmt ins(db_, "INSERT INTO local_playlists(id, name, cover, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5);");
-        bool ok = false;
-        if (ins) {
-            ins.bind(1, id);
-            ins.bind(2, name);
-            ins.bind(3, cover);
-            ins.bind(4, ts);
-            ins.bind(5, ts);
-            ok = ins.step_done();
-        }
+        bool ok = ins.run(std::string_view(id), name, cover, ts, ts);
         if (ok && !initial.empty()) {
-            Stmt add(db_, "INSERT INTO local_playlist_tracks(playlist_id, position, source_id, track_id, track_json) VALUES(?1, ?2, ?3, ?4, ?5);");
-            std::unordered_set<std::string> seen;
-            int pos = 0;
-            for (const auto &t : initial) {
-                if (t.id.empty()) {
-                    continue;
-                }
-                const std::string sid = source_id(t.source, t.instance);
-                if (!seen.insert(sid + ":" + t.id).second) {
-                    continue;
-                }
-                if (add) {
-                    add.reset();
-                    add.bind(1, id);
-                    add.bind(2, pos++);
-                    add.bind(3, sid);
-                    add.bind(4, t.id);
-                    add.bind(5, encode_track(t));
-                    add.step_done();
-                }
-            }
+            ok = insert_local_playlist_tracks(db_, id, initial, 0);
         }
-        exec(ok ? "COMMIT;" : "ROLLBACK;");
-        if (ok) {
+        if (ok && tx.commit()) {
             ++playlists_serial_;
             return id;
         }
@@ -780,13 +773,7 @@ namespace lyren {
             return false;
         }
         Stmt st(db_, "UPDATE local_playlists SET name = ?1, updated_at = ?2 WHERE id = ?3;");
-        if (!st) {
-            return false;
-        }
-        st.bind(1, name);
-        st.bind(2, unix_now(now));
-        st.bind(3, id);
-        if (st.step_done() && sqlite3_changes(db_) > 0) {
+        if (st.run(name, unix_now(now), id) && sqlite3_changes(db_) > 0) {
             ++playlists_serial_;
             return true;
         }
@@ -798,11 +785,7 @@ namespace lyren {
             return false;
         }
         Stmt st(db_, "DELETE FROM local_playlists WHERE id = ?1;");
-        if (!st) {
-            return false;
-        }
-        st.bind(1, id);
-        if (st.step_done() && sqlite3_changes(db_) > 0) {
+        if (st.run(id) && sqlite3_changes(db_) > 0) {
             ++playlists_serial_;
             return true;
         }
@@ -815,10 +798,7 @@ namespace lyren {
                      "FROM local_playlists p "
                      "LEFT JOIN local_playlist_tracks t ON t.playlist_id = p.id "
                      "GROUP BY p.id ORDER BY p.updated_at DESC, p.created_at DESC;");
-        if (!st) {
-            return out;
-        }
-        while (st.step_row()) {
+        while (st && st.step_row()) {
             out.push_back({st.text(0), st.text(1), st.text(2), st.i32(3), st.i64(4), st.i64(5)});
         }
         return out;
@@ -876,7 +856,7 @@ namespace lyren {
                 next_pos = std::max(next_pos, st.i32(2) + 1);
             }
         }
-        std::vector<const Track *> to_add;
+        std::vector<Track> to_add;
         to_add.reserve(tracks.size());
         std::string_view new_cover;
         for (const auto &t : tracks) {
@@ -884,41 +864,37 @@ namespace lyren {
                 continue;
             }
             if (seen.insert(source_id(t.source, t.instance) + ":" + t.id).second) {
-                to_add.push_back(&t);
+                to_add.push_back(t);
                 if (current_cover.empty() && new_cover.empty() && !t.cover.empty()) {
                     new_cover = t.cover;
                 }
             }
         }
-        if (to_add.empty() || !exec("BEGIN IMMEDIATE;")) {
+        if (to_add.empty()) {
+            return 0;
+        }
+        Txn tx(db_);
+        if (!tx) {
             return 0;
         }
         Stmt add(db_, "INSERT INTO local_playlist_tracks(playlist_id, position, source_id, track_id, track_json) VALUES(?1, ?2, ?3, ?4, ?5);");
         Stmt up(db_, "UPDATE local_playlists SET cover = CASE WHEN cover = '' AND ?1 != '' THEN ?1 ELSE cover END, updated_at = ?2 WHERE id = ?3;");
         bool ok = add && up;
-        for (const Track *t : to_add) {
+        std::string json_buf;
+        for (const auto &t : to_add) {
             if (!ok) {
                 break;
             }
-            add.reset();
-            add.bind(1, id);
-            add.bind(2, next_pos++);
-            add.bind(3, source_id(t->source, t->instance));
-            add.bind(4, t->id);
-            add.bind(5, encode_track(*t));
-            ok = add.step_done();
+            const std::string sid = source_id(t.source, t.instance);
+            ok = add.run(id, next_pos++, std::string_view(sid), std::string_view(t.id), encode_track(t, json_buf));
         }
         if (ok) {
-            up.bind(1, new_cover);
-            up.bind(2, unix_now(now));
-            up.bind(3, id);
-            ok = up.step_done() && sqlite3_changes(db_) > 0;
+            ok = up.run(new_cover, unix_now(now), id) && sqlite3_changes(db_) > 0;
         }
-        if (ok && exec("COMMIT;")) {
+        if (ok && tx.commit()) {
             ++playlists_serial_;
             return static_cast<int>(to_add.size());
         }
-        exec("ROLLBACK;");
         return 0;
     }
 
@@ -938,7 +914,8 @@ namespace lyren {
             }
             current_cover = check.text(0);
         }
-        if (!exec("BEGIN IMMEDIATE;")) {
+        Txn tx(db_);
+        if (!tx) {
             return 0;
         }
         Stmt del(db_, "DELETE FROM local_playlist_tracks WHERE playlist_id = ?1 AND source_id = ?2 AND track_id = ?3;");
@@ -949,11 +926,8 @@ namespace lyren {
             if (!ok || t.id.empty()) {
                 continue;
             }
-            del.reset();
-            del.bind(1, id);
-            del.bind(2, source_id(t.source, t.instance));
-            del.bind(3, t.id);
-            ok = del.step_done();
+            const std::string sid = source_id(t.source, t.instance);
+            ok = del.run(id, std::string_view(sid), std::string_view(t.id));
             if (ok) {
                 const int n = sqlite3_changes(db_);
                 removed += n;
@@ -963,83 +937,95 @@ namespace lyren {
             }
         }
         if (!ok || removed == 0) {
-            exec("ROLLBACK;");
             return 0;
         }
-        std::string next_cover = current_cover;
-        if (cover_dirty) {
-            next_cover.clear();
-            Stmt scan(db_, "SELECT track_json FROM local_playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC;");
-            if (scan) {
-                scan.bind(1, id);
-                while (scan.step_row()) {
-                    if (auto t = decode_track(scan.text_view(0)); t && !t->cover.empty()) {
-                        next_cover = std::move(t->cover);
-                        break;
-                    }
-                }
-            }
-        }
+        std::string next_cover = cover_dirty ? first_non_empty_cover(db_, id) : current_cover;
         Stmt up(db_, "UPDATE local_playlists SET cover = ?1, updated_at = ?2 WHERE id = ?3;");
-        ok = static_cast<bool>(up);
-        if (ok) {
-            up.bind(1, next_cover);
-            up.bind(2, unix_now(now));
-            up.bind(3, id);
-            ok = up.step_done() && sqlite3_changes(db_) > 0;
-        }
-        if (ok && exec("COMMIT;")) {
+        if (up.run(std::string_view(next_cover), unix_now(now), id) && sqlite3_changes(db_) > 0 && tx.commit()) {
             ++playlists_serial_;
             return removed;
         }
-        exec("ROLLBACK;");
         return 0;
+    }
+
+    bool Store::move_local_playlist_track(std::string_view id, int from, int to, int64_t now) {
+        if (!db_ || id.empty() || from < 0 || to < 0 || from == to) {
+            return false;
+        }
+        Txn tx(db_);
+        if (!tx) {
+            return false;
+        }
+        std::vector<int> positions;
+        {
+            Stmt st(db_, "SELECT position FROM local_playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC;");
+            if (!st) {
+                return false;
+            }
+            st.bind(1, id);
+            while (st.step_row()) {
+                positions.push_back(st.i32(0));
+            }
+        }
+        const int n = static_cast<int>(positions.size());
+        if (from >= n || to >= n) {
+            return false;
+        }
+        // Shift affected positions in collision-free order (zero JSON decode/encode).
+        Stmt mv(db_, "UPDATE local_playlist_tracks SET position = ?1 WHERE playlist_id = ?2 AND position = ?3;");
+        bool ok = mv.run(-1, id, positions[static_cast<size_t>(from)]);
+        if (from < to) {
+            for (int k = from + 1; ok && k <= to; ++k) {
+                ok = mv.run(positions[static_cast<size_t>(k - 1)], id, positions[static_cast<size_t>(k)]);
+            }
+        } else {
+            for (int k = from - 1; ok && k >= to; --k) {
+                ok = mv.run(positions[static_cast<size_t>(k + 1)], id, positions[static_cast<size_t>(k)]);
+            }
+        }
+        if (ok) {
+            ok = mv.run(positions[static_cast<size_t>(to)], id, -1);
+        }
+        if (ok) {
+            if (from == 0 || to == 0) {
+                const std::string cover = first_non_empty_cover(db_, id);
+                Stmt up(db_, "UPDATE local_playlists SET cover = ?1, updated_at = ?2 WHERE id = ?3;");
+                ok = up.run(std::string_view(cover), unix_now(now), id) && sqlite3_changes(db_) > 0;
+            } else {
+                Stmt up(db_, "UPDATE local_playlists SET updated_at = ?1 WHERE id = ?2;");
+                ok = up.run(unix_now(now), id) && sqlite3_changes(db_) > 0;
+            }
+        }
+        if (ok && tx.commit()) {
+            ++playlists_serial_;
+            return true;
+        }
+        return false;
     }
 
     bool Store::replace_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now) {
         if (!db_ || id.empty()) {
             return false;
         }
-        std::string cover;
+        std::string_view cover;
         for (const auto &t : tracks) {
             if (!t.cover.empty()) {
                 cover = t.cover;
                 break;
             }
         }
-        exec("BEGIN IMMEDIATE;");
+        Txn tx(db_);
+        if (!tx) {
+            return false;
+        }
         Stmt del(db_, "DELETE FROM local_playlist_tracks WHERE playlist_id = ?1;");
-        if (del) {
-            del.bind(1, id);
-            del.step_done();
-        }
-        Stmt add(db_, "INSERT INTO local_playlist_tracks(playlist_id, position, source_id, track_id, track_json) VALUES(?1, ?2, ?3, ?4, ?5);");
-        int pos = 0;
-        for (const auto &t : tracks) {
-            if (t.id.empty() || !add) {
-                continue;
-            }
-            add.reset();
-            add.bind(1, id);
-            add.bind(2, pos++);
-            add.bind(3, source_id(t.source, t.instance));
-            add.bind(4, t.id);
-            add.bind(5, encode_track(t));
-            add.step_done();
-        }
         Stmt up(db_, "UPDATE local_playlists SET cover = ?1, updated_at = ?2 WHERE id = ?3;");
-        bool ok = false;
-        if (up) {
-            up.bind(1, cover);
-            up.bind(2, unix_now(now));
-            up.bind(3, id);
-            ok = up.step_done() && sqlite3_changes(db_) > 0;
-        }
-        exec(ok ? "COMMIT;" : "ROLLBACK;");
-        if (ok) {
+        const bool ok = del.run(id) && insert_local_playlist_tracks(db_, id, tracks, 0) && up.run(cover, unix_now(now), id) && sqlite3_changes(db_) > 0;
+        if (ok && tx.commit()) {
             ++playlists_serial_;
+            return true;
         }
-        return ok;
+        return false;
     }
 
     void Store::load_local_tracks(std::function_ref<void(Track, FileStamp)> add) const {
@@ -1055,7 +1041,8 @@ namespace lyren {
         if (changed.empty() && removed.empty()) {
             return true;
         }
-        if (!exec("BEGIN IMMEDIATE;")) {
+        Txn tx(db_);
+        if (!tx) {
             return false;
         }
         Stmt del(db_, "DELETE FROM local_tracks WHERE path = ?1;");
@@ -1065,26 +1052,16 @@ namespace lyren {
             if (!ok) {
                 break;
             }
-            del.reset();
-            del.bind(1, path);
-            ok = del.step_done();
+            ok = del.run(std::string_view(path));
         }
+        std::string json_buf;
         for (const auto &[track, stamp] : changed) {
             if (!ok) {
                 break;
             }
-            up.reset();
-            up.bind(1, track.id);
-            up.bind(2, stamp.mtime);
-            up.bind(3, stamp.size);
-            up.bind(4, encode_track(track));
-            ok = up.step_done();
+            ok = up.run(std::string_view(track.id), stamp.mtime, stamp.size, encode_track(track, json_buf));
         }
-        if (ok && exec("COMMIT;")) {
-            return true;
-        }
-        exec("ROLLBACK;");
-        return false;
+        return ok && tx.commit();
     }
 
     void Store::clear_local_tracks() {

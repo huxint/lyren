@@ -215,6 +215,11 @@ namespace lyren::ui {
         float spring(Id id, float target, float response_ms = 280, float bounce = 0) {
             return static_cast<float>(spring_d(id, static_cast<double>(target), response_ms, bounce));
         }
+        // Seeds the spring at initial on first encounter, then springs towards target.
+        float spring_from(Id id, float initial, float target, float response_ms = 280, float bounce = 0) {
+            springs_.try_emplace(id, Following{{static_cast<double>(initial)}, static_cast<double>(target), now, frame_});
+            return spring(id, target, response_ms, bounce);
+        }
         // Zero-rest spring: avoids storing resting widgets and springs from 0 when activated.
         float spring_zero(Id id, float target, float response_ms = 280, float bounce = 0);
         // A spring's value as of its last call, or fallback before the first.

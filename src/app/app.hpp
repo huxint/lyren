@@ -100,6 +100,8 @@ namespace lyren {
         void request_redraw();
         template <class Prepare>
         void present(Surface &surf, uint32_t bw, uint32_t bh, bool force, Prepare &&prepare);
+        template <class Pass>
+        bool run_passes(Surface &surf, Pass &&pass);
         void render();
         ui::Rect build(double now);
         // stage: how far the now-playing stage is up; the title bar keeps only the window buttons on it.

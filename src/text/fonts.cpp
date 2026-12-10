@@ -202,6 +202,8 @@ namespace lyren::text {
             FcConfig *cfg = FcInitLoadConfigAndFonts();
             const auto latin_fam = lyren::trim(spec.latin), cjk_fam = lyren::trim(spec.cjk), numeric_fam = lyren::trim(spec.numeric), lyrics_fam = lyren::trim(spec.lyrics);
 
+            StringHashMap<int> face_by_key;
+            std::string key_buf;
             auto intern = [&](FcPattern *p, bool want_color = false) -> int {
                 FcChar8 *file = nullptr;
                 FcBool color = FcFalse;
@@ -212,16 +214,19 @@ namespace lyren::text {
                 }
                 FcPatternGetInteger(p, FC_INDEX, 0, &index);
                 const std::string_view path(reinterpret_cast<const char *>(file));
-                auto it = std::ranges::find_if(faces_, [&](const Face &f) {
-                    return f.path == path && f.index == index;
-                });
-                if (it == faces_.end()) {
-                    FcCharSet *cs = nullptr;
-                    FcPatternGetCharSet(p, FC_CHARSET, 0, &cs);
-                    faces_.push_back({.path = std::string(path), .index = index, .coverage = cs ? copy_coverage(cs) : Coverage{}, .color = want_color});
-                    return static_cast<int>(faces_.size() - 1);
+                key_buf.clear();
+                key_buf.append(path);
+                key_buf.push_back('\0');
+                key_buf.append(std::to_string(index));
+                if (auto it = face_by_key.find(key_buf); it != face_by_key.end()) {
+                    return it->second;
                 }
-                return static_cast<int>(it - faces_.begin());
+                FcCharSet *cs = nullptr;
+                FcPatternGetCharSet(p, FC_CHARSET, 0, &cs);
+                const int idx = static_cast<int>(faces_.size());
+                faces_.push_back({.path = std::string(path), .index = index, .coverage = cs ? copy_coverage(cs) : Coverage{}, .color = want_color});
+                face_by_key.emplace(key_buf, idx);
+                return idx;
             };
 
             auto match_one = [&](std::string_view fam, const char *lang, int wt, bool color = false) {
@@ -253,9 +258,20 @@ namespace lyren::text {
                         chain.push_back(static_cast<uint16_t>(idx));
                     }
                 }
-                append_sort(chain, cjk_fam, "zh-cn", wt);
-                if (latin_fam != cjk_fam) {
-                    append_sort(chain, latin_fam, "en", wt);
+                if (w == 0) {
+                    // Only run expensive FcFontSort for the regular weight; medium/semibold resolve their
+                    // primary faces via FcFontMatch and share the regular fallback tail for rare glyphs.
+                    append_sort(chain, cjk_fam, "zh-cn", wt);
+                    if (latin_fam != cjk_fam) {
+                        append_sort(chain, latin_fam, "en", wt);
+                    }
+                } else {
+                    chain.reserve(chain.size() + chains_[0].size());
+                    for (uint16_t idx : chains_[0]) {
+                        if (chain.size() < 256 && !std::ranges::contains(chain, idx)) {
+                            chain.push_back(idx);
+                        }
+                    }
                 }
                 if (!numeric_fam.empty()) {
                     numeric_[w] = mono_[w] = match_one(numeric_fam, is_generic(numeric_fam) ? "en" : nullptr, wt);

@@ -1103,59 +1103,42 @@ namespace lyren::qishui {
 
     Task<Result<std::pair<Card, std::vector<Card>>>> Qishui::user_playlists(std::string uid) {
         using Library = std::pair<Card, std::vector<Card>>;
+        auto collect = [](bool owned, bool likes_only) {
+            return [owned, likes_only](std::span<const Json> items, Library &out) -> Result<void> {
+                for (const auto &item : items) {
+                    const bool is_liked = json::number(json::field(item, "type")) == 1;
+                    if (likes_only && !is_liked) {
+                        continue;
+                    }
+                    auto parsed = card(item, CardKind::playlist, owned);
+                    if (!parsed) {
+                        return std::unexpected(parsed.error());
+                    }
+                    if (is_liked) {
+                        out.first = std::move(*parsed);
+                        out.first.owned = out.first.collectable = out.first.commentable = false;
+                    } else {
+                        if (!owned) {
+                            parsed->owned = true;
+                        }
+                        out.second.push_back(std::move(*parsed));
+                    }
+                }
+                return {};
+            };
+        };
         if (!uid.empty() && uid != client.get("user_id")) {
             co_return co_await read_pages(client, "/luna/pc/user/playlist", "playlists", {{"user_id", std::move(uid)}, {"scene", "aweme_user_profile"}},
-                                          Library{Card{.source = Source::qishui, .commentable = false}, {}}, [](std::span<const Json> items, Library &out) -> Result<void> {
-                                              for (const auto &item : items) {
-                                                  auto parsed = card(item, CardKind::playlist);
-                                                  if (!parsed) {
-                                                      return std::unexpected(parsed.error());
-                                                  }
-                                                  if (json::number(json::field(item, "type")) == 1) {
-                                                      out.first = std::move(*parsed);
-                                                      out.first.owned = out.first.collectable = out.first.commentable = false;
-                                                  } else {
-                                                      parsed->owned = true;
-                                                      out.second.push_back(std::move(*parsed));
-                                                  }
-                                              }
-                                              return {};
-                                          });
+                                          Library{Card{.source = Source::qishui, .commentable = false}, {}}, collect(false, false));
         }
-        auto result = co_await ok(co_await read_pages(client, "/luna/pc/me/playlist", "playlists", {}, Library{Card{.source = Source::qishui, .commentable = false}, {}},
-                                                      [](std::span<const Json> items, Library &out) -> Result<void> {
-                                                          for (const auto &item : items) {
-                                                              auto parsed = card(item, CardKind::playlist, true);
-                                                              if (!parsed) {
-                                                                  return std::unexpected(parsed.error());
-                                                              }
-                                                              if (json::number(json::field(item, "type")) == 1) {
-                                                                  out.first = std::move(*parsed);
-                                                                  out.first.owned = out.first.collectable = out.first.commentable = false;
-                                                              } else {
-                                                                  out.second.push_back(std::move(*parsed));
-                                                              }
-                                                          }
-                                                          return {};
-                                                      }));
+        auto result = co_await ok(
+            co_await read_pages(client, "/luna/pc/me/playlist", "playlists", {}, Library{Card{.source = Source::qishui, .commentable = false}, {}}, collect(true, false)));
         const std::string owner_id = uid.empty() ? client.get("user_id") : uid;
         if (result.first.id.empty() && !owner_id.empty()) {
             // The system likes playlist is exposed by the user catalogue, not always by the created-list catalogue.
-            result.first = co_await ok(co_await read_pages(client, "/luna/pc/user/playlist", "playlists", {{"user_id", owner_id}, {"scene", "aweme_user_profile"}},
-                                                           Card{.source = Source::qishui, .commentable = false}, [](std::span<const Json> items, Card &out) -> Result<void> {
-                                                               for (const auto &item : items) {
-                                                                   if (json::number(json::field(item, "type")) != 1) {
-                                                                       continue;
-                                                                   }
-                                                                   auto parsed = card(item, CardKind::playlist);
-                                                                   if (!parsed) {
-                                                                       return std::unexpected(parsed.error());
-                                                                   }
-                                                                   out = std::move(*parsed);
-                                                                   out.owned = out.collectable = out.commentable = false;
-                                                               }
-                                                               return {};
-                                                           }));
+            auto liked_only = co_await ok(co_await read_pages(client, "/luna/pc/user/playlist", "playlists", {{"user_id", owner_id}, {"scene", "aweme_user_profile"}},
+                                                              Library{Card{.source = Source::qishui, .commentable = false}, {}}, collect(false, true)));
+            result.first = std::move(liked_only.first);
         }
         auto saved = co_await ok(co_await collected_playlists());
         auto &playlists = result.second;
@@ -1276,21 +1259,23 @@ namespace lyren::qishui {
         return write("/luna/pc/me/playlist/delete", Json{{"playlist_ids", Json::array_t{Json(std::move(id))}}});
     }
 
-    Task<Result<void>> Qishui::edit_playlist(std::string id, std::vector<Track> tracks, bool add) {
-        Json items = Json::array_t{};
-        for (auto &track : tracks) {
-            items.get_array().push_back(Json{{"id", std::move(track.id)}, {"type", "track"}});
+    namespace {
+        Json::array_t track_media_refs(std::span<const Track> tracks) {
+            Json::array_t items;
+            items.reserve(tracks.size());
+            for (const auto &track : tracks) {
+                items.push_back(Json{{"id", track.id}, {"type", "track"}});
+            }
+            return items;
         }
-        return write(std::string("/luna/pc/me/playlist/media/") + (add ? "append" : "delete"), Json{{"playlist_id", std::move(id)}, {"media", std::move(items)}});
+    } // namespace
+
+    Task<Result<void>> Qishui::edit_playlist(std::string id, std::vector<Track> tracks, bool add) {
+        return write(std::string("/luna/pc/me/playlist/media/") + (add ? "append" : "delete"), Json{{"playlist_id", std::move(id)}, {"media", track_media_refs(tracks)}});
     }
 
     Task<Result<void>> Qishui::reorder_playlist(std::string id, std::vector<Track> tracks) {
-        Json::array_t order;
-        order.reserve(tracks.size());
-        for (const auto &track : tracks) {
-            order.push_back(Json{{"id", track.id}, {"type", "track"}});
-        }
-        return write("/luna/me/playlist/media/sort", Json{{"playlist_id", std::move(id)}, {"media", std::move(order)}});
+        return write("/luna/me/playlist/media/sort", Json{{"playlist_id", std::move(id)}, {"media", track_media_refs(tracks)}});
     }
 
     Task<Result<std::vector<Track>>> Qishui::recent_plays() {

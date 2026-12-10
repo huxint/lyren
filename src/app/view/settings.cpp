@@ -123,6 +123,14 @@ namespace lyren {
             return ui.toggle(tid, {rr.right() - 64, rr.y + (rr.h - 24) / 2, 44, 24}, on);
         }
 
+        void bool_setting(std::string_view id, std::string_view title, std::string_view hint, bool current, std::string_view section, std::string_view key, bool first, bool last,
+                          bool enabled = true) {
+            bool on = current;
+            if (toggle(id, title, hint, on, first, last, enabled)) {
+                page.shell_.set_setting(section, key, on ? "true" : "false");
+            }
+        }
+
         bool segmented(std::string_view id, std::string_view title, std::string_view hint, std::span<const std::string_view> labels, int &selected, bool first, bool last) {
             auto &p = ui.painter();
             const auto &t = ui.theme();
@@ -151,9 +159,14 @@ namespace lyren {
             return ui.segmented(ui.id(id), {rr.right() - 20 - cw, rr.y + (rr.h - 32) / 2, cw, 32}, labels, selected);
         }
 
-        template <class Display>
+        struct Noop {
+            void operator()(auto &&...) const {}
+        };
+
+        template <class Display, class OnChange = Noop, class OnCommit = Noop>
         void slider(std::string_view id, std::string_view title, std::string_view hint, double current, double low, double high, double step, Display &&display,
-                    std::string_view section, std::string_view key, bool first, bool last) {
+                    std::string_view section, std::string_view key, bool first, bool last, float alpha = 1.f, bool enabled = true, float label_w = 46.f, OnChange &&on_change = {},
+                    OnCommit &&on_commit = {}) {
             const auto &t = ui.theme();
             const Rect rr = row(64, first, last);
             const ui::Id slider_id = ui.id(id);
@@ -162,17 +175,22 @@ namespace lyren {
                 return;
             }
             const float cw = std::min(260.f, w * 0.48f);
-            caption(rr, title, hint, cw);
+            caption(rr, title, hint, cw, alpha);
+            Fade dim(ui.painter(), alpha);
+            ui::Enabled live(ui, enabled, 1);
             auto draft = page.sliders_.find(id);
             float value = draft == page.sliders_.end() ? static_cast<float>((current - low) / (high - low)) : draft->second;
-            if (ui.slider(slider_id, {rr.right() - 20 - cw, rr.y + (rr.h - 18) / 2, cw - 52, 18}, value)) {
-                page.sliders_[id] = value;
-            }
+            const bool changed = ui.slider(slider_id, {rr.right() - 20 - cw, rr.y + (rr.h - 18) / 2, cw - label_w - 6.f, 18}, value);
             const double result = std::round((low + static_cast<double>(value) * (high - low)) / step) * step;
-            ui.label({rr.right() - 20 - 46, rr.y, 46, rr.h}, display(result), t.style(type::label, t.text_dim, text::tabular_nums), Align::right);
+            if (changed) {
+                page.sliders_[id] = value;
+                on_change(result);
+            }
+            ui.label({rr.right() - 20 - label_w, rr.y, label_w, rr.h}, display(result), t.style(type::label, t.text_dim, text::tabular_nums), Align::right);
             if (!ui.is_active(slider_id) && page.sliders_.contains(id)) {
-                page.shell_.set_setting(section, key, std::format("{:.2f}", result));
+                page.shell_.set_setting(section, key, step >= 0.5 ? std::format("{:.1f}", result) : std::format("{:.2f}", result));
                 page.sliders_.erase(id);
+                on_commit();
             }
         }
 
@@ -594,14 +612,8 @@ namespace lyren {
             }
             u.pop_id();
             const ui::Color list_bg = t.elevated.mix(t.text, (t.dark ? 0.06f : 0.045f) * 0.45f);
-            if (off > 0.5f) {
-                const float g = std::clamp(off / 16.f, 0.f, 1.f);
-                p.gradient({view.x, view.y, view.w, 12.f}, list_bg.with_alpha(0.95f * g), list_bg.with_alpha(0));
-            }
-            if (const float rem = content_h - (off + view.h); rem > 0.5f) {
-                const float g = std::clamp(rem / 16.f, 0.f, 1.f);
-                p.gradient({view.x, view.bottom() - 12.f, view.w, 12.f}, list_bg.with_alpha(0), list_bg.with_alpha(0.95f * g));
-            }
+            scroll_fade(p, view, list_bg, off, 12.f, 0.95f);
+            scroll_fade(p, view, list_bg, content_h - (off + view.h), 12.f, 0.95f, true);
             u.end_scroll();
 
             // Resolve which font to showcase in the live specimen card: keyboard > hovered > staged draft.
@@ -952,10 +964,7 @@ namespace lyren {
             stored = total_h;
             ui.redraw();
         }
-        if (off > 0.5f && t.surface.a > 0.9f) {
-            const float g = std::clamp(off / 16.f, 0.f, 1.f);
-            p.gradient({viewport.x, viewport.y, viewport.w, 14}, t.surface.with_alpha(0.95f * g), t.surface.with_alpha(0));
-        }
+        scroll_fade(p, viewport, t.surface, off, 14.f, 0.95f);
         ui.end_scroll();
     }
 
@@ -1194,13 +1203,8 @@ namespace lyren {
                 ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
             }
         }
-        {
-            bool passthrough = env_.config.playback.rate_passthrough;
-            if (rows.toggle("rate-passthrough", lyren::tr("Match track sample rate"), lyren::tr("Request PipeWire to follow each track's sample rate"), passthrough, false,
-                            false)) {
-                shell_.set_setting("playback", "rate_passthrough", passthrough ? "true" : "false");
-            }
-        }
+        rows.bool_setting("rate-passthrough", lyren::tr("Match track sample rate"), lyren::tr("Request PipeWire to follow each track's sample rate"),
+                          env_.config.playback.rate_passthrough, "playback", "rate_passthrough", false, false);
         {
             const std::array<std::string_view, 5> cf_labels{lyren::tr("Off"), "2s", "4s", "6s", "8s"};
             int cf_idx = static_cast<int>(std::ranges::find(crossfade_seconds, env_.config.playback.crossfade) - crossfade_seconds.begin());
@@ -1232,21 +1236,12 @@ namespace lyren {
         if (rows.toggle("trial", lyren::tr("Skip previews"), lyren::tr("Pass over songs that only play a short clip"), skip, true, false)) {
             shell_.set_setting("playback", "trial", skip ? "\"skip\"" : "\"play\"");
         }
-        bool auto_fallback = env_.config.playback.auto_fallback;
-        if (rows.toggle("auto-fallback", lyren::tr("Auto source fallback"), lyren::tr("Match and play from another platform when a song is unavailable"), auto_fallback, false,
-                        false)) {
-            shell_.set_setting("playback", "auto_fallback", auto_fallback ? "true" : "false");
-        }
-        bool lyric_fallback = env_.config.playback.lyric_fallback;
-        if (rows.toggle("lyric-fallback", lyren::tr("Cross-platform lyrics fallback"), lyren::tr("Look up lyrics or word timing on other platforms when missing"), lyric_fallback,
-                        false, false)) {
-            shell_.set_setting("playback", "lyric_fallback", lyric_fallback ? "true" : "false");
-        }
+        rows.bool_setting("auto-fallback", lyren::tr("Auto source fallback"), lyren::tr("Match and play from another platform when a song is unavailable"),
+                          env_.config.playback.auto_fallback, "playback", "auto_fallback", false, false);
+        rows.bool_setting("lyric-fallback", lyren::tr("Cross-platform lyrics fallback"), lyren::tr("Look up lyrics or word timing on other platforms when missing"),
+                          env_.config.playback.lyric_fallback, "playback", "lyric_fallback", false, false);
         const bool has_dislikes = browser_.supports(Page::dislikes, browser_.active(), browser_.active_key().instance);
-        bool normalize = norm_now;
-        if (rows.toggle("normalize", lyren::tr("Volume normalization"), lyren::tr("Even out loudness between songs"), normalize, false, !has_dislikes)) {
-            shell_.set_setting("playback", "normalize", normalize ? "true" : "false");
-        }
+        rows.bool_setting("normalize", lyren::tr("Volume normalization"), lyren::tr("Even out loudness between songs"), norm_now, "playback", "normalize", false, !has_dislikes);
         if (has_dislikes &&
             rows.button("open-dislikes", lyren::tr("Disliked"), lyren::tr("Manage what you hear in recommendations"), lyren::tr("Open"), "thumbs-down", false, true)) {
             browser_.open(Page::dislikes);
@@ -1391,32 +1386,19 @@ namespace lyren {
         }
 
         // Preamp slider (live preview while dragging, commits on release).
-        {
-            const Rect rr = rows.row(64, false, true);
-            const float cw = std::min(260.f, rows.w * 0.48f);
-            rows.caption(rr, lyren::tr("Preamp"), lyren::tr("Adjust overall level before equalization"), cw, body_a);
-            Fade dim(p, body_a);
-            ui::Enabled live(ui, eq_cfg.enabled, 1);
-
-            constexpr double low = audio::eq_min_db, high = audio::eq_max_db, step = 0.5;
-            const std::string_view key = "eq-preamp";
-            auto draft = sliders_.find(key);
-            float value = draft == sliders_.end() ? static_cast<float>((active_eq.preamp - low) / (high - low)) : draft->second;
-            const ui::Id slider_id = ui.id(key);
-            const bool changed = ui.slider(slider_id, {rr.right() - 20 - cw, rr.y + (rr.h - 18) / 2, cw - 60, 18}, value);
-            const double result = std::round((low + static_cast<double>(value) * (high - low)) / step) * step;
-            if (changed) {
-                sliders_[key] = value;
-                active_eq.preamp = static_cast<float>(result);
+        rows.slider(
+            "eq-preamp", lyren::tr("Preamp"), lyren::tr("Adjust overall level before equalization"), active_eq.preamp, audio::eq_min_db, audio::eq_max_db, 0.5,
+            [](double v) {
+                return small_format<24>("{:+.1f} dB", v);
+            },
+            "playback.eq", "preamp", false, true, body_a, eq_cfg.enabled, 54.f,
+            [&](double v) {
+                active_eq.preamp = static_cast<float>(v);
                 playback_.preview_eq(active_eq);
-            }
-            ui.label({rr.right() - 20 - 54, rr.y, 54, rr.h}, small_format<24>("{:+.1f} dB", result), t.style(type::label, t.text_dim, text::tabular_nums), Align::right);
-            if (!ui.is_active(slider_id) && sliders_.contains(key)) {
-                shell_.set_setting("playback.eq", "preamp", std::format("{:.1f}", result));
-                sliders_.erase(key);
+            },
+            [&] {
                 playback_.preview_eq(env_.config.playback.eq.to_settings());
-            }
-        }
+            });
     }
 
     void SettingsPage::lyrics_tab(ui::Ui &ui, Rows &rows) {
@@ -1529,10 +1511,8 @@ namespace lyren {
             if (rows.toggle("outline", lyren::tr("Outline"), lyren::tr("Keeps the words readable over bright wallpapers"), outlined, false, false)) {
                 shell_.set_setting("desktop_lyrics", "outline", outlined ? outline_on : outline_off);
             }
-            bool auto_hide = lyric_opts.auto_hide;
-            if (rows.toggle("lyric-auto-hide", lyren::tr("Auto-hide"), lyren::tr("Fade out when paused or without lyrics"), auto_hide, false, true)) {
-                shell_.set_setting("desktop_lyrics", "auto_hide", auto_hide ? "true" : "false");
-            }
+            rows.bool_setting("lyric-auto-hide", lyren::tr("Auto-hide"), lyren::tr("Fade out when paused or without lyrics"), lyric_opts.auto_hide, "desktop_lyrics", "auto_hide",
+                              false, true);
         } else {
             ui.push_id(ui.id("island-preview"));
             const float open = std::clamp(ui.spring_value(ui.id("island-open"), 0), 0.f, 1.2f);
@@ -1551,19 +1531,12 @@ namespace lyren {
             }
             ui.pop_id();
 
-            bool cover_on = island_options.cover;
-            if (rows.toggle("island-cover", lyren::tr("Cover"), lyren::tr("The album cover at the start of the island"), cover_on, false, false)) {
-                shell_.set_setting("desktop_lyrics.island", "cover", cover_on ? "true" : "false");
-            }
-            bool ring = island_options.cover && island_options.progress;
-            if (rows.toggle("island-ring", lyren::tr("Progress ring"), island_options.cover ? lyren::tr("Playback progress around the cover") : lyren::tr("Needs the cover"), ring,
-                            false, false, island_options.cover)) {
-                shell_.set_setting("desktop_lyrics.island", "progress", ring ? "true" : "false");
-            }
-            bool trans = island_options.translation;
-            if (rows.toggle("island-translation", lyren::tr("Translation"), lyren::tr("Show translation when expanded"), trans, false, true)) {
-                shell_.set_setting("desktop_lyrics.island", "translation", trans ? "true" : "false");
-            }
+            rows.bool_setting("island-cover", lyren::tr("Cover"), lyren::tr("The album cover at the start of the island"), island_options.cover, "desktop_lyrics.island", "cover",
+                              false, false);
+            rows.bool_setting("island-ring", lyren::tr("Progress ring"), island_options.cover ? lyren::tr("Playback progress around the cover") : lyren::tr("Needs the cover"),
+                              island_options.cover && island_options.progress, "desktop_lyrics.island", "progress", false, false, island_options.cover);
+            rows.bool_setting("island-translation", lyren::tr("Translation"), lyren::tr("Show translation when expanded"), island_options.translation, "desktop_lyrics.island",
+                              "translation", false, true);
         }
 
         // Shared desktop lyrics settings: opacity and target display output.
@@ -1813,19 +1786,12 @@ namespace lyren {
         if (rows.segmented("gpu", lyren::tr("Graphics"), lyren::tr("Takes effect after a restart"), gpus, gpu, false, false)) {
             shell_.set_setting("gpu", "device", gpu == 0 ? "\"integrated\"" : "\"discrete\"");
         }
-        bool close_bg = env_.config.interface.close_to_background;
-        if (rows.toggle("close-to-background", lyren::tr("Close to background"), lyren::tr("Keep playing in the background when the window closes"), close_bg, false, false)) {
-            shell_.set_setting("interface", "close_to_background", close_bg ? "true" : "false");
-        }
-        bool track_notif = env_.config.interface.track_notifications;
-        if (rows.toggle("track-notifications", lyren::tr("Track notifications"), lyren::tr("Silent desktop notification on track change when in the background"), track_notif,
-                        false, false)) {
-            shell_.set_setting("interface", "track_notifications", track_notif ? "true" : "false");
-        }
-        bool check_updates = env_.config.interface.check_updates;
-        if (rows.toggle("check-updates", lyren::tr("Automatic update checks"), lyren::tr("Check GitHub Releases for new versions on startup"), check_updates, false, true)) {
-            shell_.set_setting("interface", "check_updates", check_updates ? "true" : "false");
-        }
+        rows.bool_setting("close-to-background", lyren::tr("Close to background"), lyren::tr("Keep playing in the background when the window closes"),
+                          env_.config.interface.close_to_background, "interface", "close_to_background", false, false);
+        rows.bool_setting("track-notifications", lyren::tr("Track notifications"), lyren::tr("Silent desktop notification on track change when in the background"),
+                          env_.config.interface.track_notifications, "interface", "track_notifications", false, false);
+        rows.bool_setting("check-updates", lyren::tr("Automatic update checks"), lyren::tr("Check GitHub Releases for new versions on startup"),
+                          env_.config.interface.check_updates, "interface", "check_updates", false, true);
 
         if (!cache_query_pending_ && (cache_checked_ < 0 || ui.now - cache_checked_ >= 5.0)) {
             cache_query_pending_ = true;

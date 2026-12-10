@@ -97,8 +97,8 @@ namespace lyren::net {
         void run();
         std::chrono::milliseconds apply();
         Id add(std::unique_ptr<Transfer> t, std::chrono::milliseconds delay);
-        void *acquire_easy();
-        void recycle_easy(void *easy, bool clear_cookies);
+        void *acquire_easy(bool with_cookies);
+        void recycle_easy(void *easy, bool with_cookies);
         static void prepare(Transfer &t);
 
         void *multi_;
@@ -110,7 +110,7 @@ namespace lyren::net {
         std::vector<std::unique_ptr<Transfer>> adds_; // waiting for the network thread, some for their start time
         std::vector<Id> cancels_;
         std::unordered_map<Id, std::unique_ptr<Transfer>> live_; // network thread only
-        std::vector<void *> easy_pool_;                          // network thread only: recycled CURL* handles
+        std::array<std::vector<void *>, 2> easy_pool_;           // [0] clean handles, [1] cookie-engine handles
         std::chrono::steady_clock::time_point next_due_ = std::chrono::steady_clock::time_point::max();
     };
 

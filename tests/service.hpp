@@ -15,6 +15,7 @@ namespace lyren::test {
         std::move_only_function<Task<Result<Stream>>(Track, Quality)> on_stream;
         std::move_only_function<Task<Result<std::vector<Card>>>()> on_collected_albums;
         std::move_only_function<Task<Result<std::vector<Track>>>(Card)> on_tracks;
+        std::move_only_function<Task<Result<PlaylistInfo>>(Card)> on_playlist;
         std::move_only_function<Task<Result<AlbumInfo>>(std::string)> on_album;
         std::move_only_function<Task<Result<ArtistInfo>>(std::string)> on_artist;
         std::move_only_function<Task<Result<Batch>>(std::string, int)> on_artist_songs;
@@ -158,6 +159,12 @@ namespace lyren::test {
                 co_return co_await on_tracks(std::move(card));
             }
             co_return std::vector<Track>{song(0), song(1), song(2)};
+        }
+        Task<Result<PlaylistInfo>> playlist(Card card) override {
+            if (on_playlist) {
+                co_return co_await on_playlist(std::move(card));
+            }
+            co_return co_await Provider::playlist(std::move(card));
         }
         Task<Result<AlbumInfo>> album(std::string id) override {
             if (on_album) {

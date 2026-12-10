@@ -39,6 +39,9 @@ namespace lyren::utf8 {
     }
 
     std::size_t prev(std::string_view s, std::size_t i) {
+        if (i > s.size()) {
+            i = s.size();
+        }
         if (i == 0) {
             return 0;
         }
@@ -64,6 +67,14 @@ namespace lyren::utf8 {
         std::size_t cut = max_bytes;
         while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xc0) == 0x80) {
             --cut;
+        }
+        if (cut > 0) {
+            const std::size_t last = prev(s, cut);
+            const unsigned char c = static_cast<unsigned char>(s[last]);
+            const std::size_t need = c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xe ? 3 : (c >> 3) == 0x1e ? 4 : 1;
+            if (last + need > cut) {
+                cut = last;
+            }
         }
         return s.substr(0, cut);
     }

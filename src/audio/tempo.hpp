@@ -71,9 +71,11 @@ namespace lyren::audio {
         uint64_t out_produced_ = 0;
         uint64_t out_pulled_ = 0;
         bool has_prev_ = false;
-        std::vector<float> prev_tail_; // half_ * channels_
-        std::vector<float> analysis_;  // mono reference and search region
-        std::vector<double> prefix_;   // prefix sum of squared search samples for O(1) window energy
+        std::vector<float> prev_tail_;  // half_ * channels_
+        std::vector<float> analysis_;   // mono reference and search region
+        std::vector<float> ref_dec_;    // coarse-decimated contiguous reference for SIMD correlation
+        std::vector<float> search_dec_; // coarse-decimated contiguous search region
+        std::vector<double> prefix_;    // prefix sum of squared samples for O(1) window energy
 
         std::vector<float> out_;
         size_t out_head_ = 0;

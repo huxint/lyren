@@ -130,17 +130,6 @@ namespace lyren {
             }
             return 0;
         }
-
-        static int on_watcher_owner(sd_bus_message *m, void *u, sd_bus_error *) {
-            const char *name = nullptr, *old_owner = nullptr, *new_owner = nullptr;
-            if (sd_bus_message_read(m, "sss", &name, &old_owner, &new_owner) < 0) {
-                return 0;
-            }
-            if (name && std::string_view(name) == watcher_bus && new_owner && *new_owner) {
-                self(u).register_with_watcher();
-            }
-            return 0;
-        }
     };
 
     using TC = TrayCalls;
@@ -181,10 +170,11 @@ namespace lyren {
         if (sd_bus_add_object_vtable(bus.get(), std::out_ptr(tray->sni_slot_), sni_path, sni_iface, sni_vtable, tray.get()) < 0) {
             return nullptr;
         }
-        sd_bus_add_match_async(bus.get(), std::out_ptr(tray->watcher_slot_),
-                               "type='signal',sender='org.freedesktop.DBus',path='/org/freedesktop/"
-                               "DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.kde.StatusNotifierWatcher'",
-                               TC::on_watcher_owner, nullptr, tray.get());
+        tray->watcher_slot_ = bus.watch_owner(watcher_bus, [t = tray.get()](std::string_view, std::string_view new_owner) {
+            if (!new_owner.empty()) {
+                t->register_with_watcher();
+            }
+        });
         tray->register_with_watcher();
         bus.arm();
         return tray;

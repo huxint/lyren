@@ -96,6 +96,8 @@ namespace lyren::gfx {
         }
 
         void wait_idle();
+        // Releases idle pooled host staging buffers (called when UI is idle or hidden to tray).
+        void trim();
 
         // The next draw of t also reads the image back and hands fn premultiplied BGRA rows, tightly packed.
         void capture_next(const Target &t, std::move_only_function<void(const uint8_t *bgra, uint32_t width, uint32_t height)> fn) {

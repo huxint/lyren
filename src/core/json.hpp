@@ -5,6 +5,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -12,6 +13,22 @@
 namespace lyren::json {
 
     using Value = glz::generic_u64;
+
+    inline constexpr glz::opts lax{.error_on_unknown_keys = false, .error_on_missing_keys = false};
+
+    template <class T>
+    bool read_lax(T &out, std::string_view input) {
+        return !glz::read<lax>(out, input);
+    }
+
+    template <class T>
+    std::optional<T> parse_lax(std::string_view input) {
+        T out{};
+        if (!read_lax(out, input)) {
+            return std::nullopt;
+        }
+        return out;
+    }
 
     inline const Value &field(const Value &value, std::string_view key) {
         static const Value empty;

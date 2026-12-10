@@ -261,7 +261,7 @@ namespace lyren::audio {
                         bad = true;
                         return;
                     }
-                    t.sizes.resize(n, fixed);
+                    t.sizes.assign(n, fixed);
                     if (!fixed) {
                         for (auto &s : t.sizes) {
                             s = c.u32();
@@ -376,7 +376,12 @@ namespace lyren::audio {
                 format = {static_cast<uint32_t>(si->sampleRate), static_cast<uint32_t>(si->numChannels)};
                 frame_size_ = static_cast<size_t>(si->frameSize);
                 src_channels_ = format.channels;
-                length = t_.timescale ? t_.duration * format.rate / t_.timescale : 0;
+                if (t_.timescale) {
+                    const unsigned __int128 scaled = (static_cast<unsigned __int128>(t_.duration) * format.rate) / t_.timescale;
+                    length = scaled > std::numeric_limits<uint64_t>::max() ? std::numeric_limits<uint64_t>::max() : static_cast<uint64_t>(scaled);
+                } else {
+                    length = 0;
+                }
                 codec = "aac";
                 return true;
             }
