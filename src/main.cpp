@@ -19,17 +19,18 @@
 #include "gfx/context.hpp"
 #include "media/types.hpp"
 #include "sys/mpris.hpp"
+#include "sys/paths.hpp"
 
 namespace {
     std::optional<std::string> normalize_target(std::string_view arg) {
-        if (arg.starts_with("http://") || arg.starts_with("https://") || arg.starts_with("file://") || lyren::parse_share_url(arg).has_value()) {
+        if (arg.starts_with("http://") || arg.starts_with("https://") || lyren::parse_share_url(arg).has_value()) {
             return std::string(arg);
         }
         std::error_code ec;
-        const std::filesystem::path p(arg);
+        const std::filesystem::path p = lyren::paths::expand_user_path(arg);
         if (std::filesystem::exists(p, ec)) {
             const auto canon = std::filesystem::weakly_canonical(p, ec);
-            return "file://" + (ec ? p.lexically_normal().string() : canon.string());
+            return lyren::paths::file_uri(ec ? p.lexically_normal() : canon);
         }
         return std::nullopt;
     }
@@ -74,7 +75,8 @@ int main(int argc, char **argv) {
             if (auto target = normalize_target(val)) {
                 initial_uris.push_back(std::move(*target));
             } else {
-                initial_uris.emplace_back(val);
+                std::println(stderr, "lyren: not a recognized URL or existing path: {}", val);
+                return 2;
             }
         } else if (a == "--script") {
             if (i + 1 >= argc) {

@@ -7,6 +7,8 @@ namespace lyren::paths {
 
     // Accepts a native path, ~/path, or a percent-encoded file URI.
     std::filesystem::path expand_user_path(std::string_view input);
+    // Formats a native path as a percent-encoded RFC 8089 file:// URI.
+    std::string file_uri(const std::filesystem::path &path);
 
     // XDG base directories with a "lyren" subdirectory; created on first use.
     std::filesystem::path config_dir();

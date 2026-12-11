@@ -26,6 +26,7 @@
 #include "app/state.hpp"
 #include "app/store.hpp"
 #include "local/local.hpp"
+#include "sys/paths.hpp"
 
 using namespace lyren;
 
@@ -1616,7 +1617,8 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     CHECK(page->next_offset == 1);
     const auto stream = test::run(loop, provider.stream(page->tracks.front(), Quality::lossless));
     REQUIRE(stream);
-    CHECK(stream->url == "file://" + single->id);
+    CHECK(stream->url == paths::file_uri(single->id));
+    CHECK(paths::expand_user_path(stream->url) == std::filesystem::path(single->id));
 
     // A tag edit can preserve both the file size and the whole-second timestamp.
     const auto size = std::filesystem::file_size(mp3);
@@ -1636,7 +1638,7 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     provider.rescan();
     wait_for_scan();
     REQUIRE(provider.all_tracks().size() == 1);
-    CHECK(provider.all_tracks().front().cover == "file://" + (dir.path / "cover.jpg").string());
+    CHECK(provider.all_tracks().front().cover == paths::file_uri(dir.path / "cover.jpg"));
 
     std::filesystem::remove(dir.path / "cover.jpg");
     provider.rescan();
@@ -1741,6 +1743,38 @@ TEST_CASE("Tagged local tracks and control characters survive state, SQLite play
     REQUIRE(from_m3u8.entries.size() == 2);
     REQUIRE(from_m3u8.entries[1].track.has_value());
     CHECK(from_m3u8.entries[1].track->title == ctrl.title);
+}
+
+TEST_CASE("file_uri and expand_user_path distinguish literal percent from percent-encoded filenames") {
+    test::TempDir dir;
+    const auto sub = dir.path / "Album %231 + Live";
+    std::filesystem::create_directory(sub);
+    const auto literal = sub / "Live%231.flac";
+    const auto hash = sub / "Live#1.flac";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", literal);
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", hash);
+    std::ofstream(sub / "cover.jpg").put('x');
+
+    const std::string literal_uri = paths::file_uri(literal);
+    const std::string hash_uri = paths::file_uri(hash);
+    CHECK(literal_uri != hash_uri);
+    CHECK(literal_uri.contains("Live%25231.flac"));
+    CHECK(hash_uri.contains("Live%231.flac"));
+    CHECK(paths::expand_user_path(literal_uri) == literal);
+    CHECK(paths::expand_user_path(hash_uri) == hash);
+    CHECK(paths::expand_user_path(literal.string()) == literal);
+
+    Loop loop;
+    local::LocalProvider provider(loop, nullptr, dir.path / "covers");
+    const auto resolved = test::run(loop, provider.resolve_paths({literal_uri}));
+    REQUIRE(resolved.size() == 1);
+    CHECK(resolved.front().id == literal.string());
+    CHECK(resolved.front().title == "Live%231");
+    CHECK(paths::expand_user_path(resolved.front().cover) == sub / "cover.jpg");
+
+    const auto stream = test::run(loop, provider.stream(resolved.front(), Quality::lossless));
+    REQUIRE(stream);
+    CHECK(paths::expand_user_path(stream->url) == literal);
 }
 
 TEST_CASE("LocalProvider reads ReplayGain/R128 tags into Stream and auto-rescans subdirectories via inotify") {

@@ -509,7 +509,7 @@ namespace lyren {
             background_in_flight_ += background;
             const uint32_t tier = key.variant & ~whole;
             if (key.text.starts_with("file://") || key.text.starts_with('/')) {
-                std::string path = key.text.starts_with("file://") ? key.text.substr(7) : key.text;
+                auto path = paths::expand_user_path(key.text);
                 using namespace huxint::nexus;
                 auto submitted = loader_->pool.execute(
                     background ? task_priority::low : task_priority::high, [loader = loader_, key = std::move(key), path = std::move(path), ticket, background]() mutable noexcept {

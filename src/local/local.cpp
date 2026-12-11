@@ -100,7 +100,7 @@ namespace lyren::local {
                     continue;
                 }
                 if (is_sidecar_cover_name(entry.path().filename().string())) {
-                    return "file://" + normalize_path(entry.path()).string();
+                    return paths::file_uri(normalize_path(entry.path()));
                 }
             }
             return {};
@@ -165,7 +165,7 @@ namespace lyren::local {
                         return {};
                     }
                 }
-                return "file://" + out_path.string();
+                return paths::file_uri(out_path);
             }
             return {};
         }
@@ -838,10 +838,10 @@ namespace lyren::local {
             };
             bool cover_dir_ready = false;
             StringHashSet live_covers;
-            const std::string cover_prefix = job.cover_dir.empty() ? std::string{} : ("file://" + (job.cover_dir / "").string());
+            const std::string cover_prefix = job.cover_dir.empty() ? std::string{} : paths::file_uri(job.cover_dir / "");
             auto note_cover = [&](std::string_view cover) {
                 if (job.full && !cover_prefix.empty() && cover.starts_with(cover_prefix)) {
-                    live_covers.emplace(cover.substr(cover_prefix.size()));
+                    live_covers.emplace(paths::expand_user_path(cover).filename().string());
                 }
             };
             for (const auto &file : files) {
@@ -858,7 +858,7 @@ namespace lyren::local {
                 auto saved = job.known.extract(path);
                 if (saved && saved.mapped().stamp == stamp) {
                     const auto &cover = saved.mapped().cover;
-                    if (cover.empty() ? sidecar(file.parent_path()).empty() : !cover.starts_with("file://") || ::access(cover.c_str() + 7, F_OK) == 0) {
+                    if (cover.empty() ? sidecar(file.parent_path()).empty() : !cover.starts_with("file://") || ::access(paths::expand_user_path(cover).c_str(), F_OK) == 0) {
                         note_cover(cover);
                         continue;
                     }
@@ -1048,14 +1048,11 @@ namespace lyren::local {
         auto files = co_await offload([paths = std::move(paths)]() {
             std::vector<std::filesystem::path> raw_files;
             for (const auto &raw : paths) {
-                std::string_view v = trim(raw);
-                if (v.starts_with("file://")) {
-                    v.remove_prefix(7);
-                }
+                const std::string_view v = trim(raw);
                 if (v.empty()) {
                     continue;
                 }
-                collect_audio_files(std::filesystem::path(v), raw_files, {}, [](const auto &) {});
+                collect_audio_files(paths::expand_user_path(v), raw_files, {}, [](const auto &) {});
             }
             std::vector<std::filesystem::path> unique;
             StringHashSet seen;
@@ -1151,7 +1148,7 @@ namespace lyren::local {
             if (ext.starts_with('.')) {
                 ext.erase(0, 1);
             }
-            Stream s{.url = "file://" + id, .level = ascii_upper(ext)};
+            Stream s{.url = paths::file_uri(p), .level = ascii_upper(ext)};
             if (const ReplayGain rg = read_local_replaygain(p); rg.valid) {
                 s.gain = rg.gain;
                 s.peak = rg.peak;

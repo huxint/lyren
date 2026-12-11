@@ -13,6 +13,7 @@
 #include "core/i18n.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
+#include "sys/paths.hpp"
 
 namespace lyren {
 
@@ -300,7 +301,7 @@ namespace lyren {
 
     std::shared_ptr<audio::Spool> Playback::make_spool(const Track &t, const Stream &s, std::move_only_function<void(bool)> on_cached) {
         if (s.url.starts_with("file://")) {
-            return audio::Spool::file(s.url.substr(7));
+            return audio::Spool::file(paths::expand_user_path(s.url).string());
         }
         const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
         return audio::Spool::url(env_.http, s.url, cache_key, std::move(on_cached));
@@ -920,7 +921,7 @@ namespace lyren {
             }
             s.album = t->album;
             s.art = cover_url(t->cover, 512);
-            s.url = t->source == Source::local ? ("file://" + t->id) : share_url(*t);
+            s.url = t->source == Source::local ? paths::file_uri(t->id) : share_url(*t);
             s.length = timeline().duration();
             s.can_play = true;
             s.can_next = queue_.size() > 1 || radio_;

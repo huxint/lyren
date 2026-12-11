@@ -75,6 +75,24 @@ namespace lyren::paths {
         return input;
     }
 
+    std::string file_uri(const std::filesystem::path &path) {
+        const std::string raw = path.string();
+        std::string out = "file://";
+        out.reserve(out.size() + raw.size());
+        size_t pos = 0;
+        while (pos < raw.size()) {
+            const size_t slash = raw.find('/', pos);
+            const size_t end = slash == raw.npos ? raw.size() : slash;
+            encoding::append_url_encoded(out, std::string_view(raw).substr(pos, end - pos));
+            if (slash == raw.npos) {
+                break;
+            }
+            out += '/';
+            pos = slash + 1;
+        }
+        return out;
+    }
+
     static std::filesystem::path xdg_user_dir(const char *name, std::string_view fallback) {
         if (const char *dir = std::getenv(name); dir && *dir == '/') {
             return std::filesystem::path(dir) / "Lyren";
