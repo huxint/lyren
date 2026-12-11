@@ -486,6 +486,8 @@ namespace lyren::ui {
         Tip tip_, tip_shown_; // the one asked for this frame, and the one on show (which may be fading out)
         bool tip_asked_ = false, tip_was_shown_ = false;
         double tip_seen_ = -10; // when one was last visible: the next one along needs no wait
+        Id tabs_picked_id_ = 0;
+        int tabs_picked_idx_ = -1;
     };
 
     // Widgets in the scope ignore the pointer and draw faded while off.

@@ -169,6 +169,7 @@ namespace lyren::ui {
             }
             layer_ = Layer::base;
         }
+        tabs_picked_id_ = 0;
         draw_menu();
         draw_toasts();
         draw_tip();

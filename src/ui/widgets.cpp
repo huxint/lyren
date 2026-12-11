@@ -1,7 +1,11 @@
+#include <algorithm>
 #include <array>
 #include <cmath>
+#include <inplace_vector>
 #include <numbers>
+#include <ranges>
 
+#include "core/i18n.hpp"
 #include "ui/ui.hpp"
 
 namespace lyren::ui {
@@ -164,53 +168,139 @@ namespace lyren::ui {
     }
 
     bool Ui::tabs(Id id, Rect r, std::span<const std::string_view> labels, int &selected) {
-        if (labels.empty()) {
+        if (labels.empty() || r.w <= 0) {
             return false;
+        }
+        bool changed = false;
+        if (tabs_picked_id_ == id) {
+            tabs_picked_id_ = 0;
+            if (tabs_picked_idx_ >= 0 && tabs_picked_idx_ < static_cast<int>(labels.size()) && selected != tabs_picked_idx_) {
+                selected = tabs_picked_idx_;
+                changed = true;
+            }
         }
         const Theme &t = *theme_;
         const TextStyle st = t.style(type::lead, t.text, text::medium);
-        constexpr float gap = 28;
+        constexpr float max_gap = 28.f, min_gap = 14.f, more_w = 28.f, more_gap = 10.f;
 
+        const size_t n = std::min(labels.size(), size_t{16});
         std::array<const text::Shaped *, 16> shaped{};
-        float sel_x = 0, sel_w = 0, cur_x = 0;
-        for (size_t i = 0; i < labels.size(); ++i) {
+        std::array<float, 16> widths{};
+        float sum_w = 0;
+        for (size_t i = 0; i < n; ++i) {
             const auto &sh = p_->shape(labels[i], st);
-            const float w = sh.width * st.size;
-            if (i < shaped.size()) {
-                shaped[i] = &sh;
+            shaped[i] = &sh;
+            widths[i] = sh.width * st.size;
+            sum_w += widths[i];
+        }
+
+        const int sel = std::clamp(selected, 0, static_cast<int>(n) - 1);
+        std::inplace_vector<int, 16> shown;
+        float gap = max_gap;
+        const bool overflow = n > 1 && sum_w + static_cast<float>(n - 1) * min_gap > r.w;
+        float avail = r.w;
+        if (!overflow) {
+            gap = n > 1 ? std::clamp((r.w - sum_w) / static_cast<float>(n - 1), min_gap, max_gap) : max_gap;
+            for (size_t i = 0; i < n; ++i) {
+                shown.push_back(static_cast<int>(i));
             }
-            if (static_cast<int>(i) == selected) {
+        } else {
+            gap = min_gap;
+            avail = std::max(0.f, r.w - more_w - more_gap);
+            float used = 0;
+            for (size_t i = 0; i < n; ++i) {
+                const float w = widths[i];
+                const float add = shown.empty() ? w : gap + w;
+                if (!shown.empty() && used + add > avail) {
+                    break;
+                }
+                shown.push_back(static_cast<int>(i));
+                used += add;
+            }
+            if (!std::ranges::contains(shown, sel)) {
+                const float sw = widths[static_cast<size_t>(sel)];
+                while (!shown.empty() && used + gap + sw > avail) {
+                    const float last_w = widths[static_cast<size_t>(shown.back())];
+                    used -= shown.size() > 1 ? gap + last_w : last_w;
+                    shown.pop_back();
+                }
+                used += shown.empty() ? sw : gap + sw;
+                shown.push_back(sel);
+            }
+        }
+
+        float sel_x = 0, sel_w = 0, cur_x = 0;
+        for (size_t k = 0; k < shown.size(); ++k) {
+            const size_t idx = static_cast<size_t>(shown[k]);
+            const float w = shown.size() == 1 ? std::min(widths[idx], avail) : widths[idx];
+            if (shown[k] == sel) {
                 sel_x = cur_x;
                 sel_w = w;
             }
             cur_x += w + gap;
         }
+        const bool has_more = overflow && shown.size() < n;
+        const float more_x = has_more ? std::max(r.x, std::min(r.x + std::max(0.f, cur_x - gap) + more_gap, r.right() - more_w)) : r.right();
+        const float tabs_right = has_more ? more_x : r.right();
+        const Rect hit_bounds{r.x, r.y, std::max(0.f, tabs_right - r.x), r.h};
+
         // The indicator springs within the bar, so it stays under its tab while the bar itself moves. Its leading edge
         // sets off first and the trailing one follows, so it stretches towards the new tab and contracts as it lands.
         const float to0 = sel_x, to1 = sel_x + sel_w;
         const bool rightwards = to0 > spring_value(sub_id(id, 1), to0);
         const float x0 = spring(sub_id(id, 1), to0, rightwards ? 380 : 220), x1 = spring(sub_id(id, 2), to1, rightwards ? 220 : 380);
-        const float ix = r.x + x0, iw = x1 - x0;
-        bool changed = false;
+        const float max_x = std::max(0.f, tabs_right - r.x);
+        const float c0 = std::clamp(x0, 0.f, max_x), c1 = std::clamp(x1, c0, max_x);
         float x = r.x;
-        for (size_t i = 0; i < labels.size(); ++i) {
-            const auto &sh = i < shaped.size() ? *shaped[i] : p_->shape(labels[i], st);
-            const float w = sh.width * st.size;
+        for (size_t k = 0; k < shown.size(); ++k) {
+            const size_t idx = static_cast<size_t>(shown[k]);
+            const float raw_w = widths[idx];
+            const float w = shown.size() == 1 ? std::min(raw_w, avail) : raw_w;
             const Rect c{x, r.y, w, r.h};
-            auto it = interact(sub_id(id, 0x100 + i), c.inset(-gap / 2, 0));
+            auto it = interact(sub_id(id, 0x100 + idx), intersect(c.inset(-gap / 2, 0), hit_bounds));
             if (it.hovered) {
                 cursor = wl::Cursor::pointer;
             }
-            if (it.clicked && selected != static_cast<int>(i)) {
-                selected = static_cast<int>(i), changed = true;
+            if (it.clicked && selected != static_cast<int>(idx)) {
+                selected = static_cast<int>(idx), changed = true;
             }
-            const float hot = anim_zero(sub_id(id, 0x100 + i), it.hovered ? 1 : 0, 120);
-            const float on = anim(sub_id(id, 0x200 + i), static_cast<int>(i) == selected ? 1.f : 0.f, pace::quick);
+            const float hot = anim_zero(sub_id(id, 0x100 + idx), it.hovered ? 1 : 0, 120);
+            const float on = anim(sub_id(id, 0x200 + idx), static_cast<int>(idx) == selected ? 1.f : 0.f, pace::quick);
             const Color fg = t.text_dim.mix(t.text, std::max(on, hot * 0.6f));
-            p_->text_in_shaped(c, labels[i], sh, {.size = st.size, .color = fg, .features = st.features});
+            const TextStyle fg_st{.size = st.size, .color = fg, .features = st.features};
+            if (w + 0.5f < raw_w) {
+                p_->text_in(c, labels[idx], fg_st);
+            } else {
+                p_->text_in_shaped(c, labels[idx], *shaped[idx], fg_st);
+            }
             x += w + gap;
         }
-        p_->rect({ix, r.bottom() - 2, iw, 2}, t.accent, 1);
+        if (c1 > c0) {
+            p_->rect({r.x + c0, r.bottom() - 2, c1 - c0, 2}, t.accent, 1);
+        }
+
+        if (has_more) {
+            const Rect more_r{more_x, r.y + (r.h - more_w) / 2, more_w, more_w};
+            if (icon_button(sub_id(id, 0x300), more_r, "ellipsis", 16, false, tr("More"))) {
+                std::vector<MenuItem> items;
+                items.reserve(n - shown.size());
+                for (size_t i = 0; i < n; ++i) {
+                    if (std::ranges::contains(shown, static_cast<int>(i))) {
+                        continue;
+                    }
+                    items.push_back({
+                        .label = std::string(labels[i]),
+                        .action =
+                            [this, id, idx = static_cast<int>(i)] {
+                                tabs_picked_id_ = id;
+                                tabs_picked_idx_ = idx;
+                                redraw_ = true;
+                            },
+                    });
+                }
+                open_menu(more_r.x, more_r.bottom() + 4, std::move(items));
+            }
+        }
         return changed;
     }
 

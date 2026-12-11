@@ -3272,6 +3272,66 @@ TEST_CASE("list and artist headers adapt without clipping actions and fold overf
     REQUIRE(artist_follow != nullptr);
     CHECK(artist_play->box.y >= test::Scene::titlebar + 28.f + 84.f);
     CHECK(artist_follow->box.right() <= narrow_page_right);
+
+    // 4. Search error page at 720x480 with Queue open folds overflowing tabs into More without overlapping Retry.
+    scene.service.on_search = [](std::string, SearchKind, int, int) -> Task<Result<Batch>> {
+        co_return std::unexpected("Network connection failed");
+    };
+    scene.shell.browser.query = "night";
+    scene.shell.browser.search();
+    scene.draw(720, 480);
+    const auto search_narrow = scene.draw(720, 480);
+    const auto *retry_btn = scene.find("Retry");
+    REQUIRE(retry_btn != nullptr);
+    const ui::Painter::Run *search_more = nullptr;
+    for (const auto &run : search_narrow) {
+        if (run.icon && run.text == "ellipsis" && run.box.x >= 64.f && run.box.x < retry_btn->box.x && std::abs(run.box.y - retry_btn->box.y) < 16.f) {
+            search_more = &run;
+        }
+        if (!run.icon && (run.text == "Tracks" || run.text == "Albums" || run.text == "Artists" || run.text == "Playlists" || run.text == "Users")) {
+            CHECK(run.box.right() < retry_btn->box.x);
+        }
+    }
+    REQUIRE(search_more != nullptr);
+    CHECK(search_more->box.right() < retry_btn->box.x);
+    const auto search_menu = scene.click(*search_more, 720, 480);
+    CHECK(drew(search_menu, "Playlists"));
+    CHECK(drew(search_menu, "Users"));
+    const auto *users_item = scene.find("Users");
+    REQUIRE(users_item != nullptr);
+    scene.click(*users_item, 720, 480);
+    scene.draw(720, 480);
+    CHECK(scene.shell.browser.search_tab() == 4);
+    const auto *users_tab = scene.find("Users");
+    REQUIRE(users_tab != nullptr);
+    CHECK(users_tab->box.right() < retry_btn->box.x);
+
+    // 5. Settings top tabs at 720x480 with Queue open fold Services & General into More instead of clipping them.
+    scene.shell.browser.open(Page::settings);
+    scene.draw(720, 480);
+    const auto settings_narrow = scene.draw(720, 480);
+    const ui::Painter::Run *settings_more = nullptr;
+    for (const auto &run : settings_narrow) {
+        if (run.icon && run.text == "ellipsis" && run.box.x >= 64.f && run.box.x < narrow_page_right && run.box.y >= test::Scene::titlebar + 60.f &&
+            run.box.y <= test::Scene::titlebar + 125.f) {
+            settings_more = &run;
+        }
+        if (!run.icon && (run.text == "Appearance" || run.text == "Playback" || run.text == "Lyrics" || run.text == "Services" || run.text == "General")) {
+            CHECK(run.box.right() <= narrow_page_right);
+        }
+    }
+    REQUIRE(settings_more != nullptr);
+    CHECK(settings_more->box.right() <= narrow_page_right);
+    const auto settings_menu = scene.click(*settings_more, 720, 480);
+    CHECK(drew(settings_menu, "Services"));
+    CHECK(drew(settings_menu, "General"));
+    const auto *general_item = scene.find("General");
+    REQUIRE(general_item != nullptr);
+    scene.click(*general_item, 720, 480);
+    scene.draw(720, 480);
+    const auto *general_tab = scene.find("General");
+    REQUIRE(general_tab != nullptr);
+    CHECK(general_tab->box.right() <= narrow_page_right);
 }
 
 TEST_CASE("omni-search quick jump navigates pages, playlists, and queue without hijacking plain Enter") {
