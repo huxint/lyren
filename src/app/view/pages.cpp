@@ -2243,8 +2243,9 @@ namespace lyren {
         }
 
         ui.label({body.x, r.y + 28, title_max_w, 38}, heading, t.style(type::display, t.text, text::semibold));
-        const std::string sub_text =
-            shown.loaded ? lyren::trf("{}{} {} found", shown.more() ? lyren::tr("About ") : "", shown.total, kinds[tab]) : lyren::trf("Searching {}", source_short);
+        const std::string sub_text = shown.loaded                             ? lyren::trf("{}{} {} found", shown.more() ? lyren::tr("About ") : "", shown.total, kinds[tab])
+                                     : !shown.loading && !shown.error.empty() ? lyren::trf("Could not search {}", source_short)
+                                                                              : lyren::trf("Searching {}", source_short);
         ui.label({body.x, r.y + 70, body.w, 20}, sub_text, t.style(type::label, t.text_dim));
 
         const Rect tab_bar{body.x, r.y + 96.f, body.w, 38};

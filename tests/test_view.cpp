@@ -3299,6 +3299,8 @@ TEST_CASE("list and artist headers adapt without clipping actions and fold overf
     scene.shell.browser.search();
     scene.draw(720, 480);
     const auto search_narrow = scene.draw(720, 480);
+    CHECK(drew(search_narrow, "Could not search NetEase"));
+    CHECK_FALSE(drew(search_narrow, "Searching NetEase"));
     const auto *retry_btn = scene.find("Retry");
     REQUIRE(retry_btn != nullptr);
     const ui::Painter::Run *search_more = nullptr;

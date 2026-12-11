@@ -141,6 +141,7 @@
   "{}{} {} found": "共{} {} {}",
   "About ": "约",
   "Searching {}": "搜索{}中…",
+  "Could not search {}": "搜索{}失败",
   "Tracks": "单曲",
   "No results found": "无结果",
   "Similar songs": "相似歌曲",
