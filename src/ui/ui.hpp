@@ -456,7 +456,7 @@ namespace lyren::ui {
         std::vector<Rect> clips_;
         Layer layer_ = Layer::base, pointer_layer_ = Layer::base;
         std::vector<std::pair<Layer, Rect>> layer_rects_, prev_layer_rects_;
-        Id active_ = 0, pressed_id_ = 0;
+        Id active_ = 0, pressed_id_ = 0, prev_focus_ = 0;
         bool had_press_ = false, consumed_ = false;
         uint64_t frame_ = 0;
         bool animating_ = false, redraw_ = false;

@@ -539,3 +539,66 @@ TEST_CASE("tooltips refresh text in place, honour immediate mode, and keyed toas
     CHECK_FALSE(drew_text("Sleep timer set for 30 min"));
     CHECK(count_text("Copied to clipboard") == 1);
 }
+
+TEST_CASE("same-frame button click keeps focus granted to a newly opened modal editor while outside press still blurs") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    Painter painter(shaper, fonts);
+    std::string theme_errors;
+    Theme theme = Theme::from(Config{}, theme_errors);
+    Ui ui;
+    double now = 1.0;
+
+    std::string name;
+    bool focus_pending = false;
+    Id field_id = 0;
+    const Rect trigger{40.f, 40.f, 26.f, 26.f};
+
+    auto frame = [&](FrameInput &in) {
+        now += 0.016;
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 640.f, 480.f, now, in);
+        if (ui.icon_button(ui.id("new-local-playlist"), trigger, "plus", 15, false, "New local playlist")) {
+            name.clear();
+            focus_pending = true;
+            ui.open_modal(400.f, 220.f, [&](Ui &u, Rect r) {
+                field_id = u.id("local-playlist-name");
+                if (std::exchange(focus_pending, false)) {
+                    u.focus = field_id;
+                }
+                u.text_box(field_id, {r.x, r.y + 66.f, r.w, 38.f}, name, "Playlist name");
+            });
+        }
+        ui.end();
+    };
+
+    // Quick click: press and release arrive in the same frame; modal editor must retain focus.
+    {
+        FrameInput in{.x = trigger.x + 13.f, .y = trigger.y + 13.f, .inside = true};
+        in.actions.push_back({.x = in.x, .y = in.y, .button = BTN_LEFT, .press = true});
+        in.actions.push_back({.x = in.x, .y = in.y, .button = BTN_LEFT, .press = false});
+        frame(in);
+    }
+    REQUIRE(ui.modal_open());
+    REQUIRE(field_id != 0);
+    CHECK(ui.focus == field_id);
+
+    // Subsequent text commit lands in the editor without requiring a second click.
+    {
+        FrameInput in{};
+        in.commit = "Quick playlist";
+        frame(in);
+    }
+    CHECK(name == "Quick playlist");
+    CHECK(ui.focus == field_id);
+
+    // Clicking empty space inside the modal panel still blurs the previously focused text box.
+    {
+        FrameInput in{.x = 320.f, .y = 160.f, .inside = true};
+        in.actions.push_back({.x = in.x, .y = in.y, .button = BTN_LEFT, .press = true});
+        in.actions.push_back({.x = in.x, .y = in.y, .button = BTN_LEFT, .press = false});
+        frame(in);
+    }
+    CHECK(ui.modal_open());
+    CHECK(ui.focus == 0);
+}

@@ -55,6 +55,7 @@ namespace lyren::ui {
         text_input.surrounding.clear();
         animating_ = redraw_ = consumed_ = wheel_taken_ = false;
         wake_ = std::numeric_limits<double>::infinity();
+        prev_focus_ = focus;
         pressed_id_ = 0;
         had_press_ = std::ranges::any_of(in_->actions, [](const PointerAction &a) {
             return a.press && a.button == BTN_LEFT;
@@ -173,7 +174,7 @@ namespace lyren::ui {
         draw_menu();
         draw_toasts();
         draw_tip();
-        if (had_press_ && pressed_id_ != focus) {
+        if (had_press_ && focus != 0 && focus == prev_focus_ && pressed_id_ != focus) {
             focus = 0;
         }
         if (!in_->left_down && active_ != 0) {
@@ -696,7 +697,7 @@ namespace lyren::ui {
         modal_bare_ = bare;
         modal_w_ = w, modal_h_ = h, modal_time_ = now;
         modal_closed_ = -1;
-        focus = 0;
+        focus = prev_focus_ = 0;
         redraw_ = true;
     }
 
