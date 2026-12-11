@@ -1722,6 +1722,98 @@ TEST_CASE("queue drag reordering and stage lyric layout transitions") {
         REQUIRE(a0_back != nullptr);
         CHECK(std::abs(a0_back->box.y - fresh_y) < 10.f);
     }
+
+    SUBCASE("toggling translation or fullscreen keeps deep lyric lines anchored without jumping") {
+        Scene scene({.motion = 1.0});
+        scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+            co_return Stream{.url = "", .level = "lossless"};
+        };
+        scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+            std::vector<LyricLine> lines;
+            lines.reserve(100);
+            for (int i = 0; i < 100; ++i) {
+                lines.push_back({.time = 1.0 + i * 4.0, .text = "Lyric line " + std::to_string(i), .translation = "翻译行 " + std::to_string(i)});
+            }
+            co_return lines;
+        };
+        Track song = test::Service::song(0);
+        song.duration = 600;
+        scene.shell.stage.show(true);
+        scene.shell.playback.play({song}, 0);
+        scene.shell.playback.seek(1.0 + 75 * 4.0);
+        for (int i = 0; i < 60; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+        }
+        const auto *active_with_trans = scene.find("Lyric line 75");
+        REQUIRE(active_with_trans != nullptr);
+        const float anchor_y = active_with_trans->box.y + active_with_trans->box.h * 0.5f;
+
+        // Turning translation off deep in the song must keep line 75 anchored on the very next frame (no jump to line 95+).
+        scene.shell.stage.set_aux(LyricAux::none);
+        const auto off_runs = scene.draw_dt(1180, 760, 0.016);
+        const auto *active_off = scene.find("Lyric line 75");
+        REQUIRE(active_off != nullptr);
+        CHECK(std::abs((active_off->box.y + active_off->box.h * 0.5f) - anchor_y) < 24.f);
+        CHECK_FALSE(drew(off_runs, "Lyric line 95"));
+        CHECK_FALSE(drew(off_runs, "翻译行 75"));
+
+        // Turning translation back on must likewise keep line 75 anchored (no jump back to line 50).
+        scene.shell.stage.set_aux(LyricAux::translation);
+        const auto on_runs = scene.draw_dt(1180, 760, 0.016);
+        const auto *active_on = scene.find("Lyric line 75");
+        REQUIRE(active_on != nullptr);
+        CHECK(std::abs((active_on->box.y + active_on->box.h * 0.5f) - anchor_y) < 24.f);
+        CHECK_FALSE(drew(on_runs, "Lyric line 50"));
+        CHECK(drew(on_runs, "翻译行 75"));
+
+        // Entering fullscreen changes lyric font size and wrap width; line 75 must stay visible and anchored immediately.
+        scene.shell.stage.toggle_fullscreen();
+        REQUIRE(scene.fullscreen);
+        scene.draw_dt(1600, 1000, 0.016);
+        const auto *active_fs = scene.find("Lyric line 75");
+        REQUIRE(active_fs != nullptr);
+        CHECK_FALSE(scene.find("Lyric line 50") != nullptr);
+        scene.shell.stage.exit_fullscreen();
+        for (int i = 0; i < 60; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+        }
+
+        // Manual wheel scroll: toggling translation preserves the scrolled line, and expiry glides instead of snapping.
+        const auto *hit = scene.find("Lyric line 75");
+        REQUIRE(hit != nullptr);
+        for (int i = 0; i < 18; ++i) {
+            scene.wheel(hit->box.x + 20.f, hit->box.y + 10.f, -200.f, 1180, 760, 0.016);
+        }
+        for (int i = 0; i < 30; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+        }
+        CHECK(scene.find("Lyric line 75") == nullptr);
+        int pinned = -1;
+        float pinned_y = 0;
+        for (int i = 0; i < 75; ++i) {
+            if (const auto *r = scene.find("Lyric line " + std::to_string(i)); r && r->box.y > 220.f && r->box.y < 360.f) {
+                pinned = i;
+                pinned_y = r->box.y + r->box.h * 0.5f;
+                break;
+            }
+        }
+        REQUIRE(pinned >= 0);
+
+        scene.shell.stage.set_aux(LyricAux::none);
+        scene.draw_dt(1180, 760, 0.016);
+        const auto *pinned_after = scene.find("Lyric line " + std::to_string(pinned));
+        REQUIRE(pinned_after != nullptr);
+        CHECK(std::abs((pinned_after->box.y + pinned_after->box.h * 0.5f) - pinned_y) < 32.f);
+
+        // After manual timeout expires following idle, return to line 75 must animate rather than snapping in one frame.
+        scene.draw_dt(1180, 760, 3.5);
+        CHECK(scene.ui.animating());
+        CHECK(scene.find("Lyric line " + std::to_string(pinned)) != nullptr);
+        for (int i = 0; i < 60; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+        }
+        CHECK(scene.find("Lyric line 75") != nullptr);
+    }
 }
 
 TEST_CASE("desktop lyrics style switching, floating options, and island controls") {

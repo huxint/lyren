@@ -821,6 +821,8 @@ namespace lyren {
             layout_ = std::vector<Block>{};
             wrapped_ = std::vector<std::string_view>{};
             settled_.reset();
+            last_target_ = {};
+            layout_dirty_ = false;
             manual_until_ = 0;
             ripple_ = false;
             switched_ = -10;
@@ -865,9 +867,76 @@ namespace lyren {
             p.rect({bar.x, bar.bottom() - 1, bar.w, 1}, t.line(0.55f));
             ui.pop_clip();
         }
+        const double now = playback_.song_time();
+        const int current = lyric_at(lines, now + lyric_lead);
+        // A long pause before a line, at the start or after a word-timed line (the others do not say where they end):
+        // three dots take the stage and fill up until the line comes.
+        int pause = -1;
+        double pause_from = 0, pause_to = 0;
+        if (const auto next = static_cast<size_t>(current + 1); !selecting_ && next < lines.size()) {
+            const LyricLine *before = current >= 0 ? &lines[static_cast<size_t>(current)] : nullptr;
+            const double from = !before ? 0 : before->words.empty() ? -1 : before->words.back().time() + before->words.back().duration() + 0.3;
+            const double to = lines[next].time - lyric_lead;
+            if (from >= 0 && to - from >= 5 && now >= from) {
+                pause = static_cast<int>(next), pause_from = from, pause_to = to;
+            }
+        }
+        // What the view centres on: 2i is line i, 2i - 1 the dots before it, which push it and the lines after it down.
+        const float dots_h = main_lh, room = dots_h + gap;
+        const int focus = pause >= 0 ? 2 * pause - 1 : 2 * std::max(current, 0);
+        const float anchor = r.h * 0.4f;
+        const bool has_dots = focus % 2 != 0;
+        const int dots_idx = (focus + 1) / 2;
+
         const float text_w = selecting_ && centered >= 0.5f ? std::max(120.f, wrap_w - 32.f) : wrap_w;
         const bool new_lines = layout_.size() != lines.size();
-        if (new_lines || layout_w_ != text_w || layout_size_ != main.size || layout_aux_ != aux_) {
+        const bool relayout = !new_lines && (layout_dirty_ || layout_w_ != text_w || layout_size_ != main.size || layout_aux_ != aux_);
+        const bool was_manual = (selecting_ && !need_scroll_freeze_) || ui.now < manual_until_;
+        const bool was_settled = new_lines || settled_.has_value();
+
+        // Keep the line pinned at the anchor across layout rebuilds (toggling translation/romanization, fullscreen
+        // size changes, resizing, or font updates) so springs shift cleanly into the new coordinate space.
+        enum class PinKind : uint8_t {
+            block,
+            gap,
+            pause_gap,
+            pause_dots
+        };
+        PinKind pin_kind = PinKind::block;
+        size_t pin_i = 0;
+        float pin_val = 0, old_pos = 0;
+        bool pin_after_gap = false;
+        if (relayout) {
+            const size_t old_idx = static_cast<size_t>(std::clamp((focus_ + 1) / 2, 0, static_cast<int>(layout_.size()) - 1));
+            const float old_gap = last_target_.gap;
+            const size_t old_gap_at = last_target_.gap_at;
+            old_pos = was_manual ? manual_ : static_cast<float>(layout_[old_idx].scroll.value) + (old_gap > 0 && old_idx >= old_gap_at ? old_gap : 0.f);
+            const float old_dots_center = old_gap > 0 ? layout_[old_gap_at].y + std::round(layout_size_ * 1.45f) * 0.5f : 0.f;
+            if (!was_manual && old_gap > 0 && old_idx == old_gap_at && std::abs(old_pos - old_dots_center) < old_gap) {
+                pin_kind = PinKind::pause_dots;
+                pin_i = old_gap_at;
+                pin_val = old_pos - old_dots_center;
+            } else if (old_gap > 0 && old_pos >= layout_[old_gap_at].y && old_pos < layout_[old_gap_at].y + old_gap) {
+                pin_kind = PinKind::pause_gap;
+                pin_i = old_gap_at;
+                pin_val = (old_pos - layout_[old_gap_at].y) / old_gap;
+            } else {
+                pin_after_gap = old_gap > 0 && old_pos >= layout_[old_gap_at].y + old_gap;
+                const float pos = pin_after_gap ? old_pos - old_gap : old_pos;
+                const auto it = std::ranges::upper_bound(layout_, pos, {}, &Block::y);
+                pin_i = it == layout_.begin() ? 0 : static_cast<size_t>(it - layout_.begin() - 1);
+                const Block &ab = layout_[pin_i];
+                if (pos <= ab.y + ab.h || pin_i + 1 >= layout_.size()) {
+                    pin_kind = PinKind::block;
+                    pin_val = ab.h > 0 ? std::clamp((pos - ab.y) / ab.h, 0.f, 1.f) : 0.f;
+                } else {
+                    pin_kind = PinKind::gap;
+                    const float g = layout_[pin_i + 1].y - (ab.y + ab.h);
+                    pin_val = g > 0 ? std::clamp((pos - ab.y - ab.h) / g, 0.f, 1.f) : 0.f;
+                }
+            }
+        }
+        if (new_lines || relayout) {
             layout_.resize(lines.size());
             wrapped_.clear();
             float y = 0;
@@ -889,32 +958,33 @@ namespace lyren {
                           static_cast<float>(block.end - block.roma_end) * sub_lh;
                 y += block.h + gap;
             }
-            layout_w_ = text_w, layout_size_ = main.size, layout_aux_ = aux_;
+            layout_w_ = text_w, layout_size_ = main.size, layout_aux_ = aux_, layout_dirty_ = false;
         }
         const auto &blocks = layout_;
         const float total = blocks.back().y + blocks.back().h;
-        const double now = playback_.song_time();
-        const int current = lyric_at(lines, now + lyric_lead);
-        // A long pause before a line, at the start or after a word-timed line (the others do not say where they end):
-        // three dots take the stage and fill up until the line comes.
-        int pause = -1;
-        double pause_from = 0, pause_to = 0;
-        if (const auto next = static_cast<size_t>(current + 1); !selecting_ && next < lines.size()) {
-            const LyricLine *before = current >= 0 ? &lines[static_cast<size_t>(current)] : nullptr;
-            const double from = !before ? 0 : before->words.empty() ? -1 : before->words.back().time() + before->words.back().duration() + 0.3;
-            const double to = lines[next].time - lyric_lead;
-            if (from >= 0 && to - from >= 5 && now >= from) {
-                pause = static_cast<int>(next), pause_from = from, pause_to = to;
-            }
-        }
-        // What the view centres on: 2i is line i, 2i - 1 the dots before it, which push it and the lines after it down.
-        const float dots_h = main_lh, room = dots_h + gap;
-        const int focus = pause >= 0 ? 2 * pause - 1 : 2 * std::max(current, 0);
-        const float anchor = r.h * 0.4f;
-        const bool has_dots = focus % 2 != 0;
-        const int dots_idx = (focus + 1) / 2;
         const Block &focused = blocks[static_cast<size_t>(dots_idx)];
-        ScrollTarget target{focused.y + (has_dots ? dots_h : focused.h) / 2 - anchor, has_dots ? room : 0.f, has_dots ? static_cast<size_t>(dots_idx) : 0};
+        ScrollTarget target{focused.y + (has_dots ? dots_h : focused.h) / 2, has_dots ? room : 0.f, has_dots ? static_cast<size_t>(dots_idx) : 0};
+        if (relayout) {
+            const Block &nb = blocks[pin_i];
+            float new_pos = pin_kind == PinKind::pause_dots  ? nb.y + dots_h * 0.5f + pin_val
+                            : pin_kind == PinKind::pause_gap ? nb.y + pin_val * room
+                            : pin_kind == PinKind::gap       ? nb.y + nb.h + pin_val * (blocks[pin_i + 1].y - nb.y - nb.h)
+                                                             : nb.y + pin_val * nb.h;
+            if (pin_after_gap) {
+                new_pos += room;
+            }
+            const float delta = new_pos - old_pos;
+            if (was_manual) {
+                manual_ = new_pos;
+            }
+            const float gap_diff = last_target_.gap > 0 ? room - last_target_.gap : 0.f;
+            for (auto &&[i, block] : std::views::enumerate(layout_)) {
+                const float d = delta - (static_cast<size_t>(i) >= last_target_.gap_at ? gap_diff : 0.f);
+                block.scroll.value += d;
+                block.held += d;
+            }
+            settled_.reset();
+        }
         if (new_lines) {
             for (auto &&[i, block] : std::views::enumerate(layout_)) {
                 block.held = target.at(static_cast<size_t>(i));
@@ -940,7 +1010,7 @@ namespace lyren {
             if (!selecting_ && ui.now >= manual_until_) {
                 manual_ = focused.scroll.value + target.gap;
             }
-            manual_ = std::clamp(manual_ + ui.input().scroll_y, -anchor, total + (has_dots ? room : 0.f) - anchor);
+            manual_ = std::clamp(manual_ + ui.input().scroll_y, 0.f, total + (has_dots ? room : 0.f));
             ui.input().scroll_y = 0;
             if (!selecting_) {
                 manual_until_ = ui.now + 3;
@@ -950,14 +1020,16 @@ namespace lyren {
         }
         const bool manual = selecting_ || ui.now < manual_until_;
         if (manual) {
-            target.offset = std::clamp(manual_, -anchor, total + (has_dots ? room : 0.f) - anchor);
+            target.offset = std::clamp(manual_, 0.f, total + (has_dots ? room : 0.f));
             if (!selecting_) {
                 ui.wake(manual_until_);
             }
         }
+        last_target_ = target;
         // With a ripple each line below the current one sets off a little later, until then still heading where it
         // was; frames can be far apart, so the time before and after that moment is stepped separately.
-        const double last = std::exchange(last_frame_, ui.now);
+        const double prev_frame = std::exchange(last_frame_, ui.now);
+        const double last = was_settled ? ui.now : prev_frame;
         if (settled_ != target) {
             bool moving = false;
             const float response = (ripple_ ? 0.5f : 0.6f) * t.motion;
@@ -994,6 +1066,7 @@ namespace lyren {
                 ui.keep_animating();
             } else {
                 settled_ = target;
+                ripple_ = false;
             }
         }
 
@@ -1013,17 +1086,17 @@ namespace lyren {
         };
         const float sel_mode = ui.anim(ui.id("lyric-sel-mode"), selecting_ ? 1.f : 0.f, ui::pace::steady);
         // Settled rows stay in layout order. During a ripple their springs can move independently.
-        const auto above_view = [](const Block &b) {
-            return b.y + b.h < b.scroll.value;
+        const auto above_view = [&](const Block &b) {
+            return anchor + (b.y + b.h - b.scroll.value) * zoom < 0;
         };
-        const auto first = settled_ && zoom == 1 ? std::ranges::partition_point(blocks, above_view) : blocks.begin();
+        const auto first = settled_ ? std::ranges::partition_point(blocks, above_view) : blocks.begin();
         for (size_t i = static_cast<size_t>(first - blocks.begin()); i < blocks.size(); ++i) {
             const Block &block = blocks[i];
-            float top = r.y + block.y - block.scroll.value;
+            float top = r.y + anchor + block.y - block.scroll.value;
             if (static_cast<int>(i) == pause) {
                 // The dots grow in, breathe, light up one by one over the pause and shrink away just before the line.
                 // Anchor them to the actual opening between the preceding and upcoming lines so they never collide with text.
-                const float prev_bottom = i > 0 ? r.y + blocks[i - 1].y + blocks[i - 1].h - blocks[i - 1].scroll.value : top - gap - dots_h;
+                const float prev_bottom = i > 0 ? r.y + anchor + blocks[i - 1].y + blocks[i - 1].h - blocks[i - 1].scroll.value : top - gap - dots_h;
                 const float open = i > 0 ? smooth01((top - prev_bottom - gap) / dots_h) : 1.f;
                 const auto dt = static_cast<float>(now - pause_from), done = static_cast<float>((now - pause_from) / (pause_to - pause_from));
                 const float show = std::min(smooth01(dt / 0.4f), smooth01(static_cast<float>(pause_to - now) / 0.45f)) * open * stage_k;
@@ -1039,10 +1112,12 @@ namespace lyren {
                     }
                 }
             }
-            if (settled_ && top > r.bottom()) {
+            const float vis_top = r.y + anchor + (block.y - block.scroll.value) * zoom;
+            const float vis_h = block.h * zoom;
+            if (settled_ && vis_top > r.bottom()) {
                 break;
             }
-            if (top + block.h < r.y || top > r.bottom()) {
+            if (vis_top + vis_h < r.y || vis_top > r.bottom()) {
                 continue;
             }
             // Stagger lyric lines outward from the active line during the stage entrance/exit.
@@ -1072,8 +1147,9 @@ namespace lyren {
             const float scale = ui.spring(ui::sub_id(id, 2), selecting_ || sung ? 1 : 0.94f, 480);
             // Lines fade with their distance from the current one; immersive fullscreen narrows the light onto it.
             const float base = std::max(0.2f - 0.06f * fs_k_, 0.5f - 0.1f * fs_k_ - 0.06f * (distance - 1));
-            const float loose_fade = smooth01(std::min(top - r.y + 12.f, r.bottom() - top - block.h + 12.f) / 24.f);
-            const float row_fade = std::lerp(std::max(edge(top, block.h), on * loose_fade), loose_fade, sel_mode);
+            const float draw_top = top + (block.h - vis_h) * 0.5f;
+            const float loose_fade = smooth01(std::min(draw_top - r.y + 12.f, r.bottom() - draw_top - vis_h + 12.f) / 24.f);
+            const float row_fade = std::lerp(std::max(edge(draw_top, vis_h), on * loose_fade), loose_fade, sel_mode);
             const float normal_a = base + (1 - base) * on;
             const float select_a = std::lerp(0.46f + 0.24f * hot, 1.f, picked_k);
             const float alpha = std::lerp(normal_a, select_a, sel_mode) * row_fade * in;
