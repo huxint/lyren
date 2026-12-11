@@ -36,15 +36,16 @@ namespace lyren {
     struct Platform {
         Source source;
         std::string_view id, name, short_name, scan_hint;
+        std::string_view logo; // the service's mark, an icon in assets/icons drawn in the text's colour
     };
 
     // Built-in online streaming platforms.
     inline constexpr std::array platforms{
-        Platform{Source::netease, "netease", "NetEase Music", "NetEase", "Scan with the NetEase Music app"},
-        Platform{Source::qq, "qq", "QQ Music", "QQ Music", "Scan with QQ, then confirm QQ Music sign-in"},
-        Platform{Source::qishui, "qishui", "Qishui Music", "Qishui", "Connect your Qishui Music session"},
-        Platform{Source::kugou, "kugou", "Kugou Music", "Kugou", "Scan with the Kugou Music app"},
-        Platform{Source::bodian, "bodian", "Bodian Music", "Bodian", "Scan with the Bodian Music app"},
+        Platform{Source::netease, "netease", "NetEase Music", "NetEase", "Scan with the NetEase Music app", "source-netease"},
+        Platform{Source::qq, "qq", "QQ Music", "QQ Music", "Scan with QQ, then confirm QQ Music sign-in", "source-qq"},
+        Platform{Source::qishui, "qishui", "Qishui Music", "Qishui", "Connect your Qishui Music session", "source-qishui"},
+        Platform{Source::kugou, "kugou", "Kugou Music", "Kugou", "Scan with the Kugou Music app", "source-kugou"},
+        Platform{Source::bodian, "bodian", "Bodian Music", "Bodian", "Scan with the Bodian Music app", "source-bodian"},
     };
 
     // Metadata for every Source kind, including accountless and multi-instance kinds.
@@ -54,8 +55,8 @@ namespace lyren {
         platforms[2],
         platforms[3],
         platforms[4],
-        Platform{Source::local, "local", "Local library", "Local", ""},
-        Platform{Source::subsonic, "subsonic", "Subsonic", "Subsonic", "Connect your Subsonic server"},
+        Platform{Source::local, "local", "Local library", "Local", "", "folder"},
+        Platform{Source::subsonic, "subsonic", "Subsonic", "Subsonic", "Connect your Subsonic server", "source-subsonic"},
     };
 
     inline bool valid_source(Source source) {

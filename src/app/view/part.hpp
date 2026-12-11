@@ -86,6 +86,9 @@ namespace lyren {
 
         // A cover, an avatar or a playlist's picture, fading in over its placeholder once it has loaded.
         void cover(ui::Ui &ui, ui::Rect r, std::string_view url, float radius, std::string_view placeholder = "music");
+        // A service in account lists: the listener's avatar with the service's mark at its corner, or the mark alone
+        // before anyone has signed in.
+        void source_face(ui::Ui &ui, ui::Rect r, Source source, std::optional<std::string_view> avatar);
         // The dominant hue of a cover, 0..1; -1 for a colourless one, -2 while it is not known.
         float cover_hue(std::string_view url, float size);
         // Loading, error and signed-out states of a page; true when one was drawn.

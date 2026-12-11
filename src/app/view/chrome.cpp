@@ -66,7 +66,7 @@ namespace lyren {
         platform_w = std::min(136.f, std::ceil(platform_w));
         const auto *active_entry = env_.providers.entry(browser_.active(), browser_.active_key().instance);
         const std::string_view active_short = active_entry ? lyren::tr(active_entry->short_name) : lyren::tr(platform(browser_.active()).short_name);
-        const Rect selector = ui::center(ui::cut_left(r, platform_w + 52), platform_w + 52, 30);
+        const Rect selector = ui::center(ui::cut_left(r, platform_w + 57), platform_w + 57, 30);
         const ui::Id platform_id = ui.id("platform");
         const auto picked = ui.interact(platform_id, selector);
         if (picked.hovered) {
@@ -75,17 +75,19 @@ namespace lyren {
         const auto [hot, down] = ui.feel(platform_id, picked);
         const Rect pill = selector.inset(down);
         p.rect(pill, t.fill(1 + 0.85f * hot), t.round(pill.h));
-        const float dot_on = ui.anim(ui::sub_id(platform_id, 1), signed_in() ? 1.f : 0.f, pace::steady);
-        p.rect({pill.x + 13, pill.y + pill.h / 2 - 3, 6, 6}, t.text.with_alpha(0.26f).mix(t.accent, dot_on), 3);
-        ui.label({pill.x + 26, pill.y, platform_w + 1, pill.h}, active_short, name_style);
+        p.icon(platform(browser_.active()).logo, {pill.x + 9, pill.y + (pill.h - 16) / 2, 16, 16}, t.text_dim.mix(t.text, hot));
+        ui.label({pill.x + 31, pill.y, platform_w + 1, pill.h}, active_short, name_style);
         p.icon("chevron-down", {pill.right() - 20, pill.y + (pill.h - 10) / 2, 10, 10}, t.text_dim.mix(t.text, hot));
         if (picked.clicked) {
             std::vector<ui::MenuItem> items;
             for (const auto &entry : entries) {
-                const bool current = entry.source == browser_.active() && entry.instance == browser_.active_key().instance;
-                items.push_back({current ? "check" : "music", std::string(lyren::tr(entry.name)), [this, source = entry.source, inst = entry.instance] {
-                                     browser_.switch_platform(source, inst);
-                                 }});
+                items.push_back({.icon = std::string(platform(entry.source).logo),
+                                 .label = std::string(lyren::tr(entry.name)),
+                                 .action =
+                                     [this, source = entry.source, inst = entry.instance] {
+                                         browser_.switch_platform(source, inst);
+                                     },
+                                 .checked = entry.source == browser_.active() && entry.instance == browser_.active_key().instance});
             }
             if (any_accounts) {
                 items.push_back({});

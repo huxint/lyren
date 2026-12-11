@@ -3,6 +3,7 @@
 #extension GL_EXT_nonuniform_qualifier : require
 #include "prim.glsl"
 
+layout(constant_id = 0) const bool k_dither = true;
 layout(set = 0, binding = 0) uniform sampler2D textures[];
 
 layout(location = 0) in vec2 v_pos;
@@ -49,6 +50,9 @@ float ign(vec2 px) {
     return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))) - 0.5;
 }
 vec4 dither(vec4 c, float cov) {
+    if (!k_dither) {
+        return c;
+    }
     float w = cov * smoothstep(0.0, 2.0 / 255.0, c.a);
     vec2 px = floor(gl_FragCoord.xy);
     float na = (ign(px + vec2(17.0, 31.0)) / 255.0) * w * step(c.a, 0.999);
@@ -180,7 +184,7 @@ void main() {
         vec2 pad = min(vec2(0.5) / sz, vec2(0.5));
         vec2 uv = mix(p.uv.xy, p.uv.zw, clamp((v_pos - p.rect.xy) / sz, pad, vec2(1.0) - pad));
         o = texture(textures[nonuniformEXT(p.info.y)], uv) * p.color * cov;
-        if (p.color.a < 0.95) {
+        if (p.color.a < 0.95 || (p.info.z & FLAG_GRADIENT) != 0u) {
             o = dither(o, cov);
         }
     }

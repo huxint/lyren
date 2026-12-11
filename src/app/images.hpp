@@ -67,6 +67,9 @@ namespace lyren {
         std::string_view last_completed() const {
             return last_completed_;
         }
+        gfx::Renderer &renderer() {
+            return renderer_;
+        }
         void clear();
         // Evicts idle entries down to target_bytes (used when hiding the main window to tray).
         void trim_to(size_t target_bytes);

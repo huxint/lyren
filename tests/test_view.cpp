@@ -2097,9 +2097,8 @@ TEST_CASE("stage fullscreen mode toggles cleanly via F11, button, Esc, and stage
     scene.key(XKB_KEY_F11);
     REQUIRE(scene.fullscreen);
     REQUIRE(scene.shell.stage.open());
-    const auto *close_btn = scene.find("chevron-down", true);
-    REQUIRE(close_btn != nullptr);
-    scene.click(*close_btn);
+    scene.shell.stage.show(false);
+    scene.draw();
     CHECK_FALSE(scene.shell.stage.open());
     CHECK_FALSE(scene.fullscreen);
 
@@ -3580,7 +3579,8 @@ TEST_CASE("play mode uses immediate tooltip without stacking toasts, fullscreen 
     click_mode(0.05);
     CHECK(scene.shell.playback.mode() == PlayMode::list);
 
-    // 2. Stage lyrics corner hosts translation toggle; right-click lyric menu toggles translation & romanization independently.
+    // 2. On the stage the translation toggle joins the player's tools; the lyric menu toggles translation & romanization
+    // independently.
     scene.shell.playback.jump(0);
     scene.shell.stage.show(true);
     scene.draw();
@@ -3589,18 +3589,22 @@ TEST_CASE("play mode uses immediate tooltip without stacking toasts, fullscreen 
     CHECK(drew(stage_runs, "Translated line"));
     const auto *aux_btn = scene.find("languages", true);
     REQUIRE(aux_btn != nullptr);
-    CHECK(aux_btn->box.y < 760.f - PlayerBar::height); // in lyrics corner, not bottom player bar
-    CHECK(scene.find("image", true) == nullptr);       // share lyric card button removed from player bar
+    CHECK(aux_btn->box.y >= 760.f - PlayerBar::height); // in the player bar, not floating beside the lyrics
+    scene.click(*aux_btn);
+    CHECK(scene.shell.stage.aux() == LyricAux::romanization);
+    scene.click(*aux_btn);
+    CHECK(scene.shell.stage.aux() == LyricAux::both);
+    CHECK(scene.find("image", true) == nullptr); // share lyric card button removed from player bar
 
     const auto *lyric_run = scene.find("Original line");
     REQUIRE(lyric_run != nullptr);
     const auto lmenu = scene.click(lyric_run->box.x + 20.f, lyric_run->box.y + 10.f, 1180, 760, BTN_RIGHT);
     CHECK(drew(lmenu, "Translation"));
     CHECK(drew(lmenu, "Romanization"));
-    const auto *roma_item = scene.find("Romanization");
-    REQUIRE(roma_item != nullptr);
-    scene.click(*roma_item);
-    CHECK(scene.shell.stage.aux() == LyricAux::both);
+    const auto *trans_item = scene.find("Translation");
+    REQUIRE(trans_item != nullptr);
+    scene.click(*trans_item);
+    CHECK(scene.shell.stage.aux() == LyricAux::romanization);
 
     // 3. Fullscreen stage auto-hides chrome and cursor after idle while playing, wakes on motion, and never hides windowed.
     scene.point(600.f, 360.f);
@@ -3651,4 +3655,30 @@ TEST_CASE("play mode uses immediate tooltip without stacking toasts, fullscreen 
     click_art.actions = {{.x = ax, .y = ay, .button = BTN_LEFT, .press = true}, {.x = ax, .y = ay, .button = BTN_LEFT, .press = false}};
     scene.draw_desktop(1280, 720, std::move(click_art), 0.05);
     CHECK(scene.show_calls == 1);
+}
+
+TEST_CASE("stage backdrop respects floating window rounded corners across render-texture updates") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(0)}, .current = 0});
+    scene.ui.window_radius = 16.f;
+    scene.shell.stage.show(true);
+    scene.draw(640, 640);
+    const gfx::Image first = scene.g.renderer.render_offscreen(640, 640, scene.painter.prims());
+    REQUIRE(first.px.size() == 640u * 640u * 4u);
+    auto alpha_at = [](const gfx::Image &img, uint32_t x, uint32_t y) {
+        return img.px[(static_cast<size_t>(y) * img.w + x) * 4 + 3];
+    };
+    CHECK(alpha_at(first, 0, 0) == 0);
+    CHECK(alpha_at(first, 639, 0) == 0);
+    CHECK(alpha_at(first, 0, 639) == 0);
+    CHECK(alpha_at(first, 639, 639) == 0);
+    CHECK(alpha_at(first, 320, 320) == 255);
+
+    // Re-baking the low-res float backdrop in place on a second frame must preserve clean barriers and rounded clips.
+    scene.shell.stage.toggle_fullscreen();
+    scene.draw(640, 640);
+    const gfx::Image second = scene.g.renderer.render_offscreen(640, 640, scene.painter.prims());
+    CHECK(alpha_at(second, 0, 0) == 0);
+    CHECK(alpha_at(second, 639, 639) == 0);
+    CHECK(alpha_at(second, 320, 320) == 255);
 }

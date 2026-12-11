@@ -16,6 +16,7 @@ namespace lyren {
     class Stage : public Part {
     public:
         Stage(Shell &shell, const SavedState &saved);
+        ~Stage();
 
         bool open() const {
             return open_;
@@ -36,6 +37,10 @@ namespace lyren {
         float chrome() const {
             return chrome_;
         }
+        // How far the stage has turned immersive, 0..1: fullscreen with only the cover, the lyrics and what plays them.
+        float immersive() const {
+            return fs_k_;
+        }
         // Secondary lyric tracks (none / translation / romanization / both).
         LyricAux aux() const {
             return aux_;
@@ -45,11 +50,14 @@ namespace lyren {
         }
         void set_aux(LyricAux aux);
         void cycle_aux();
+        // Picks one of the secondary lyric tracks the current lyrics carry, from a menu over anchor.
+        void aux_menu(ui::Ui &ui, ui::Rect anchor);
         void save(SavedStateView &to) const;
 
-        // page: the space the stage has for its cover and lyrics. Returns how far its wide layout is in, 0..1: a large
-        // cover beside the lyrics, rather than a small one above them.
-        float fit(ui::Ui &ui, ui::Rect page);
+        // page: the space the stage has for its cover and lyrics, eased in place while the window enters or leaves
+        // fullscreen so the layout grows with it instead of jumping. Returns how far its wide layout is in, 0..1: a
+        // large cover beside the lyrics, rather than a small one above them.
+        float fit(ui::Ui &ui, ui::Rect &page);
         // The stage over the window, k of the way up; strip is the player bar's area (container-transform origin).
         void draw(ui::Ui &ui, ui::Rect window, ui::Rect strip, ui::Rect page, float k, float wide);
         // The cover, title, artist and heart of the current song, which move between the player (np 0) and the stage
@@ -90,13 +98,31 @@ namespace lyren {
         void show_lyric_card(ui::Ui &ui);
         void export_lyric_card(std::shared_ptr<LyricCard> card, bool copy, uint32_t serial);
 
+        struct BackdropKey {
+            uint32_t w = 0, h = 0;
+            ui::Color base, cloud1, cloud2, deep;
+            gfx::TextureId cur_tex = 0, prev_tex = 0;
+            double cur_ready = 0, prev_ready = 0;
+            float cur_a = 0, prev_a = 0, cur_gain = 0, prev_gain = 0;
+            float fs_k = 0, sway = 0, depth = 0;
+            double drift = 0;
+            std::array<float, 4> bloom{};
+            bool operator==(const BackdropKey &) const = default;
+        };
+
         std::shared_ptr<int> life_ = std::make_shared<int>(0);
+        gfx::TextureId backdrop_tex_ = 0;
+        bool backdrop_has_tex_ = false, backdrop_valid_ = false;
+        uint32_t backdrop_w_ = 0, backdrop_h_ = 0;
+        BackdropKey backdrop_key_{};
         bool open_ = false, wide_ = true, fullscreen_ = false, was_fullscreen_ = false;
         FullscreenOrigin fullscreen_origin_ = FullscreenOrigin::none;
         float fs_k_ = 0.f, chrome_ = 1.f;
+        bool morph_fs_ = false;           // the fullscreen state the page morph last started from
+        ui::Rect last_page_, morph_from_; // the page as the window last laid it out, and where the morph started
+        double drift_ = 0, drift_at_ = 0; // the immersive backdrop's slow drift: seconds played, and when last advanced
         double last_activity_ = -10.0;
         float last_px_ = -1.f, last_py_ = -1.f;
-        ui::Rect aux_rect_{};
         bool selecting_ = false, need_scroll_freeze_ = false, exporting_ = false;
         std::inplace_vector<size_t, 10> selected_;
         uint64_t selection_revision_ = 0;

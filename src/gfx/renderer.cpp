@@ -42,7 +42,7 @@ namespace lyren::gfx {
     }
 
     static uint32_t texel_size(VkFormat f) {
-        return f == VK_FORMAT_R8_UNORM ? 1 : 4;
+        return f == VK_FORMAT_R8_UNORM ? 1 : f == VK_FORMAT_R16G16B16A16_SFLOAT ? 8 : 4;
     }
 
     Renderer::Renderer(Context &ctx)
@@ -144,9 +144,13 @@ namespace lyren::gfx {
             return m;
         };
         VkShaderModule vs = module(vert_spv, sizeof vert_spv), fs = module(frag_spv, sizeof frag_spv);
+        // Float targets hold full precision and skip 8-bit UNORM dithering so upscaled low-res layers stay smooth.
+        const VkBool32 dither = format != VK_FORMAT_R16G16B16A16_SFLOAT ? VK_TRUE : VK_FALSE;
+        const VkSpecializationMapEntry spec_entry{.constantID = 0, .offset = 0, .size = sizeof dither};
+        const VkSpecializationInfo spec{.mapEntryCount = 1, .pMapEntries = &spec_entry, .dataSize = sizeof dither, .pData = &dither};
         auto stages = std::to_array<VkPipelineShaderStageCreateInfo>({
             {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT, .module = vs, .pName = "main"},
-            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main"},
+            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT, .module = fs, .pName = "main", .pSpecializationInfo = &spec},
         });
         VkPipelineVertexInputStateCreateInfo vi{.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         VkPipelineInputAssemblyStateCreateInfo ia{.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO, .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP};
@@ -361,11 +365,10 @@ namespace lyren::gfx {
         return {buf, mem};
     }
 
-    void Renderer::record_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr,
-                               size_t prim_count, const std::array<float, 4> &clear) {
-        record_uploads(cmd);
-        image_barrier(cmd, image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, 0,
-                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
+    void Renderer::draw_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr, size_t prim_count,
+                             const std::array<float, 4> &clear, VkImageLayout old_layout, VkPipelineStageFlags2 src_stage) {
+        image_barrier(cmd, image, old_layout, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, src_stage, 0, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);
         VkRenderingAttachmentInfo att{.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
                                       .imageView = view,
                                       .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
@@ -389,15 +392,47 @@ namespace lyren::gfx {
         vkCmdEndRendering(cmd);
     }
 
+    void Renderer::record_renders(VkCommandBuffer cmd, VkDeviceAddress prims_addr, size_t prim_offset) {
+        if (renders_.empty()) {
+            return;
+        }
+        for (const auto &r : renders_) {
+            Texture &t = textures_[r.tex];
+            if (!t.image) {
+                prim_offset += r.prims.size();
+                continue;
+            }
+            const bool fresh = t.layout == VK_IMAGE_LAYOUT_UNDEFINED;
+            draw_pass(cmd, t.image, t.view, t.format, t.width, t.height, prims_addr + prim_offset * sizeof(Prim), r.prims.size(), r.clear, VK_IMAGE_LAYOUT_UNDEFINED,
+                      fresh ? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
+            image_barrier(cmd, t.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                          VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
+            t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            prim_offset += r.prims.size();
+        }
+        renders_.clear();
+    }
+
+    void Renderer::record_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr,
+                               size_t prim_count, const std::array<float, 4> &clear) {
+        record_uploads(cmd);
+        record_renders(cmd, prims_addr, prim_count);
+        draw_pass(cmd, image, view, format, width, height, prims_addr, prim_count, clear);
+    }
+
     VkResult Renderer::write_prims(Target::Slot &s, std::span<const Prim> prims) {
-        if (prims.empty()) {
+        size_t total = prims.size();
+        for (const auto &r : renders_) {
+            total += r.prims.size();
+        }
+        if (total == 0) {
             return VK_SUCCESS;
         }
-        if (prims.size() > s.capacity) {
+        if (total > s.capacity) {
             VkDevice dev = ctx_.device;
             vkDestroyBuffer(dev, s.prims, nullptr);
             vkFreeMemory(dev, s.prims_mem, nullptr);
-            s.capacity = std::max<size_t>(256, std::bit_ceil(prims.size()));
+            s.capacity = std::max<size_t>(256, std::bit_ceil(total));
             std::tie(s.prims, s.prims_mem) =
                 create_buffer(s.capacity * sizeof(Prim), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT, BufferMem::device_host_write);
             if (auto r = vkMapMemory(dev, s.prims_mem, 0, VK_WHOLE_SIZE, 0, &s.prims_map); r != VK_SUCCESS) {
@@ -406,7 +441,17 @@ namespace lyren::gfx {
             VkBufferDeviceAddressInfo bai{.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = s.prims};
             s.prims_addr = vkGetBufferDeviceAddress(dev, &bai);
         }
-        std::memcpy(s.prims_map, prims.data(), prims.size_bytes());
+        auto *dst = static_cast<Prim *>(s.prims_map);
+        if (!prims.empty()) {
+            std::memcpy(dst, prims.data(), prims.size_bytes());
+            dst += prims.size();
+        }
+        for (const auto &r : renders_) {
+            if (!r.prims.empty()) {
+                std::memcpy(dst, r.prims.data(), r.prims.size() * sizeof(Prim));
+                dst += r.prims.size();
+            }
+        }
         return VK_SUCCESS;
     }
 
@@ -673,7 +718,7 @@ namespace lyren::gfx {
 
     Renderer::Texture Renderer::create_image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage) {
         VkDevice dev = ctx_.device;
-        Texture t{.texel = texel_size(format)};
+        Texture t{.format = format, .width = width, .height = height, .texel = texel_size(format)};
         VkImageCreateInfo ici{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                               .imageType = VK_IMAGE_TYPE_2D,
                               .format = format,
@@ -703,7 +748,7 @@ namespace lyren::gfx {
         free_device(t.alloc);
     }
 
-    TextureId Renderer::create_texture(uint32_t width, uint32_t height, VkFormat format, bool smooth) {
+    TextureId Renderer::allocate_texture(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, bool smooth) {
         VkDevice dev = ctx_.device;
         if (free_slots_.empty()) {
             poll_completed();
@@ -724,7 +769,7 @@ namespace lyren::gfx {
             textures_.emplace_back();
         }
         Texture &t = textures_[id];
-        t = create_image(width, height, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        t = create_image(width, height, format, usage);
         VkDescriptorImageInfo dii{smooth ? linear_ : nearest_, t.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet w{.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
                                .dstSet = set_,
@@ -734,6 +779,27 @@ namespace lyren::gfx {
                                .pImageInfo = &dii};
         vkUpdateDescriptorSets(dev, 1, &w, 0, nullptr);
         return id;
+    }
+
+    TextureId Renderer::create_texture(uint32_t width, uint32_t height, VkFormat format, bool smooth) {
+        return allocate_texture(width, height, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, smooth);
+    }
+
+    TextureId Renderer::create_render_texture(uint32_t width, uint32_t height, VkFormat format) {
+        return allocate_texture(width, height, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, true);
+    }
+
+    void Renderer::render_texture(TextureId tex, std::span<const Prim> prims, const std::array<float, 4> &clear) {
+        for (auto &r : renders_) {
+            if (r.tex == tex) {
+                r.prims.assign(prims.begin(), prims.end());
+                r.clear = clear;
+                ++texture_version_;
+                return;
+            }
+        }
+        renders_.push_back({tex, {prims.begin(), prims.end()}, clear});
+        ++texture_version_;
     }
 
     void Renderer::destroy_staging(const Staging &st) {
@@ -890,6 +956,9 @@ namespace lyren::gfx {
     void Renderer::destroy_texture(TextureId id) {
         Texture t = textures_[id];
         discard_uploads(id);
+        std::erase_if(renders_, [id](const Render &r) {
+            return r.tex == id;
+        });
         textures_[id] = {};
         retire([this, t, id] {
             release_image(t);

@@ -78,12 +78,7 @@ namespace lyren {
             const auto &account = library_.shelf(entry.source, entry.instance).account;
             const auto &caps = entry.provider->capabilities;
             const bool in = env_.signed_in(entry.source, entry.instance), qr = caps.qr_login, signer_only = accounts_.signer_connected(entry.source);
-            if (account) {
-                cover(ui, face, account->avatar, 20, "user");
-            } else {
-                p.rect(face, signer_only ? t.accent.with_alpha(0.14f) : t.fill(1.5f), 20);
-                p.icon(signer_only ? "link" : "user", ui::center(face, 18, 18), signer_only ? t.accent : t.text_dim);
-            }
+            source_face(ui, face, entry.source, account ? std::optional<std::string_view>(account->avatar) : std::nullopt);
             const ui::Id id = ui.id(entry.id);
             float right = row.right() - 14;
             if (in) {

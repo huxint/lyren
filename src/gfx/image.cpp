@@ -938,11 +938,12 @@ namespace lyren::gfx {
             return std::min(d, hue_bins - d);
         };
 
-        double hue_total = 0;
+        double hue_total = 0, chroma_total = 0;
         int best0 = -1;
         double best0_score = 0;
         for (int i = 0; i < hue_bins; ++i) {
             hue_total += buckets[static_cast<size_t>(i)].w;
+            chroma_total += buckets[static_cast<size_t>(i)].chroma_w;
             const double score =
                 buckets[static_cast<size_t>((i + hue_bins - 1) % hue_bins)].w * 0.5 + buckets[static_cast<size_t>(i)].w + buckets[static_cast<size_t>((i + 1) % hue_bins)].w * 0.5;
             if (score > best0_score) {
@@ -951,7 +952,10 @@ namespace lyren::gfx {
             }
         }
         const double total_w = hue_total + neutral.w;
-        const bool colourless = hue_total < 0.14 * total_w || best0 < 0;
+        out.colourful = static_cast<float>(hue_total / total_w);
+        // Only a cover with next to no colour stays neutral. A small vivid element on a large white or grey field still
+        // gives the backdrop its hue instead of letting the field's average wash it into grey.
+        const bool colourless = best0 < 0 || chroma_total < 0.012 * static_cast<double>(count);
         out.colors[0] = colourless ? mean : cluster_rgb(best0);
 
         auto pick_accent = [&](int avoid_a, int avoid_b) -> int {

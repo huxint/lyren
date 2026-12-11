@@ -36,7 +36,7 @@ namespace lyren {
         const auto &t = ui.theme();
         const Layout l = layout(strip);
         // The floating card dissolves seamlessly as the stage container takes over the window.
-        const float card_a = std::clamp(1.f - stage * 1.45f, 0.f, 1.f);
+        const float card_a = 1 - smooth01(stage / 0.3f);
         if (card_a > 0.005f) {
             p.rect(l.card, t.surface.with_alpha(card_a), t.radius_l(), t.surface_edge(1.1f).with_alpha(card_a), 1);
         }
@@ -45,7 +45,7 @@ namespace lyren {
         }
         Fade fade(p, chrome);
         ui::Enabled live(ui, chrome >= 0.5f, 1.f);
-        stage_left(ui, l.left, stage);
+        stage_left(ui, l.left, stage * (1 - shell_.stage.immersive()));
         const Rect centre = ui::center(l.centre, std::min(l.centre.w, 600.f), l.centre.h);
         transport(ui, {centre.x, l.card.y + 8, centre.w, 36});
         string(ui, {centre.x, l.card.y + 46, centre.w, 20}, l.card.y - 6, stage);
@@ -61,10 +61,14 @@ namespace lyren {
                                 ui.replace_toast("sleep", lyren::trf("Sleep timer set for {} min", mins), "clock");
                             }});
         }
-        menu.push_back({smode == Playback::SleepMode::after_track ? "check" : "skip-forward", std::string(lyren::tr("After current song")), [this, &ui] {
-                            playback_.set_sleep_after_track();
-                            ui.replace_toast("sleep", std::string(lyren::tr("Will pause after current song")), "clock");
-                        }});
+        menu.push_back({.icon = "skip-forward",
+                        .label = std::string(lyren::tr("After current song")),
+                        .action =
+                            [this, &ui] {
+                                playback_.set_sleep_after_track();
+                                ui.replace_toast("sleep", std::string(lyren::tr("Will pause after current song")), "clock");
+                            },
+                        .checked = smode == Playback::SleepMode::after_track});
         menu.push_back({"pencil", std::string(lyren::tr("Custom...")), [this, &ui] {
                             shell_.dialogs.sleep_timer(ui);
                         }});
@@ -280,9 +284,6 @@ namespace lyren {
         }
         if (ui.icon_button(ui.id("next"), {cx + 34, cy - 16, 32, 32}, "skip-forward-fill", 17, false, lyren::tr("Next"))) {
             playback_.skip(1);
-        }
-        if (ui.icon_button(ui.id("lyrics"), {cx + 78, cy - 16, 32, 32}, "lyrics", 17, shell_.stage.open(), lyren::tr("Lyrics"))) {
-            shell_.stage.show(!shell_.stage.open());
         }
     }
 
@@ -519,30 +520,62 @@ namespace lyren {
         const float step = std::lerp(34.f, 36.f, vol_k);
         const float group_gap = std::lerp(10.f, 14.f, vol_k);
 
-        // Group 2: Right-sliding panels (queue + stage comments), desktop lyrics, and active page-mode sleep indicator.
-        // Keeping comments beside queue preserves spatial causality and caps the right side at 4 icons (232 px) in every state.
-        p.rect({std::round(speaker.x - group_gap * 0.5f), std::round(cy - 7), 1, 14}, t.line(0.75f));
-        float x = speaker.x - group_gap;
-        if (ui.icon_button(ui.id("queue"), {x - 32, cy - 16, 32, 32}, "list-music", 18, shell_.panel.kind() == SidePanel::Kind::queue, lyren::tr("Queue"))) {
-            shell_.panel.toggle(SidePanel::Kind::queue);
-        }
-        x -= step;
-
+        // Group 2: Right-sliding panels (queue + stage comments), the stage's lyric translation, desktop lyrics, and the
+        // active page-mode sleep indicator. Immersive fullscreen keeps only the translation beside the volume; the rest
+        // fold away towards it. Keeping comments beside queue preserves spatial causality and caps the right side at 4
+        // icons (232 px) in every state.
+        const float keep = 1 - shell_.stage.immersive();
         const float stage_shown = smooth01((stage - 0.7f) / 0.3f);
+        const bool has_t = playback_.has_translation(), has_r = playback_.has_romanization();
+        const float aux_present = ui.spring(ui.id("stage-aux-present"), track && (has_t || has_r) ? stage_shown : 0.f, 220);
+        p.rect({std::round(speaker.x - group_gap * 0.5f), std::round(cy - 7), 1, 14}, t.line(0.75f * std::max(keep, std::clamp(aux_present, 0.f, 1.f))));
+        float x = speaker.x - group_gap;
+        // A tool that steps aside in immersive fullscreen: it fades out within the first half of the way, so the row
+        // closes up behind it without anything sliding over it.
+        auto leaving = [&](float present, auto draw) {
+            if (const float shown = std::clamp(present, 0.f, 1.f) * smooth01((keep - 0.5f) / 0.5f); shown > 0.01f) {
+                Fade appear(p, shown);
+                ui::Enabled there(ui, shown >= 0.5f, 1);
+                draw(Rect{x - 32, cy - 16, 32, 32});
+            }
+            x -= step * std::clamp(present, 0.f, 1.f) * keep;
+        };
+        leaving(1.f, [&](Rect at) {
+            if (ui.icon_button(ui.id("queue"), at, "list-music", 18, shell_.panel.kind() == SidePanel::Kind::queue, lyren::tr("Queue"))) {
+                shell_.panel.toggle(SidePanel::Kind::queue);
+            }
+        });
+
         const bool has_comments = track != nullptr && provider(*track).capabilities.comments[0];
         const float comment_present = ui.spring(ui.id("stage-comment-present"), stage_shown > 0.f && has_comments ? stage_shown : 0.f, 220);
-        if (comment_present > 0.01f && track) {
-            Fade appear(p, std::clamp(comment_present, 0.f, 1.f));
-            ui::Enabled there(ui, stage_shown >= 0.9f && comment_present >= 0.5f, 1);
+        leaving(track ? comment_present : 0.f, [&](Rect at) {
             const bool on = shell_.comments_open(track->source, Subject::song, track->id, true);
-            if (ui.icon_button(ui.id("comments"), {x - 32, cy - 16, 32, 32}, "message-square", 17, on, lyren::tr("Comments"))) {
+            if (ui.icon_button(ui.id("comments"), at, "message-square", 17, on, lyren::tr("Comments"))) {
                 shell_.toggle_comments(track->source, Subject::song, track->id, track->title + " · " + track->artist, track->cover, true);
             }
-            x -= step * std::clamp(comment_present, 0.f, 1.f);
-        }
-        {
-            // The lyrics on the desktop: a click turns them on and off, a right click picks how they show.
+        });
+        if (aux_present > 0.01f) {
+            // The lyrics' translation and romanization, on the stage only: a click steps through them, a right click picks.
+            Fade appear(p, std::clamp(aux_present, 0.f, 1.f));
+            ui::Enabled there(ui, stage_shown >= 0.9f && aux_present >= 0.5f, 1);
             const Rect at{x - 32, cy - 16, 32, 32};
+            const LyricAux aux = shell_.stage.aux();
+            const bool on = (wants_translation(aux) && has_t) || (wants_romanization(aux) && has_r);
+            const std::string_view tip = aux == LyricAux::both           ? lyren::tr("Translation & Romanization")
+                                         : aux == LyricAux::romanization ? lyren::tr("Romanization")
+                                         : aux == LyricAux::translation  ? lyren::tr("Translation")
+                                                                         : lyren::tr("Secondary lyrics");
+            const bool pick = ui.context_click(at);
+            if (ui.icon_button(ui.id("translation"), at, "languages", 17, on, tip)) {
+                shell_.stage.cycle_aux();
+            }
+            if (pick) {
+                shell_.stage.aux_menu(ui, at);
+            }
+            x -= step * std::clamp(aux_present, 0.f, 1.f);
+        }
+        leaving(1.f, [&](Rect at) {
+            // The lyrics on the desktop: a click turns them on and off, a right click picks how they show.
             auto &desktop = shell_.desktop;
             const bool pick = ui.context_click(at);
             if (ui.icon_button(ui.id("desktop-lyrics"), at, "captions", 18, desktop.enabled(), lyren::tr("Desktop lyrics"))) {
@@ -551,14 +584,14 @@ namespace lyren {
             if (pick) {
                 std::vector<ui::MenuItem> menu;
                 for (bool island : {false, true}) {
-                    const bool on = desktop.enabled() && desktop.is_island() == island;
-                    menu.push_back({on       ? "check"
-                                    : island ? "panel-top"
-                                             : "panel-bottom",
-                                    std::string(lyren::tr(island ? "Dynamic Island" : "Floating lyrics")), [this, island] {
-                                        shell_.desktop.set_island(island);
-                                        shell_.desktop.set_enabled(true);
-                                    }});
+                    menu.push_back({.icon = island ? "panel-top" : "panel-bottom",
+                                    .label = std::string(lyren::tr(island ? "Dynamic Island" : "Floating lyrics")),
+                                    .action =
+                                        [this, island] {
+                                            shell_.desktop.set_island(island);
+                                            shell_.desktop.set_enabled(true);
+                                        },
+                                    .checked = desktop.enabled() && desktop.is_island() == island});
                 }
                 if (desktop.enabled()) {
                     menu.push_back({"x", std::string(lyren::tr("Hide desktop lyrics")), [this] {
@@ -567,8 +600,7 @@ namespace lyren {
                 }
                 ui.open_menu(at.x, at.y - 6, std::move(menu));
             }
-            x -= step;
-        }
+        });
         {
             // While on normal pages, an active sleep timer surfaces here (on the stage it sits in the left slot with its countdown).
             const auto smode = playback_.sleep_mode();

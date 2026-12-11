@@ -1186,9 +1186,12 @@ namespace lyren {
             if (ui.chip(ui.id("release-category"), pill, category, true, "chevron-down")) {
                 std::vector<ui::MenuItem> items;
                 for (size_t i = 0; i < categories.size(); ++i) {
-                    items.push_back({i == static_cast<size_t>(lib.release_category[tab]) ? "check" : "", std::string(lyren::tr(categories[i].name)), [this, i] {
-                                         library_.set_release_category(browser_.active(), static_cast<int>(i));
-                                     }});
+                    items.push_back({.label = std::string(lyren::tr(categories[i].name)),
+                                     .action =
+                                         [this, i] {
+                                             library_.set_release_category(browser_.active(), static_cast<int>(i));
+                                         },
+                                     .checked = i == static_cast<size_t>(lib.release_category[tab])});
                 }
                 ui.open_menu(pill.x, pill.bottom() + 6, std::move(items));
             }
@@ -1793,11 +1796,11 @@ namespace lyren {
                     metric_col_w = std::max({metric_col_w, std::ceil(m.pw), std::ceil(m.dw)});
                     if (show_src) {
                         m.src = source_short_label(env_.providers, item.track.source, item.track.instance);
-                        source_col_w = std::max(source_col_w, std::ceil(p.measure(m.src, src_st)) + 4.f);
+                        source_col_w = std::max(source_col_w, std::ceil(p.measure(m.src, src_st)) + 22.f);
                     }
                 }
                 metric_col_w = std::min(metric_col_w + 4.f, 92.f);
-                source_col_w = std::min(source_col_w, 72.f);
+                source_col_w = std::min(source_col_w, 90.f);
 
                 ui.push_id(ui.id("stats-tracks"));
                 for (size_t i = 0; i < n_tracks; ++i) {
@@ -1851,7 +1854,9 @@ namespace lyren {
                     }
                     right_edge -= 36.f;
                     if (source_col_w > 0.f) {
-                        ui.label({right_edge - source_col_w, row.y, source_col_w, row.h}, m.src, src_st, Align::right);
+                        const float sx0 = right_edge - source_col_w;
+                        p.icon(platform(track.source).logo, {sx0, row.y + (row.h - 14.f) / 2, 14.f, 14.f}, src_st.color);
+                        ui.label({sx0 + 18.f, row.y, source_col_w - 18.f, row.h}, m.src, src_st);
                         right_edge -= source_col_w + 12.f;
                     }
                     const float tx = art.right() + 12.f, tw = std::max(0.f, right_edge - tx);
@@ -2216,17 +2221,20 @@ namespace lyren {
                 }
                 title_max_w = std::max(100.f, sw_x - body.x - 20.f);
             } else {
-                const float cw = std::min(ui.chip_width(source_short, true), std::max(84.f, body.w - 140.f));
+                const float cw = std::min(ui.chip_width(source_short, true, true), std::max(84.f, body.w - 140.f));
                 const Rect pill{body.right() - cw, sw_y + (control::medium - 30.f) / 2, cw, 30.f};
-                if (ui.chip(ui.id("search-source"), pill, source_short, true, "chevron-down")) {
+                if (ui.chip(ui.id("search-source"), pill, source_short, true, "chevron-down", platform(sk.source).logo)) {
                     std::vector<ui::MenuItem> menu;
                     menu.reserve(searchable.size());
                     for (size_t i = 0; i < searchable.size(); ++i) {
                         const auto *entry = searchable[i];
-                        menu.push_back({static_cast<int>(i) == active_src_idx ? "check" : "music", std::string(lyren::tr(entry->name)),
-                                        [this, source = entry->source, inst = entry->instance] {
-                                            browser_.switch_search_source(source, inst);
-                                        }});
+                        menu.push_back({.icon = std::string(platform(entry->source).logo),
+                                        .label = std::string(lyren::tr(entry->name)),
+                                        .action =
+                                            [this, source = entry->source, inst = entry->instance] {
+                                                browser_.switch_search_source(source, inst);
+                                            },
+                                        .checked = static_cast<int>(i) == active_src_idx});
                     }
                     ui.open_menu(pill.x, pill.bottom() + 6, std::move(menu));
                 }

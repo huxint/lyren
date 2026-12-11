@@ -411,7 +411,7 @@ namespace lyren {
             page(ui, area);
             chrome.sidebar(ui, side);
         }
-        const Rect stage_page{side.x + 8, area.y, area.right() - side.x - 8, area.h};
+        Rect stage_page{side.x + 8, area.y, area.right() - side.x - 8, area.h};
         const float wide = stage.fit(ui, stage_page);
         if (up > 0) {
             UseTheme on_stage(ui, stage_theme);

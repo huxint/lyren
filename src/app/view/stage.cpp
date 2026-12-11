@@ -23,7 +23,7 @@ namespace lyren {
 
     namespace {
         // The size the lyrics are set in, before the theme's text size scales it.
-        constexpr float lyric_size = 26, fullscreen_lyric_size = 30;
+        constexpr float lyric_size = 26, fullscreen_lyric_size = 36;
 
         // Wide, a large cover with the lyrics beside it; narrow, a small cover above them.
         struct Layout {
@@ -44,7 +44,7 @@ namespace lyren {
             const float max_side = body.h > 840 ? std::lerp(440.f, 500.f, fs_k) : body.h > 780 ? 440.f : 380.f;
             const float side = std::floor(std::min({left.w - 24, left.h - 136, max_side}));
             // Keep a quiet right gutter for the seek timestamp on hover so long lyric lines never collide with it.
-            const float lyrics_w = std::min(std::max(body.w - 48, 200.f), std::lerp(620.f, 700.f, fs_k));
+            const float lyrics_w = std::min(std::max(body.w - 48, 200.f), std::lerp(620.f, 860.f, fs_k));
             return {{left.x + (left.w - side) / 2, left.y + (left.h - side - 112) / 2, side, side}, {body.x, body.y, lyrics_w, body.h}};
         }
 
@@ -64,12 +64,18 @@ namespace lyren {
     : Part(shell),
       aux_(saved.lyrics_aux) {}
 
+    Stage::~Stage() {
+        if (backdrop_has_tex_) {
+            images_.renderer().destroy_texture(backdrop_tex_);
+        }
+    }
+
     void Stage::save(SavedStateView &to) const {
         to.lyrics_aux = aux_;
     }
 
     float Stage::raised(ui::Ui &ui) {
-        return ui.spring(ui.id("stage-up"), open_ ? 1.f : 0.f, open_ ? 400.f : 290.f);
+        return ui.spring(ui.id("stage-up"), open_ ? 1.f : 0.f, open_ ? 460.f : 380.f);
     }
 
     void Stage::show(bool open) {
@@ -165,14 +171,48 @@ namespace lyren {
         set_aux(next);
     }
 
-    float Stage::fit(ui::Ui &ui, Rect page) {
+    void Stage::aux_menu(ui::Ui &ui, Rect anchor) {
+        std::vector<ui::MenuItem> menu;
+        auto add_mode = [&](LyricAux m, std::string_view lbl) {
+            menu.push_back({.label = std::string(lyren::tr(lbl)),
+                            .action =
+                                [this, m] {
+                                    set_aux(m);
+                                },
+                            .checked = aux_ == m});
+        };
+        const bool has_t = playback_.has_translation(), has_r = playback_.has_romanization();
+        add_mode(LyricAux::none, "Off");
+        if (has_t) {
+            add_mode(LyricAux::translation, "Translation");
+        }
+        if (has_r) {
+            add_mode(LyricAux::romanization, "Romanization");
+        }
+        if (has_t && has_r) {
+            add_mode(LyricAux::both, "Translation & Romanization");
+        }
+        ui.open_menu(anchor.x, anchor.y - 6, std::move(menu));
+    }
+
+    float Stage::fit(ui::Ui &ui, Rect &page) {
         // The slack keeps resizing near the breakpoint from flipping the layout back and forth.
         if (page.w >= 912) {
             wide_ = true;
         } else if (page.w < 888) {
             wide_ = false;
         }
-        fs_k_ = ui.spring(ui.id("stage-fs"), fullscreen_ ? 1.f : 0.f, 320.f);
+        fs_k_ = ui.spring(ui.id("stage-fs"), fullscreen_ ? 1.f : 0.f, 420.f);
+        // The window changes size in one step as it enters or leaves fullscreen; the layout instead grows out of the
+        // page it left, centred in the new one, at the pace of the immersive transition.
+        if (morph_fs_ != fullscreen_) {
+            morph_fs_ = fullscreen_;
+            morph_from_ = last_page_;
+        }
+        last_page_ = page;
+        if (const float m = fullscreen_ ? fs_k_ : 1 - fs_k_; m < 1) {
+            page = mix({page.x + (page.w - morph_from_.w) / 2, page.y + (page.h - morph_from_.h) / 2, morph_from_.w, morph_from_.h}, page, m);
+        }
         return ui.spring(ui.id("stage-wide"), wide_ ? 1 : 0, 420);
     }
 
@@ -189,7 +229,7 @@ namespace lyren {
         }
         was_fullscreen_ = fullscreen_;
 
-        const bool in_controls = in.inside && (in.y <= 56.f || in.y >= strip.y - 36.f || (aux_rect_.w > 0 && aux_rect_.inset(-8.f).contains(in.x, in.y)));
+        const bool in_controls = in.inside && (in.y <= 56.f || in.y >= strip.y - 36.f);
         const bool hold = !fullscreen_ || !open_ || up < 0.99f || !playback_.playing() || selecting_ || ui.menu_open() || ui.modal_open() || ui.popover_open() ||
                           shell_.panel.kind() != SidePanel::Kind::none || ui.has_active() || in.left_down || in_controls;
         bool want = true;
@@ -240,10 +280,10 @@ namespace lyren {
         on_stage.x = std::lerp(beside.x, below.x, smooth01((under - 0.4f) / 0.6f));
         on_stage.y = std::lerp(beside.y, below.y, smooth01(under / 0.6f));
 
-        // From the console to a small cover the text stays beside it. To a large one the cover first rises out of the
-        // console and then grows, and the text sets off once the cover is out of its way.
+        // From the console to a small cover the text stays beside it. To a large one the cover lifts and grows with the
+        // rising sheet, and the text sets off once the cover clears its space.
         const Caption in_console{console.caption.x, small.y + 19, t.fs(type::body), t.fs(type::caption), 19, console.caption.w};
-        const float rise = std::lerp(np, 1 - (1 - np) * (1 - np), under), grow = std::lerp(np, np * np, under);
+        const float rise = std::lerp(np, 1 - (1 - np) * (1 - np), 0.35f * under), grow = std::lerp(np, np * np, 0.45f * under);
         const float size = std::lerp(small.w, staged.w, grow);
         const Rect cover{std::lerp(small.x, staged.x, rise), std::lerp(small.bottom(), staged.bottom(), rise) - size, size, size};
         const float late = smooth01((np - 0.35f) / 0.65f), f = std::lerp(np, late, under);
@@ -254,14 +294,21 @@ namespace lyren {
         // The larger the cover, the higher it floats over the stage.
         const float depth = smooth01((size - 64) / 136);
         const float radius = std::lerp(t.radius_s(), t.radius_l(), depth);
-        if (depth > 0) {
-            p.shadow({cover.x, cover.y + 12, cover.w, cover.h}, radius, 64, t.accent.with_alpha(0.08f * depth * presence));
-        }
-        p.shadow({cover.x, cover.y + std::lerp(2.f, 18.f, depth), cover.w, cover.h}, radius, std::lerp(8.f, 48.f, depth), t.shadow.with_alpha(std::lerp(0.4f, 0.9f, depth)));
 
         // The thumbnail stays through the move; the stage's larger picture fades in over it once it has loaded.
         const float change = ui.progress(playback_.changed_at(), 520);
         const int preview_px = Images::tier(small.w * p.scale()), sharp_px = Images::tier((wide_ ? std::max(420.f, large.cover.w) : stacked.cover.w) * p.scale());
+        const auto *cur_sharp = (np > 0 && sharp_px > preview_px) ? &images_.get(track->cover, static_cast<uint32_t>(sharp_px)) : nullptr;
+        const float cur_sharp_shown = cur_sharp && cur_sharp->ready ? ui.progress(cur_sharp->ready_at, 240, ease::standard) : 0.f;
+        const auto *cur_preview = cur_sharp_shown < 1 ? &images_.get(track->cover, static_cast<uint32_t>(preview_px)) : nullptr;
+        const float cur_preview_shown = cur_preview && cur_preview->ready ? ui.progress(cur_preview->ready_at, 320, ease::standard) : 0.f;
+        const bool cover_opaque = change >= 1.f && (cur_sharp_shown >= 1.f || cur_preview_shown >= 1.f);
+        const std::optional<Rect> shadow_hole = cover_opaque ? std::optional<Rect>(cover.inset(radius + 1.f)) : std::nullopt;
+        if (depth > 0) {
+            p.shadow({cover.x, cover.y + 12, cover.w, cover.h}, radius, 64, t.accent.with_alpha(0.08f * depth * presence), false, shadow_hole);
+        }
+        p.shadow({cover.x, cover.y + std::lerp(2.f, 18.f, depth), cover.w, cover.h}, radius, std::lerp(8.f, 48.f, depth), t.shadow.with_alpha(std::lerp(0.4f, 0.9f, depth)), false,
+                 shadow_hole);
         auto artwork = [&](const std::string &url) {
             const auto *sharp = (np > 0 && sharp_px > preview_px) ? &images_.get(url, static_cast<uint32_t>(sharp_px)) : nullptr;
             const float sharp_shown = sharp && sharp->ready ? ui.progress(sharp->ready_at, 240, ease::standard) : 0.f;
@@ -349,6 +396,8 @@ namespace lyren {
         };
         // The album and the stream's format belong to the stage and come in as the text arrives there.
         const float detail = smooth01((f - 0.6f) / 0.4f);
+        // Immersive fullscreen keeps the title and the artist; the heart and the stream's format leave with the controls.
+        const float extras = std::lerp(1.f, chrome_, fs_k_);
         float text_w = 0;
         const auto &player = playback_.player();
         const bool has_audio_info = !player.codec().empty() || !playback_.level().empty() || playback_.fallback_source().has_value();
@@ -365,8 +414,8 @@ namespace lyren {
                 Fade more(p, detail * under);
                 line(x + artist_w, y + cap.gap, small_format<128>(" · {}", song.album), cap.sub, t.fs(type::lead), t.text_dim, cap.w - artist_w);
             }
-            if (detail > 0 && live && has_audio_info) {
-                Fade more(p, detail);
+            if (detail > 0 && live && has_audio_info && extras > 0.01f) {
+                Fade more(p, detail * extras);
                 auto &format = audio_label_;
                 format = quality_name(playback_.level());
                 auto append = [&](std::string_view part) {
@@ -414,9 +463,10 @@ namespace lyren {
                 }
             }
             // The heart follows the title.
-            if (!likes) {
+            if (!likes || extras <= 0.01f) {
                 return;
             }
+            Fade calm(p, extras);
             const float heart_px = std::lerp(16.f, 20.f, f);
             const Rect at{x + std::min(title_w + 8, cap.w - 32), y - 0.35f * cap.title - 16, 32, 32};
             if (live && settled && (!fullscreen_ || chrome_ > 0.01f)) {
@@ -523,27 +573,28 @@ namespace lyren {
         const Track *track = playback_.current();
         update_chrome(ui, strip, k);
 
-        // Container transform: the floating player bar card expands smoothly to fill the window.
+        // Container transform: the player's card grows into the window along the stage's own spring, so the sheet, the
+        // cover travelling on it and the page dimming under it all move as one; what the stage holds is revealed by it.
         const Rect origin = PlayerBar::layout(strip).card;
-        const float expand = smooth01(k / 0.52f);
-        const float container_a = smooth01(k / 0.18f);
+        const float expand = std::clamp(k, 0.f, 1.f);
+        const float container_a = smooth01(k / 0.3f);
         const Rect frame = expand >= 0.999f ? window : mix(origin, window, expand);
         const float rad = std::lerp(t.radius_l(), ui.window_radius, expand);
         if (expand < 0.999f) {
             p.rect(window, ui::Color{0, 0, 0, 0.32f * expand}, ui.window_radius);
         }
 
-        // Cover-derived palette backdrop with OKLab luminance clamped so white lyrics stay legible on any artwork.
+        // Cover-derived palette backdrop with OKLab lightness clamped so white lyrics stay legible on any artwork.
         struct BackdropColors {
             ui::Color base, cloud1, cloud2, deep;
-            float gain = 0.72f;
+            float gain = 0.72f;  // how far the blurred cover is dimmed, by its brightness
+            float image = 0.42f; // how much of it shows: a white field with a spot of colour says little as a picture
         };
         const BackdropColors neutral{
             .base = t.bg.mix(t.accent, 0.08f),
             .cloud1 = t.accent.mix(t.bg, 0.72f),
             .cloud2 = t.bg.mix(t.accent, 0.14f),
             .deep = t.bg,
-            .gain = 0.72f,
         };
         auto tone_of = [&](const gfx::Palette &pal) -> BackdropColors {
             if (!pal.valid) {
@@ -552,12 +603,16 @@ namespace lyren {
             auto to_c = [](gfx::Rgb c) {
                 return ui::Color{c.r, c.g, c.b, 1.f};
             };
+            // A pale, sparse cover keeps the hue of its few colours, only more quietly than a colourful one; its
+            // lights never fade into the flat grey of its white field.
+            const float vivid = smooth01(pal.colourful / 0.5f);
             return {
-                .base = ui::backdrop_tone(to_c(pal.colors[0]), 0.21f, 0.35f, 0.10f),
-                .cloud1 = ui::backdrop_tone(to_c(pal.colors[1]), 0.29f, 0.44f, 0.14f),
-                .cloud2 = ui::backdrop_tone(to_c(pal.colors[2]), 0.23f, 0.38f, 0.12f),
-                .deep = ui::backdrop_tone(to_c(pal.colors[0]), 0.11f, 0.17f, 0.05f),
-                .gain = std::clamp(0.46f / std::max(pal.luma, 0.24f), 0.38f, 0.92f),
+                .base = ui::backdrop_tone(to_c(pal.colors[0]), 0.18f, 0.30f, std::lerp(0.06f, 0.10f, vivid)),
+                .cloud1 = ui::backdrop_tone(to_c(pal.colors[1]), 0.32f, 0.46f, 0.15f),
+                .cloud2 = ui::backdrop_tone(to_c(pal.colors[2]), 0.26f, 0.40f, 0.13f),
+                .deep = ui::backdrop_tone(to_c(pal.colors[0]), 0.08f, 0.14f, 0.05f),
+                .gain = std::clamp(0.32f / std::max(pal.luma, 0.2f), 0.3f, 0.92f),
+                .image = std::lerp(0.2f, 0.42f, vivid),
             };
         };
         auto mix_bd = [](const BackdropColors &a, const BackdropColors &b, float u) -> BackdropColors {
@@ -567,6 +622,7 @@ namespace lyren {
                 .cloud2 = a.cloud2.mix_oklab(b.cloud2, u),
                 .deep = a.deep.mix_oklab(b.deep, u),
                 .gain = std::lerp(a.gain, b.gain, u),
+                .image = std::lerp(a.image, b.image, u),
             };
         };
 
@@ -577,39 +633,118 @@ namespace lyren {
         const BackdropColors prev_bd = (prev_e && prev_e->ready) ? tone_of(prev_e->palette) : neutral;
         const BackdropColors bd = change < 1 ? mix_bd(prev_bd, cur_bd, change) : cur_bd;
 
-        {
-            Fade bg_fade(p, container_a);
-            p.rect(frame, bd.base, rad);
-            if (const float cloud_a = smooth01((expand - 0.35f) / 0.65f); cloud_a > 0.005f) {
-                ui.push_clip(frame);
-                const float cw = window.w * 0.46f, ch = window.h * 0.46f;
-                const float blur = std::max(window.w, window.h) * 0.34f;
-                p.shadow({window.x - cw * 0.18f, window.y - ch * 0.18f, cw, ch}, std::min(cw, ch) * 0.5f, blur, bd.cloud1.with_alpha(0.42f * cloud_a));
-                p.shadow({window.right() - cw * 0.82f, window.bottom() - ch * 0.82f, cw, ch}, std::min(cw, ch) * 0.5f, blur, bd.cloud2.with_alpha(0.32f * cloud_a));
-                ui.pop_clip();
-            }
-            const Rect full_uv = cover_uv(1, window.w / std::max(window.h, 1.f));
-            const Rect sub_uv{
-                full_uv.x + full_uv.w * (frame.x - window.x) / std::max(window.w, 1.f),
-                full_uv.y + full_uv.h * (frame.y - window.y) / std::max(window.h, 1.f),
-                full_uv.w * frame.w / std::max(window.w, 1.f),
-                full_uv.h * frame.h / std::max(window.h, 1.f),
-            };
-            auto backdrop_img = [&](const Images::Entry *e, float alpha, float gain) {
-                if (e && e->ready) {
-                    Fade art(p, alpha * ui.progress(e->ready_at, 480, ease::standard) * 0.42f);
-                    p.image(frame, e->tex, rad, {gain, gain, gain, 1.f}, sub_uv);
-                }
-            };
-            if (change < 1 && prev_e) {
-                backdrop_img(prev_e, 1.f - change, prev_bd.gain);
-            }
-            if (cur_e) {
-                backdrop_img(cur_e, change, cur_bd.gain);
-            }
-            p.hgradient(frame, bd.deep.with_alpha(0.08f), bd.deep.with_alpha(0.46f), rad);
-            p.gradient(frame, bd.deep.with_alpha(0.f), bd.deep.with_alpha(0.38f), rad);
+        // Immersive fullscreen lets the light drift and breathe while the music plays, at a pace the eye never follows.
+        const bool drifting = fullscreen_ && playback_.playing() && t.motion > 0;
+        if (drifting) {
+            drift_ += std::min(ui.now - std::exchange(drift_at_, ui.now), 0.1);
+            ui.wake(ui.now + 1.0 / 30);
+        } else {
+            drift_at_ = ui.now;
         }
+        const float sway = t.motion > 0 ? fs_k_ : 0.f;
+        const auto phase = [&](double period) {
+            return static_cast<float>(std::fmod(drift_ / period, 1.0)) * 2 * std::numbers::pi_v<float>;
+        };
+        // Compose all backdrop layers (base, soft colour clouds, blurred cover, immersive bloom and vignettes) into one
+        // aspect-matched low-res float texture and blit it through a single rounded-rect image pass. That keeps every
+        // cloud strictly inside the window's rounded corners and collapses ~7 full-screen passes into one.
+        const float max_dim = std::max({window.w, window.h, 1.f});
+        const float bd_scale = 192.f / max_dim;
+        const uint32_t bw = static_cast<uint32_t>(std::clamp(std::lround(window.w * bd_scale), 32l, 192l));
+        const uint32_t bh = static_cast<uint32_t>(std::clamp(std::lround(window.h * bd_scale), 32l, 192l));
+        if (!backdrop_has_tex_ || bw != backdrop_w_ || bh != backdrop_h_) {
+            if (backdrop_has_tex_) {
+                images_.renderer().destroy_texture(backdrop_tex_);
+            }
+            backdrop_tex_ = images_.renderer().create_render_texture(bw, bh);
+            backdrop_has_tex_ = true;
+            backdrop_valid_ = false;
+            backdrop_w_ = bw, backdrop_h_ = bh;
+        }
+        const float img_weight = std::lerp(cur_bd.image, 0.7f, fs_k_);
+        const float prev_weight = std::lerp(prev_bd.image, 0.7f, fs_k_);
+        const float cur_a = (cur_e && cur_e->ready) ? change * ui.progress(cur_e->ready_at, 480, ease::standard) * img_weight : 0.f;
+        const float prev_a = (change < 1 && prev_e && prev_e->ready) ? (1.f - change) * ui.progress(prev_e->ready_at, 480, ease::standard) * prev_weight : 0.f;
+        const float depth = track ? fs_k_ * smooth01((k - 0.5f) / 0.5f) : 0.f;
+        Rect bloom{};
+        if (depth > 0.01f) {
+            const Rect cov = mix(layout(page, false, fs_k_).cover, layout(page, true, fs_k_).cover, wide);
+            const float breath = 1 + 0.04f * sway * std::sin(phase(9));
+            const Rect b = ui::center(cov, cov.w * 1.1f * breath, cov.h * 1.1f * breath);
+            const float sx = static_cast<float>(bw) / std::max(window.w, 1.f), sy = static_cast<float>(bh) / std::max(window.h, 1.f);
+            bloom = {(b.x - window.x) * sx, (b.y + cov.h * 0.06f - window.y) * sy, b.w * sx, b.h * sy};
+        }
+        const BackdropKey key{
+            .w = bw,
+            .h = bh,
+            .base = bd.base,
+            .cloud1 = bd.cloud1,
+            .cloud2 = bd.cloud2,
+            .deep = bd.deep,
+            .cur_tex = cur_a > 0 ? cur_e->tex : UINT32_MAX,
+            .prev_tex = prev_a > 0 ? prev_e->tex : UINT32_MAX,
+            .cur_ready = cur_a > 0 ? cur_e->ready_at : 0.0,
+            .prev_ready = prev_a > 0 ? prev_e->ready_at : 0.0,
+            .cur_a = cur_a,
+            .prev_a = prev_a,
+            .cur_gain = cur_bd.gain,
+            .prev_gain = prev_bd.gain,
+            .fs_k = fs_k_,
+            .sway = sway,
+            .depth = depth,
+            .drift = sway > 0 ? drift_ : 0.0,
+            .bloom = {bloom.x, bloom.y, bloom.w, bloom.h},
+        };
+        if (!backdrop_valid_ || key != backdrop_key_) {
+            const Rect canvas{0, 0, static_cast<float>(bw), static_cast<float>(bh)};
+            auto sub_prims = p.capture(1.f, [&](ui::Painter &bp) {
+                bp.rect(canvas, bd.base);
+                const float cw = canvas.w * 0.46f, ch = canvas.h * 0.46f;
+                const float blur = std::max(canvas.w, canvas.h) * 0.34f;
+                auto cloud = [&](float fx, float fy, float s, ui::Color c, float alpha) {
+                    const float w = cw * s, h = ch * s;
+                    bp.shadow({canvas.w * fx - w / 2, canvas.h * fy - h / 2, w, h}, std::min(w, h) * 0.5f, blur, c.with_alpha(alpha));
+                };
+                const float a = phase(23), b = phase(31), c = phase(37);
+                cloud(0.147f + 0.06f * sway * std::sin(a), 0.147f + 0.05f * sway * std::cos(a * 1.3f), 1 + 0.08f * sway * std::sin(b), bd.cloud1, 0.42f);
+                cloud(0.853f + 0.05f * sway * std::cos(b), 0.853f + 0.06f * sway * std::sin(b * 0.8f), 1 + 0.08f * sway * std::cos(a), bd.cloud2, 0.32f);
+                if (fs_k_ > 0.01f) {
+                    cloud(0.64f + 0.07f * sway * std::sin(c), 0.42f + 0.06f * sway * std::cos(c * 1.2f), 0.9f + 0.1f * sway * std::sin(c * 0.7f),
+                          bd.cloud1.mix_oklab(bd.cloud2, 0.5f), 0.24f * fs_k_);
+                }
+                // Immersive fullscreen lets the blurred cover itself fill the room: drawn in close and slowly wandering.
+                Rect full_uv = cover_uv(1, canvas.w / std::max(canvas.h, 1.f));
+                if (fs_k_ > 0) {
+                    const float z = 1 + 0.2f * fs_k_, w = full_uv.w / z, h = full_uv.h / z;
+                    full_uv = {full_uv.x + (full_uv.w - w) * (0.5f + 0.4f * std::sin(phase(53))), full_uv.y + (full_uv.h - h) * (0.5f + 0.4f * std::cos(phase(41))), w, h};
+                }
+                if (prev_a > 0.005f) {
+                    Fade art(bp, prev_a);
+                    bp.image(canvas, prev_e->tex, 0, {prev_bd.gain, prev_bd.gain, prev_bd.gain, 1.f}, full_uv);
+                }
+                if (cur_a > 0.005f) {
+                    Fade art(bp, cur_a);
+                    bp.image(canvas, cur_e->tex, 0, {cur_bd.gain, cur_bd.gain, cur_bd.gain, 1.f}, full_uv);
+                }
+                if (depth > 0.01f) {
+                    bp.shadow(bloom, bloom.w * 0.5f, bloom.w * 0.72f, bd.cloud1.with_alpha(0.3f * depth));
+                    bp.gradient({0, 0, canvas.w, canvas.h * 0.22f}, bd.deep.with_alpha(0.42f * depth), bd.deep.with_alpha(0));
+                    bp.gradient({0, canvas.h * 0.7f, canvas.w, canvas.h * 0.3f}, bd.deep.with_alpha(0), bd.deep.with_alpha(0.55f * depth));
+                }
+                bp.hgradient(canvas, bd.deep.with_alpha(0.08f), bd.deep.with_alpha(0.46f));
+                bp.gradient(canvas, bd.deep.with_alpha(0.f), bd.deep.with_alpha(0.38f));
+            });
+            images_.renderer().render_texture(backdrop_tex_, sub_prims);
+            backdrop_key_ = key;
+            backdrop_valid_ = true;
+        }
+        const Rect sub_uv{
+            (frame.x - window.x) / std::max(window.w, 1.f),
+            (frame.y - window.y) / std::max(window.h, 1.f),
+            frame.w / std::max(window.w, 1.f),
+            frame.h / std::max(window.h, 1.f),
+        };
+        p.image(frame, backdrop_tex_, rad, {1.f, 1.f, 1.f, container_a}, sub_uv, true);
 
         // Quiet icon-only controls at the top-left; hover reveals a soft pill, and fullscreen idle fades them out.
         const bool fs = fullscreen_;
@@ -631,13 +766,20 @@ namespace lyren {
             }
             return it.clicked;
         };
-        if (const float head_k = smooth01((k - 0.55f) / 0.45f) * chrome_; head_k > 0.005f) {
+        ui.push_clip(frame);
+        if (const float head_k = smooth01((k - 0.6f) / 0.4f) * chrome_; head_k > 0.005f) {
             Fade head_fade(p, head_k);
             ui::Enabled head_live(ui, head_k >= 0.5f, 1.f);
-            if (top_btn(ui.id("stage-close"), {window.x + 14, window.y + 6, 36, 36}, "chevron-down", 20, lyren::tr("Close"))) {
-                show(false);
+            // Immersive fullscreen keeps only the way out of it, sliding into the close button's place.
+            if (const float close_k = smooth01((0.5f - fs_k_) / 0.5f); close_k > 0.01f) {
+                Fade close_fade(p, close_k);
+                ui::Enabled close_live(ui, close_k >= 0.5f, 1.f);
+                if (top_btn(ui.id("stage-close"), {window.x + 14, window.y + 6, 36, 36}, "chevron-down", 20, lyren::tr("Close"))) {
+                    show(false);
+                }
             }
-            if (top_btn(ui.id("stage-fullscreen"), {window.x + 54, window.y + 6, 36, 36}, fs ? "minimize" : "maximize", 17, lyren::tr(fs ? "Exit fullscreen" : "Fullscreen"))) {
+            if (top_btn(ui.id("stage-fullscreen"), {window.x + 54 - 40 * fs_k_, window.y + 6, 36, 36}, fs ? "minimize" : "maximize", 17,
+                        lyren::tr(fs ? "Exit fullscreen" : "Fullscreen"))) {
                 if (fs) {
                     exit_fullscreen();
                 } else {
@@ -646,22 +788,18 @@ namespace lyren {
             }
         }
 
-        const float lyrics_k = smooth01((k - 0.36f) / 0.64f);
-        if (lyrics_k <= 0.005f) {
-            aux_rect_ = {};
-            return;
-        }
-        if (!track) {
-            aux_rect_ = {};
+        const float lyrics_k = smooth01((k - 0.45f) / 0.55f);
+        if (lyrics_k > 0.005f && !track) {
             Fade empty_fade(p, lyrics_k);
             page.y += (1 - lyrics_k) * 18;
-            return empty(ui, page, "music", lyren::tr("Nothing playing"), lyren::tr("Play a song to see its lyrics here"));
+            empty(ui, page, "music", lyren::tr("Nothing playing"), lyren::tr("Play a song to see its lyrics here"));
+        } else if (lyrics_k > 0.005f) {
+            // The lyrics move between the column beside the cover and the space under it; the lines wrap once at the
+            // width they settle at, whatever the page passes through on its way there.
+            const float settled_wrap_w = layout(last_page_, wide_, fs ? 1.f : 0.f).lyrics.w;
+            lyrics(ui, mix(layout(page, false, fs_k_).lyrics, layout(page, true, fs_k_).lyrics, wide), 1 - wide, settled_wrap_w, lyrics_k);
         }
-        // The lyrics move between the column beside the cover and the space under it.
-        const Rect narrow_lyrics = layout(page, false, fs_k_).lyrics;
-        const Rect wide_lyrics = layout(page, true, fs_k_).lyrics;
-        const float settled_wrap_w = layout(page, wide_, fs ? 1.f : 0.f).lyrics.w;
-        lyrics(ui, mix(narrow_lyrics, wide_lyrics, wide), 1 - wide, settled_wrap_w, lyrics_k);
+        ui.pop_clip();
     }
 
     void Stage::lyrics(ui::Ui &ui, Rect r, float centered, float wrap_w, float stage_k) {
@@ -669,9 +807,15 @@ namespace lyren {
         const auto &t = ui.theme();
         const auto &lines = playback_.lyrics();
         const float base_size = fullscreen_ ? fullscreen_lyric_size : lyric_size;
-        const TextStyle main{.size = t.fs(base_size), .features = text::semibold | text::lyrics}, roma{.size = t.fs(type::label), .features = text::lyrics},
-            sub{.size = t.fs(type::lead), .features = text::lyrics};
-        const float main_lh = std::round(main.size * 1.45f), roma_lh = std::round(roma.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = 20, soft = main.size * 0.8f;
+        // While the window turns immersive, the lines are set at the size they settle at and scaled from the one they
+        // left about the line in focus, so the text grows with the page instead of jumping or re-wrapping every frame.
+        const float zoom = std::lerp(fullscreen_ ? lyric_size : fullscreen_lyric_size, base_size, fullscreen_ ? fs_k_ : 1 - fs_k_) / base_size;
+        // The secondary tracks keep their proportion to the lines they follow.
+        const float grow = base_size / lyric_size;
+        const TextStyle main{.size = t.fs(base_size), .features = text::semibold | text::lyrics}, roma{.size = std::round(t.fs(type::label) * grow), .features = text::lyrics},
+            sub{.size = std::round(t.fs(type::lead) * grow), .features = text::lyrics};
+        const float main_lh = std::round(main.size * 1.45f), roma_lh = std::round(roma.size * 1.45f), sub_lh = std::round(sub.size * 1.5f), gap = std::round(20 * grow),
+                    soft = main.size * 0.8f;
         const uint64_t serial = playback_.lyrics_serial();
         if (layout_serial_ != serial) {
             layout_ = std::vector<Block>{};
@@ -684,12 +828,10 @@ namespace lyren {
             layout_serial_ = serial;
         }
         if (playback_.lyrics_loading()) {
-            aux_rect_ = {};
             Fade load_fade(p, stage_k);
             return ui.spinner(ui::center(r, 22, 22), t.text_dim, 2);
         }
         if (lines.empty()) {
-            aux_rect_ = {};
             Fade empty_fade(p, stage_k);
             const auto style = t.style(type::heading, t.text_dim);
             const float w = p.measure(lyren::tr("No lyrics available"), style);
@@ -857,12 +999,7 @@ namespace lyren {
 
         const bool has_t = playback_.has_translation();
         const bool has_r = playback_.has_romanization();
-        const bool has_aux = has_t || has_r;
         const float time_gutter = centered < 0.5f ? 52.f : 0.f;
-        const float aux_present = ui.spring(ui.id("stage-aux-present"), has_aux ? 1.f : 0.f, 240);
-        aux_rect_ = aux_present > 0.01f ? Rect{r.right() + time_gutter - 32.f, r.bottom() - 32.f, 32.f, 32.f} : Rect{};
-        const bool aux_reachable = aux_rect_.w > 0 && aux_present >= 0.5f && stage_k >= 0.7f && chrome_ >= 0.5f;
-        const bool over_aux = aux_reachable && aux_rect_.contains(ui.input().x, ui.input().y);
         const bool idle_hidden = fullscreen_ && chrome_ <= 0.01f;
 
         ui.push_clip({r.x - 12, r.y, r.w + 24 + time_gutter, r.h});
@@ -879,7 +1016,7 @@ namespace lyren {
         const auto above_view = [](const Block &b) {
             return b.y + b.h < b.scroll.value;
         };
-        const auto first = settled_ ? std::ranges::partition_point(blocks, above_view) : blocks.begin();
+        const auto first = settled_ && zoom == 1 ? std::ranges::partition_point(blocks, above_view) : blocks.begin();
         for (size_t i = static_cast<size_t>(first - blocks.begin()); i < blocks.size(); ++i) {
             const Block &block = blocks[i];
             float top = r.y + block.y - block.scroll.value;
@@ -917,9 +1054,12 @@ namespace lyren {
             // When the lyrics arrive, the lines come in one after another.
             const float in = ui.cascade(playback_.lyrics_since(), shown++, 420) * stage_in;
             top += (1 - in) * 14 + (1 - stage_in) * 6;
+            if (zoom != 1) {
+                top = r.y + anchor + (top + block.h / 2 - r.y - anchor) * zoom - block.h / 2;
+            }
             const ui::Id id = ui.id(static_cast<uint64_t>(i));
             const Rect hit{r.x - 12, top - gap / 2, r.w + 24 + time_gutter, block.h + gap};
-            const auto it = (over_aux || idle_hidden || stage_k < 0.7f) ? ui::Interaction{} : ui.interact(id, hit);
+            const auto it = (idle_hidden || stage_k < 0.7f) ? ui::Interaction{} : ui.interact(id, hit);
             if (it.hovered) {
                 ui.cursor = wl::Cursor::pointer;
             }
@@ -930,8 +1070,8 @@ namespace lyren {
             const float on = ui.anim(ui::sub_id(id, 1), sung ? 1 : 0, 420, ease::standard);
             // The current line stands a little larger than the rest.
             const float scale = ui.spring(ui::sub_id(id, 2), selecting_ || sung ? 1 : 0.94f, 480);
-            // Lines fade with their distance from the current one.
-            const float base = std::max(0.2f, 0.5f - 0.06f * (distance - 1));
+            // Lines fade with their distance from the current one; immersive fullscreen narrows the light onto it.
+            const float base = std::max(0.2f - 0.06f * fs_k_, 0.5f - 0.1f * fs_k_ - 0.06f * (distance - 1));
             const float loose_fade = smooth01(std::min(top - r.y + 12.f, r.bottom() - top - block.h + 12.f) / 24.f);
             const float row_fade = std::lerp(std::max(edge(top, block.h), on * loose_fade), loose_fade, sel_mode);
             const float normal_a = base + (1 - base) * on;
@@ -975,7 +1115,7 @@ namespace lyren {
                              t.style(type::micro, t.faint().with_alpha(norm_hot * (1 - centered)), text::tabular_nums), Align::right);
                 }
             }
-            p.set_zoom(scale, r.x + text_w / 2 * centered, top + block.h / 2);
+            p.set_zoom(scale * zoom, r.x + text_w / 2 * centered, top + block.h / 2);
             const text::Shaped *shaped_main = (on > 0 && !l.words.empty() && t.motion > 0) ? &p.shape(l.text, main) : nullptr;
             float y = top;
             auto row = [&](std::string_view s, const TextStyle &style, float lh, ui::Color color, bool wiped) {
@@ -1093,17 +1233,23 @@ namespace lyren {
                     items.push_back({});
                     if (has_t) {
                         const bool on = wants_translation(aux_);
-                        add(on ? "check" : "", "Translation", [this, on] {
-                            const bool r_on = wants_romanization(aux_);
-                            set_aux(!on && r_on ? LyricAux::both : !on ? LyricAux::translation : r_on ? LyricAux::romanization : LyricAux::none);
-                        });
+                        items.push_back({.label = std::string(lyren::tr("Translation")),
+                                         .action =
+                                             [this, on] {
+                                                 const bool r_on = wants_romanization(aux_);
+                                                 set_aux(!on && r_on ? LyricAux::both : !on ? LyricAux::translation : r_on ? LyricAux::romanization : LyricAux::none);
+                                             },
+                                         .checked = on});
                     }
                     if (has_r) {
                         const bool on = wants_romanization(aux_);
-                        add(on ? "check" : "", "Romanization", [this, on] {
-                            const bool t_on = wants_translation(aux_);
-                            set_aux(t_on && !on ? LyricAux::both : !on ? LyricAux::romanization : t_on ? LyricAux::translation : LyricAux::none);
-                        });
+                        items.push_back({.label = std::string(lyren::tr("Romanization")),
+                                         .action =
+                                             [this, on] {
+                                                 const bool t_on = wants_translation(aux_);
+                                                 set_aux(t_on && !on ? LyricAux::both : !on ? LyricAux::romanization : t_on ? LyricAux::translation : LyricAux::none);
+                                             },
+                                         .checked = on});
                     }
                 }
                 ui.open_menu(it.px, it.py, std::move(items));
@@ -1111,39 +1257,6 @@ namespace lyren {
         }
         ui.pop_id();
         ui.pop_clip();
-        if (aux_present > 0.01f && stage_k > 0.01f && chrome_ > 0.01f) {
-            Fade appear(p, std::clamp(aux_present, 0.f, 1.f) * stage_k * chrome_);
-            ui::Enabled there(ui, aux_reachable, 1.f);
-            const ui::Id aux_id = ui.id("translation");
-            const bool active = (wants_translation(aux_) && has_t) || (wants_romanization(aux_) && has_r);
-            const std::string_view tip = aux_ == LyricAux::both           ? lyren::tr("Translation & Romanization")
-                                         : aux_ == LyricAux::romanization ? lyren::tr("Romanization")
-                                         : aux_ == LyricAux::translation  ? lyren::tr("Translation")
-                                                                          : lyren::tr("Secondary lyrics");
-            const bool pick = ui.context_click(aux_rect_);
-            if (ui.icon_button(aux_id, aux_rect_, "languages", 17, active, tip)) {
-                cycle_aux();
-            }
-            if (pick) {
-                std::vector<ui::MenuItem> menu;
-                auto add_mode = [&](LyricAux m, std::string_view lbl) {
-                    menu.push_back({aux_ == m ? "check" : "", std::string(lyren::tr(lbl)), [this, m] {
-                                        set_aux(m);
-                                    }});
-                };
-                add_mode(LyricAux::none, "Off");
-                if (has_t) {
-                    add_mode(LyricAux::translation, "Translation");
-                }
-                if (has_r) {
-                    add_mode(LyricAux::romanization, "Romanization");
-                }
-                if (has_t && has_r) {
-                    add_mode(LyricAux::both, "Translation & Romanization");
-                }
-                ui.open_menu(aux_rect_.x, aux_rect_.y - 6, std::move(menu));
-            }
-        }
         if (cancel_sel) {
             cancel_selection();
         }

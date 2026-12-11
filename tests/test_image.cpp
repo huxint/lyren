@@ -311,7 +311,20 @@ TEST_CASE("extract_palette captures dominant and accent hues and backdrop_tone p
         CHECK(spread < 0.05f);
     }
 
-    // 3. backdrop_tone clamps extreme covers into a readable contrast band against white lyrics.
+    // 3. A minimal white cover with a small red mark keeps the mark's hue rather than averaging into grey.
+    Image sparse{20, 20, std::vector<uint8_t>(20 * 20 * 4, 255)};
+    for (uint32_t i = 0; i < 20 * 2; ++i) {
+        uint8_t *p = &sparse.px[(9 * 20 + i) * 4];
+        p[0] = 214, p[1] = 38, p[2] = 46;
+    }
+    const Palette sparse_pal = extract_palette(sparse);
+    REQUIRE(sparse_pal.valid);
+    CHECK(sparse_pal.colourful < 0.3f);
+    CHECK(sparse_pal.colors[0].r > sparse_pal.colors[0].g + 0.4f);
+    const auto sparse_base = lyren::ui::backdrop_tone({sparse_pal.colors[0].r, sparse_pal.colors[0].g, sparse_pal.colors[0].b, 1}, 0.18f, 0.30f, 0.06f);
+    CHECK(sparse_base.r > sparse_base.g + 0.05f);
+
+    // 4. backdrop_tone clamps extreme covers into a readable contrast band against white lyrics.
     const float white_lum = lyren::ui::Color{0.96f, 0.96f, 0.96f, 1.f}.luminance();
     for (const lyren::ui::Color src :
          {lyren::ui::Color{1, 1, 1, 1}, lyren::ui::Color{0, 0, 0, 1}, lyren::ui::Color{0, 1, 0, 1}, lyren::ui::Color{pal.colors[0].r, pal.colors[0].g, pal.colors[0].b, 1}}) {

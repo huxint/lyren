@@ -404,6 +404,7 @@ namespace lyren {
             std::string_view icon; // as a fact, when the name leaves the badges no room
             bool vip;
             float w = 0;
+            bool mark = false; // the service's badge: its logo leads the text
         };
         std::inplace_vector<Badge, 3> badges;
         if (who.vip) {
@@ -413,12 +414,12 @@ namespace lyren {
             badges.push_back({std::format("Lv.{}", who.level), "audio-lines", false});
         }
         if (!self) {
-            badges.push_back({std::string(lyren::tr(platform(card.source).short_name)), "music", false});
+            badges.push_back({std::string(lyren::tr(platform(card.source).short_name)), platform(card.source).logo, false, 0, true});
         }
         const auto badge_style = t.style(type::micro, t.text_dim, text::semibold);
         float badges_w = 0;
         for (auto &badge : badges) {
-            badge.w = std::ceil(p.measure(badge.text, badge_style)) + 14;
+            badge.w = std::ceil(p.measure(badge.text, badge_style)) + 14 + (badge.mark ? 16 : 0);
             badges_w += badge.w + 6;
         }
         const float name_w = std::ceil(p.measure(who.name, name_style)) + 1;
@@ -435,7 +436,11 @@ namespace lyren {
                 } else {
                     p.rect(pill, t.fill(1.5f), 10);
                 }
-                ui.label(pill, badge.text, t.style(type::micro, badge.vip ? gold : t.text_dim, text::semibold), Align::center);
+                const float lead = badge.mark ? 16.f : 0.f;
+                if (lead > 0) {
+                    p.icon(badge.icon, {pill.x + 7, pill.y + 4, 12, 12}, t.text_dim);
+                }
+                ui.label({pill.x + lead, pill.y, pill.w - lead, pill.h}, badge.text, t.style(type::micro, badge.vip ? gold : t.text_dim, text::semibold), Align::center);
                 x += badge.w + 6;
             }
         }

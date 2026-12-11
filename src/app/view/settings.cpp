@@ -1192,13 +1192,19 @@ namespace lyren {
             }
             if (auto pill = rows.picker("audio-output", lyren::tr("Output device"), lyren::tr("PipeWire audio playback sink"), display_dev, true, false, 220.f)) {
                 std::vector<ui::MenuItem> menu;
-                menu.push_back({current_dev.empty() ? "check" : "", std::string(lyren::tr("System default")), [this] {
-                                    shell_.set_setting("playback", "output_device", "\"\"");
-                                }});
+                menu.push_back({.label = std::string(lyren::tr("System default")),
+                                .action =
+                                    [this] {
+                                        shell_.set_setting("playback", "output_device", "\"\"");
+                                    },
+                                .checked = current_dev.empty()});
                 for (const auto &d : devices) {
-                    menu.push_back({current_dev == d.name ? "check" : "", d.description, [this, name = d.name] {
-                                        shell_.set_setting("playback", "output_device", toml_quote(name));
-                                    }});
+                    menu.push_back({.label = d.description,
+                                    .action =
+                                        [this, name = d.name] {
+                                            shell_.set_setting("playback", "output_device", toml_quote(name));
+                                        },
+                                    .checked = current_dev == d.name});
                 }
                 ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
             }
@@ -1273,18 +1279,21 @@ namespace lyren {
                 std::vector<ui::MenuItem> menu;
                 for (const auto &preset : audio::eq_presets()) {
                     const bool on = matched && matched->id == preset.id;
-                    menu.push_back({on ? "check" : "", std::string(lyren::tr(preset.name)), [this, id = preset.id, bands = preset.bands] {
-                                        eq_draft_.reset();
-                                        eq_drag_band_ = -1;
-                                        eq_reset_band_ = -1;
-                                        const std::string qid = toml_quote(id);
-                                        const std::string arr = std::format("{::.1f}", bands);
-                                        std::inplace_vector<SettingChange, 3> changes{{"playback.eq", "preset", qid}, {"playback.eq", "bands", arr}};
-                                        if (id == "flat") {
-                                            changes.push_back({"playback.eq", "preamp", "0.0"});
-                                        }
-                                        shell_.set_settings(changes);
-                                    }});
+                    menu.push_back({.label = std::string(lyren::tr(preset.name)),
+                                    .action =
+                                        [this, id = preset.id, bands = preset.bands] {
+                                            eq_draft_.reset();
+                                            eq_drag_band_ = -1;
+                                            eq_reset_band_ = -1;
+                                            const std::string qid = toml_quote(id);
+                                            const std::string arr = std::format("{::.1f}", bands);
+                                            std::inplace_vector<SettingChange, 3> changes{{"playback.eq", "preset", qid}, {"playback.eq", "bands", arr}};
+                                            if (id == "flat") {
+                                                changes.push_back({"playback.eq", "preamp", "0.0"});
+                                            }
+                                            shell_.set_settings(changes);
+                                        },
+                                    .checked = on});
                 }
                 ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
             }
@@ -1566,13 +1575,19 @@ namespace lyren {
                 cached_outputs_ = shell_.list_outputs();
                 outputs_checked_ = ui.now;
                 std::vector<ui::MenuItem> menu;
-                menu.push_back({current_out.empty() ? "check" : "", std::string(lyren::tr("Auto")), [this] {
-                                    shell_.set_setting("desktop_lyrics", "output", "\"\"");
-                                }});
+                menu.push_back({.label = std::string(lyren::tr("Auto")),
+                                .action =
+                                    [this] {
+                                        shell_.set_setting("desktop_lyrics", "output", "\"\"");
+                                    },
+                                .checked = current_out.empty()});
                 for (const auto &[name, desc] : cached_outputs_) {
-                    menu.push_back({current_out == name ? "check" : "", output_label(name, desc), [this, name] {
-                                        shell_.set_setting("desktop_lyrics", "output", toml_quote(name));
-                                    }});
+                    menu.push_back({.label = output_label(name, desc),
+                                    .action =
+                                        [this, name] {
+                                            shell_.set_setting("desktop_lyrics", "output", toml_quote(name));
+                                        },
+                                    .checked = current_out == name});
                 }
                 ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
             }
@@ -1638,12 +1653,7 @@ namespace lyren {
                 p.rect(face.inset(-2.5f), {}, 22.5f, t.accent.with_alpha(0.85f), 1.5f);
             }
             const bool is_local = entry.source == Source::local;
-            if (account) {
-                cover(ui, face, account->avatar, 20, "user");
-            } else {
-                p.rect(face, (!has_acct || in || signer_only) ? t.accent.with_alpha(0.14f) : t.fill(1.5f), 20);
-                p.icon(is_local ? "folder" : in ? "user" : signer_only ? "link" : "music", ui::center(face, 18, 18), (!has_acct || in || signer_only) ? t.accent : t.text_dim);
-            }
+            source_face(ui, face, entry.source, account ? std::optional<std::string_view>(account->avatar) : std::nullopt);
 
             // Right-aligned actions.
             float right = rr.right() - 20;
@@ -1774,9 +1784,12 @@ namespace lyren {
                     rows.picker("frame-rate", lyren::tr("Animation frame rate"), lyren::tr("Lower rates save power"), name(env_.config.render.max_fps), false, false, 144.f)) {
                 std::vector<ui::MenuItem> menu;
                 for (int fps : frame_rates) {
-                    menu.push_back({env_.config.render.max_fps == fps ? "check" : "", name(fps), [this, fps] {
-                                        shell_.set_setting("render", "max_fps", std::to_string(fps));
-                                    }});
+                    menu.push_back({.label = name(fps),
+                                    .action =
+                                        [this, fps] {
+                                            shell_.set_setting("render", "max_fps", std::to_string(fps));
+                                        },
+                                    .checked = env_.config.render.max_fps == fps});
                 }
                 ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
             }

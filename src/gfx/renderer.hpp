@@ -85,9 +85,11 @@ namespace lyren::gfx {
         // Renders primitives into an offscreen premultiplied RGBA8 image.
         Image render_offscreen(uint32_t width, uint32_t height, std::span<const Prim> prims, const std::array<float, 4> &clear = {});
 
-        // Bindless textures. Uploads are staged now and copied at the start of the next draw.
+        // Bindless textures. Uploads and offscreen sub-passes are queued now and run at the start of the next draw.
         TextureId create_texture(uint32_t width, uint32_t height, VkFormat format, bool smooth);
+        TextureId create_render_texture(uint32_t width, uint32_t height, VkFormat format = VK_FORMAT_R16G16B16A16_SFLOAT);
         void upload(TextureId tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *pixels, uint32_t pitch);
+        void render_texture(TextureId tex, std::span<const Prim> prims, const std::array<float, 4> &clear = {});
         // Drops pending staged uploads for tex before a draw (used when resetting an atlas sheet mid-frame).
         void discard_uploads(TextureId tex);
         void destroy_texture(TextureId tex);
@@ -126,7 +128,14 @@ namespace lyren::gfx {
             VkImageView view = VK_NULL_HANDLE;
             DeviceAlloc alloc;
             VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+            VkFormat format = VK_FORMAT_UNDEFINED;
+            uint32_t width = 0, height = 0;
             uint32_t texel = 1;
+        };
+        struct Render {
+            TextureId tex;
+            std::vector<Prim> prims;
+            std::array<float, 4> clear;
         };
         struct Copy {
             TextureId tex;
@@ -160,8 +169,13 @@ namespace lyren::gfx {
         void release_image(const Texture &t);
         std::pair<VkBuffer, VkDeviceMemory> copy_to_host(VkCommandBuffer cmd, VkImage image, uint32_t width, uint32_t height);
         std::pair<VkBuffer, VkDeviceMemory> create_buffer(VkDeviceSize size, VkBufferUsageFlags usage, BufferMem mem = BufferMem::host_write);
+        TextureId allocate_texture(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage, bool smooth);
+        void draw_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr, size_t prim_count,
+                       const std::array<float, 4> &clear, VkImageLayout old_layout = VK_IMAGE_LAYOUT_UNDEFINED,
+                       VkPipelineStageFlags2 src_stage = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT);
         void record_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr, size_t prim_count,
                          const std::array<float, 4> &clear);
+        void record_renders(VkCommandBuffer cmd, VkDeviceAddress prims_addr, size_t prim_offset);
         void record_uploads(VkCommandBuffer cmd);
         Staging acquire_staging(size_t want_bytes);
         void destroy_staging(const Staging &st);
@@ -187,6 +201,7 @@ namespace lyren::gfx {
         std::vector<TextureId> free_slots_;
         uint64_t texture_version_ = 0;
         std::vector<Copy> copies_;
+        std::vector<Render> renders_;
         std::vector<VkBufferImageCopy> upload_regions_;
         std::vector<VkImageMemoryBarrier2> upload_barriers_;
         std::vector<Staging> staging_chunks_;

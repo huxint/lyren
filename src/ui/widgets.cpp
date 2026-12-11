@@ -82,11 +82,11 @@ namespace lyren::ui {
         return it.clicked;
     }
 
-    float Ui::chip_width(std::string_view label, bool icon) {
-        return std::ceil(p_->measure(label, theme_->style(type::label, {}))) + 28 + (icon ? 18 : 0);
+    float Ui::chip_width(std::string_view label, bool icon, bool lead) {
+        return std::ceil(p_->measure(label, theme_->style(type::label, {}))) + 28 + (icon ? 18 : 0) + (lead ? 22 : 0);
     }
 
-    bool Ui::chip(Id id, Rect r, std::string_view label, bool selected, std::string_view icon) {
+    bool Ui::chip(Id id, Rect r, std::string_view label, bool selected, std::string_view icon, std::string_view lead) {
         const Theme &t = *theme_;
         auto it = interact(id, r);
         if (it.hovered) {
@@ -100,11 +100,15 @@ namespace lyren::ui {
         const TextStyle st = t.style(type::label, fg);
         const auto *sh = label.empty() ? nullptr : &p_->shape(label, st);
         const float tw = sh ? sh->width * st.size : 0.f;
+        const float lx = lead.empty() ? 0.f : 22.f;
+        if (!lead.empty()) {
+            p_->icon(lead, {r.x + 12, r.y + (r.h - 16) / 2, 16, 16}, fg);
+        }
         if (sh) {
-            p_->text_in_shaped({r.x + 14, r.y, tw + 1, r.h}, label, *sh, st);
+            p_->text_in_shaped({r.x + 14 + lx, r.y, tw + 1, r.h}, label, *sh, st);
         }
         if (!icon.empty()) {
-            p_->icon(icon, {r.x + 18 + tw, r.y + (r.h - 14) / 2, 14, 14}, fg);
+            p_->icon(icon, {r.x + 18 + lx + tw, r.y + (r.h - 14) / 2, 14, 14}, fg);
         }
         return it.clicked;
     }

@@ -44,6 +44,7 @@ namespace lyren::gfx {
     struct Palette {
         std::array<Rgb, 3> colors{}; // [0] base wash, [1] primary accent cloud, [2] secondary accent cloud
         float luma = 0.3f;           // mean perceived brightness 0..1 for backdrop gain calibration
+        float colourful = 0;         // how much of the cover carries colour, 0..1: a white field with a small spot is low
         bool valid = false;
     };
     // Extracts 3 representative cover colours and average brightness for the stage backdrop.

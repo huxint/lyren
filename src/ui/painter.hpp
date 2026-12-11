@@ -60,6 +60,8 @@ namespace lyren::ui {
         void begin(float scale, float origin_x, float origin_y);
         // Called between UI frames. Retry if rasterizing the scene replaces a glyph atlas.
         gfx::Image render_offscreen(gfx::Renderer &renderer, uint32_t width, uint32_t height, float scale, std::function_ref<void(Painter &)> paint);
+        // Captures primitives for a low-res sub-pass without disturbing the current frame.
+        std::vector<gfx::Prim> capture(float scale, std::function_ref<void(Painter &)> paint);
         std::span<const gfx::Prim> prims() const {
             return prims_;
         }
@@ -72,10 +74,10 @@ namespace lyren::ui {
         void rect(Rect r, Color fill, const std::array<float, 4> &radii);
         void gradient(Rect r, Color top, Color bottom, float radius = 0);
         void hgradient(Rect r, Color left, Color right, float radius = 0);
-        void shadow(Rect r, float radius, float blur, Color color, bool cutout = false);
+        void shadow(Rect r, float radius, float blur, Color color, bool cutout = false, std::optional<Rect> hole = std::nullopt);
         void icon(std::string_view name, Rect r, Color color);
-        // uv selects the part of the texture that fills r.
-        void image(Rect r, gfx::TextureId tex, float radius, Color tint = {1, 1, 1, 1}, Rect uv = {0, 0, 1, 1});
+        // uv selects the part of the texture that fills r. dither breaks 8-bit banding on smooth low-res layers.
+        void image(Rect r, gfx::TextureId tex, float radius, Color tint = {1, 1, 1, 1}, Rect uv = {0, 0, 1, 1}, bool dither = false);
         // Arc inscribed in r; angles in radians, clockwise from 12 o'clock.
         void arc(Rect r, float thickness, float start, float sweep, Color color);
         // One progress stroke in r: a tapered sine in the played part and a flat tail. phase is in radians.

@@ -133,6 +133,7 @@ namespace lyren::ui {
         std::move_only_function<void()> action; // empty = separator
         bool danger = false;
         bool submenu = false;
+        bool checked = false; // a trailing check marks the current choice, so the icon keeps saying what the item is
     };
 
     // Immediate-mode UI: widgets are functions called every frame; per-widget state lives in maps keyed by Id.
@@ -264,8 +265,9 @@ namespace lyren::ui {
         // tip names what the button does, for when its icon alone does not.
         bool icon_button(Id id, Rect r, std::string_view icon, float icon_size = 18, bool active = false, std::string_view tip = {});
         // A pill that filters or picks: lit while selected.
-        bool chip(Id id, Rect r, std::string_view label, bool selected, std::string_view icon = {});
-        float chip_width(std::string_view label, bool icon = false);
+        // lead: an icon before the label, such as a service's mark.
+        bool chip(Id id, Rect r, std::string_view label, bool selected, std::string_view icon = {}, std::string_view lead = {});
+        float chip_width(std::string_view label, bool icon = false, bool lead = false);
         // A line of text that leads somewhere; it underlines under the pointer. r is cut to the text. True when clicked.
         bool link(Id id, Rect r, std::string_view s, const TextStyle &style);
         // A short note beside anchor once the pointer has rested on it. Call it while the widget is hovered.

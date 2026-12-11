@@ -94,6 +94,23 @@ namespace lyren {
         }
     }
 
+    void Part::source_face(ui::Ui &ui, Rect r, Source source, std::optional<std::string_view> avatar) {
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        const std::string_view logo = platform(source).logo;
+        if (!avatar) {
+            p.rect(r, t.fill(1.5f), r.w / 2);
+            const float s = std::round(r.w * 0.5f);
+            p.icon(logo, ui::center(r, s, s), t.text_dim);
+            return;
+        }
+        cover(ui, r, *avatar, r.w / 2, "user");
+        const float s = std::round(r.w * 0.4f);
+        const Rect mark{r.right() - s + 3, r.bottom() - s + 3, s, s};
+        p.rect(mark.inset(-2), t.elevated, s / 2 + 2);
+        p.icon(logo, mark, t.text_dim);
+    }
+
     float Part::cover_hue(std::string_view url, float size) {
         const auto &e = images_.get(url, static_cast<uint32_t>(Images::tier(size)));
         return e.ready ? e.hue : e.failed ? -1 : -2;

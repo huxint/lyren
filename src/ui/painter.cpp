@@ -29,6 +29,14 @@ namespace lyren::ui {
         return {};
     }
 
+    std::vector<gfx::Prim> Painter::capture(float scale, std::function_ref<void(Painter &)> paint) {
+        Painter sub(shaper_, fonts_);
+        sub.atlas_ = atlas_;
+        sub.begin(scale, 0, 0);
+        paint(sub);
+        return std::move(sub.prims_);
+    }
+
     void Painter::begin(float scale, float origin_x, float origin_y) {
         prims_.clear();
         deferred_.clear();
@@ -134,7 +142,7 @@ namespace lyren::ui {
         emit_gradient(r, left, right, radius, gfx::flag_hgradient);
     }
 
-    void Painter::shadow(Rect r, float radius, float blur, Color color, bool cutout) {
+    void Painter::shadow(Rect r, float radius, float blur, Color color, bool cutout, std::optional<Rect> hole) {
         if (r.w <= 0 || r.h <= 0 || color.a * alpha_ <= 1.f / 512.f) {
             return;
         }
@@ -161,17 +169,26 @@ namespace lyren::ui {
                 p.info[2] = gfx::flag_cutout;
             }
         };
+        auto split_around = [&](float ix0, float iy0, float ix1, float iy1) {
+            if (ix1 <= ix0 || iy1 <= iy0) {
+                return false;
+            }
+            const auto &c = clips_.back();
+            const float mid_y0 = std::max(c[1], iy0), mid_y1 = std::min(c[3], iy1);
+            emit_strip({c[0], c[1], c[2], std::min(c[3], iy0)});
+            emit_strip({c[0], std::max(c[1], iy1), c[2], c[3]});
+            emit_strip({c[0], mid_y0, std::min(c[2], ix0), mid_y1});
+            emit_strip({std::max(c[0], ix1), mid_y0, c[2], mid_y1});
+            return true;
+        };
         if (cutout) {
             // Skip rasterizing the opaque interior masked out by FLAG_CUTOUT by splitting into 4 disjoint strips.
-            const float ix0 = std::ceil(x0 + rad + 1.f), iy0 = std::ceil(y0 + rad + 1.f);
-            const float ix1 = std::floor(x1 - rad - 1.f), iy1 = std::floor(y1 - rad - 1.f);
-            if (ix1 > ix0 && iy1 > iy0) {
-                const auto &c = clips_.back();
-                const float mid_y0 = std::max(c[1], iy0), mid_y1 = std::min(c[3], iy1);
-                emit_strip({c[0], c[1], c[2], std::min(c[3], iy0)});
-                emit_strip({c[0], std::max(c[1], iy1), c[2], c[3]});
-                emit_strip({c[0], mid_y0, std::min(c[2], ix0), mid_y1});
-                emit_strip({std::max(c[0], ix1), mid_y0, c[2], mid_y1});
+            if (split_around(std::ceil(x0 + rad + 1.f), std::ceil(y0 + rad + 1.f), std::floor(x1 - rad - 1.f), std::floor(y1 - rad - 1.f))) {
+                return;
+            }
+        } else if (hole && hole->w > 0 && hole->h > 0) {
+            if (split_around(std::ceil((hole->x + ox_) * scale_), std::ceil((hole->y + oy_) * scale_), std::floor((hole->right() + ox_) * scale_),
+                             std::floor((hole->bottom() + oy_) * scale_))) {
                 return;
             }
         }
@@ -212,7 +229,7 @@ namespace lyren::ui {
         }
     }
 
-    void Painter::image(Rect r, gfx::TextureId tex, float radius, Color tint, Rect uv) {
+    void Painter::image(Rect r, gfx::TextureId tex, float radius, Color tint, Rect uv, bool dither) {
         if (r.w <= 0 || r.h <= 0 || tint.a * alpha_ <= 1.f / 512.f) {
             return;
         }
@@ -225,6 +242,9 @@ namespace lyren::ui {
         p.radii.fill(radius * scale_);
         p.uv[0] = uv.x, p.uv[1] = uv.y, p.uv[2] = uv.right(), p.uv[3] = uv.bottom();
         p.info[1] = tex;
+        if (dither) {
+            p.info[2] = gfx::flag_gradient;
+        }
     }
 
     void Painter::arc(Rect r, float thickness, float start, float sweep, Color color) {
