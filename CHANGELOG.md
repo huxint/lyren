@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.5](https://github.com/huxint/lyren/compare/v0.1.4...v0.1.5) (2026-12-11)
+
+
+### Features
+
+* **ui,gfx:** optimize stage backdrop, refine transitions and immersive view, and add acoustic platform logos ([2a74383](https://github.com/huxint/lyren/commit/2a74383819625881e38a0e8213d2ddf800c9694f))
+* **ui:** polish immersive stage, fix play-mode feedback, and drop mini player ([0106d9c](https://github.com/huxint/lyren/commit/0106d9c92130087d38226a879183768da60aeadf)), closes [#28](https://github.com/huxint/lyren/issues/28)
+
 ## [0.1.4](https://github.com/huxint/lyren/compare/v0.1.3...v0.1.4) (2026-12-10)
 
 
