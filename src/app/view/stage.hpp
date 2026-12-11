@@ -134,9 +134,9 @@ namespace lyren {
         std::vector<Block> layout_;
         std::vector<std::string_view> wrapped_; // all display lines, borrowing from the current lyrics
         float layout_w_ = 0, layout_size_ = 0;
+        float layout_roma_k_ = -1.f, layout_trans_k_ = -1.f;
         bool layout_dirty_ = false;
         uint64_t layout_serial_ = 0; // the lyrics the layout was made from
-        LyricAux layout_aux_ = LyricAux::translation;
         ScrollTarget last_target_{};
         std::optional<ScrollTarget> settled_; // all springs rest at these offsets until the focus, layout or manual scroll changes
         std::vector<ui::Painter::Lift> lyric_lifts_;

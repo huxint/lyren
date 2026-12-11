@@ -888,9 +888,13 @@ namespace lyren {
         const bool has_dots = focus % 2 != 0;
         const int dots_idx = (focus + 1) / 2;
 
+        const float roma_k = std::clamp(ui.spring(ui.id("stage-lyric-roma"), wants_romanization(aux_) ? 1.f : 0.f, 360.f), 0.f, 1.f);
+        const float trans_k = std::clamp(ui.spring(ui.id("stage-lyric-trans"), wants_translation(aux_) ? 1.f : 0.f, 360.f), 0.f, 1.f);
         const float text_w = selecting_ && centered >= 0.5f ? std::max(120.f, wrap_w - 32.f) : wrap_w;
         const bool new_lines = layout_.size() != lines.size();
-        const bool relayout = !new_lines && (layout_dirty_ || layout_w_ != text_w || layout_size_ != main.size || layout_aux_ != aux_);
+        const bool rewrap = new_lines || layout_dirty_ || layout_w_ != text_w || layout_size_ != main.size;
+        const bool reflow = rewrap || layout_roma_k_ != roma_k || layout_trans_k_ != trans_k;
+        const bool relayout = !new_lines && reflow;
         const bool was_manual = (selecting_ && !need_scroll_freeze_) || ui.now < manual_until_;
         const bool was_settled = new_lines || settled_.has_value();
 
@@ -936,29 +940,34 @@ namespace lyren {
                 }
             }
         }
-        if (new_lines || relayout) {
+        if (rewrap) {
             layout_.resize(lines.size());
             wrapped_.clear();
-            float y = 0;
-            const bool show_roma = wants_romanization(aux_), show_trans = wants_translation(aux_);
             for (auto &&[block, l] : std::views::zip(layout_, lines)) {
-                const size_t start = wrapped_.size();
                 p.wrap_into(wrapped_, l.text, main.size, text_w, main.features, true);
                 block.main_end = wrapped_.size();
-                if (show_roma && !l.romanization.empty()) {
+                if (!l.romanization.empty()) {
                     p.wrap_into(wrapped_, l.romanization, roma.size, text_w, roma.features, true);
                 }
                 block.roma_end = wrapped_.size();
-                if (show_trans && !l.translation.empty()) {
+                if (!l.translation.empty()) {
                     p.wrap_into(wrapped_, l.translation, sub.size, text_w, sub.features, true);
                 }
                 block.end = wrapped_.size();
-                block.y = y;
-                block.h = static_cast<float>(block.main_end - start) * main_lh + static_cast<float>(block.roma_end - block.main_end) * roma_lh +
-                          static_cast<float>(block.end - block.roma_end) * sub_lh;
-                y += block.h + gap;
             }
-            layout_w_ = text_w, layout_size_ = main.size, layout_aux_ = aux_, layout_dirty_ = false;
+            layout_w_ = text_w, layout_size_ = main.size, layout_dirty_ = false;
+        }
+        if (reflow) {
+            float y = 0;
+            size_t start = 0;
+            for (auto &block : layout_) {
+                block.y = y;
+                block.h = static_cast<float>(block.main_end - start) * main_lh + static_cast<float>(block.roma_end - block.main_end) * roma_lh * roma_k +
+                          static_cast<float>(block.end - block.roma_end) * sub_lh * trans_k;
+                y += block.h + gap;
+                start = block.end;
+            }
+            layout_roma_k_ = roma_k, layout_trans_k_ = trans_k;
         }
         const auto &blocks = layout_;
         const float total = blocks.back().y + blocks.back().h;
@@ -1191,10 +1200,11 @@ namespace lyren {
                              t.style(type::micro, t.faint().with_alpha(norm_hot * (1 - centered)), text::tabular_nums), Align::right);
                 }
             }
-            p.set_zoom(scale * zoom, r.x + text_w / 2 * centered, top + block.h / 2);
+            const float blk_zoom = scale * zoom, py = top + block.h / 2;
+            p.set_zoom(blk_zoom, r.x + text_w / 2 * centered, py);
             const text::Shaped *shaped_main = (on > 0 && !l.words.empty() && t.motion > 0) ? &p.shape(l.text, main) : nullptr;
             float y = top;
-            auto row = [&](std::string_view s, const TextStyle &style, float lh, ui::Color color, bool wiped) {
+            auto row = [&](std::string_view s, const TextStyle &style, float lh, ui::Color color, bool wiped, float dy = 0.f) {
                 const float x = centered == 0 ? r.x : r.x + (text_w - std::min(p.measure(s, style), text_w)) / 2 * centered;
                 lyric_lifts_.clear();
                 if (wiped) {
@@ -1204,21 +1214,43 @@ namespace lyren {
                     fill_lyric_wave(lyric_lifts_, *shaped_main, l, s, style.size, now, on);
                 }
                 p.set_lifts(lyric_lifts_);
-                p.text(x, y + lh * 0.72f, s, {.size = style.size, .color = color, .features = style.features}, text_w);
+                p.text(x, y + dy + lh * 0.72f, s, {.size = style.size, .color = color, .features = style.features}, text_w);
                 p.set_lifts({});
                 p.clear_wipe();
                 y += lh;
             };
-            size_t j = i ? blocks[i - 1].end : 0;
-            for (; j < block.main_end; ++j) {
+            auto aux_rows = [&](size_t from, size_t to, const TextStyle &style, float lh, float weight, float k, float pad) {
+                if (from == to) {
+                    return;
+                }
+                const float slot = static_cast<float>(to - from) * lh * k;
+                const float sec_y = y;
+                const float fade = smooth01((k - 0.18f) / 0.82f);
+                if (fade > 0.005f) {
+                    const bool clip = k < 0.999f;
+                    if (clip) {
+                        const float cy0 = py + (sec_y - 4.f - py) * blk_zoom;
+                        const float cy1 = py + (sec_y + slot + pad - py) * blk_zoom;
+                        p.push_clip({r.x - 12, cy0, r.w + 24 + time_gutter, std::max(0.f, cy1 - cy0)});
+                    }
+                    const float dy = -(1.f - fade) * 5.f;
+                    const ui::Color color = t.text.with_alpha(alpha * weight * fade);
+                    for (size_t k_i = from; k_i < to; ++k_i) {
+                        row(wrapped_[k_i], style, lh, color, false, dy);
+                    }
+                    if (clip) {
+                        p.pop_clip();
+                    }
+                }
+                y = sec_y + slot;
+            };
+            const size_t start = i ? blocks[i - 1].end : 0;
+            for (size_t j = start; j < block.main_end; ++j) {
                 row(wrapped_[j], main, main_lh, t.text.with_alpha(alpha), wipe);
             }
-            for (; j < block.roma_end; ++j) {
-                row(wrapped_[j], roma, roma_lh, t.text.with_alpha(alpha * 0.62f), false);
-            }
-            for (; j < block.end; ++j) {
-                row(wrapped_[j], sub, sub_lh, t.text.with_alpha(alpha * 0.78f), false);
-            }
+            const float roma_pad = (block.end > block.roma_end && trans_k > 0.01f) ? 0.f : gap - 4.f;
+            aux_rows(block.main_end, block.roma_end, roma, roma_lh, 0.62f, roma_k, roma_pad);
+            aux_rows(block.roma_end, block.end, sub, sub_lh, 0.78f, trans_k, gap - 4.f);
             p.set_zoom(1);
             if (it.clicked && !cancel_sel) {
                 if (selecting_) {

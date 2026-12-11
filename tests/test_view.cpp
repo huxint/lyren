@@ -1745,26 +1745,59 @@ TEST_CASE("queue drag reordering and stage lyric layout transitions") {
             scene.draw_dt(1180, 760, 0.02);
         }
         const auto *active_with_trans = scene.find("Lyric line 75");
+        const auto *next_with_trans = scene.find("Lyric line 76");
         REQUIRE(active_with_trans != nullptr);
+        REQUIRE(next_with_trans != nullptr);
         const float anchor_y = active_with_trans->box.y + active_with_trans->box.h * 0.5f;
+        const float pitch_with_trans = next_with_trans->box.y - active_with_trans->box.y;
 
-        // Turning translation off deep in the song must keep line 75 anchored on the very next frame (no jump to line 95+).
+        // Turning translation off deep in the song animates row spacing smoothly while keeping line 75 anchored (no jump to line 95+).
         scene.shell.stage.set_aux(LyricAux::none);
-        const auto off_runs = scene.draw_dt(1180, 760, 0.016);
+        scene.draw_dt(1180, 760, 0.016);
+        float mid_pitch_off = 0.f;
+        for (int step = 0; step < 30; ++step) {
+            const auto runs = scene.draw_dt(1180, 760, 0.02);
+            const auto *cur = scene.find("Lyric line 75");
+            const auto *nxt = scene.find("Lyric line 76");
+            REQUIRE(cur != nullptr);
+            REQUIRE(nxt != nullptr);
+            CHECK(std::abs((cur->box.y + cur->box.h * 0.5f) - anchor_y) < 24.f);
+            CHECK_FALSE(drew(runs, "Lyric line 95"));
+            if (step == 3) {
+                mid_pitch_off = nxt->box.y - cur->box.y;
+            }
+        }
+        const auto settled_off = scene.draw_dt(1180, 760, 0.02);
         const auto *active_off = scene.find("Lyric line 75");
+        const auto *next_off = scene.find("Lyric line 76");
         REQUIRE(active_off != nullptr);
-        CHECK(std::abs((active_off->box.y + active_off->box.h * 0.5f) - anchor_y) < 24.f);
-        CHECK_FALSE(drew(off_runs, "Lyric line 95"));
-        CHECK_FALSE(drew(off_runs, "翻译行 75"));
+        REQUIRE(next_off != nullptr);
+        const float pitch_off = next_off->box.y - active_off->box.y;
+        CHECK(pitch_off < pitch_with_trans - 10.f);
+        CHECK(mid_pitch_off < pitch_with_trans - 1.f);
+        CHECK(mid_pitch_off > pitch_off + 1.f);
+        CHECK_FALSE(drew(settled_off, "翻译行 75"));
 
-        // Turning translation back on must likewise keep line 75 anchored (no jump back to line 50).
+        // Turning translation back on smoothly expands spacing around line 75 (no jump back to line 50).
         scene.shell.stage.set_aux(LyricAux::translation);
-        const auto on_runs = scene.draw_dt(1180, 760, 0.016);
-        const auto *active_on = scene.find("Lyric line 75");
-        REQUIRE(active_on != nullptr);
-        CHECK(std::abs((active_on->box.y + active_on->box.h * 0.5f) - anchor_y) < 24.f);
-        CHECK_FALSE(drew(on_runs, "Lyric line 50"));
-        CHECK(drew(on_runs, "翻译行 75"));
+        scene.draw_dt(1180, 760, 0.016);
+        float mid_pitch_on = 0.f;
+        for (int step = 0; step < 30; ++step) {
+            const auto runs = scene.draw_dt(1180, 760, 0.02);
+            const auto *cur = scene.find("Lyric line 75");
+            const auto *nxt = scene.find("Lyric line 76");
+            REQUIRE(cur != nullptr);
+            REQUIRE(nxt != nullptr);
+            CHECK(std::abs((cur->box.y + cur->box.h * 0.5f) - anchor_y) < 24.f);
+            CHECK_FALSE(drew(runs, "Lyric line 50"));
+            if (step == 3) {
+                mid_pitch_on = nxt->box.y - cur->box.y;
+            }
+        }
+        const auto settled_on = scene.draw_dt(1180, 760, 0.02);
+        CHECK(mid_pitch_on > pitch_off + 1.f);
+        CHECK(mid_pitch_on < pitch_with_trans - 1.f);
+        CHECK(drew(settled_on, "翻译行 75"));
 
         // Entering fullscreen changes lyric font size and wrap width; line 75 must stay visible and anchored immediately.
         scene.shell.stage.toggle_fullscreen();
@@ -1778,7 +1811,7 @@ TEST_CASE("queue drag reordering and stage lyric layout transitions") {
             scene.draw_dt(1180, 760, 0.02);
         }
 
-        // Manual wheel scroll: toggling translation preserves the scrolled line, and expiry glides instead of snapping.
+        // Manual wheel scroll: toggling translation preserves the scrolled line throughout the transition, and expiry glides instead of snapping.
         const auto *hit = scene.find("Lyric line 75");
         REQUIRE(hit != nullptr);
         for (int i = 0; i < 18; ++i) {
@@ -1800,10 +1833,12 @@ TEST_CASE("queue drag reordering and stage lyric layout transitions") {
         REQUIRE(pinned >= 0);
 
         scene.shell.stage.set_aux(LyricAux::none);
-        scene.draw_dt(1180, 760, 0.016);
-        const auto *pinned_after = scene.find("Lyric line " + std::to_string(pinned));
-        REQUIRE(pinned_after != nullptr);
-        CHECK(std::abs((pinned_after->box.y + pinned_after->box.h * 0.5f) - pinned_y) < 32.f);
+        for (int i = 0; i < 30; ++i) {
+            scene.draw_dt(1180, 760, 0.02);
+            const auto *pinned_step = scene.find("Lyric line " + std::to_string(pinned));
+            REQUIRE(pinned_step != nullptr);
+            CHECK(std::abs((pinned_step->box.y + pinned_step->box.h * 0.5f) - pinned_y) < 32.f);
+        }
 
         // After manual timeout expires following idle, return to line 75 must animate rather than snapping in one frame.
         scene.draw_dt(1180, 760, 3.5);
