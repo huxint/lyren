@@ -62,7 +62,7 @@
 
 ### 深度 Wayland 桌面集成
 - 原生 Wayland 客户端，支持 `fractional-scale`、`text-input-v3`、`xdg-decoration` 及 `wlr-layer-shell` 独立桌面歌词表面 (支持浮窗 / 灵动岛、位置吸附与防误触锁定)。
-- 完整集成迷你窗口模式、MPRIS 媒体控制、StatusNotifier 系统托盘弹窗、XDG `GlobalShortcuts` 全局快捷键、静默后台切歌通知与 `systemd` 用户凭据加密保存。
+- 完整集成 MPRIS 媒体控制、StatusNotifier 系统托盘弹窗、XDG `GlobalShortcuts` 全局快捷键、静默后台切歌通知与 `systemd` 用户凭据加密保存。
 
 ---
 
@@ -79,13 +79,6 @@
       <img src="docs/assets/preview-settings.webp" alt="外观与主题设置" width="100%" />
       <br />
       <sub><strong>外观与排版设置</strong> — 多套内置配色实时预览、封面取色与分角色字体</sub>
-    </td>
-  </tr>
-  <tr>
-    <td colspan="2" align="center">
-      <img src="docs/assets/preview-mini.webp" alt="迷你窗口模式" width="380" />
-      <br />
-      <sub><strong>迷你窗口模式</strong> — 独立紧凑浮窗，实时呈现封面、当前歌词与快捷播控</sub>
     </td>
   </tr>
 </table>

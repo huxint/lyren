@@ -75,11 +75,11 @@ lyren [--toggle | --next | --prev | --lyrics | --open URL|PATH] [--debug] [--scr
 |---|---|---|---|
 | 播放 / 暂停 | `Space` | 打开正在播放舞台 | `L` |
 | 快退 / 快进 | `Left` / `Right` | 全屏切换 | `F11` |
-| 上一首 / 下一首 | `Ctrl+Left` / `Ctrl+Right` | 迷你窗口切换 | `P` |
-| 音量增 / 减 | `Up` / `Down` | 播放队列面板 | `Q` |
-| 静音切换 | `M` | 评论面板 | `C` |
-| 聚焦搜索栏 | `/` | 桌面歌词开关 | `D` |
-| 快捷键面板 | `?` | 退出应用 | `Ctrl+Q` |
+| 上一首 / 下一首 | `Ctrl+Left` / `Ctrl+Right` | 播放队列面板 | `Q` |
+| 音量增 / 减 | `Up` / `Down` | 评论面板 | `C` |
+| 静音切换 | `M` | 桌面歌词开关 | `D` |
+| 聚焦搜索栏 | `/` | 退出应用 | `Ctrl+Q` |
+| 快捷键面板 | `?` | | |
 
 ## 开发与诊断
 
@@ -118,4 +118,4 @@ git config core.hooksPath .githooks
 | [src/local/](../src/local/) | `lyren_model` | 本地音乐库扫描、`TagLib` 标签提取与 `inotify` 目录监听 |
 | [src/app/](../src/app/) | `lyren_lib` | 应用装配、图片工作池缓存、脚本回放与状态持久化 |
 | [src/app/model/](../src/app/model/) | `lyren_model` | 播放、跨平台匹配、本地歌单、离线固定、曲库、评论与社交状态机 |
-| [src/app/view/](../src/app/view/) | `lyren_lib` | 窗口外壳、页面、播放栏、正在播放舞台、迷你窗、歌词卡片、设置与桌面歌词 |
+| [src/app/view/](../src/app/view/) | `lyren_lib` | 窗口外壳、页面、播放栏、正在播放舞台、歌词卡片、设置与桌面歌词 |
