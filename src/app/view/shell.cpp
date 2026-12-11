@@ -793,7 +793,7 @@ namespace lyren {
                 return !ui.menu_open() && shortcuts.matches(a, *key, ui.focus != 0);
             };
             bool used = true;
-            if (escape && panel.kind() == SidePanel::Kind::comments) {
+            if (escape && panel.kind() != SidePanel::Kind::none) {
                 panel.show(SidePanel::Kind::none);
             } else if (escape && stage.selecting()) {
                 stage.cancel_selection();

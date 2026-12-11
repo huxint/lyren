@@ -2220,6 +2220,24 @@ TEST_CASE("stage fullscreen mode toggles cleanly via F11, button, Esc, and stage
     scene.key(XKB_KEY_Escape);
     CHECK_FALSE(scene.shell.stage.open());
 
+    // 2b. Esc dismisses an open Queue panel before closing Stage, and also dismisses Queue on a regular page.
+    scene.shell.stage.show(true);
+    scene.shell.panel.show(SidePanel::Kind::queue);
+    scene.draw();
+    REQUIRE(scene.shell.stage.open());
+    REQUIRE(scene.shell.panel.kind() == SidePanel::Kind::queue);
+    scene.key(XKB_KEY_Escape);
+    CHECK(scene.shell.panel.kind() == SidePanel::Kind::none);
+    CHECK(scene.shell.stage.open());
+    scene.key(XKB_KEY_Escape);
+    CHECK_FALSE(scene.shell.stage.open());
+
+    scene.shell.panel.show(SidePanel::Kind::queue);
+    scene.draw();
+    REQUIRE(scene.shell.panel.kind() == SidePanel::Kind::queue);
+    scene.key(XKB_KEY_Escape);
+    CHECK(scene.shell.panel.kind() == SidePanel::Kind::none);
+
     // 3. Closing Stage while fullscreen exits fullscreen too.
     scene.key(XKB_KEY_F11);
     REQUIRE(scene.fullscreen);
