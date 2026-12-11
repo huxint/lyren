@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.0)
-project(lyren VERSION 0.1.4 LANGUAGES C CXX) # x-release-please-version
+project(lyren VERSION 0.1.5 LANGUAGES C CXX) # x-release-please-version
 
 set(CMAKE_CXX_STANDARD 26)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
