@@ -3352,6 +3352,38 @@ TEST_CASE("list and artist headers adapt without clipping actions and fold overf
     const auto *general_tab = scene.find("General");
     REQUIRE(general_tab != nullptr);
     CHECK(general_tab->box.right() <= narrow_page_right);
+
+    // 6. Private FM keeps its transport buttons inside the page card on short windows (both wide and with Queue open).
+    scene.shell.library.shelf(Source::netease).radio = {test::Service::song(0), test::Service::song(1)};
+    scene.shell.library.shelf(Source::netease).radio_pos = 0;
+    scene.shell.panel.show(SidePanel::Kind::none);
+    scene.shell.browser.open(Page::fm);
+    auto check_fm_bounds = [&](float w, float h, float max_right) {
+        scene.draw(w, h);
+        const auto runs = scene.draw(w, h);
+        const float page_bottom = h - PlayerBar::height;
+        const ui::Painter::Run *trash = nullptr;
+        const ui::Painter::Run *next = nullptr;
+        for (const auto &run : runs) {
+            if (run.icon && run.text == "thumbs-down") {
+                trash = &run;
+            } else if (run.icon && run.text == "skip-forward" && run.box.y < page_bottom) {
+                next = &run;
+            }
+        }
+        REQUIRE(trash != nullptr);
+        REQUIRE(next != nullptr);
+        CHECK(trash->box.y >= test::Scene::titlebar + 90.f);
+        CHECK(trash->box.bottom() <= page_bottom - 4.f);
+        CHECK(next->box.bottom() <= page_bottom - 4.f);
+        CHECK(trash->box.right() <= max_right);
+        CHECK(next->box.right() <= max_right);
+    };
+    check_fm_bounds(720.f, 480.f, 712.f);
+    scene.shell.panel.show(SidePanel::Kind::queue);
+    check_fm_bounds(720.f, 480.f, narrow_page_right);
+    scene.shell.panel.show(SidePanel::Kind::none);
+    check_fm_bounds(1180.f, 760.f, 1172.f);
 }
 
 TEST_CASE("omni-search quick jump navigates pages, playlists, and queue without hijacking plain Enter") {

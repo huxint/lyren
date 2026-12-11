@@ -1023,7 +1023,7 @@ namespace lyren {
         auto &lib = shelf();
         const auto &t = ui.theme();
         page_title(ui, page_frame(r), r.y + 28, lyren::tr(provider().radio_title), lyren::tr("Tuned to what you play"));
-        const Rect below{r.x, r.y + 100, r.w, r.h - 100};
+        const Rect below{r.x, r.y + 94, r.w, std::max(0.f, r.h - 94)};
         if (page_status(ui, below, lib.radio_loading && lib.radio.empty(), lib.radio.empty() ? lib.radio_error : std::string_view{}, !signed_in())) {
             return;
         }
@@ -1034,12 +1034,72 @@ namespace lyren {
         const Track &track = lib.radio[static_cast<size_t>(lib.radio_pos)];
         const bool on_air = playback_.radio(browser_.active()) && playback_.is_current(track);
         const bool active = on_air && playback_.playing();
-        const float size = std::clamp(std::min(r.w * 0.36f, below.h - 236), 160.f, 320.f);
-        const bool has_next = static_cast<size_t>(lib.radio_pos + 1) < lib.radio.size() && below.h >= size + 230;
-        const Rect col = ui::center(below, size, size + (has_next ? 176.f : 148.f));
+        const bool can_dislike = provider().capabilities.radio_dislike;
+        const bool can_like = provider(track).capabilities.likes;
+        const bool has_upcoming = static_cast<size_t>(lib.radio_pos + 1) < lib.radio.size();
+        const bool wide = below.h < 360.f && r.w >= 460.f;
+
+        Rect cov_slot{}, title_r{}, sub_r{}, next_label_r{};
+        Rect play_r{}, like_r{}, dislike_r{}, next_r{};
+        Align caption_align = Align::center;
+        bool has_next = false;
+
+        if (wide) {
+            const float art = std::clamp(std::min(below.h - 36.f, r.w * 0.34f), 96.f, 200.f);
+            constexpr float gap = 28.f;
+            const float info_w = std::clamp(r.w - art - gap - 64.f, 210.f, 340.f);
+            has_next = has_upcoming && below.h >= 172.f;
+            const float info_h = has_next ? 142.f : 114.f;
+            const float group_h = std::max(art, info_h);
+            const Rect group = ui::center(below, art + gap + info_w, group_h);
+            cov_slot = {group.x, group.y + (group_h - art) / 2, art, art};
+            const float ix = cov_slot.right() + gap;
+            const float iy = group.y + (group_h - info_h) / 2;
+            caption_align = Align::left;
+            title_r = {ix, iy, info_w, 28.f};
+            sub_r = {ix, iy + 30.f, info_w, 20.f};
+            const float by = iy + 66.f;
+            play_r = {ix, by, 48.f, 48.f};
+            float bx = play_r.right() + 12.f;
+            next_r = {bx, by + 4.f, 40.f, 40.f};
+            bx = next_r.right() + 8.f;
+            if (can_like) {
+                like_r = {bx, by + 4.f, 40.f, 40.f};
+                bx = like_r.right() + 8.f;
+            }
+            if (can_dislike) {
+                dislike_r = {bx, by + 4.f, 40.f, 40.f};
+            }
+            if (has_next) {
+                next_label_r = {ix, play_r.bottom() + 10.f, info_w, 18.f};
+            }
+        } else {
+            const bool compact = below.h < 360.f;
+            const float t_gap = compact ? 10.f : 22.f;
+            const float b_gap = compact ? 68.f : 88.f;
+            const float base_h = b_gap + 48.f;
+            const float max_art = std::min(r.w * (r.w < 460.f ? 0.56f : 0.36f), below.h - base_h - (compact ? 16.f : 60.f));
+            const float size = std::clamp(max_art, 72.f, 320.f);
+            has_next = has_upcoming && below.h >= size + base_h + 44.f;
+            const Rect col = ui::center(below, size, size + base_h + (has_next ? 38.f : 0.f));
+            cov_slot = {col.x, col.y, size, size};
+            const float text_w = std::max(0.f, std::min(r.w - 48.f, size + 220.f));
+            const float tx = col.x + (size - text_w) / 2;
+            title_r = {tx, col.y + size + t_gap, text_w, 28.f};
+            sub_r = {tx, title_r.y + 30.f, text_w, 20.f};
+            const float by = col.y + size + b_gap, cx = col.x + size / 2;
+            play_r = {cx - 24.f, by, 48.f, 48.f};
+            like_r = {play_r.x - 52.f, by + 4.f, 40.f, 40.f};
+            dislike_r = {can_like ? play_r.x - 104.f : play_r.x - 52.f, by + 4.f, 40.f, 40.f};
+            next_r = {play_r.right() + 12.f, by + 4.f, 40.f, 40.f};
+            if (has_next) {
+                next_label_r = {tx, play_r.bottom() + 20.f, text_w, 18.f};
+            }
+        }
+
         const float presence = t.motion > 0 ? ui.spring(ui.id("fm-presence"), active ? 1.f : 0.f, 480) : 1.f;
         const float resting = 0.97f + 0.03f * presence;
-        const Rect cov = ui::center({col.x, col.y, size, size}, size * resting, size * resting);
+        const Rect cov = ui::center(cov_slot, cov_slot.w * resting, cov_slot.h * resting);
 
         if (fm_cur_.id != track.id || fm_cur_.source != track.source) {
             if (!fm_cur_.id.empty()) {
@@ -1070,13 +1130,11 @@ namespace lyren {
             shell_.tracks.menu(ui, art_it.px, art_it.py, lib.radio, lib.radio_pos);
         }
 
-        const float text_w = std::min(r.w - 64, size + 220);
-        const float tx = col.x + (size - text_w) / 2;
         auto draw_fm_caption = [&](const Track &song, float alpha, float dy) {
             Fade fade(ui.painter(), alpha);
-            ui.label({tx, col.y + size + 22 + dy, text_w, 28}, song.title, t.style(type::title, t.text, text::semibold), Align::center);
+            ui.label({title_r.x, title_r.y + dy, title_r.w, title_r.h}, song.title, t.style(type::title, t.text, text::semibold), caption_align);
             const std::string sub = song.album.empty() ? song.artist : song.artist + " · " + song.album;
-            ui.label({tx, col.y + size + 52 + dy, text_w, 20}, sub, t.style(type::label, t.text_dim), Align::center);
+            ui.label({sub_r.x, sub_r.y + dy, sub_r.w, sub_r.h}, sub, t.style(type::label, t.text_dim), caption_align);
         };
         const float out = smooth01(change / 0.45f), in = smooth01((change - 0.25f) / 0.75f);
         if (out < 1.f && !fm_prev_.title.empty()) {
@@ -1084,10 +1142,6 @@ namespace lyren {
         }
         draw_fm_caption(track, in, 8.f * (1.f - in));
 
-        const float by = col.y + size + 88, cx = col.x + size / 2;
-        const bool can_dislike = provider().capabilities.radio_dislike;
-        const bool can_like = provider(track).capabilities.likes;
-        // Centered transport row: optional dislike + like on the left of play, skip-forward on the right.
         auto next = [&] {
             const Source source = browser_.active();
             if (playback_.radio(source)) {
@@ -1096,20 +1150,17 @@ namespace lyren {
                 library_.advance_radio(source);
             }
         };
-        const Rect play_r{cx - 24, by, 48, 48};
         if (can_like) {
-            heart(ui, ui.id("fm-like"), {play_r.x - 52, by + 4, 40, 40}, track, 19);
+            heart(ui, ui.id("fm-like"), like_r, track, 19);
         }
         if (can_dislike) {
-            const float dx = can_like ? play_r.x - 104 : play_r.x - 52;
-            if (ui.icon_button(ui.id("fm-trash"), {dx, by + 4, 40, 40}, "thumbs-down", 19, false, lyren::tr("Not interested"))) {
+            if (ui.icon_button(ui.id("fm-trash"), dislike_r, "thumbs-down", 19, false, lyren::tr("Not interested"))) {
                 library_.dislike_radio(track);
                 next();
                 return;
             }
         }
         const bool play_clicked = play_morph_button(ui, ui.id("fm-play"), play_r, active, 18, true);
-        const Rect next_r{play_r.right() + 12, by + 4, 40, 40};
         if (lib.radio_pending && lib.radio_loading) {
             ui.spinner(ui::center(next_r, 18, 18), t.text_dim, 2);
         } else if (ui.icon_button(ui.id("fm-next"), next_r, "skip-forward", 19, false, lyren::tr("Next"))) {
@@ -1118,8 +1169,7 @@ namespace lyren {
         }
         if (has_next) {
             const Track &upcoming = lib.radio[static_cast<size_t>(lib.radio_pos + 1)];
-            ui.label({tx, play_r.bottom() + 20, text_w, 18}, std::format("{}: {} - {}", lyren::tr("Up next"), upcoming.title, upcoming.artist), t.style(type::caption, t.faint()),
-                     Align::center);
+            ui.label(next_label_r, std::format("{}: {} - {}", lyren::tr("Up next"), upcoming.title, upcoming.artist), t.style(type::caption, t.faint()), caption_align);
         }
         if (play_clicked || art_it.clicked) {
             if (on_air) {
