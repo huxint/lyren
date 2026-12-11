@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.1.6](https://github.com/huxint/lyren/compare/v0.1.5...v0.1.6) (2026-12-11)
+
+
+### Features
+
+* **ui:** animate stage secondary lyric expansion and fade ([6fff17d](https://github.com/huxint/lyren/commit/6fff17dd45cc4216e12b3779d711973bb8a53ad7))
+* **ui:** spring-morph Private FM layout across resize breakpoints ([cd793ec](https://github.com/huxint/lyren/commit/cd793ec52efb0b20ba960f8203a363544a6aa794))
+
+
+### Bug Fixes
+
+* **local:** escape JSON control chars and remove control delimiter in album_id ([2ac6180](https://github.com/huxint/lyren/commit/2ac6180045d60cd5e1c87ec026af4a009cda295c))
+* **paths:** percent-encode file:// URIs and reject missing --open paths ([3cb09ed](https://github.com/huxint/lyren/commit/3cb09edb5690de012917ec6ee25231baab4a1b00))
+* **ui:** adapt Private FM layout to short viewports without clipping controls ([5b13aa0](https://github.com/huxint/lyren/commit/5b13aa0bd13a3586c33282fa94d607423a7fd5da))
+* **ui:** compress and fold overflowing tab bars into a More menu ([17322c3](https://github.com/huxint/lyren/commit/17322c33be651edb45c6dc7e92897328df22cbf8))
+* **ui:** let Escape dismiss the queue panel before closing stage ([9721a1b](https://github.com/huxint/lyren/commit/9721a1b92ea7463768baa5f3438d69bb7e456f64))
+* **ui:** preserve focus granted during a same-frame click ([bf0548d](https://github.com/huxint/lyren/commit/bf0548d1d3a54ddbb30784aa095772d145c389d1))
+* **ui:** preserve stage lyric scroll anchor across layout rebuilds ([0d0599b](https://github.com/huxint/lyren/commit/0d0599ba8cdd7a74326a2ea955a8a2885a31d4af))
+* **ui:** show search failure subtitle instead of Searching on error ([accca95](https://github.com/huxint/lyren/commit/accca95a28ea815f5347efb03a6dbeaa1b594e4c))
+
+
+### Performance
+
+* **gfx:** stream PNG exports and reuse GPU readback buffers ([f607c14](https://github.com/huxint/lyren/commit/f607c144aaff89deba6be54f706e29d1a2aad448))
+* reduce playlist, rendering and cache overhead ([698d067](https://github.com/huxint/lyren/commit/698d06743eef26d9e3b36c17e87ba098bc413457))
+
 ## [0.1.5](https://github.com/huxint/lyren/compare/v0.1.4...v0.1.5) (2026-12-11)
 
 
