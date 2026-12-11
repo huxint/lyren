@@ -102,7 +102,9 @@ namespace lyren::text {
                     have_digit_mid = true;
                 }
             }
-            out.glyphs.reserve(out.glyphs.size() + n);
+            if (start == 0) {
+                out.glyphs.reserve(n + utf8::count(text.substr(j)));
+            }
             for (unsigned g = 0; g < n; ++g) {
                 float y = pos[g].y_offset / fc.upem;
                 if (has_digit_colon && pos[g].y_offset == 0 && is_digit_colon(info[g].cluster)) {
@@ -120,7 +122,7 @@ namespace lyren::text {
             i = j;
         }
         out.width = pen;
-        glyphs_ += out.glyphs.size();
+        glyphs_ += out.glyphs.capacity();
         return out;
     }
 
@@ -134,7 +136,7 @@ namespace lyren::text {
                         return false;
                     }
                 }
-                glyphs_ -= kv.second.shaped.glyphs.size();
+                glyphs_ -= kv.second.shaped.glyphs.capacity();
                 return true;
             });
             next_sweep_ = std::max(glyph_budget, glyphs_ + glyph_budget / 4);
@@ -157,7 +159,7 @@ namespace lyren::text {
                 })) {
                 ++it;
             } else {
-                glyphs_ -= it->second.shaped.glyphs.size();
+                glyphs_ -= it->second.shaped.glyphs.capacity();
                 it = cache_.erase(it);
             }
         }

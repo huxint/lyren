@@ -868,8 +868,7 @@ namespace lyren {
                     return body;
                 }
                 std::string err;
-                const gfx::Image img = gfx::decode_fit(raw, 4096, err);
-                return img.w > 0 && img.h > 0 && !img.px.empty() ? gfx::encode_png(img) : std::string{};
+                return gfx::encode_png(gfx::decode_fit(raw, 4096, err));
             },
             [this, serial](std::string png) {
                 if (png.empty() || !shell_.window.copy_png(std::move(png), serial)) {

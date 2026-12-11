@@ -1559,6 +1559,30 @@ TEST_CASE("LocalPlaylists persist mixed-platform playlists and roundtrip M3U8, J
     CHECK(playlists.cards().empty());
 }
 
+TEST_CASE("local playlists keep distinct instance and track IDs when appending overlapping batches") {
+    Store store(":memory:");
+    const Track first{.id = "archive:17", .source = Source::subsonic, .instance = "home"};
+    const Track second{.id = "17", .cover = "second.jpg", .source = Source::subsonic, .instance = "home:archive"};
+    const std::string id = store.create_local_playlist("Mix", std::array{first});
+    auto duplicate = first;
+    duplicate.cover = "duplicate.jpg";
+    const std::array batch{duplicate, second, second};
+    REQUIRE(store.add_local_playlist_tracks(id, batch) == 1);
+    CHECK(store.add_local_playlist_tracks(id, batch) == 0);
+    const auto tracks = store.local_playlist_tracks(id);
+    REQUIRE(tracks.size() == 2);
+    CHECK(same(tracks[0], first));
+    CHECK(same(tracks[1], second));
+    const auto lists = store.local_playlists();
+    REQUIRE(lists.size() == 1);
+    CHECK(lists.front().cover == second.cover);
+    REQUIRE(store.replace_local_playlist_tracks(id, std::array{second, first, duplicate}));
+    const auto replaced = store.local_playlist_tracks(id);
+    REQUIRE(replaced.size() == 2);
+    CHECK(same(replaced[0], second));
+    CHECK(same(replaced[1], first));
+}
+
 TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, and loads sibling LRC") {
     test::TempDir dir;
     std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", dir.path / "Demo Song.flac");
@@ -1608,6 +1632,17 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
 
     REQUIRE(provider.all_tracks().size() == 2);
     CHECK(test::run(loop, provider.resolve_paths({dir.path.string()})).size() == 2);
+
+    test::TempDir external;
+    const auto guest = external.path / "Guest.flac";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", guest);
+    std::filesystem::copy_file(LYREN_TEST_DATA "/cover.webp", external.path / "Cover.webp");
+    const auto mixed = test::run(loop, provider.resolve_paths({mp3.string(), guest.string(), mp3.string(), single->id}));
+    REQUIRE(mixed.size() == 3);
+    CHECK(mixed[0].id == mp3.string());
+    CHECK(mixed[1].id == guest.string());
+    CHECK(mixed[1].cover == paths::file_uri(external.path / "Cover.webp"));
+    CHECK(mixed[2].id == single->id);
 
     const auto page = test::run(loop, provider.search(" dEmO ", SearchKind::tracks, 0, 1));
     REQUIRE(page);

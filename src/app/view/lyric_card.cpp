@@ -200,7 +200,7 @@ namespace lyren {
             }
             Loop *loop = &env_.loop;
             export_thread_ = std::jthread([this, loop, alive, card, img = std::move(img), copy, serial]() mutable {
-                std::string result = gfx::encode_png(img);
+                std::string result = gfx::encode_png(std::move(img));
                 if (!copy && !result.empty()) {
                     result = paths::save_unique_file(paths::pictures_dir(), "lyren-lyrics", "png", result);
                 }

@@ -26,11 +26,11 @@ namespace lyren::audio {
         std::mutex cache_prune_mutex;
         std::mutex cache_files_mutex;
         StringMap<int> pending_files; // completed downloads can be reopened while the worker syncs them
-        StringHashSet pinned_hashes;
+        auto pinned_hashes = std::make_shared<const StringHashSet>();
 
-        bool is_pinned_hash(std::string_view hash) {
+        std::shared_ptr<const StringHashSet> pinned_snapshot() {
             std::lock_guard lock(cache_files_mutex);
-            return pinned_hashes.contains(hash);
+            return pinned_hashes;
         }
 
         std::filesystem::path audio_cache_dir() {
@@ -82,11 +82,7 @@ namespace lyren::audio {
 
         PruneStats prune_audio_cache(const std::filesystem::path &dir, uint64_t limit, const std::filesystem::path &keep = {}, bool include_pinned = false) {
             std::lock_guard lk(cache_prune_mutex);
-            StringHashSet pinned;
-            {
-                std::lock_guard files(cache_files_mutex);
-                pinned = pinned_hashes;
-            }
+            const auto pinned = pinned_snapshot();
             std::error_code ec;
             struct Entry {
                 std::filesystem::file_time_type mtime;
@@ -114,7 +110,7 @@ namespace lyren::audio {
                 if (ec) {
                     continue;
                 }
-                const bool is_pinned = pinned.contains(name);
+                const bool is_pinned = pinned->contains(name);
                 if (is_pinned) {
                     pinned_total += sz;
                     if (!include_pinned) {
@@ -201,7 +197,7 @@ namespace lyren::audio {
                     std::lock_guard lock(cache_files_mutex);
                     auto it = pending_files.find(dst);
                     limit = Spool::cache_limit();
-                    const bool keep_pinned = pinned || pinned_hashes.contains(std::filesystem::path(dst).filename().string());
+                    const bool keep_pinned = pinned || pinned_hashes->contains(std::filesystem::path(dst).filename().string());
                     if (it != pending_files.end() && it->second == fd && (keep_pinned || size <= limit) && std::rename(tmp.c_str(), dst.c_str()) == 0) {
                         pending_files.erase(it);
                         tmp.clear();
@@ -330,7 +326,7 @@ namespace lyren::audio {
                 pending_files.clear();
             } else {
                 std::erase_if(pending_files, [](const auto &kv) {
-                    return !pinned_hashes.contains(std::filesystem::path(kv.first).filename().string());
+                    return !pinned_hashes->contains(std::filesystem::path(kv.first).filename().string());
                 });
             }
         }
@@ -356,15 +352,11 @@ namespace lyren::audio {
         return cache_key.empty() ? std::string{} : crypto::md5_hex(cache_key);
     }
 
-    void Spool::set_pinned_hashes(std::vector<std::string> hashes) {
+    void Spool::set_pinned_hashes(StringHashSet hashes) {
+        hashes.erase("");
+        auto next = std::make_shared<const StringHashSet>(std::move(hashes));
         std::lock_guard lock(cache_files_mutex);
-        pinned_hashes.clear();
-        pinned_hashes.reserve(hashes.size());
-        for (auto &h : hashes) {
-            if (!h.empty()) {
-                pinned_hashes.insert(std::move(h));
-            }
-        }
+        pinned_hashes.swap(next);
     }
 
     bool Spool::is_hash_cached(std::string_view hash) {
@@ -408,11 +400,7 @@ namespace lyren::audio {
     }
 
     Spool::CacheStats Spool::cache_stats() {
-        StringHashSet pinned;
-        {
-            std::lock_guard lock(cache_files_mutex);
-            pinned = pinned_hashes;
-        }
+        const auto pinned = pinned_snapshot();
         std::error_code ec;
         const auto dir = paths::cache_dir() / "audio";
         if (!std::filesystem::exists(dir, ec)) {
@@ -430,7 +418,7 @@ namespace lyren::audio {
             const uint64_t sz = de.file_size(ec);
             if (!ec) {
                 out.total += sz;
-                if (pinned.contains(name)) {
+                if (pinned->contains(name)) {
                     out.pinned += sz;
                 }
             }
@@ -447,12 +435,8 @@ namespace lyren::audio {
     }
 
     uint64_t Spool::pinned_cache_usage() {
-        StringHashSet pinned;
-        {
-            std::lock_guard lock(cache_files_mutex);
-            pinned = pinned_hashes;
-        }
-        if (pinned.empty()) {
+        const auto pinned = pinned_snapshot();
+        if (pinned->empty()) {
             return 0;
         }
         std::error_code ec;
@@ -461,7 +445,7 @@ namespace lyren::audio {
             return 0;
         }
         uint64_t total = 0;
-        for (const auto &h : pinned) {
+        for (const auto &h : *pinned) {
             const uint64_t sz = std::filesystem::file_size(dir / h, ec);
             if (!ec) {
                 total += sz;
@@ -577,7 +561,7 @@ namespace lyren::audio {
     std::shared_ptr<Spool> Spool::url(net::Http &http, std::string url, std::string cache_key, std::move_only_function<void(bool ok)> on_complete) {
         std::shared_ptr<Spool> s(new Spool);
         const std::string hash = cache_hash(cache_key);
-        const bool pinned = !hash.empty() && is_pinned_hash(hash);
+        const bool pinned = !hash.empty() && pinned_snapshot()->contains(hash);
         const uint64_t limit = cache_limit();
         const bool persist = !hash.empty() && (pinned || limit > 0);
         const auto dir = persist ? audio_cache_dir() : paths::cache_dir();
@@ -726,7 +710,7 @@ namespace lyren::audio {
                 cb(ok);
             }
         };
-        const bool keep_pinned = pinned_ || (!cache_path_.empty() && is_pinned_hash(std::filesystem::path(cache_path_).filename().string()));
+        const bool keep_pinned = pinned_ || (!cache_path_.empty() && pinned_snapshot()->contains(std::filesystem::path(cache_path_).filename().string()));
         if (cache_path_.empty() || (!keep_pinned && size_ > cache_limit())) {
             return notify_done(false);
         }

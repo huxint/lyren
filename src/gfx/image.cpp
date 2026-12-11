@@ -997,12 +997,11 @@ namespace lyren::gfx {
         }
     } // namespace
 
-    std::string encode_png(const Image &img) {
+    std::string encode_png(Image img) {
         if (!img.w || !img.h || img.px.size() < static_cast<size_t>(img.w) * img.h * 4) {
             return {};
         }
-        std::vector<uint8_t> rgba(img.px.begin(), img.px.begin() + static_cast<ptrdiff_t>(static_cast<size_t>(img.w) * img.h * 4));
-        unpremultiply_rgba(rgba);
+        unpremultiply_rgba(img.px);
         png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
         if (!png) {
             return {};
@@ -1013,14 +1012,13 @@ namespace lyren::gfx {
             return {};
         }
         std::string out;
-        out.reserve(static_cast<size_t>(img.w) * img.h);
         png_set_write_fn(
             png, &out,
             [](png_structp p, png_bytep data, png_size_t len) {
                 static_cast<std::string *>(png_get_io_ptr(p))->append(reinterpret_cast<const char *>(data), len);
             },
             nullptr);
-        const bool ok = write_png_rows(png, info, img.w, img.h, rgba.data());
+        const bool ok = write_png_rows(png, info, img.w, img.h, img.px.data());
         png_destroy_write_struct(&png, &info);
         return ok ? std::move(out) : std::string{};
     }

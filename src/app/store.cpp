@@ -8,6 +8,7 @@
 #include <ctime>
 #include <format>
 #include <inplace_vector>
+#include <ranges>
 #include <system_error>
 #include <unordered_map>
 #include <unordered_set>
@@ -77,7 +78,6 @@ namespace lyren {
             }
             void reset() {
                 sqlite3_reset(s);
-                sqlite3_clear_bindings(s);
             }
             std::string_view text_view(int col) const {
                 const auto *p = reinterpret_cast<const char *>(sqlite3_column_text(s, col));
@@ -197,28 +197,46 @@ namespace lyren {
             return {};
         }
 
-        bool insert_local_playlist_tracks(sqlite3 *db, std::string_view id, std::span<const Track> tracks, int start_pos, StringHashSet *seen_out = nullptr) {
+        std::optional<int> insert_local_playlist_tracks(sqlite3 *db, std::string_view id, std::span<const Track> tracks, int64_t start_pos) {
+            Stmt exists(db, "SELECT EXISTS(SELECT 1 FROM local_playlist_tracks WHERE playlist_id = ?1 AND source_id = ?2 AND track_id = ?3);");
             Stmt add(db, "INSERT INTO local_playlist_tracks(playlist_id, position, source_id, track_id, track_json) VALUES(?1, ?2, ?3, ?4, ?5);");
-            if (!add) {
-                return false;
-            }
-            StringHashSet local_seen;
-            auto &seen = seen_out ? *seen_out : local_seen;
+            StringMap<std::unordered_set<std::string_view>> batch_ids;
+            int added = 0;
+            std::string_view cover;
             std::string json_buf;
-            int pos = start_pos;
             for (const auto &t : tracks) {
                 if (t.id.empty()) {
                     continue;
                 }
                 const std::string sid = source_id(t.source, t.instance);
-                if (!seen.insert(sid + ":" + t.id).second) {
-                    continue;
+                if (start_pos == 0) {
+                    // All IDs in an empty playlist come from this batch and can be borrowed until it is written.
+                    if (!batch_ids[sid].insert(t.id).second) {
+                        continue;
+                    }
+                } else {
+                    if (!exists.run(id, sid, t.id)) {
+                        return std::nullopt;
+                    }
+                    if (exists.i32(0)) {
+                        continue;
+                    }
                 }
-                if (!add.run(id, pos++, std::string_view(sid), std::string_view(t.id), encode_track(t, json_buf))) {
-                    return false;
+                if (!add.run(id, start_pos + added, sid, t.id, encode_track(t, json_buf))) {
+                    return std::nullopt;
+                }
+                ++added;
+                if (cover.empty()) {
+                    cover = t.cover;
                 }
             }
-            return true;
+            if (!cover.empty()) {
+                Stmt up(db, "UPDATE local_playlists SET cover = ?1 WHERE id = ?2 AND cover = '';");
+                if (!up.run(cover, id)) {
+                    return std::nullopt;
+                }
+            }
+            return added;
         }
     } // namespace
 
@@ -581,19 +599,12 @@ namespace lyren {
             }
 
             out.unique_artists = static_cast<int>(by_artist.size());
-            out.top_artists.reserve(by_artist.size());
-            for (auto &[_, agg] : by_artist) {
-                out.top_artists.push_back(std::move(agg.stat));
-            }
+            out.top_artists.resize(std::min<size_t>(12, by_artist.size()));
             auto by_rank = [](const ArtistStat &a, const ArtistStat &b) {
                 return a.seconds != b.seconds ? a.seconds > b.seconds : a.plays > b.plays;
             };
-            if (out.top_artists.size() > 12) {
-                std::ranges::partial_sort(out.top_artists, out.top_artists.begin() + 12, by_rank);
-                out.top_artists.resize(12);
-            } else {
-                std::ranges::sort(out.top_artists, by_rank);
-            }
+            const auto artists = by_artist | std::views::values | std::views::transform(&ArtistAgg::stat) | std::views::as_rvalue;
+            std::ranges::partial_sort_copy(artists, out.top_artists, by_rank);
         }
 
         // 2. 24-hour local listening rhythm and active day count (index-only scan).
@@ -745,21 +756,14 @@ namespace lyren {
         const int64_t ts = unix_now(now);
         const int64_t ms = unix_timestamp<std::chrono::milliseconds>();
         std::string id = std::format("pl_{}_{}", ms, next_playlist_seq_++);
-        std::string_view cover;
-        for (const auto &t : initial) {
-            if (!t.cover.empty()) {
-                cover = t.cover;
-                break;
-            }
-        }
         Txn tx(db_);
         if (!tx) {
             return {};
         }
-        Stmt ins(db_, "INSERT INTO local_playlists(id, name, cover, created_at, updated_at) VALUES(?1, ?2, ?3, ?4, ?5);");
-        bool ok = ins.run(std::string_view(id), name, cover, ts, ts);
+        Stmt ins(db_, "INSERT INTO local_playlists(id, name, created_at, updated_at) VALUES(?1, ?2, ?3, ?3);");
+        bool ok = ins.run(id, name, ts);
         if (ok && !initial.empty()) {
-            ok = insert_local_playlist_tracks(db_, id, initial, 0);
+            ok = insert_local_playlist_tracks(db_, id, initial, 0).has_value();
         }
         if (ok && tx.commit()) {
             ++playlists_serial_;
@@ -827,74 +831,24 @@ namespace lyren {
         if (!db_ || id.empty() || tracks.empty()) {
             return 0;
         }
-        std::string current_cover;
-        {
-            Stmt check(db_, "SELECT cover FROM local_playlists WHERE id = ?1;");
-            if (!check) {
-                return 0;
-            }
-            check.bind(1, id);
-            if (!check.step_row()) {
-                return 0;
-            }
-            current_cover = check.text(0);
-        }
-        StringHashSet seen;
-        int next_pos = 0;
-        {
-            Stmt st(db_, "SELECT source_id, track_id, position FROM local_playlist_tracks WHERE playlist_id = ?1;");
-            if (!st) {
-                return 0;
-            }
-            st.bind(1, id);
-            while (st.step_row()) {
-                std::string k;
-                const auto sid = st.text_view(0), tid = st.text_view(1);
-                k.reserve(sid.size() + 1 + tid.size());
-                k.append(sid).push_back(':');
-                k.append(tid);
-                seen.insert(std::move(k));
-                next_pos = std::max(next_pos, st.i32(2) + 1);
-            }
-        }
-        std::vector<Track> to_add;
-        to_add.reserve(tracks.size());
-        std::string_view new_cover;
-        for (const auto &t : tracks) {
-            if (t.id.empty()) {
-                continue;
-            }
-            if (seen.insert(source_id(t.source, t.instance) + ":" + t.id).second) {
-                to_add.push_back(t);
-                if (current_cover.empty() && new_cover.empty() && !t.cover.empty()) {
-                    new_cover = t.cover;
-                }
-            }
-        }
-        if (to_add.empty()) {
-            return 0;
-        }
         Txn tx(db_);
-        if (!tx) {
+        Stmt last(db_, "SELECT COALESCE(MAX(position), -1) FROM local_playlist_tracks WHERE playlist_id = ?1;");
+        if (!tx || !last) {
             return 0;
         }
-        Stmt add(db_, "INSERT INTO local_playlist_tracks(playlist_id, position, source_id, track_id, track_json) VALUES(?1, ?2, ?3, ?4, ?5);");
-        Stmt up(db_, "UPDATE local_playlists SET cover = CASE WHEN cover = '' AND ?1 != '' THEN ?1 ELSE cover END, updated_at = ?2 WHERE id = ?3;");
-        bool ok = add && up;
-        std::string json_buf;
-        for (const auto &t : to_add) {
-            if (!ok) {
-                break;
+        last.bind(1, id);
+        if (!last.step_row()) {
+            return 0;
+        }
+        const int64_t next_pos = last.i64(0) + 1;
+        last.reset();
+        const int added = insert_local_playlist_tracks(db_, id, tracks, next_pos).value_or(0);
+        if (added > 0) {
+            Stmt up(db_, "UPDATE local_playlists SET updated_at = ?1 WHERE id = ?2;");
+            if (up.run(unix_now(now), id) && tx.commit()) {
+                ++playlists_serial_;
+                return added;
             }
-            const std::string sid = source_id(t.source, t.instance);
-            ok = add.run(id, next_pos++, std::string_view(sid), std::string_view(t.id), encode_track(t, json_buf));
-        }
-        if (ok) {
-            ok = up.run(new_cover, unix_now(now), id) && sqlite3_changes(db_) > 0;
-        }
-        if (ok && tx.commit()) {
-            ++playlists_serial_;
-            return static_cast<int>(to_add.size());
         }
         return 0;
     }
@@ -957,36 +911,36 @@ namespace lyren {
         if (!tx) {
             return false;
         }
-        std::vector<int> positions;
+        const auto [lo, hi] = std::minmax(from, to);
+        const int64_t count = static_cast<int64_t>(hi) - lo + 1;
+        std::vector<int64_t> positions;
         {
-            Stmt st(db_, "SELECT position FROM local_playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC;");
+            Stmt st(db_, "SELECT position FROM local_playlist_tracks WHERE playlist_id = ?1 ORDER BY position LIMIT ?2 OFFSET ?3;");
             if (!st) {
                 return false;
             }
-            st.bind(1, id);
+            st.bind_all(id, count, lo);
             while (st.step_row()) {
-                positions.push_back(st.i32(0));
+                positions.push_back(st.i64(0));
             }
         }
-        const int n = static_cast<int>(positions.size());
-        if (from >= n || to >= n) {
+        if (std::ssize(positions) != count) {
             return false;
+        }
+        if (from > to) {
+            std::ranges::reverse(positions);
         }
         // Shift affected positions in collision-free order (zero JSON decode/encode).
         Stmt mv(db_, "UPDATE local_playlist_tracks SET position = ?1 WHERE playlist_id = ?2 AND position = ?3;");
-        bool ok = mv.run(-1, id, positions[static_cast<size_t>(from)]);
-        if (from < to) {
-            for (int k = from + 1; ok && k <= to; ++k) {
-                ok = mv.run(positions[static_cast<size_t>(k - 1)], id, positions[static_cast<size_t>(k)]);
-            }
-        } else {
-            for (int k = from - 1; ok && k >= to; --k) {
-                ok = mv.run(positions[static_cast<size_t>(k + 1)], id, positions[static_cast<size_t>(k)]);
+        if (!mv.run(-1, id, positions.front())) {
+            return false;
+        }
+        for (auto [prev, next] : positions | std::views::pairwise) {
+            if (!mv.run(prev, id, next)) {
+                return false;
             }
         }
-        if (ok) {
-            ok = mv.run(positions[static_cast<size_t>(to)], id, -1);
-        }
+        bool ok = mv.run(positions.back(), id, -1);
         if (ok) {
             if (from == 0 || to == 0) {
                 const std::string cover = first_non_empty_cover(db_, id);
@@ -1008,20 +962,13 @@ namespace lyren {
         if (!db_ || id.empty()) {
             return false;
         }
-        std::string_view cover;
-        for (const auto &t : tracks) {
-            if (!t.cover.empty()) {
-                cover = t.cover;
-                break;
-            }
-        }
         Txn tx(db_);
         if (!tx) {
             return false;
         }
         Stmt del(db_, "DELETE FROM local_playlist_tracks WHERE playlist_id = ?1;");
-        Stmt up(db_, "UPDATE local_playlists SET cover = ?1, updated_at = ?2 WHERE id = ?3;");
-        const bool ok = del.run(id) && insert_local_playlist_tracks(db_, id, tracks, 0) && up.run(cover, unix_now(now), id) && sqlite3_changes(db_) > 0;
+        Stmt up(db_, "UPDATE local_playlists SET cover = '', updated_at = ?1 WHERE id = ?2;");
+        const bool ok = del.run(id) && up.run(unix_now(now), id) && sqlite3_changes(db_) > 0 && insert_local_playlist_tracks(db_, id, tracks, 0);
         if (ok && tx.commit()) {
             ++playlists_serial_;
             return true;

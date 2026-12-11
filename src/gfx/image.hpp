@@ -51,7 +51,7 @@ namespace lyren::gfx {
     Palette extract_palette(const Image &img);
 
     // Encodes a premultiplied RGBA8 image to PNG bytes in memory (empty on error).
-    std::string encode_png(const Image &img);
+    std::string encode_png(Image img);
     // File extension (without dot) inferred from raw image magic bytes ("png", "jpg", "webp", "gif").
     std::string_view image_extension(std::span<const uint8_t> data);
 

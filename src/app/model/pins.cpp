@@ -4,6 +4,7 @@
 #include <array>
 #include <charconv>
 #include <format>
+#include <ranges>
 #include <utility>
 
 #include "core/encoding.hpp"
@@ -48,8 +49,13 @@ namespace lyren {
             sync_spool();
             return;
         }
-        const auto cached_files = audio::Spool::cached_hashes();
-        for (auto &pt : env_.store->pinned_tracks()) {
+        auto pinned = env_.store->pinned_tracks();
+        const bool has_hashes = std::ranges::any_of(pinned, [](const auto &pt) {
+            return !pt.cache_hash.empty();
+        });
+        const auto cached_files = has_hashes ? audio::Spool::cached_hashes() : StringHashSet{};
+        tracks_.reserve(pinned.size());
+        for (auto &pt : pinned) {
             const std::string k = key(pt.track);
             pinned_keys_.insert(k);
             if (!pt.cache_hash.empty()) {
@@ -67,14 +73,7 @@ namespace lyren {
     }
 
     void Pins::sync_spool() {
-        std::vector<std::string> hashes;
-        hashes.reserve(cache_hashes_.size());
-        for (const auto &[_, h] : cache_hashes_) {
-            if (!h.empty()) {
-                hashes.push_back(h);
-            }
-        }
-        audio::Spool::set_pinned_hashes(std::move(hashes));
+        audio::Spool::set_pinned_hashes(std::ranges::to<StringHashSet>(cache_hashes_ | std::views::values));
     }
 
     bool Pins::is_pinned(const Track &track) const {

@@ -47,7 +47,7 @@ namespace lyren::audio {
         static void set_cache_limit(uint64_t bytes);
         static uint64_t cache_limit();
         static std::string cache_hash(std::string_view cache_key);
-        static void set_pinned_hashes(std::vector<std::string> hashes);
+        static void set_pinned_hashes(StringHashSet hashes);
         static bool is_hash_cached(std::string_view hash);
         // Scans the persistent audio cache directory once and returns all non-empty cached hashes.
         static StringHashSet cached_hashes();

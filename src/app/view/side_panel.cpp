@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <span>
 
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
@@ -14,25 +13,6 @@ namespace lyren {
     using ui::Rect;
     namespace type = ui::type;
     namespace pace = ui::pace;
-
-    namespace {
-        uint64_t queue_signature(std::span<const Track> songs) {
-            uint64_t h = 0xcbf29ce484222325ull ^ songs.size();
-            auto mix = [&](const Track &track) {
-                h = (h ^ static_cast<uint64_t>(track.source)) * 0x100000001b3ull;
-                for (unsigned char c : track.id) {
-                    h = (h ^ c) * 0x100000001b3ull;
-                }
-                h = (h ^ 0xffu) * 0x100000001b3ull;
-            };
-            if (!songs.empty()) {
-                mix(songs.front());
-                mix(songs[songs.size() / 2]);
-                mix(songs.back());
-            }
-            return h;
-        }
-    } // namespace
 
     float SidePanel::width(Kind kind, float window_w) {
         const float base = kind == Kind::queue ? 336.f : kind == Kind::comments ? 408.f : 0.f;
@@ -174,7 +154,7 @@ namespace lyren {
             drag_lift_ = {};
             drag_vel_ = 0;
             row_motion_.clear();
-            queue_sig_ = 0;
+            queue_version_ = 0;
             last_current_ = -1;
             current_gliding_ = false;
             return empty(ui, view, "list-music", lyren::tr("Nothing queued"), lyren::tr("Songs you play line up here"));
@@ -183,15 +163,14 @@ namespace lyren {
         const double prev_frame = std::exchange(queue_last_frame_, ui.now);
         const bool first_frame = prev_frame <= 0;
         const float dt = first_frame ? 0.f : std::clamp(static_cast<float>(ui.now - prev_frame), 0.f, 0.05f);
-        const uint64_t sig = queue_signature(songs);
-        const bool reset_motion = queue_sig_ != sig;
+        const bool reset_motion = queue_version_ != playback_.queue_version();
         if (reset_motion) {
             drag_from_ = drag_slot_ = settle_idx_ = -1;
             dragging_ = false;
             drag_lift_ = {};
             drag_vel_ = 0;
             row_motion_.clear();
-            queue_sig_ = sig;
+            queue_version_ = playback_.queue_version();
         }
         if (drag_from_ >= count) {
             drag_from_ = drag_slot_ = -1;
@@ -293,7 +272,7 @@ namespace lyren {
                         }
                         std::ranges::sort(row_motion_, {}, &RowMotion::index);
                         playback_.move(from, to);
-                        queue_sig_ = queue_signature(playback_.queue());
+                        queue_version_ = playback_.queue_version();
                         just_moved = true;
                     }
                     settle_idx_ = to;
@@ -551,7 +530,7 @@ namespace lyren {
             }
             auto snap = playback_.snapshot();
             playback_.remove(remove);
-            queue_sig_ = queue_signature(playback_.queue());
+            queue_version_ = playback_.queue_version();
             ui.toast(std::string(lyren::tr("Removed from queue")), "list-minus", false, std::string(lyren::tr("Undo")), [this, snap = std::move(snap)]() mutable {
                 playback_.restore(std::move(snap));
             });

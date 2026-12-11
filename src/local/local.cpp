@@ -106,6 +106,21 @@ namespace lyren::local {
             return {};
         }
 
+        struct CoverLookup {
+            const std::filesystem::path &cache_dir;
+            bool cache_ready = false;
+            std::filesystem::path last_dir;
+            std::string last_url;
+
+            const std::string &sidecar(const std::filesystem::path &dir) {
+                if (dir != last_dir) {
+                    last_url = find_sidecar_cover(dir);
+                    last_dir = dir;
+                }
+                return last_url;
+            }
+        };
+
         template <class T>
         std::optional<T> tag_number(std::string_view raw) {
             raw = trim(raw);
@@ -223,8 +238,7 @@ namespace lyren::local {
         return std::ranges::contains(exts, std::string_view{ext});
     }
 
-    static std::optional<Track> read_tags(const std::filesystem::path &path, const std::filesystem::path &cover_cache_dir, bool &cover_dir_ready,
-                                          std::function_ref<std::string(const std::filesystem::path &)> sidecar) {
+    static std::optional<Track> read_tags(const std::filesystem::path &path, CoverLookup &covers) {
         TagLib::FileRef ref(path.c_str(), true, TagLib::AudioProperties::Fast);
         if (ref.isNull() || !ref.file()) {
             return std::nullopt;
@@ -255,18 +269,9 @@ namespace lyren::local {
         if (artist_names.empty() && ref.tag()) {
             artist_names = split_artist_tag(ref.tag()->artist().to8Bit(true));
         }
-        for (const auto &name : artist_names) {
-            if (!t.artist.empty()) {
-                t.artist += " / ";
-            }
-            t.artist += name;
-            t.artists.push_back({make_artist_id(name), name});
-        }
-        if (!t.artists.empty()) {
-            t.artist_id = t.artists.front().id;
-        }
+        set_track_artists(t, artist_names, make_artist_id, std::identity{});
         if (!t.album.empty()) {
-            std::string album_artist = t.artists.empty() ? std::string{} : t.artists.front().name;
+            std::string album_artist = artist_names.empty() ? std::string{} : artist_names.front();
             if (const auto it = props.find("ALBUMARTIST"); it != props.end() && !it->second.isEmpty()) {
                 if (auto aa = trimmed(it->second.front().to8Bit(true)); !aa.empty()) {
                     album_artist = std::move(aa);
@@ -278,9 +283,9 @@ namespace lyren::local {
             t.duration = std::max(0, audio->lengthInSeconds());
         }
 
-        t.cover = extract_embedded_cover(ref.file(), cover_cache_dir, cover_dir_ready);
+        t.cover = extract_embedded_cover(ref.file(), covers.cache_dir, covers.cache_ready);
         if (t.cover.empty()) {
-            t.cover = sidecar(path.parent_path());
+            t.cover = covers.sidecar(path.parent_path());
         }
         return t;
     }
@@ -291,8 +296,8 @@ namespace lyren::local {
             return std::nullopt;
         }
         const auto dir = normalize_path(cover_cache_dir.empty() ? paths::cache_dir() / "local-covers" : cover_cache_dir);
-        bool cover_dir_ready = false;
-        return read_tags(normalize_path(path), dir, cover_dir_ready, find_sidecar_cover);
+        CoverLookup covers{dir};
+        return read_tags(normalize_path(path), covers);
     }
 
     ReplayGain read_local_replaygain(const std::filesystem::path &audio_path) {
@@ -826,17 +831,7 @@ namespace lyren::local {
             files.erase(std::ranges::unique(files).begin(), files.end());
             std::vector<Store::LocalTrackCache> changed;
             std::vector<std::string> removed;
-            // Files are sorted by path. Siblings without embedded artwork share one directory lookup.
-            std::filesystem::path last_dir;
-            std::string last_cover;
-            auto sidecar = [&](const std::filesystem::path &dir) -> const std::string & {
-                if (dir != last_dir) {
-                    last_cover = find_sidecar_cover(dir);
-                    last_dir = dir;
-                }
-                return last_cover;
-            };
-            bool cover_dir_ready = false;
+            CoverLookup covers{job.cover_dir};
             StringHashSet live_covers;
             const std::string cover_prefix = job.cover_dir.empty() ? std::string{} : paths::file_uri(job.cover_dir / "");
             auto note_cover = [&](std::string_view cover) {
@@ -858,12 +853,12 @@ namespace lyren::local {
                 auto saved = job.known.extract(path);
                 if (saved && saved.mapped().stamp == stamp) {
                     const auto &cover = saved.mapped().cover;
-                    if (cover.empty() ? sidecar(file.parent_path()).empty() : !cover.starts_with("file://") || ::access(paths::expand_user_path(cover).c_str(), F_OK) == 0) {
+                    if (cover.empty() ? covers.sidecar(file.parent_path()).empty() : !cover.starts_with("file://") || ::access(paths::expand_user_path(cover).c_str(), F_OK) == 0) {
                         note_cover(cover);
                         continue;
                     }
                 }
-                if (auto track = read_tags(file, job.cover_dir, cover_dir_ready, sidecar)) {
+                if (auto track = read_tags(file, covers)) {
                     note_cover(track->cover);
                     changed.push_back({std::move(*track), stamp});
                 } else if (saved) {
@@ -1054,49 +1049,40 @@ namespace lyren::local {
                 }
                 collect_audio_files(paths::expand_user_path(v), raw_files, {}, [](const auto &) {});
             }
-            std::vector<std::filesystem::path> unique;
             StringHashSet seen;
-            unique.reserve(raw_files.size());
-            for (auto &f : raw_files) {
-                if (seen.insert(f.native()).second) {
-                    unique.push_back(std::move(f));
-                }
-            }
-            return unique;
+            std::erase_if(raw_files, [&](const auto &file) {
+                return !seen.insert(file.native()).second;
+            });
+            return raw_files;
         });
 
-        std::vector<std::optional<Track>> slots(files.size());
-        std::vector<std::pair<size_t, std::filesystem::path>> missing;
-        for (size_t i = 0; i < files.size(); ++i) {
-            if (auto it = track_by_id_.find(files[i].native()); it != track_by_id_.end()) {
-                slots[i] = tracks_[it->second.index];
+        std::vector<Track> resolved(files.size());
+        bool all_cached = true;
+        for (auto &&[file, track] : std::views::zip(files, resolved)) {
+            if (auto it = track_by_id_.find(file.native()); it != track_by_id_.end()) {
+                track = tracks_[it->second.index];
             } else {
-                missing.emplace_back(i, std::move(files[i]));
+                all_cached = false;
             }
         }
-        if (!missing.empty()) {
-            auto read = co_await offload([missing = std::move(missing), cover_dir = cover_dir_]() mutable {
-                std::vector<std::pair<size_t, Track>> resolved;
-                resolved.reserve(missing.size());
-                for (auto &[idx, f] : missing) {
-                    if (auto t = read_local_track(f, cover_dir)) {
-                        resolved.emplace_back(idx, std::move(*t));
+        if (all_cached) {
+            co_return resolved;
+        }
+        co_return co_await offload([files = std::move(files), resolved = std::move(resolved), dir = cover_dir_]() mutable {
+            CoverLookup covers{dir};
+            std::error_code ec;
+            for (auto &&[file, track] : std::views::zip(files, resolved)) {
+                if (track.id.empty() && std::filesystem::is_regular_file(file, ec)) {
+                    if (auto t = read_tags(file, covers)) {
+                        track = std::move(*t);
                     }
                 }
-                return resolved;
+            }
+            std::erase_if(resolved, [](const Track &t) {
+                return t.id.empty();
             });
-            for (auto &[idx, t] : read) {
-                slots[idx] = std::move(t);
-            }
-        }
-        std::vector<Track> out;
-        out.reserve(slots.size());
-        for (auto &slot : slots) {
-            if (slot) {
-                out.push_back(std::move(*slot));
-            }
-        }
-        co_return out;
+            return std::move(resolved);
+        });
     }
 
     Task<Result<Batch>> LocalProvider::search(std::string query, SearchKind kind, int offset, int limit) {
