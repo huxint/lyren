@@ -21,10 +21,7 @@ namespace lyren {
             if (url.starts_with("file://") || url.starts_with('/')) {
                 return std::string(url);
             }
-            std::string result(url);
-            if (result.starts_with("http://")) {
-                result.insert(4, "s");
-            }
+            std::string result = canonical_image_url(std::string(url));
             // The same image template is served by several CDN domains (kugou.com, kgimg.com, ...).
             const std::string_view size = px <= 150 ? "150" : px <= 240 ? "240" : "480";
             for (auto at = result.find("{size}"); at != result.npos; at = result.find("{size}", at + size.size())) {
@@ -36,6 +33,16 @@ namespace lyren {
             return result;
         }
     } // namespace
+
+    std::string canonical_image_url(std::string url) {
+        url = https_url(std::move(url));
+        // NetEase APIs randomly assign p1..p4.music.126.net to the same asset; collapsing to p1 deduplicates cache
+        // entries across endpoints and keeps HTTP connections pooled on one host.
+        if (url.starts_with("https://p") && url.size() > 24 && url[9] >= '2' && url[9] <= '4' && std::string_view(url).substr(10, 15) == ".music.126.net/") {
+            url[9] = '1';
+        }
+        return url;
+    }
 
     std::optional<Source> parse_source(std::string_view id) {
         for (const auto &kind : source_kinds) {

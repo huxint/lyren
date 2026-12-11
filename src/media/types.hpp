@@ -191,6 +191,8 @@ namespace lyren {
         return k.starts_with(':') && k.substr(1) == t.id;
     }
 
+    // Normalizes cover/picture URLs to HTTPS and collapses interchangeable NetEase CDN shards (p1..p4 -> p1).
+    std::string canonical_image_url(std::string url);
     // A cover, avatar or playlist picture at the service's size closest to px.
     std::string cover_url(std::string_view url, int px);
     // A picture whose whole frame matters, such as one attached to a comment, about px on its longer side when the

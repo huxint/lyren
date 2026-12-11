@@ -83,7 +83,7 @@ namespace lyren {
                 return;
             }
             for (const auto &card : cards.first(std::min(cards.size(), 12uz))) {
-                prefetch_image(card.cover, 160, true);
+                prefetch_image(card.cover, 180, true);
             }
         }
         void notify(std::string text, std::string icon = "info", bool error = false, std::string action_label = {}, std::move_only_function<void()> on_action = {},

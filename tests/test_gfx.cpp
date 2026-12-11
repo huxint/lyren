@@ -1308,3 +1308,134 @@ TEST_CASE("optical pipeline preserves circular SDF isotropy, dithers gradients w
     CHECK(light_fringe < dark_fringe);
     CHECK(light_icon_peak > 200);
 }
+
+TEST_CASE("cover disk cache serves evicted and restarted covers, recovers from corruption, and clears on demand") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    net::Http http;
+    test::TempDir cache;
+    std::atomic<int> hits{0};
+    test::Server server([&](std::string_view request) {
+        if (request.starts_with("GET /cover")) {
+            ++hits;
+            return test::ok(cover_body());
+        }
+        return test::ok("pong");
+    });
+    const std::string url = server.url().substr(7) + "/cover";
+    auto wait_ready = [&](Images &images, std::string_view key, uint32_t px, bool blurred = false) {
+        auto timeout = g.loop.after(3s, [&] {
+            g.loop.quit();
+        });
+        const auto &e = images.get(key, px, blurred);
+        if (!e.ready) {
+            g.loop.run();
+        }
+        g.loop.cancel(timeout);
+        REQUIRE(images.get(key, px, blurred).ready);
+    };
+    {
+        Images images(
+            g.loop, http, g.renderer,
+            [&] {
+                if (images.get(url, 128).ready) {
+                    g.loop.quit();
+                }
+            },
+            [] {
+                return 1.;
+            },
+            cache.path);
+        wait_ready(images, url, 128);
+        CHECK(hits.load() == 1);
+        CHECK(images.disk_bytes() > 0);
+        // Evicting VRAM reloads the cover from disk without another HTTP download.
+        images.end_frame();
+        images.trim_to(1);
+        REQUIRE_FALSE(images.get(url, 128).ready);
+        wait_ready(images, url, 128);
+        CHECK(hits.load() == 1);
+    }
+    // A fresh Images instance picks up the persisted cover and shares the 128px payload with blurred backdrops.
+    {
+        bool wait_blur = false;
+        Images images(
+            g.loop, http, g.renderer,
+            [&] {
+                if (wait_blur ? images.get(url, 128, true).ready : images.get(url, 128).ready) {
+                    g.loop.quit();
+                }
+            },
+            [] {
+                return 2.;
+            },
+            cache.path);
+        wait_ready(images, url, 128);
+        wait_blur = true;
+        wait_ready(images, url, 128, true);
+        CHECK(hits.load() == 1);
+        // Corrupting the on-disk file falls back cleanly to HTTP and heals the cache.
+        int files = 0;
+        for (const auto &de : std::filesystem::directory_iterator(cache.path)) {
+            if (de.is_regular_file()) {
+                std::ofstream(de.path(), std::ios::binary | std::ios::trunc) << "not-an-image";
+                ++files;
+            }
+        }
+        REQUIRE(files == 1);
+        wait_blur = false;
+        images.end_frame();
+        images.trim_to(1);
+        wait_ready(images, url, 128);
+        CHECK(hits.load() == 2);
+        // Clearing wipes both VRAM and persisted files so the next fetch downloads again.
+        images.clear();
+        g.loop.defer([&] {
+            g.loop.quit();
+        });
+        g.loop.run();
+        CHECK(images.disk_bytes() == 0);
+        wait_ready(images, url, 128);
+        CHECK(hits.load() == 3);
+    }
+}
+
+TEST_CASE("stale off-screen foreground cover requests are dropped before download") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    net::Http http;
+    std::mutex mutex;
+    std::vector<std::string> requested;
+    test::Server server([&](std::string_view request) {
+        std::lock_guard lock(mutex);
+        requested.emplace_back(request.substr(0, request.find('\r')));
+        return test::ok(cover_body());
+    });
+    const std::string base = server.url().substr(7);
+    Images images(
+        g.loop, http, g.renderer,
+        [&] {
+            if (images.get(base + "/5", 64).ready) {
+                g.loop.quit();
+            }
+        },
+        [] {
+            return 1.;
+        });
+    // Frame 1 requests 6 visible covers; Frame 2 scrolls away so only /5 remains visible before pump() runs.
+    for (int i = 0; i < 6; ++i) {
+        images.get(base + '/' + std::to_string(i), 64);
+    }
+    images.end_frame();
+    images.get(base + "/5", 64);
+    images.end_frame();
+    auto timeout = g.loop.after(3s, [&] {
+        g.loop.quit();
+    });
+    g.loop.run();
+    g.loop.cancel(timeout);
+    CHECK(images.get(base + "/5", 64).ready);
+    std::lock_guard lock(mutex);
+    REQUIRE(requested.size() == 1);
+    CHECK(requested.front().starts_with("GET /5 "));
+}

@@ -136,7 +136,8 @@ namespace lyren {
           },
           [this] {
               return now();
-          }),
+          },
+          script.empty() ? paths::cache_dir() / "covers" : std::filesystem::path{}),
       shell_(ShellDeps{.loop = loop,
                        .http = http_,
                        .player = player_,
@@ -470,9 +471,17 @@ namespace lyren {
             return;
         }
         destroy_window();
-        images_.trim_to(2u << 20);
         renderer_.trim();
         malloc_trim(0);
+        loop_.cancel(hide_trim_timer_);
+        hide_trim_timer_ = loop_.after(30s, [this] {
+            hide_trim_timer_ = 0;
+            if (!window_) {
+                images_.trim_to(2u << 20);
+                renderer_.trim();
+                malloc_trim(0);
+            }
+        });
         shell_.save(std::pair{saved_w_, saved_h_}, false);
         log::info("window hidden to background");
     }
@@ -481,6 +490,8 @@ namespace lyren {
         if (!script_.empty()) {
             return log::info("raise requested ({})", token.empty() ? "no token" : token);
         }
+        loop_.cancel(hide_trim_timer_);
+        hide_trim_timer_ = 0;
         if (!window_) {
             create_window();
             note_input();
@@ -624,6 +635,7 @@ namespace lyren {
         }
         window_.reset();
         loop_.cancel(idle_timer_);
+        loop_.cancel(hide_trim_timer_);
         audio::Spool::shutdown_cache();
     }
 

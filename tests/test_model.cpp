@@ -2205,3 +2205,47 @@ TEST_CASE("version comparison, release tag extraction, update checks, and state 
     run_check(upd, false);
     CHECK(upd.status() == Updates::Status::failed);
 }
+
+TEST_CASE("Library::load skips cover prefetches for background platforms") {
+    struct PrefetchService : test::Service {
+        PrefetchService() {
+            features.daily.playlists = []() -> Task<Result<std::vector<Card>>> {
+                co_return std::vector<Card>{{.id = "daily-1", .title = "Daily", .cover = "https://p1.music.126.net/daily.jpg"}};
+            };
+        }
+        Task<Result<Account>> account() override {
+            co_return Account{.id = "u1", .name = "Alice", .avatar = "https://p1.music.126.net/avatar.jpg"};
+        }
+        Task<Result<std::pair<Card, std::vector<Card>>>> user_playlists(std::string) override {
+            co_return std::pair{Card{.id = "liked", .title = "Liked", .cover = "https://p1.music.126.net/liked.jpg"},
+                                std::vector<Card>{{.id = "p1", .title = "Mix", .cover = "https://p1.music.126.net/p1.jpg"}}};
+        }
+        Task<Result<std::vector<std::string>>> liked_ids(std::string) override {
+            co_return std::vector<std::string>{"s1"};
+        }
+    };
+    ModelRig<PrefetchService> rig;
+    std::vector<std::string> prefetched;
+    rig.env.prefetch_image = [&](std::string_view url, uint32_t, bool) {
+        prefetched.emplace_back(url);
+    };
+    Library library(rig.env);
+    auto run_load = [&](bool prefetch) {
+        spawn(library.load(Source::netease, prefetch));
+        rig.loop.defer([&] {
+            rig.loop.quit();
+        });
+        rig.loop.run();
+    };
+    run_load(false);
+    CHECK(prefetched.empty());
+    CHECK(library.shelf(Source::netease).account.has_value());
+    CHECK(library.shelf(Source::netease).playlists.size() == 1);
+    CHECK(library.shelf(Source::netease).daily_lists.size() == 1);
+
+    run_load(true);
+    CHECK(std::ranges::contains(prefetched, std::string_view("https://p1.music.126.net/avatar.jpg")));
+    CHECK(std::ranges::contains(prefetched, std::string_view("https://p1.music.126.net/liked.jpg")));
+    CHECK(std::ranges::contains(prefetched, std::string_view("https://p1.music.126.net/p1.jpg")));
+    CHECK(std::ranges::contains(prefetched, std::string_view("https://p1.music.126.net/daily.jpg")));
+}

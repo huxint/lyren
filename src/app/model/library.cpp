@@ -32,7 +32,7 @@ namespace lyren {
         }
     }
 
-    Task<void> Library::load(Source source) {
+    Task<void> Library::load(Source source, bool prefetch) {
         Provider &p = env_.provider(source);
         if (!env_.signed_in(source)) {
             co_return;
@@ -62,14 +62,16 @@ namespace lyren {
             }
             lib.account = *a;
             uid = a->id;
-            env_.prefetch(a->avatar, 64);
+            if (prefetch) {
+                env_.prefetch(a->avatar, 64);
+            }
             if (account_changed) {
                 emit({.kind = Event::Kind::account, .source = source});
             }
             env_.redraw();
         }
         if (p.features.daily.playlists) {
-            spawn(load_daily_lists(source));
+            spawn(load_daily_lists(source, prefetch));
         }
         if (p.capabilities.library) {
             const uint64_t revision = lib.preference_gen, playlist_gen = ++lib.playlist_gen;
@@ -79,7 +81,7 @@ namespace lyren {
             }
             if (playlist_gen == lib.playlist_gen) {
                 if (playlists) {
-                    apply_playlists(source, std::move(*playlists), revision);
+                    apply_playlists(source, std::move(*playlists), revision, prefetch);
                 } else {
                     lib.error = playlists.error();
                     env_.notify(playlists.error(), "list-music", true);
@@ -383,17 +385,19 @@ namespace lyren {
         set(source, Preference::user, {}, {.kind = CardKind::user, .source = source, .id = person.id, .title = person.name, .cover = person.avatar}, on);
     }
 
-    void Library::apply_playlists(Source source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision) {
+    void Library::apply_playlists(Source source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision, bool prefetch) {
         Shelf &lib = shelf(source);
         lib.liked = std::move(playlists.first);
         lib.playlists = std::move(playlists.second);
         lib.playlists_loaded = true;
         lib.error.clear();
         reconcile_all(source, Preference::playlist, revision);
-        if (!lib.liked.cover.empty()) {
-            env_.prefetch(std::span(&lib.liked, 1));
+        if (prefetch) {
+            if (!lib.liked.cover.empty()) {
+                env_.prefetch(std::span(&lib.liked, 1));
+            }
+            env_.prefetch(lib.playlists);
         }
-        env_.prefetch(lib.playlists);
         emit({.kind = Event::Kind::playlists, .source = source});
     }
 

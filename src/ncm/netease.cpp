@@ -379,7 +379,7 @@ namespace lyren::ncm {
         }
 
         std::string https(std::string url) {
-            return https_url(std::move(url));
+            return canonical_image_url(std::move(url));
         }
 
         Track track(const NSong &s) {

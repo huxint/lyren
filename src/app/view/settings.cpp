@@ -1820,10 +1820,11 @@ namespace lyren {
                 });
             });
         }
-        const std::string cache_hint = pinned_cache_bytes_ > 0
-                                           ? lyren::trf("Audio {} (Offline {}), Images {}", std::string_view(format_bytes(audio_cache_bytes_)),
-                                                        std::string_view(format_bytes(pinned_cache_bytes_)), std::string_view(format_bytes(images_.bytes())))
-                                           : lyren::trf("Audio {}, Images {}", std::string_view(format_bytes(audio_cache_bytes_)), std::string_view(format_bytes(images_.bytes())));
+        const size_t image_cache_bytes = images_.bytes() + images_.disk_bytes();
+        const std::string cache_hint =
+            pinned_cache_bytes_ > 0 ? lyren::trf("Audio {} (Offline {}), Images {}", std::string_view(format_bytes(audio_cache_bytes_)),
+                                                 std::string_view(format_bytes(pinned_cache_bytes_)), std::string_view(format_bytes(image_cache_bytes)))
+                                    : lyren::trf("Audio {}, Images {}", std::string_view(format_bytes(audio_cache_bytes_)), std::string_view(format_bytes(image_cache_bytes)));
         if (rows.button("clear-cache", lyren::tr("Cache"), cache_hint, lyren::tr("Clear"), "trash", true, false)) {
             audio::Spool::CacheStats remaining;
             audio::Spool::clear_cache(false, &remaining);

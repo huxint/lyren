@@ -85,7 +85,7 @@ namespace lyren {
         return load_cards(source, &Shelf::toplists, env_.provider(source).toplists(), prefetch);
     }
 
-    Task<void> Library::load_daily_lists(Source source) {
+    Task<void> Library::load_daily_lists(Source source, bool prefetch) {
         Shelf &lib = shelf(source);
         const uint64_t gen = lib.gen;
         auto r = co_await env_.provider(source).features.daily.playlists();
@@ -93,7 +93,9 @@ namespace lyren {
             co_return;
         }
         lib.daily_lists = std::move(*r);
-        env_.prefetch(lib.daily_lists);
+        if (prefetch) {
+            env_.prefetch(lib.daily_lists);
+        }
         lib.daily_since = env_.now();
         env_.redraw();
     }

@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <optional>
 #include <string>
 #include <vector>
@@ -78,6 +79,7 @@ namespace lyren {
         };
         Task<void> load_sessions(std::optional<Source> connected = {});
         void restore_sessions(creds::Credentials saved, std::optional<Source> connected);
+        void start_initialize(Source source);
         Task<void> initialize(Source source);
         Task<void> scan();
         Task<void> import(Source source);
@@ -101,6 +103,7 @@ namespace lyren {
         SignIn sign_in_;
         uint64_t gen_ = 0;          // disowns the sign-in requests under way
         uint64_t qr_image_gen_ = 0; // identifies each QR image payload for the view
+        std::array<Task<void>, source_kinds.size()> init_tasks_;
     };
 
 } // namespace lyren

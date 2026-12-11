@@ -4,23 +4,28 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
+#include <chrono>
 #include <exception>
 #include <filesystem>
 #include <fstream>
 #include <ranges>
 #include <utility>
 
+#include "core/crypto.hpp"
 #include "core/log.hpp"
 #include "media/types.hpp"
 #include "sys/paths.hpp"
 
 namespace lyren {
 
-    static constexpr int max_in_flight = 6;
+    static constexpr int max_in_flight = 12;
     static constexpr int max_background = 2;
     static constexpr size_t base_budget = 24u << 20;
     static constexpr size_t hidpi_budget = 64u << 20;
+    static constexpr size_t disk_budget = 64u << 20;
+    static constexpr size_t max_disk_file = 4u << 20;
     static constexpr size_t max_entries = 512;
     static constexpr uint32_t blur_px = 64;
     // Set in the key's variant for pictures that keep their aspect; the rest of it is the size tier.
@@ -71,6 +76,83 @@ namespace lyren {
             return bytes;
         }
 
+        bool is_cache_hash(std::string_view name) {
+            return name.size() == 32 && std::ranges::all_of(name, [](unsigned char c) {
+                       return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+                   });
+        }
+
+        void touch_if_stale(const std::filesystem::path &path) {
+            std::error_code ec;
+            const auto mtime = std::filesystem::last_write_time(path, ec);
+            const auto now = std::filesystem::file_time_type::clock::now();
+            if (!ec && now - mtime > std::chrono::hours(1)) {
+                std::filesystem::last_write_time(path, now, ec);
+            }
+        }
+
+        struct DiskScan {
+            StringHashMap<uint32_t> files;
+            std::vector<std::string> removed;
+            size_t bytes = 0;
+        };
+
+        DiskScan scan_and_prune_dir(const std::filesystem::path &dir, size_t limit) {
+            struct FileInfo {
+                std::filesystem::file_time_type mtime;
+                uint32_t size;
+                std::string name;
+            };
+            DiskScan out;
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            if (ec) {
+                return out;
+            }
+            std::vector<FileInfo> entries;
+            const auto now = std::filesystem::file_time_type::clock::now();
+            for (const auto &de : std::filesystem::directory_iterator(dir, ec)) {
+                if (!de.is_regular_file(ec)) {
+                    continue;
+                }
+                std::string name = de.path().filename().string();
+                const auto mtime = de.last_write_time(ec);
+                if (name.starts_with(".tmp.")) {
+                    if (!ec && now - mtime > std::chrono::hours(1)) {
+                        std::filesystem::remove(de.path(), ec);
+                    }
+                    continue;
+                }
+                if (!is_cache_hash(name)) {
+                    continue;
+                }
+                const auto sz = de.file_size(ec);
+                if (ec || sz == 0 || sz > max_disk_file) {
+                    std::filesystem::remove(de.path(), ec);
+                    continue;
+                }
+                const auto size = static_cast<uint32_t>(sz);
+                out.bytes += size;
+                entries.push_back({mtime, size, std::move(name)});
+            }
+            size_t keep_from = 0;
+            if (out.bytes > limit) {
+                std::ranges::sort(entries, {}, &FileInfo::mtime);
+                const size_t target = limit * 3 / 4;
+                while (keep_from < entries.size() && out.bytes > target) {
+                    std::filesystem::remove(dir / entries[keep_from].name, ec);
+                    out.bytes -= entries[keep_from].size;
+                    out.removed.push_back(std::move(entries[keep_from].name));
+                    ++keep_from;
+                }
+            }
+            out.files.reserve(entries.size() - keep_from);
+            for (size_t i = keep_from; i < entries.size(); ++i) {
+                out.files.emplace(std::move(entries[i].name), entries[i].size);
+            }
+            return out;
+        }
+
         gfx::Image decode_cached_image(std::span<const uint8_t> bytes, uint32_t variant, float &hue, gfx::Palette &palette, std::string &error) {
             if (variant & whole) {
                 return gfx::decode_fit(bytes, variant & ~whole, error);
@@ -90,17 +172,24 @@ namespace lyren {
     struct Images::Loader {
         Loop &loop;
         Images *owner; // loop thread only
+        std::atomic<uint64_t> disk_gen{0};
         // Image jobs are coarse and sparse. Small queues and sleeping workers keep the idle footprint low.
         huxint::nexus::basic_pool<huxint::nexus::priority, huxint::nexus::queue_cap<64, 16>> pool{{.threads = 2, .spin_budget = 0us}};
     };
 
-    Images::Images(Loop &loop, net::Http &http, gfx::Renderer &renderer, std::move_only_function<void()> redraw, std::move_only_function<double()> now)
+    Images::Images(Loop &loop, net::Http &http, gfx::Renderer &renderer, std::move_only_function<void()> redraw, std::move_only_function<double()> now,
+                   std::filesystem::path cache_dir)
     : loop_(loop),
       http_(http),
       renderer_(renderer),
       redraw_(std::move(redraw)),
       now_(std::move(now)),
-      loader_(std::make_shared<Loader>(loop, this)) {}
+      loader_(std::make_shared<Loader>(loop, this)),
+      cache_dir_(std::move(cache_dir)) {
+        if (!cache_dir_.empty()) {
+            scan_disk_cache();
+        }
+    }
 
     Images::~Images() {
         loader_->owner = nullptr;
@@ -133,7 +222,7 @@ namespace lyren {
     }
 
     size_t Images::budget() const {
-        return scale_ > 1.25f ? hidpi_budget : base_budget;
+        return scale_ >= 1.25f ? hidpi_budget : base_budget;
     }
 
     void Images::set_scale(float scale) {
@@ -342,7 +431,105 @@ namespace lyren {
         }
         ready_tiers_.clear();
         last_completed_ = {};
+        clear_disk_cache();
         redraw_();
+    }
+
+    void Images::scan_disk_cache() {
+        disk_ready_ = false;
+        const uint64_t gen = loader_->disk_gen.load(std::memory_order_acquire);
+        using namespace huxint::nexus;
+        auto submitted = loader_->pool.execute(task_priority::high, [loader = loader_, dir = cache_dir_, gen]() noexcept {
+            auto scan = scan_and_prune_dir(dir, disk_budget);
+            loader->loop.post([loader, gen, files = std::move(scan.files), bytes = scan.bytes]() mutable {
+                if (loader->owner && loader->disk_gen.load(std::memory_order_acquire) == gen) {
+                    loader->owner->disk_files_ = std::move(files);
+                    loader->owner->disk_bytes_ = bytes;
+                    loader->owner->disk_ready_ = true;
+                    loader->owner->pump();
+                }
+            });
+        });
+        if (!submitted) {
+            disk_ready_ = true;
+        }
+    }
+
+    void Images::prune_disk_cache() {
+        if (cache_dir_.empty() || disk_pruning_) {
+            return;
+        }
+        disk_pruning_ = true;
+        const uint64_t gen = loader_->disk_gen.load(std::memory_order_acquire);
+        using namespace huxint::nexus;
+        auto submitted = loader_->pool.execute(task_priority::low, [loader = loader_, dir = cache_dir_, gen]() noexcept {
+            auto scan = scan_and_prune_dir(dir, disk_budget);
+            loader->loop.post([loader, gen, removed = std::move(scan.removed)] {
+                if (!loader->owner) {
+                    return;
+                }
+                loader->owner->disk_pruning_ = false;
+                if (loader->disk_gen.load(std::memory_order_acquire) != gen) {
+                    return;
+                }
+                for (const auto &name : removed) {
+                    if (auto it = loader->owner->disk_files_.find(name); it != loader->owner->disk_files_.end()) {
+                        loader->owner->disk_bytes_ -= it->second;
+                        loader->owner->disk_files_.erase(it);
+                    }
+                }
+            });
+        });
+        if (!submitted) {
+            disk_pruning_ = false;
+        }
+    }
+
+    void Images::clear_disk_cache() {
+        if (cache_dir_.empty()) {
+            return;
+        }
+        const uint64_t gen = loader_->disk_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
+        disk_files_.clear();
+        disk_bytes_ = 0;
+        disk_pruning_ = false;
+        disk_ready_ = false;
+        using namespace huxint::nexus;
+        auto submitted = loader_->pool.execute(task_priority::high, [loader = loader_, dir = cache_dir_, gen]() noexcept {
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            for (const auto &de : std::filesystem::directory_iterator(dir, ec)) {
+                if (!de.is_regular_file(ec)) {
+                    continue;
+                }
+                const auto name = de.path().filename().string();
+                if (name.starts_with(".tmp.") || is_cache_hash(name)) {
+                    std::filesystem::remove(de.path(), ec);
+                }
+            }
+            loader->loop.post([loader, gen] {
+                if (loader->owner && loader->disk_gen.load(std::memory_order_acquire) == gen) {
+                    loader->owner->disk_ready_ = true;
+                    loader->owner->pump();
+                }
+            });
+        });
+        if (!submitted) {
+            disk_ready_ = true;
+        }
+    }
+
+    void Images::record_disk_file(const std::string &hash, uint32_t size) {
+        if (auto it = disk_files_.find(hash); it != disk_files_.end()) {
+            disk_bytes_ -= it->second;
+            it->second = size;
+        } else {
+            disk_files_.emplace(hash, size);
+        }
+        disk_bytes_ += size;
+        if (disk_bytes_ > disk_budget && !disk_pruning_) {
+            prune_disk_cache();
+        }
     }
 
     void Images::put(std::string_view key, uint32_t px, const gfx::Image &img) {
@@ -485,21 +672,133 @@ namespace lyren {
         }
     }
 
+    void Images::start_disk_load(CacheKey key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash, std::filesystem::path path) {
+        using namespace huxint::nexus;
+        CacheKey fallback_key = key;
+        auto submitted =
+            loader_->pool.execute(background ? task_priority::low : task_priority::high, [loader = loader_, key = std::move(key), ticket, background, upgraded,
+                                                                                          url = std::move(url), hash = std::move(hash), path = std::move(path)]() mutable noexcept {
+                gfx::Image img;
+                std::string error;
+                float hue = -1;
+                gfx::Palette palette;
+                if (auto bytes = read_image_file(path, error); !bytes.empty()) {
+                    img = decode_cached_image(bytes, key.variant, hue, palette, error);
+                }
+                if (img.w) {
+                    touch_if_stale(path);
+                    loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, img = std::move(img), hue, palette] {
+                        if (loader->owner) {
+                            loader->owner->complete(key, ticket, background, upgraded, false, img, hue, palette, {}, false);
+                        }
+                    });
+                    return;
+                }
+                std::error_code ec;
+                std::filesystem::remove(path, ec);
+                loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, url = std::move(url), hash = std::move(hash)]() mutable {
+                    if (loader->owner) {
+                        loader->owner->on_disk_miss(key, ticket, background, upgraded, std::move(url), std::move(hash));
+                    }
+                });
+            });
+        if (!submitted && submitted.error() != submit_error::stopped) {
+            loader_->loop.post([loader = loader_, key = std::move(fallback_key), ticket, background, upgraded] {
+                if (loader->owner) {
+                    loader->owner->complete(key, ticket, background, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
+                }
+            });
+        }
+    }
+
+    void Images::on_disk_miss(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash) {
+        if (auto dit = disk_files_.find(hash); dit != disk_files_.end()) {
+            disk_bytes_ -= dit->second;
+            disk_files_.erase(dit);
+        }
+        auto it = entries_.find(key);
+        if (it != entries_.end() && it->second.ticket == ticket) {
+            start_http_load(it->second, CacheKey(key), ticket, background, upgraded, std::move(url), std::move(hash));
+            return;
+        }
+        --in_flight_;
+        background_in_flight_ -= background;
+        pump();
+    }
+
+    void Images::start_http_load(Cached &e, CacheKey key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash) {
+        const uint64_t gen = loader_->disk_gen.load(std::memory_order_acquire);
+        e.request = http_.request({.url = std::move(url), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, background, upgraded, dir = cache_dir_,
+                                                                                    hash = std::move(hash), gen](net::Response r) mutable {
+            if (!r.error.empty() || r.status != 200) {
+                const bool transient = !r.error.empty() || r.status >= 500;
+                const bool tls_error = r.tls_error;
+                std::string error = r.error.empty() ? "HTTP " + std::to_string(r.status) : std::move(r.error);
+                loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, tls_error, error = std::move(error), transient] {
+                    if (loader->owner) {
+                        loader->owner->complete(key, ticket, background, upgraded, tls_error, {}, -1.f, {}, error, transient);
+                    }
+                });
+                return;
+            }
+            using namespace huxint::nexus;
+            CacheKey fallback_key = key;
+            auto submitted =
+                loader->pool.execute(background ? task_priority::low : task_priority::high, [loader, key = std::move(key), ticket, background, upgraded, dir = std::move(dir),
+                                                                                             hash = std::move(hash), gen, body = std::move(r.body)]() mutable noexcept {
+                    std::string error;
+                    float hue = -1;
+                    gfx::Palette palette;
+                    const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(body.data()), body.size()};
+                    gfx::Image img = decode_cached_image(bytes, key.variant, hue, palette, error);
+                    uint32_t saved_bytes = 0;
+                    if (img.w && !hash.empty() && body.size() <= max_disk_file && loader->disk_gen.load(std::memory_order_acquire) == gen) {
+                        if (paths::atomic_write_file(dir / hash, body).empty()) {
+                            saved_bytes = static_cast<uint32_t>(body.size());
+                        }
+                    }
+                    loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, hash = std::move(hash), gen, saved_bytes, img = std::move(img), hue, palette,
+                                       error = std::move(error)] {
+                        if (loader->owner) {
+                            if (saved_bytes && loader->disk_gen.load(std::memory_order_acquire) == gen) {
+                                loader->owner->record_disk_file(hash, saved_bytes);
+                            }
+                            loader->owner->complete(key, ticket, background, upgraded, false, img, hue, palette, error, false);
+                        }
+                    });
+                });
+            if (!submitted && submitted.error() != submit_error::stopped) {
+                loader->loop.post([loader, key = std::move(fallback_key), ticket, background, upgraded] {
+                    if (loader->owner) {
+                        loader->owner->complete(key, ticket, background, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
+                    }
+                });
+            }
+        });
+    }
+
     void Images::pump() {
         pump_scheduled_ = false;
+        if (!disk_ready_) {
+            return;
+        }
         while (in_flight_ < max_in_flight) {
             const bool background = queue_.empty();
             if (background && (preloads_.empty() || background_in_flight_ == max_background)) {
                 break;
             }
-            CacheKey key = background ? std::move(preloads_.front()) : std::move(queue_.back());
+            CacheKey key = background ? std::move(preloads_.front()) : std::move(queue_.front());
             if (background) {
                 preloads_.pop_front();
             } else {
-                queue_.pop_back();
+                queue_.pop_front();
             }
             auto it = entries_.find(key);
             if (it == entries_.end() || it->second.queued != (background ? Priority::background : Priority::foreground)) {
+                continue;
+            }
+            if (!background && it->second.used + 1 < frame_) {
+                erase(it);
                 continue;
             }
             Cached &e = it->second;
@@ -542,42 +841,17 @@ namespace lyren {
                 e.plain_http = true;
                 upgraded = false;
             }
-            e.request =
-                http_.request({.url = std::move(url), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, background, upgraded](net::Response r) mutable {
-                    if (!r.error.empty() || r.status != 200) {
-                        const bool transient = !r.error.empty() || r.status >= 500;
-                        const bool tls_error = r.tls_error;
-                        std::string error = r.error.empty() ? "HTTP " + std::to_string(r.status) : std::move(r.error);
-                        loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, tls_error, error = std::move(error), transient] {
-                            if (loader->owner) {
-                                loader->owner->complete(key, ticket, background, upgraded, tls_error, {}, -1.f, {}, error, transient);
-                            }
-                        });
-                        return;
-                    }
-                    using namespace huxint::nexus;
-                    CacheKey fallback_key = key;
-                    auto submitted = loader->pool.execute(background ? task_priority::low : task_priority::high, [loader, key = std::move(key), ticket, background, upgraded,
-                                                                                                                  body = std::move(r.body)]() mutable noexcept {
-                        std::string error;
-                        float hue = -1;
-                        gfx::Palette palette;
-                        const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(body.data()), body.size()};
-                        gfx::Image img = decode_cached_image(bytes, key.variant, hue, palette, error);
-                        loader->loop.post([loader, key = std::move(key), ticket, background, upgraded, img = std::move(img), hue, palette, error = std::move(error)] {
-                            if (loader->owner) {
-                                loader->owner->complete(key, ticket, background, upgraded, false, img, hue, palette, error, false);
-                            }
-                        });
-                    });
-                    if (!submitted && submitted.error() != submit_error::stopped) {
-                        loader->loop.post([loader, key = std::move(fallback_key), ticket, background, upgraded] {
-                            if (loader->owner) {
-                                loader->owner->complete(key, ticket, background, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
-                            }
-                        });
-                    }
-                });
+            if (!cache_dir_.empty()) {
+                std::string hash = crypto::md5_hex(url);
+                if (disk_files_.contains(hash)) {
+                    auto path = cache_dir_ / hash;
+                    start_disk_load(std::move(key), ticket, background, upgraded, std::move(url), std::move(hash), std::move(path));
+                    continue;
+                }
+                start_http_load(e, std::move(key), ticket, background, upgraded, std::move(url), std::move(hash));
+                continue;
+            }
+            start_http_load(e, std::move(key), ticket, background, upgraded, std::move(url), {});
         }
     }
 

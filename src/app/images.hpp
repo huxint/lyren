@@ -1,5 +1,6 @@
 #pragma once
 #include <deque>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <span>
@@ -30,8 +31,9 @@ namespace lyren {
             uint64_t used = 0;     // last frame it was asked for
         };
 
-        // redraw is called when an image arrives; now gives the UI clock.
-        Images(Loop &loop, net::Http &http, gfx::Renderer &renderer, std::move_only_function<void()> redraw, std::move_only_function<double()> now);
+        // redraw is called when an image arrives; now gives the UI clock. Optional cache_dir persists encoded covers.
+        Images(Loop &loop, net::Http &http, gfx::Renderer &renderer, std::move_only_function<void()> redraw, std::move_only_function<double()> now,
+               std::filesystem::path cache_dir = {});
         ~Images();
         Images(const Images &) = delete;
         Images &operator=(const Images &) = delete;
@@ -62,6 +64,9 @@ namespace lyren {
         void cancel_rgba(uint64_t id);
         size_t bytes() const {
             return bytes_;
+        }
+        size_t disk_bytes() const {
+            return disk_bytes_;
         }
         // Valid synchronously inside the redraw callback: URL that just finished loading, or empty on full invalidation.
         std::string_view last_completed() const {
@@ -102,6 +107,13 @@ namespace lyren {
         const Entry *other_tier(std::string_view url, uint32_t px, uint32_t flags, bool larger);
         void erase(CacheMap<Cached>::iterator it);
         void clear_now();
+        void scan_disk_cache();
+        void prune_disk_cache();
+        void clear_disk_cache();
+        void record_disk_file(const std::string &hash, uint32_t size);
+        void start_disk_load(CacheKey key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash, std::filesystem::path path);
+        void on_disk_miss(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash);
+        void start_http_load(Cached &e, CacheKey key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash);
         void pump();
         void schedule_evict();
         void evict(bool idle_timer, size_t target_bytes = 0);
@@ -121,13 +133,16 @@ namespace lyren {
         CacheMap<Cached> entries_;
         StringHashMap<uint16_t> ready_tiers_; // per-URL bitmask of ready square (bits 0..4) and picture (bits 5..9) tiers
         StringHashSet http_only_hosts_;       // hosts whose opportunistic http->https upgrade failed TLS
-        std::vector<CacheKey> queue_;         // newest visible image first
+        std::deque<CacheKey> queue_;          // visible covers in paint order (stale frames dropped in pump)
         std::deque<CacheKey> preloads_;
         std::vector<RgbaReq> rgba_reqs_;
         uint64_t rgba_seq_ = 0;
         std::shared_ptr<Loader> loader_;
+        std::filesystem::path cache_dir_;
+        StringHashMap<uint32_t> disk_files_;
+        size_t disk_bytes_ = 0;
         int in_flight_ = 0, background_in_flight_ = 0;
-        bool pump_scheduled_ = false, clear_scheduled_ = false;
+        bool pump_scheduled_ = false, clear_scheduled_ = false, disk_ready_ = true, disk_pruning_ = false;
         Loop::TimerId evict_timer_ = 0;
         uint64_t ticket_ = 0;
         uint64_t frame_ = 1;

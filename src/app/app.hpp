@@ -177,6 +177,7 @@ namespace lyren {
         uint32_t last_press_time_ = 0, last_press_button_ = 0;
         float last_press_x_ = 0, last_press_y_ = 0;
         Loop::TimerId idle_timer_ = 0;
+        Loop::TimerId hide_trim_timer_ = 0;
         std::vector<std::string> script_;
         Surface main_;
         Surface overlay_;

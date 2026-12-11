@@ -65,7 +65,7 @@ namespace lyren {
                     }
                 }
                 if (env_.signed_in(entry.source, entry.instance) && entry.provider->features.daily.playlists) {
-                    spawn(library_.load_daily_lists(entry.source));
+                    spawn(library_.load_daily_lists(entry.source, entry.source == active_.source));
                 }
             }
         }

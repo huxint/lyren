@@ -165,7 +165,7 @@ namespace lyren {
         }
 
         // The account.
-        Task<void> load(Source source);
+        Task<void> load(Source source, bool prefetch = true);
         void reset(Source source);
         Task<void> sign_out(Source source);
 
@@ -214,7 +214,7 @@ namespace lyren {
         // What the platform offers.
         Task<void> load_recommended(Source source, bool prefetch = true);
         Task<void> load_toplists(Source source, bool prefetch = true);
-        Task<void> load_daily_lists(Source source);
+        Task<void> load_daily_lists(Source source, bool prefetch = true);
         Task<void> load_categories(Source source);
         void set_category(Source source, Category category);
         void load_square(Source source, bool prefetch = true);
@@ -244,7 +244,7 @@ namespace lyren {
         bool reconcile_one(Source source, Preference kind, Edit &edit, bool value, uint64_t revision);
         void set(Source source, Preference kind, Track track, Card card, bool on);
         Task<void> write(Source source, Preference kind, std::string id, uint64_t account_gen);
-        void apply_playlists(Source source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision);
+        void apply_playlists(Source source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision, bool prefetch = true);
         Task<void> load_cards(Source source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request, bool prefetch = true);
         Task<void> fetch_square(Source source, uint64_t gen, std::string category, int offset, bool prefetch);
         Task<void> fetch_releases(Source source, int tab, uint64_t gen, std::string category, int offset, bool prefetch);

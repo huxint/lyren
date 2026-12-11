@@ -3,6 +3,7 @@
 #include <systemd/sd-path.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
@@ -169,8 +170,8 @@ namespace lyren::paths {
     }
 
     std::string atomic_write_file(const std::filesystem::path &path, std::string_view bytes) {
-        auto tmp = path;
-        tmp += std::format(".tmp.{}", ::getpid());
+        static std::atomic<uint64_t> seq{0};
+        const auto tmp = path.parent_path() / std::format(".tmp.{}.{}.{}", path.filename().string(), ::getpid(), ++seq);
         {
             std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
             out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));

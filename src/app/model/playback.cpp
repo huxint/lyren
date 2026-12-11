@@ -37,7 +37,6 @@ namespace lyren {
       recent_(std::move(saved.recent)) {
         rng_ ^= static_cast<uint64_t>(unix_timestamp());
         sort_history();
-        env_.prefetch(queue_);
         player_.on_change = [this] {
             on_player();
         };

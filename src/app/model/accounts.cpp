@@ -69,7 +69,7 @@ namespace lyren {
         if (!connected) {
             for (const auto &entry : env_.providers.entries()) {
                 if (entry.provider) {
-                    spawn(initialize(entry.source));
+                    start_initialize(entry.source);
                 }
             }
         }
@@ -99,7 +99,7 @@ namespace lyren {
         }
         store_ = Store::ready;
         for (Source source : initialize_sources) {
-            spawn(initialize(source));
+            start_initialize(source);
         }
     }
 
@@ -127,17 +127,36 @@ namespace lyren {
         env_.redraw();
     }
 
+    void Accounts::start_initialize(Source source) {
+        const auto index = static_cast<size_t>(source);
+        if (index < init_tasks_.size()) {
+            auto &task = init_tasks_[index];
+            task = initialize(source);
+            task.await_suspend({}).resume();
+        } else {
+            spawn(initialize(source));
+        }
+    }
+
     Task<void> Accounts::initialize(Source source) {
         auto r = co_await env_.provider(source).initialize();
         if (!r) {
             env_.notify(std::format("{}: {}", lyren::tr(platform(source).name), r.error()), "user", true);
         }
-        if (source == browser_.active()) {
+        const bool active = source == browser_.active();
+        if (active) {
             browser_.ensure();
             browser_.warm(source);
         }
         if (env_.signed_in(source)) {
-            co_await library_.load(source);
+            if (!active) {
+                // Give the active platform's initial views and visible covers the network first.
+                co_await lyren::sleep{env_.loop, 300ms};
+                if (!env_.signed_in(source)) {
+                    co_return;
+                }
+            }
+            co_await library_.load(source, source == browser_.active());
         }
     }
 
@@ -346,9 +365,12 @@ namespace lyren {
                 co_return;
             }
         }
+        if (const auto index = static_cast<size_t>(source); index < init_tasks_.size()) {
+            init_tasks_[index] = {};
+        }
         library_.reset(source);
         save(true);
-        co_await library_.load(source);
+        co_await library_.load(source, source == browser_.active());
         if (gen != gen_) {
             co_return;
         }

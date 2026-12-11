@@ -213,6 +213,8 @@ TEST_CASE("qrc lyrics") {
 
 TEST_CASE("cover sizes per service") {
     CHECK(cover_url("http://p1.music.126.net/a/b.jpg?imageView=1", 128) == "https://p1.music.126.net/a/b.jpg?param=128y128");
+    CHECK(cover_url("https://p3.music.126.net/a/b.jpg", 256) == "https://p1.music.126.net/a/b.jpg?param=256y256");
+    CHECK(picture_url("http://p4.music.126.net/a/b.jpg", 512) == "https://p1.music.126.net/a/b.jpg?param=512x0");
     CHECK(cover_url("http://y.gtimg.cn/music/photo_new/T002R180x180M0000041WVfh2vtlJE_1.jpg", 128) == "https://y.gtimg.cn/music/photo_new/T002R150x150M0000041WVfh2vtlJE_1.jpg");
     CHECK(cover_url("https://y.gtimg.cn/music/photo_new/T001R300x300M0000025NhlN2yWrP4.jpg", 512) == "https://y.gtimg.cn/music/photo_new/T001R500x500M0000025NhlN2yWrP4.jpg");
     CHECK(cover_url("http://y.gtimg.cn/music/photo_new/T003R300x300M000002A28AA3D1uhW.jpg", 64) == "https://y.gtimg.cn/music/photo_new/T003R150x150M000002A28AA3D1uhW.jpg");

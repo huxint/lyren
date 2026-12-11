@@ -371,7 +371,7 @@ namespace lyren::net {
         }
         auto *e = static_cast<CURL *>(easy);
         auto &pool = easy_pool_[with_cookies ? 1 : 0];
-        if (pool.size() < 4) {
+        if (pool.size() < 8) {
             if (with_cookies) {
                 curl_easy_setopt(e, CURLOPT_COOKIELIST, "ALL");
             }
