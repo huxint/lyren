@@ -3384,6 +3384,40 @@ TEST_CASE("list and artist headers adapt without clipping actions and fold overf
     check_fm_bounds(720.f, 480.f, narrow_page_right);
     scene.shell.panel.show(SidePanel::Kind::none);
     check_fm_bounds(1180.f, 760.f, 1172.f);
+
+    // 7. Resizing Private FM across the breakpoint smoothly spring-morphs cover, caption, and transport buttons in formation.
+    test::Scene anim({.motion = 1.0});
+    anim.shell.library.shelf(Source::netease).radio = {test::Service::song(0), test::Service::song(1)};
+    anim.shell.library.shelf(Source::netease).radio_pos = 0;
+    anim.shell.browser.open(Page::fm);
+    anim.draw_dt(720.f, 640.f, 1.0);
+    const auto fm_tall = anim.draw_dt(720.f, 640.f, 1.0);
+    auto fm_icon = [&](const auto &runs, float h, std::string_view icon) -> ui::Rect {
+        const float page_bottom = h - PlayerBar::height;
+        for (const auto &run : runs) {
+            if (run.icon && run.text == icon && run.box.y < page_bottom) {
+                return run.box;
+            }
+        }
+        return {};
+    };
+    REQUIRE(fm_icon(fm_tall, 640.f, "thumbs-down").w > 0.f);
+
+    // Trigger resize into short wide layout and sample mid-flight before the 380ms spring settles.
+    const auto fm_start = anim.draw_dt(720.f, 480.f, 0.016);
+    const ui::Rect start_trash = fm_icon(fm_start, 480.f, "thumbs-down");
+    const auto fm_mid = anim.draw_dt(720.f, 480.f, 0.10);
+    const ui::Rect mid_trash = fm_icon(fm_mid, 480.f, "thumbs-down");
+    const ui::Rect mid_next = fm_icon(fm_mid, 480.f, "skip-forward");
+    CHECK(anim.ui.animating());
+    CHECK(mid_trash.x < mid_next.x);
+    const auto fm_end = anim.draw_dt(720.f, 480.f, 1.0);
+    const ui::Rect end_trash = fm_icon(fm_end, 480.f, "thumbs-down");
+    CHECK(mid_trash.x > start_trash.x + 4.f);
+    CHECK(mid_trash.x < end_trash.x - 4.f);
+    CHECK(mid_trash.y < start_trash.y - 4.f);
+    CHECK(mid_trash.y > end_trash.y + 4.f);
+    CHECK(end_trash.x < fm_icon(fm_end, 480.f, "skip-forward").x);
 }
 
 TEST_CASE("omni-search quick jump navigates pages, playlists, and queue without hijacking plain Enter") {

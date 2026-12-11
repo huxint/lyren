@@ -117,6 +117,7 @@ namespace lyren {
         std::vector<size_t> intro_ends_;
         Track fm_cur_, fm_prev_;
         double fm_since_ = -10;
+        bool fm_wide_ = false;
     };
 
 } // namespace lyren

@@ -1037,65 +1037,96 @@ namespace lyren {
         const bool can_dislike = provider().capabilities.radio_dislike;
         const bool can_like = provider(track).capabilities.likes;
         const bool has_upcoming = static_cast<size_t>(lib.radio_pos + 1) < lib.radio.size();
-        const bool wide = below.h < 360.f && r.w >= 460.f;
 
-        Rect cov_slot{}, title_r{}, sub_r{}, next_label_r{};
-        Rect play_r{}, like_r{}, dislike_r{}, next_r{};
-        Align caption_align = Align::center;
-        bool has_next = false;
+        // Hysteresis keeps resizing near the breakpoint from flipping between stacked and side-by-side layouts.
+        if (below.h < 352.f && r.w >= 472.f) {
+            fm_wide_ = true;
+        } else if (below.h > 368.f || r.w < 448.f) {
+            fm_wide_ = false;
+        }
+        const float wide_k = ui.spring(ui.id("fm-wide"), fm_wide_ ? 1.f : 0.f, 380.f);
+        const float compact_k = ui.spring(ui.id("fm-compact"), below.h < 360.f ? 1.f : 0.f, 320.f);
 
-        if (wide) {
+        struct FmLayout {
+            Rect cov, title, sub, next_label, play, like, dislike, next;
+            bool has_next = false;
+        };
+
+        auto make_wide = [&] {
+            FmLayout l;
             const float art = std::clamp(std::min(below.h - 36.f, r.w * 0.34f), 96.f, 200.f);
             constexpr float gap = 28.f;
-            const float info_w = std::clamp(r.w - art - gap - 64.f, 210.f, 340.f);
-            has_next = has_upcoming && below.h >= 172.f;
-            const float info_h = has_next ? 142.f : 114.f;
+            const float info_w = std::clamp(r.w - art - gap - 64.f, 180.f, 340.f);
+            l.has_next = has_upcoming && below.h >= 172.f;
+            const float info_h = l.has_next ? 142.f : 114.f;
             const float group_h = std::max(art, info_h);
             const Rect group = ui::center(below, art + gap + info_w, group_h);
-            cov_slot = {group.x, group.y + (group_h - art) / 2, art, art};
-            const float ix = cov_slot.right() + gap;
+            l.cov = {group.x, group.y + (group_h - art) / 2, art, art};
+            const float ix = l.cov.right() + gap;
             const float iy = group.y + (group_h - info_h) / 2;
-            caption_align = Align::left;
-            title_r = {ix, iy, info_w, 28.f};
-            sub_r = {ix, iy + 30.f, info_w, 20.f};
+            l.title = {ix, iy, info_w, 28.f};
+            l.sub = {ix, iy + 30.f, info_w, 20.f};
             const float by = iy + 66.f;
-            play_r = {ix, by, 48.f, 48.f};
-            float bx = play_r.right() + 12.f;
-            next_r = {bx, by + 4.f, 40.f, 40.f};
-            bx = next_r.right() + 8.f;
-            if (can_like) {
-                like_r = {bx, by + 4.f, 40.f, 40.f};
-                bx = like_r.right() + 8.f;
-            }
+            // Preserve the stacked button order (dislike, like, play, next) so buttons glide in formation without crossing.
+            float bx = (can_dislike || can_like) ? ix - 10.f : ix;
             if (can_dislike) {
-                dislike_r = {bx, by + 4.f, 40.f, 40.f};
+                l.dislike = {bx, by + 4.f, 40.f, 40.f};
+                bx += 48.f;
             }
-            if (has_next) {
-                next_label_r = {ix, play_r.bottom() + 10.f, info_w, 18.f};
+            if (can_like) {
+                l.like = {bx, by + 4.f, 40.f, 40.f};
+                bx += 52.f;
+            } else if (can_dislike) {
+                bx += 4.f;
             }
-        } else {
-            const bool compact = below.h < 360.f;
-            const float t_gap = compact ? 10.f : 22.f;
-            const float b_gap = compact ? 68.f : 88.f;
+            l.play = {bx, by, 48.f, 48.f};
+            l.next = {l.play.right() + 12.f, by + 4.f, 40.f, 40.f};
+            l.next_label = {ix, l.play.bottom() + 10.f, info_w, 18.f};
+            return l;
+        };
+
+        auto make_stacked = [&] {
+            FmLayout l;
+            const float t_gap = std::lerp(22.f, 10.f, compact_k);
+            const float b_gap = std::lerp(88.f, 68.f, compact_k);
+            const float v_pad = std::lerp(60.f, 16.f, compact_k);
             const float base_h = b_gap + 48.f;
-            const float max_art = std::min(r.w * (r.w < 460.f ? 0.56f : 0.36f), below.h - base_h - (compact ? 16.f : 60.f));
+            const float max_art = std::min(r.w * (r.w < 460.f ? 0.56f : 0.36f), below.h - base_h - v_pad);
             const float size = std::clamp(max_art, 72.f, 320.f);
-            has_next = has_upcoming && below.h >= size + base_h + 44.f;
-            const Rect col = ui::center(below, size, size + base_h + (has_next ? 38.f : 0.f));
-            cov_slot = {col.x, col.y, size, size};
+            l.has_next = has_upcoming && below.h >= size + base_h + 44.f;
+            const Rect col = ui::center(below, size, size + base_h + (l.has_next ? 38.f : 0.f));
+            l.cov = {col.x, col.y, size, size};
             const float text_w = std::max(0.f, std::min(r.w - 48.f, size + 220.f));
             const float tx = col.x + (size - text_w) / 2;
-            title_r = {tx, col.y + size + t_gap, text_w, 28.f};
-            sub_r = {tx, title_r.y + 30.f, text_w, 20.f};
+            l.title = {tx, col.y + size + t_gap, text_w, 28.f};
+            l.sub = {tx, l.title.y + 30.f, text_w, 20.f};
             const float by = col.y + size + b_gap, cx = col.x + size / 2;
-            play_r = {cx - 24.f, by, 48.f, 48.f};
-            like_r = {play_r.x - 52.f, by + 4.f, 40.f, 40.f};
-            dislike_r = {can_like ? play_r.x - 104.f : play_r.x - 52.f, by + 4.f, 40.f, 40.f};
-            next_r = {play_r.right() + 12.f, by + 4.f, 40.f, 40.f};
-            if (has_next) {
-                next_label_r = {tx, play_r.bottom() + 20.f, text_w, 18.f};
-            }
-        }
+            l.play = {cx - 24.f, by, 48.f, 48.f};
+            l.like = {l.play.x - 52.f, by + 4.f, 40.f, 40.f};
+            l.dislike = {can_like ? l.play.x - 104.f : l.play.x - 52.f, by + 4.f, 40.f, 40.f};
+            l.next = {l.play.right() + 12.f, by + 4.f, 40.f, 40.f};
+            l.next_label = {tx, l.play.bottom() + 20.f, text_w, 18.f};
+            return l;
+        };
+
+        const FmLayout st = make_stacked();
+        const FmLayout wd = make_wide();
+        const Rect cov_slot = mix(st.cov, wd.cov, wide_k);
+        const Rect play_r = mix(st.play, wd.play, wide_k);
+        const Rect like_r = mix(st.like, wd.like, wide_k);
+        const Rect dislike_r = mix(st.dislike, wd.dislike, wide_k);
+        const Rect next_r = mix(st.next, wd.next, wide_k);
+        const float next_a = ui.anim(ui.id("fm-next-a"), (fm_wide_ ? wd.has_next : st.has_next) ? 1.f : 0.f, pace::steady);
+
+        // Interpolates text position smoothly from centered (wide_k = 0) to left-aligned (wide_k = 1) with no mid-flight snap.
+        auto draw_morphed_label = [&](Rect sr, Rect wr, std::string_view text, const ui::TextStyle &style, float dy = 0.f) {
+            const float tw = std::min(ui.painter().measure(text, style), sr.w);
+            const float sx = sr.x + std::max(0.f, (sr.w - tw) / 2);
+            const float x = std::lerp(sx, wr.x, wide_k);
+            const float y = std::lerp(sr.y, wr.y, wide_k) + dy;
+            const float w = std::lerp(sr.w - (sx - sr.x), wr.w, wide_k);
+            ui.label({x, y, std::max(0.f, w), std::lerp(sr.h, wr.h, wide_k)}, text, style, Align::left);
+        };
 
         const float presence = t.motion > 0 ? ui.spring(ui.id("fm-presence"), active ? 1.f : 0.f, 480) : 1.f;
         const float resting = 0.97f + 0.03f * presence;
@@ -1132,9 +1163,9 @@ namespace lyren {
 
         auto draw_fm_caption = [&](const Track &song, float alpha, float dy) {
             Fade fade(ui.painter(), alpha);
-            ui.label({title_r.x, title_r.y + dy, title_r.w, title_r.h}, song.title, t.style(type::title, t.text, text::semibold), caption_align);
+            draw_morphed_label(st.title, wd.title, song.title, t.style(type::title, t.text, text::semibold), dy);
             const std::string sub = song.album.empty() ? song.artist : song.artist + " · " + song.album;
-            ui.label({sub_r.x, sub_r.y + dy, sub_r.w, sub_r.h}, sub, t.style(type::label, t.text_dim), caption_align);
+            draw_morphed_label(st.sub, wd.sub, sub, t.style(type::label, t.text_dim), dy);
         };
         const float out = smooth01(change / 0.45f), in = smooth01((change - 0.25f) / 0.75f);
         if (out < 1.f && !fm_prev_.title.empty()) {
@@ -1167,9 +1198,10 @@ namespace lyren {
             next();
             return;
         }
-        if (has_next) {
+        if (next_a > 0.01f && has_upcoming) {
+            Fade next_fade(ui.painter(), next_a);
             const Track &upcoming = lib.radio[static_cast<size_t>(lib.radio_pos + 1)];
-            ui.label(next_label_r, std::format("{}: {} - {}", lyren::tr("Up next"), upcoming.title, upcoming.artist), t.style(type::caption, t.faint()), caption_align);
+            draw_morphed_label(st.next_label, wd.next_label, std::format("{}: {} - {}", lyren::tr("Up next"), upcoming.title, upcoming.artist), t.style(type::caption, t.faint()));
         }
         if (play_clicked || art_it.clicked) {
             if (on_air) {
