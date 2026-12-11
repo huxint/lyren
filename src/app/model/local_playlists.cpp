@@ -9,6 +9,7 @@
 
 #include "app/model/matcher.hpp"
 #include "app/store.hpp"
+#include "core/json.hpp"
 #include "core/string_map.hpp"
 #include "local/local.hpp"
 #include "sys/paths.hpp"
@@ -95,7 +96,7 @@ namespace lyren {
             const std::string label = t.artist.empty() ? sanitize_single_line(t.title) : sanitize_single_line(t.artist) + " - " + sanitize_single_line(t.title);
             std::format_to(std::back_inserter(out), "#EXTINF:{},{}\n", dur, label);
             std::string json;
-            if (!glz::write_json(t, json)) {
+            if (!json::write_to(t, json)) {
                 out += "#EXT-X-LYREN-TRACK:";
                 out += json;
                 out += '\n';
@@ -119,7 +120,7 @@ namespace lyren {
             .tracks = {tracks.begin(), tracks.end()},
         };
         std::string out;
-        static_cast<void>(glz::write<glz::opts{.prettify = true}>(doc, out));
+        static_cast<void>(json::write_pretty_to(doc, out));
         return out;
     }
 

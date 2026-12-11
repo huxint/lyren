@@ -9,6 +9,7 @@
 #include "app/model/browser.hpp"
 #include "app/model/library.hpp"
 #include "core/i18n.hpp"
+#include "core/json.hpp"
 #include "core/log.hpp"
 #include "core/string_map.hpp"
 
@@ -273,7 +274,7 @@ namespace lyren {
         if (!sign_in_.fp.empty()) {
             out["fp"] = sign_in_.fp;
         }
-        return *glz::write_json(out);
+        return json::write(out);
     }
 
     void Accounts::begin(Source source) {

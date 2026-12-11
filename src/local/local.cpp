@@ -18,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <fstream>
 #include <numeric>
 #include <ranges>
@@ -48,7 +49,7 @@ namespace lyren::local {
         }
 
         std::string make_album_id(std::string_view album, std::string_view artist) {
-            return std::string("local_album:") + std::string(album) + "\x1f" + std::string(artist);
+            return std::format("local_album:{}:{}:{}", album.size(), album, artist);
         }
 
         std::vector<std::string> split_artist_tag(std::string_view raw) {

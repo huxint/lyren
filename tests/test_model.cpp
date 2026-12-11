@@ -1647,6 +1647,102 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     CHECK(restored.all_tracks().front().cover.empty());
 }
 
+TEST_CASE("Tagged local tracks and control characters survive state, SQLite playlist, and export round-trips") {
+    test::TempDir dir;
+    const auto flac_a = dir.path / "Midnight.flac";
+    const auto flac_b = dir.path / "SplitA.flac";
+    const auto flac_c = dir.path / "SplitB.flac";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", flac_a);
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", flac_b);
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", flac_c);
+
+    auto write_tags = [](const std::filesystem::path &path, const char *title, const char *artist, const char *album) {
+        TagLib::FileRef ref(path.c_str());
+        REQUIRE(ref.tag());
+        ref.tag()->setTitle(TagLib::String(title, TagLib::String::UTF8));
+        ref.tag()->setArtist(TagLib::String(artist, TagLib::String::UTF8));
+        ref.tag()->setAlbum(TagLib::String(album, TagLib::String::UTF8));
+        REQUIRE(ref.save());
+    };
+    write_tags(flac_a, "Midnight", "Test artist", "Night songs");
+    write_tags(flac_b, "Split A", "C", "A:B");
+    write_tags(flac_c, "Split B", "B:C", "A");
+
+    const auto midnight = local::read_local_track(flac_a, dir.path / "covers");
+    const auto split_a = local::read_local_track(flac_b, dir.path / "covers");
+    const auto split_b = local::read_local_track(flac_c, dir.path / "covers");
+    REQUIRE(midnight.has_value());
+    REQUIRE(split_a.has_value());
+    REQUIRE(split_b.has_value());
+    REQUIRE_FALSE(midnight->album_id.empty());
+    CHECK(std::ranges::none_of(midnight->album_id, [](unsigned char c) {
+        return c < 0x20;
+    }));
+    CHECK(split_a->album_id != split_b->album_id);
+
+    Track ctrl = *midnight;
+    ctrl.id += ".ctrl";
+    ctrl.title = std::string("Bell\x01Title\x1f"
+                             "End");
+    ctrl.album = std::string("Album\x02Name");
+
+    // 1. state.json serialization (both uncached and cached queue/recent JSON paths).
+    const std::vector<Track> queue{*midnight, ctrl};
+    SavedStateView view{
+        .source = Source::local,
+        .queue = queue,
+        .current = 0,
+        .position = 12.5,
+        .recent = queue,
+    };
+    StateCache cache;
+    for (const std::string &text : {format_state(view), format_state(view, &cache, 1, 1)}) {
+        const auto parsed = parse_state(text);
+        REQUIRE(parsed.has_value());
+        REQUIRE(parsed->queue.size() == 2);
+        CHECK(parsed->queue[0].album_id == midnight->album_id);
+        CHECK(parsed->queue[1].title == ctrl.title);
+        CHECK(parsed->current == 0);
+        CHECK(parsed->position == doctest::Approx(12.5));
+    }
+
+    // 2. SQLite local playlist and local_tracks cache round-trips.
+    Store store(":memory:");
+    const std::string pid = store.create_local_playlist("Album archive", queue, 1000);
+    REQUIRE_FALSE(pid.empty());
+    const auto pl_tracks = store.local_playlist_tracks(pid);
+    REQUIRE(pl_tracks.size() == 2);
+    CHECK(pl_tracks[0].album_id == midnight->album_id);
+    CHECK(pl_tracks[1].title == ctrl.title);
+
+    Loop loop;
+    local::LocalProvider provider(loop, &store, dir.path / "covers");
+    provider.on_change = [&] {
+        loop.quit();
+    };
+    provider.set_folders({dir.path.string()});
+    const auto guard = loop.after(5s, [&] {
+        loop.quit();
+    });
+    loop.run();
+    loop.cancel(guard);
+    REQUIRE_FALSE(provider.scanning());
+    local::LocalProvider reloaded(loop, &store, dir.path / "covers");
+    REQUIRE(reloaded.all_tracks().size() == 3);
+    CHECK(reloaded.all_albums().size() == 3);
+
+    // 3. Playlist JSON & M3U8 export/import round-trip.
+    const auto from_json = parse_playlist_import(export_playlist_json("Export", queue), PlaylistFormat::json);
+    REQUIRE(from_json.entries.size() == 2);
+    REQUIRE(from_json.entries[1].track.has_value());
+    CHECK(from_json.entries[1].track->title == ctrl.title);
+
+    const auto from_m3u8 = parse_playlist_import(export_playlist_m3u8("Export", queue), PlaylistFormat::m3u8);
+    REQUIRE(from_m3u8.entries.size() == 2);
+    REQUIRE(from_m3u8.entries[1].track.has_value());
+    CHECK(from_m3u8.entries[1].track->title == ctrl.title);
+}
+
 TEST_CASE("LocalProvider reads ReplayGain/R128 tags into Stream and auto-rescans subdirectories via inotify") {
     test::TempDir dir;
     const auto album_dir = dir.path / "Album";

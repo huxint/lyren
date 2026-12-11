@@ -16,6 +16,30 @@ namespace lyren::json {
 
     inline constexpr glz::opts lax{.error_on_unknown_keys = false, .error_on_missing_keys = false};
 
+    struct WriteOpts : glz::opts {
+        bool escape_control_characters = true;
+    };
+
+    inline constexpr WriteOpts write_opts{};
+    inline constexpr WriteOpts pretty_write_opts{{.prettify = true}};
+
+    template <class T>
+    auto write_to(const T &value, std::string &out) {
+        return glz::write<write_opts>(value, out);
+    }
+
+    template <class T>
+    auto write_pretty_to(const T &value, std::string &out) {
+        return glz::write<pretty_write_opts>(value, out);
+    }
+
+    template <class T>
+    std::string write(const T &value) {
+        std::string out;
+        static_cast<void>(write_to(value, out));
+        return out;
+    }
+
     template <class T>
     bool read_lax(T &out, std::string_view input) {
         return !glz::read<lax>(out, input);
@@ -108,10 +132,6 @@ namespace lyren::json {
     inline bool boolean(const Value &value) {
         const auto *flag = value.get_if<bool>();
         return flag && *flag;
-    }
-
-    inline std::string write(const Value &value) {
-        return *glz::write_json(value);
     }
 
 } // namespace lyren::json

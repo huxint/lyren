@@ -23,6 +23,7 @@
 #include <thread>
 
 #include "core/encoding.hpp"
+#include "core/json.hpp"
 #include "sys/paths.hpp"
 
 namespace lyren::creds {
@@ -505,9 +506,7 @@ namespace lyren::creds {
     }
 
     std::string to_json(const Credentials &c) {
-        std::string out;
-        static_cast<void>(glz::write_json(c, out));
-        return out;
+        return json::write(c);
     }
 
     Result<Credentials> from_json(std::string_view json) {

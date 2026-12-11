@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "core/json.hpp"
 #include "core/log.hpp"
 #include "core/string_map.hpp"
 #include "core/time.hpp"
@@ -144,7 +145,7 @@ namespace lyren {
 
         std::string_view encode_track(const Track &t, std::string &buf) {
             buf.clear();
-            static_cast<void>(glz::write_json(t, buf));
+            static_cast<void>(json::write_to(t, buf));
             return buf;
         }
 

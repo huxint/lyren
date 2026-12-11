@@ -15,6 +15,7 @@
 #include <thread>
 #include <utility>
 
+#include "core/json.hpp"
 #include "core/log.hpp"
 #include "sys/paths.hpp"
 
@@ -85,7 +86,7 @@ namespace lyren {
                 return;
             }
             buf.clear();
-            static_cast<void>(glz::write_json(tracks, buf));
+            static_cast<void>(json::write_to(tracks, buf));
             if (buf.capacity() > buf.size() * 2 + 16384) {
                 buf.shrink_to_fit();
             }
@@ -123,10 +124,10 @@ namespace lyren {
                 .notified_version = s.notified_version,
             };
             text.reserve(cache->queue_json.size() + cache->recent_json.size() + 384);
-            static_cast<void>(glz::write_json(raw, text));
+            static_cast<void>(json::write_to(raw, text));
             return text;
         }
-        static_cast<void>(glz::write_json(s, text));
+        static_cast<void>(json::write_to(s, text));
         return text;
     }
 
