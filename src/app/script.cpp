@@ -8,14 +8,15 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <span>
 #include <sstream>
 
 #include "core/log.hpp"
 
 namespace lyren {
 
-    static void write_png(const std::string &path, const uint8_t *bgra, uint32_t w, uint32_t h) {
-        std::vector<uint8_t> px(bgra, bgra + static_cast<size_t>(w) * h * 4);
+    static void write_png(const std::string &path, uint8_t *bgra, uint32_t w, uint32_t h) {
+        std::span px{bgra, static_cast<size_t>(w) * h * 4};
         for (size_t i = 0; i < px.size(); i += 4) {
             if (int a = px[i + 3]; a && a < 255) {
                 for (int c = 0; c < 3; ++c) {
@@ -116,7 +117,7 @@ namespace lyren {
                 on_text_input(e);
             } else if (cmd == "shot") {
                 Surface &surf = to_lyrics ? overlay_ : main_;
-                renderer_.capture_next(*surf.target, [this, path = rest, next = i](const uint8_t *px, uint32_t w, uint32_t h) {
+                renderer_.capture_next(*surf.target, [this, path = rest, next = i](uint8_t *px, uint32_t w, uint32_t h) {
                     write_png(path, px, w, h);
                     loop_.defer([this, next] {
                         run_script(next);

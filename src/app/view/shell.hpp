@@ -50,7 +50,7 @@ namespace lyren {
         std::move_only_function<void()> quit;
         std::move_only_function<uint32_t() const> input_serial;
         std::move_only_function<bool(std::string bytes, uint32_t serial)> copy_png;
-        std::move_only_function<gfx::Image(uint32_t width, uint32_t height, float scale, std::function_ref<void(ui::Painter &)>)> render_offscreen;
+        std::move_only_function<gfx::Readback(uint32_t width, uint32_t height, float scale, std::function_ref<void(ui::Painter &)>)> render_offscreen;
     };
 
     // What the window content needs from the app.

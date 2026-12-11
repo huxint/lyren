@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -50,8 +51,12 @@ namespace lyren::gfx {
     // Extracts 3 representative cover colours and average brightness for the stage backdrop.
     Palette extract_palette(const Image &img);
 
-    // Encodes a premultiplied RGBA8 image to PNG bytes in memory (empty on error).
-    std::string encode_png(Image img);
+    // Encode premultiplied RGBA8, converting the supplied pixels to straight alpha in place. Empty on error.
+    std::string encode_png(uint32_t w, uint32_t h, std::span<uint8_t> pixels);
+    // Rows are requested once in order and converted to straight alpha in place. An empty row aborts the encode.
+    std::string encode_png(uint32_t w, uint32_t h, std::function_ref<std::span<uint8_t>(uint32_t)> next);
+    // Preserve PNG clipboard data and fit other image formats within the requested size.
+    std::string clipboard_png(std::string data, uint32_t size);
     // File extension (without dot) inferred from raw image magic bytes ("png", "jpg", "webp", "gif").
     std::string_view image_extension(std::span<const uint8_t> data);
 

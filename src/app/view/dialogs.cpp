@@ -863,12 +863,7 @@ namespace lyren {
         fetch_image(
             std::move(url),
             [](std::string body) {
-                const auto raw = std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(body.data()), body.size());
-                if (gfx::image_extension(raw) == "png") {
-                    return body;
-                }
-                std::string err;
-                return gfx::encode_png(gfx::decode_fit(raw, 4096, err));
+                return gfx::clipboard_png(std::move(body), 4096);
             },
             [this, serial](std::string png) {
                 if (png.empty() || !shell_.window.copy_png(std::move(png), serial)) {

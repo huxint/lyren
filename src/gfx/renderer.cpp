@@ -572,7 +572,13 @@ namespace lyren::gfx {
         return {readback, memory};
     }
 
-    Image Renderer::render_offscreen(uint32_t width, uint32_t height, std::span<const Prim> prims, const std::array<float, 4> &clear) {
+    void Readback::Release::operator()(uint8_t *) const {
+        vkUnmapMemory(device, memory);
+        vkDestroyBuffer(device, buffer, nullptr);
+        vkFreeMemory(device, memory, nullptr);
+    }
+
+    Readback Renderer::render_offscreen(uint32_t width, uint32_t height, std::span<const Prim> prims, const std::array<float, 4> &clear) {
         if (!width || !height) {
             return {};
         }
@@ -610,8 +616,8 @@ namespace lyren::gfx {
         if (vkMapMemory(dev, memory, 0, VK_WHOLE_SIZE, 0, &map) != VK_SUCCESS) {
             return {};
         }
-        auto *bytes = static_cast<const uint8_t *>(map);
-        return {width, height, {bytes, bytes + static_cast<size_t>(width) * height * 4}};
+        release_readback.release();
+        return {width, height, {static_cast<uint8_t *>(map), {dev, readback, memory}}};
     }
 
     Renderer::DeviceAlloc Renderer::alloc_device(const VkMemoryRequirements &req) {

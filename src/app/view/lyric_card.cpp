@@ -189,18 +189,19 @@ namespace lyren {
             const uint32_t bw = std::max(1u, static_cast<uint32_t>(std::lround(LyricCard::width * export_scale)));
             const uint32_t bh = std::max(1u, static_cast<uint32_t>(std::lround(logical_h * export_scale)));
             const auto art = card->artwork(images_);
-            gfx::Image img = shell_.window.render_offscreen(bw, bh, export_scale, [&](ui::Painter &p) {
+            auto img = shell_.window.render_offscreen(bw, bh, export_scale, [&](ui::Painter &p) {
                 const Rect canvas{0, 0, static_cast<float>(bw) / export_scale, static_cast<float>(bh) / export_scale};
                 card->draw(p, canvas, 0.f, art);
             });
-            if (img.px.empty()) {
+            if (!img.data) {
                 exporting_ = false;
                 env_.notify(std::string(lyren::tr(copy ? "Could not copy image" : "Could not save image")), "triangle-alert", true);
                 return;
             }
             Loop *loop = &env_.loop;
             export_thread_ = std::jthread([this, loop, alive, card, img = std::move(img), copy, serial]() mutable {
-                std::string result = gfx::encode_png(std::move(img));
+                std::string result = gfx::encode_png(img.w, img.h, img.pixels());
+                img = {};
                 if (!copy && !result.empty()) {
                     result = paths::save_unique_file(paths::pictures_dir(), "lyren-lyrics", "png", result);
                 }

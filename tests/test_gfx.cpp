@@ -1045,11 +1045,11 @@ TEST_CASE("offscreen readback consumes staged uploads and preserves transparent 
             p.image({0, 0, 1, 1}, tex, 0);
             p.text(8, 15, "Lyren", {.size = 12, .color = {1, 1, 1, 1}});
         });
-        REQUIRE(image.px.size() == 128 * 40 * 4);
-        CHECK(std::ranges::equal(std::span(image.px).first<4>(), color));
-        CHECK(image.px.back() == 0);
+        REQUIRE(image.pixels().size() == 128 * 40 * 4);
+        CHECK(std::ranges::equal(image.pixels().first<4>(), color));
+        CHECK(image.pixels().back() == 0);
         // Below the two-pixel tile only glyphs contribute to the transparent image.
-        CHECK(std::ranges::max(std::span(image.px).subspan(2 * 128 * 4)) > 200);
+        CHECK(std::ranges::max(image.pixels().subspan(2 * 128 * 4)) > 200);
     }
     g.renderer.destroy_texture(tex);
 }
@@ -1243,9 +1243,9 @@ TEST_CASE("optical pipeline preserves circular SDF isotropy, dithers gradients w
         p.rect({0, 0, 100, 100}, {1, 1, 1, 1}, 50.f);
         p.rect({100, 0, 100, 100}, {1, 1, 1, 1}, 20.f);
     });
-    REQUIRE(shapes.px.size() == 200 * 100 * 4);
-    auto alpha_at = [&](const gfx::Image &img, uint32_t x, uint32_t y) {
-        return img.px[(static_cast<size_t>(y) * img.w + x) * 4 + 3];
+    REQUIRE(shapes.pixels().size() == 200 * 100 * 4);
+    auto alpha_at = [&](const gfx::Readback &img, uint32_t x, uint32_t y) {
+        return img.pixels()[(static_cast<size_t>(y) * img.w + x) * 4 + 3];
     };
     CHECK(alpha_at(shapes, 83, 16) == 255);
     CHECK(alpha_at(shapes, 87, 12) == 0);
@@ -1261,23 +1261,23 @@ TEST_CASE("optical pipeline preserves circular SDF isotropy, dithers gradients w
         p.rect({0, 32, 64, 32}, {10.5f / 255.f, 10.5f / 255.f, 10.5f / 255.f, 1.f});
         p.shadow({16, 72, 32, 16}, 6.f, 12.f, {0.f, 0.f, 0.f, 0.35f});
     });
-    REQUIRE(bands.px.size() == 64 * 104 * 4);
+    REQUIRE(bands.pixels().size() == 64 * 104 * 4);
     uint8_t grad_min = 255, grad_max = 0, flat_min = 255, flat_max = 0;
     for (uint32_t x = 0; x < 64; ++x) {
-        const uint8_t gv = bands.px[(16u * 64 + x) * 4];
-        const uint8_t fv = bands.px[(48u * 64 + x) * 4];
+        const uint8_t gv = bands.pixels()[(16u * 64 + x) * 4];
+        const uint8_t fv = bands.pixels()[(48u * 64 + x) * 4];
         grad_min = std::min(grad_min, gv), grad_max = std::max(grad_max, gv);
         flat_min = std::min(flat_min, fv), flat_max = std::max(flat_max, fv);
     }
     CHECK(grad_min == 10);
     CHECK(grad_max == 11);
     CHECK(flat_min == flat_max);
-    for (size_t i = 0; i < bands.px.size(); i += 4) {
-        CHECK(bands.px[i] <= bands.px[i + 3]);
-        CHECK(bands.px[i + 1] <= bands.px[i + 3]);
-        CHECK(bands.px[i + 2] <= bands.px[i + 3]);
+    for (size_t i = 0; i < bands.pixels().size(); i += 4) {
+        CHECK(bands.pixels()[i] <= bands.pixels()[i + 3]);
+        CHECK(bands.pixels()[i + 1] <= bands.pixels()[i + 3]);
+        CHECK(bands.pixels()[i + 2] <= bands.pixels()[i + 3]);
         if (i >= 64u * 64u * 4u) {
-            CHECK(bands.px[i] == 0);
+            CHECK(bands.pixels()[i] == 0);
         }
     }
 
@@ -1288,7 +1288,7 @@ TEST_CASE("optical pipeline preserves circular SDF isotropy, dithers gradients w
         p.icon("plus", {4, 40, 16, 16}, {0.08f, 0.08f, 0.10f, 1});
         p.text(26, 54, "Lyren", {.size = 15, .color = {0.08f, 0.08f, 0.10f, 1}});
     });
-    REQUIRE(glyphs.px.size() == 96 * 64 * 4);
+    REQUIRE(glyphs.pixels().size() == 96 * 64 * 4);
     uint64_t light_fringe = 0, dark_fringe = 0;
     uint8_t light_icon_peak = 0;
     for (uint32_t y = 0; y < 32; ++y) {

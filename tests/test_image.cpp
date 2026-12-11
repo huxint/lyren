@@ -10,7 +10,7 @@
 
 using namespace lyren::gfx;
 
-TEST_CASE("JPEG covers preserve the exact center of a subsampled picture at native DCT scales") {
+TEST_CASE("JPEG covers and clipboard PNGs preserve subsampled pixels across cropping and fractional resizing") {
     for (const bool wide : {true, false}) {
         const int w = wide ? 260 : 66, h = wide ? 66 : 260;
         std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
@@ -43,6 +43,21 @@ TEST_CASE("JPEG covers preserve the exact center of a subsampled picture at nati
                 CHECK(std::ranges::equal(row, std::span(picture.px).subspan(((y + y0) * picture.w + x0) * 4, row.size())));
             }
         }
+        // A 193-pixel request uses a 195x50 native decode (or its transpose), then a fractional box filter.
+        std::unique_ptr<void, decltype(&tj3Destroy)> decoder(tj3Init(TJINIT_DECOMPRESS), tj3Destroy);
+        REQUIRE(decoder);
+        REQUIRE(tj3DecompressHeader(decoder.get(), buf, len) == 0);
+        REQUIRE(tj3SetScalingFactor(decoder.get(), {3, 4}) == 0);
+        Image native{wide ? 195u : 50u, wide ? 50u : 195u, std::vector<uint8_t>(195 * 50 * 4)};
+        REQUIRE(tj3Decompress8(decoder.get(), buf, len, native.px.data(), 0, TJPF_RGBA) == 0);
+        const Image expected = downscale(native, wide ? 193u : 49u, wide ? 49u : 193u);
+        const auto png = clipboard_png({reinterpret_cast<const char *>(buf), len}, 193);
+        std::string error;
+        const auto copied = decode_fit({reinterpret_cast<const uint8_t *>(png.data()), png.size()}, 193, error);
+        REQUIRE(error.empty());
+        CHECK(copied.w == expected.w);
+        CHECK(copied.h == expected.h);
+        CHECK(copied.px == expected.px);
     }
 }
 

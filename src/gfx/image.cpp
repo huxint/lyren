@@ -1,6 +1,7 @@
 #include "gfx/image.hpp"
 
 #include <gif_lib.h>
+#include <jpeglib.h>
 #include <png.h>
 #include <turbojpeg.h>
 #include <webp/decode.h>
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <experimental/scope>
 #include <numbers>
 
 namespace lyren::gfx {
@@ -34,66 +36,6 @@ namespace lyren::gfx {
             std::copy_n(img.px.data() + (static_cast<size_t>(y + y0) * img.w + x0) * 4, static_cast<size_t>(s) * 4, out.px.data() + static_cast<size_t>(y) * s * 4);
         }
         return out;
-    }
-
-    // size bounds the shorter side, or the longer one with whole.
-    static Image decode_jpeg(std::span<const uint8_t> data, uint32_t size, bool whole, std::string &error) {
-        struct TjDecompressor {
-            tjhandle h = tj3Init(TJINIT_DECOMPRESS);
-            ~TjDecompressor() {
-                if (h) {
-                    tj3Destroy(h);
-                }
-            }
-        };
-        thread_local TjDecompressor tj_state;
-        tjhandle tj = tj_state.h;
-        Image img;
-        if (!tj) {
-            error = "Could not initialize JPEG decoder";
-            return img;
-        }
-        tj3SetScalingFactor(tj, {1, 1});
-        tj3SetCroppingRegion(tj, {0, 0, 0, 0});
-        if (tj3DecompressHeader(tj, data.data(), data.size()) == 0) {
-            int w = tj3Get(tj, TJPARAM_JPEGWIDTH), h = tj3Get(tj, TJPARAM_JPEGHEIGHT);
-            if (!valid_dimensions(w, h)) {
-                error = "Image dimensions are too large";
-                return img;
-            }
-            // The smallest DCT scaling that still covers the target.
-            int n = 0, side = whole ? std::max(w, h) : std::min(w, h);
-            tjscalingfactor *f = tj3GetScalingFactors(&n);
-            tjscalingfactor best{1, 1};
-            const bool lossless = tj3Get(tj, TJPARAM_LOSSLESS);
-            for (int i = 0; !lossless && i < n; ++i) {
-                int sw = TJSCALED(side, f[i]);
-                if (sw >= static_cast<int>(size) && sw < TJSCALED(side, best)) {
-                    best = f[i];
-                }
-            }
-            tj3SetScalingFactor(tj, best);
-            w = TJSCALED(w, best), h = TJSCALED(h, best);
-            const int subsamp = tj3Get(tj, TJPARAM_SUBSAMP);
-            if (!whole && !lossless && w != h && subsamp >= 0 && subsamp < TJ_NUMSAMP) {
-                // Keep an extra scaled MCU beside a horizontal crop for chroma upsampling at its edges.
-                const int mcu = TJSCALED(tjMCUWidth[subsamp], best);
-                const int x = std::max(0, (w - h) / (2 * mcu) - 1) * mcu;
-                const tjregion crop{x, std::max(0, (h - w) / 2), w - 2 * x, std::min(w, h)};
-                if ((crop.w < w || crop.h < h) && tj3SetCroppingRegion(tj, crop) == 0) {
-                    w = crop.w, h = crop.h;
-                }
-            }
-            img.w = static_cast<uint32_t>(w), img.h = static_cast<uint32_t>(h);
-            img.px.resize(static_cast<size_t>(img.w) * img.h * 4);
-            if (tj3Decompress8(tj, data.data(), data.size(), img.px.data(), 0, TJPF_RGBA) != 0 && tj3GetErrorCode(tj) == TJERR_FATAL) {
-                error = tj3GetErrorStr(tj);
-                img = {};
-            }
-        } else {
-            error = tj3GetErrorStr(tj);
-        }
-        return img;
     }
 
     namespace {
@@ -160,6 +102,12 @@ namespace lyren::gfx {
             }
         }
 
+        auto image_rows(Image &img) {
+            return [&img](uint32_t y) {
+                return img.px.data() + static_cast<size_t>(y) * img.w * 4;
+            };
+        }
+
         // Two-row rolling box accumulator for sequential scanline downscaling (keeps accumulator memory at O(out_w)).
         struct RollingBoxScaler {
             // A destination column covers two weighted edges and a run of whole source pixels.
@@ -194,14 +142,16 @@ namespace lyren::gfx {
                 reset(cw_in, ch_in, ow, oh);
             }
 
-            void flush_row(uint8_t *dst, uint32_t j) {
-                uint8_t *out = dst + static_cast<size_t>(j) * out_w * 4;
+            using RowAt = std::function_ref<uint8_t *(uint32_t)>;
+
+            void flush_row(RowAt dst, uint32_t j) {
+                uint8_t *out = dst(j);
                 for (size_t i = 0; i < row0.size(); ++i) {
                     out[i] = static_cast<uint8_t>(std::clamp(row0[i] * inv_area, 0.f, 255.f) + 0.5f);
                 }
             }
 
-            void advance_to(uint8_t *dst, uint32_t target_j) {
+            void advance_to(RowAt dst, uint32_t target_j) {
                 while (cur_j < target_j) {
                     flush_row(dst, cur_j);
                     row0.swap(row1);
@@ -210,7 +160,7 @@ namespace lyren::gfx {
                 }
             }
 
-            void add_row(uint8_t *dst, uint32_t cy, const uint8_t *src_rgba) {
+            void add_row(RowAt dst, uint32_t cy, const uint8_t *src_rgba) {
                 const uint32_t j0 = std::min(out_h - 1, static_cast<uint32_t>(cy / sy));
                 advance_to(dst, j0);
                 const double ysplit = static_cast<double>(j0 + 1) * sy;
@@ -237,11 +187,156 @@ namespace lyren::gfx {
                 }
             }
 
-            void finish(uint8_t *dst) {
+            void finish(RowAt dst) {
                 advance_to(dst, out_h - 1);
                 flush_row(dst, out_h - 1);
             }
         };
+
+        // JPEG output is consumed in scanline order, including the final box filter between native DCT scales.
+        struct JpegRows {
+            struct Error : jpeg_error_mgr {
+                std::jmp_buf jump;
+                std::string *message;
+            } err{};
+            jpeg_decompress_struct dec{};
+            TargetBox box;
+            std::vector<uint8_t> scan;
+            RollingBoxScaler scaler;
+            bool partial = false;
+
+            JpegRows() = default;
+            JpegRows(const JpegRows &) = delete;
+            JpegRows &operator=(const JpegRows &) = delete;
+            ~JpegRows() {
+                jpeg_destroy_decompress(&dec);
+            }
+
+            bool open(std::span<const uint8_t> data, uint32_t size, bool whole, std::string &error) {
+                dec.err = jpeg_std_error(&err);
+                err.message = &error;
+                err.output_message = [](j_common_ptr) {};
+                err.error_exit = [](j_common_ptr c) {
+                    auto &e = *static_cast<Error *>(c->err);
+                    std::array<char, JMSG_LENGTH_MAX> msg;
+                    e.format_message(c, msg.data());
+                    *e.message = msg.data();
+                    std::longjmp(e.jump, 1);
+                };
+                if (setjmp(err.jump)) {
+                    return false;
+                }
+                jpeg_create_decompress(&dec);
+                jpeg_mem_src(&dec, data.data(), data.size());
+                jpeg_read_header(&dec, TRUE);
+                if (!valid_dimensions(dec.image_width, dec.image_height)) {
+                    error = "Image dimensions are too large";
+                    return false;
+                }
+                // Only DCT streams support native scaling and cropping. Lossless JPEG uses predictor parameters in SOS.
+                partial = dec.progressive_mode || dec.Se == DCTSIZE2 - 1;
+                tjscalingfactor scale{1, 1};
+                if (partial) {
+                    const auto side = whole ? std::max(dec.image_width, dec.image_height) : std::min(dec.image_width, dec.image_height);
+                    int n = 0;
+                    const auto *factors = tj3GetScalingFactors(&n);
+                    for (const auto f : std::span(factors, static_cast<size_t>(n))) {
+                        const auto scaled_side = TJSCALED(side, f);
+                        if (scaled_side >= size && scaled_side < TJSCALED(side, scale)) {
+                            scale = f;
+                        }
+                    }
+                    dec.scale_num = scale.num;
+                    dec.scale_denom = scale.denom;
+                }
+                dec.out_color_space = JCS_EXT_RGBA;
+                jpeg_start_decompress(&dec);
+                box = compute_target_box(dec.output_width, dec.output_height, std::max(1u, size), whole);
+                if (partial && box.cw < dec.output_width) {
+                    // Keep chroma neighbours on both edges. libjpeg rounds the left edge down to an MCU boundary.
+                    const auto pad = static_cast<JDIMENSION>(TJSCALED(dec.max_h_samp_factor * DCTSIZE, scale));
+                    JDIMENSION left = box.x0 - std::min(box.x0, pad);
+                    JDIMENSION width = std::min(dec.output_width, box.x0 + box.cw + pad) - left;
+                    jpeg_crop_scanline(&dec, &left, &width);
+                    box.x0 -= left;
+                }
+                if (partial && box.y0) {
+                    jpeg_skip_scanlines(&dec, box.y0);
+                }
+                if (box.cw != box.out_w || box.ch != box.out_h) {
+                    scaler.reset(box.cw, box.ch, box.out_w, box.out_h);
+                }
+                if (scaler.out_w || dec.output_width != box.cw) {
+                    scan.resize(static_cast<size_t>(dec.output_width) * 4);
+                }
+                return true;
+            }
+
+            void read_row(uint32_t y, std::span<uint8_t> out) {
+                auto dest = [&](uint32_t) {
+                    return out.data();
+                };
+                while (dec.output_scanline < box.y0 + box.ch) {
+                    const uint32_t sy = dec.output_scanline;
+                    auto *row = scan.empty() ? out.data() : scan.data();
+                    jpeg_read_scanlines(&dec, &row, 1);
+                    if (sy < box.y0) {
+                        continue;
+                    }
+                    const auto *crop = row + static_cast<size_t>(box.x0) * 4;
+                    if (!scaler.out_w) {
+                        if (!scan.empty()) {
+                            std::copy_n(crop, out.size(), out.data());
+                        }
+                        return;
+                    }
+                    scaler.add_row(dest, sy - box.y0, crop);
+                    if (scaler.cur_j > y) {
+                        return;
+                    }
+                }
+                scaler.finish(dest);
+            }
+
+            // A texture supplies its whole destination. A PNG supplies one reusable row.
+            bool read(uint32_t first, std::span<uint8_t> pixels) {
+                if (setjmp(err.jump)) {
+                    return false;
+                }
+                const size_t stride = static_cast<size_t>(box.out_w) * 4;
+                for (size_t offset = 0; offset < pixels.size(); offset += stride) {
+                    read_row(first + static_cast<uint32_t>(offset / stride), pixels.subspan(offset, stride));
+                }
+                return true;
+            }
+
+            bool finish() {
+                if (setjmp(err.jump)) {
+                    return false;
+                }
+                if (partial && dec.output_scanline < dec.output_height) {
+                    jpeg_skip_scanlines(&dec, dec.output_height - dec.output_scanline);
+                }
+                if (dec.output_scanline < dec.output_height) {
+                    scan.resize(static_cast<size_t>(dec.output_width) * 4);
+                    while (dec.output_scanline < dec.output_height) {
+                        auto *row = scan.data();
+                        jpeg_read_scanlines(&dec, &row, 1);
+                    }
+                }
+                return jpeg_finish_decompress(&dec);
+            }
+        };
+
+        Image decode_jpeg(std::span<const uint8_t> data, uint32_t size, bool whole, std::string &error) {
+            JpegRows rows;
+            if (!rows.open(data, size, whole, error)) {
+                return {};
+            }
+            const auto &box = rows.box;
+            Image img{box.out_w, box.out_h, std::vector<uint8_t>(static_cast<size_t>(box.out_w) * box.out_h * 4)};
+            return rows.read(0, img.px) && rows.finish() ? std::move(img) : Image{};
+        }
 
         struct PngState {
             std::span<const uint8_t> data;
@@ -365,9 +460,9 @@ namespace lyren::gfx {
                 }
                 uint8_t *src = st.row.data() + static_cast<size_t>(tb.x0) * 4;
                 premultiply_rgba(src, static_cast<size_t>(tb.cw) * 4);
-                st.scaler.add_row(st.img.px.data(), y - tb.y0, src);
+                st.scaler.add_row(image_rows(st.img), y - tb.y0, src);
             }
-            st.scaler.finish(st.img.px.data());
+            st.scaler.finish(image_rows(st.img));
         }
 
         bool run_png(png_structp png, png_infop info, PngState *st) {
@@ -676,11 +771,11 @@ namespace lyren::gfx {
                             expand_crop_row(img.px.data() + static_cast<size_t>(cy) * tb.out_w * 4);
                         } else {
                             expand_crop_row(rgba_row.data());
-                            scaler.add_row(img.px.data(), cy, rgba_row.data());
+                            scaler.add_row(image_rows(img), cy, rgba_row.data());
                         }
                     }
                     if (line_ok && !direct) {
-                        scaler.finish(img.px.data());
+                        scaler.finish(image_rows(img));
                     }
                 }
                 if (line_ok) {
@@ -709,6 +804,7 @@ namespace lyren::gfx {
     }
 
     Image decode_square(std::span<const uint8_t> data, uint32_t size, std::string &error) {
+        size = std::max(1u, size);
         Image img = decode(data, size, false, error);
         if (!img.w) {
             return img;
@@ -737,9 +833,9 @@ namespace lyren::gfx {
         if (w <= src.w && h <= src.h) {
             RollingBoxScaler scaler(src.w, src.h, w, h);
             for (uint32_t y = 0; y < src.h; ++y) {
-                scaler.add_row(out.px.data(), y, src.px.data() + static_cast<size_t>(y) * src.w * 4);
+                scaler.add_row(image_rows(out), y, src.px.data() + static_cast<size_t>(y) * src.w * 4);
             }
-            scaler.finish(out.px.data());
+            scaler.finish(image_rows(out));
             return out;
         }
         const double sx = static_cast<double>(src.w) / w, sy = static_cast<double>(src.h) / h;
@@ -982,33 +1078,38 @@ namespace lyren::gfx {
     }
 
     namespace {
-        bool write_png_rows(png_structp png, png_infop info, uint32_t w, uint32_t h, const uint8_t *rgba) {
+        bool write_png_rows(png_structp png, png_infop info, uint32_t w, uint32_t h, std::function_ref<std::span<uint8_t>(uint32_t)> next) {
             if (setjmp(png_jmpbuf(png))) {
                 return false;
             }
             png_set_IHDR(png, info, w, h, 8, PNG_COLOR_TYPE_RGBA, PNG_INTERLACE_NONE, PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
             png_write_info(png, info);
-            const size_t stride = static_cast<size_t>(w) * 4;
             for (uint32_t y = 0; y < h; ++y) {
-                png_write_row(png, const_cast<png_bytep>(rgba + static_cast<size_t>(y) * stride));
+                auto row = next(y);
+                if (row.size() != static_cast<size_t>(w) * 4) {
+                    return false;
+                }
+                unpremultiply_rgba(row);
+                png_write_row(png, row.data());
             }
             png_write_end(png, info);
             return true;
         }
     } // namespace
 
-    std::string encode_png(Image img) {
-        if (!img.w || !img.h || img.px.size() < static_cast<size_t>(img.w) * img.h * 4) {
+    std::string encode_png(uint32_t w, uint32_t h, std::function_ref<std::span<uint8_t>(uint32_t)> next) {
+        if (!w || !h) {
             return {};
         }
-        unpremultiply_rgba(img.px);
         png_structp png = png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
         if (!png) {
             return {};
         }
         png_infop info = png_create_info_struct(png);
+        std::experimental::scope_exit release([&] {
+            png_destroy_write_struct(&png, &info);
+        });
         if (!info) {
-            png_destroy_write_struct(&png, nullptr);
             return {};
         }
         std::string out;
@@ -1018,9 +1119,40 @@ namespace lyren::gfx {
                 static_cast<std::string *>(png_get_io_ptr(p))->append(reinterpret_cast<const char *>(data), len);
             },
             nullptr);
-        const bool ok = write_png_rows(png, info, img.w, img.h, img.px.data());
-        png_destroy_write_struct(&png, &info);
-        return ok ? std::move(out) : std::string{};
+        return write_png_rows(png, info, w, h, next) ? std::move(out) : std::string{};
+    }
+
+    std::string encode_png(uint32_t w, uint32_t h, std::span<uint8_t> pixels) {
+        const size_t stride = static_cast<size_t>(w) * 4;
+        if (!stride || h > pixels.size() / stride) {
+            return {};
+        }
+        return encode_png(w, h, [&](uint32_t y) {
+            return pixels.subspan(static_cast<size_t>(y) * stride, stride);
+        });
+    }
+
+    std::string clipboard_png(std::string data, uint32_t size) {
+        const std::span raw{reinterpret_cast<const uint8_t *>(data.data()), data.size()};
+        const auto ext = image_extension(raw);
+        if (ext == "png") {
+            return data;
+        }
+        std::string error;
+        if (ext == "jpg") {
+            JpegRows rows;
+            if (!rows.open(raw, size, true, error)) {
+                return {};
+            }
+            std::vector<uint8_t> row(static_cast<size_t>(rows.box.out_w) * 4);
+            auto png = encode_png(rows.box.out_w, rows.box.out_h, [&](uint32_t y) {
+                return rows.read(y, row) ? std::span(row) : std::span<uint8_t>{};
+            });
+            return !png.empty() && rows.finish() ? std::move(png) : std::string{};
+        }
+        auto img = decode_fit(raw, size, error);
+        std::string{}.swap(data);
+        return encode_png(img.w, img.h, img.px);
     }
 
     std::string_view image_extension(std::span<const uint8_t> data) {

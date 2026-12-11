@@ -43,6 +43,22 @@ namespace lyren::gfx {
 
     using TextureId = uint32_t;
 
+    // An offscreen RGBA8 transfer buffer. Its mapping can move to an encoder once the GPU fence has signalled.
+    struct Readback {
+        struct Release {
+            VkDevice device;
+            VkBuffer buffer;
+            VkDeviceMemory memory;
+            void operator()(uint8_t *) const;
+        };
+        uint32_t w = 0, h = 0;
+        std::unique_ptr<uint8_t[], Release> data;
+
+        std::span<uint8_t> pixels() const {
+            return {data.get(), data ? static_cast<size_t>(w) * h * 4 : 0};
+        }
+    };
+
     // Swapchain for one wl_surface plus its per-frame resources.
     struct Target {
         struct Slot {
@@ -83,7 +99,7 @@ namespace lyren::gfx {
         // Renders and presents. before_present runs between submit and present (the present commits the surface).
         void draw(Target &t, std::span<const Prim> prims, const std::array<float, 4> &clear, std::function_ref<void()> before_present);
         // Renders primitives into an offscreen premultiplied RGBA8 image.
-        Image render_offscreen(uint32_t width, uint32_t height, std::span<const Prim> prims, const std::array<float, 4> &clear = {});
+        Readback render_offscreen(uint32_t width, uint32_t height, std::span<const Prim> prims, const std::array<float, 4> &clear = {});
 
         // Bindless textures. Uploads and offscreen sub-passes are queued now and run at the start of the next draw.
         TextureId create_texture(uint32_t width, uint32_t height, VkFormat format, bool smooth);
@@ -102,7 +118,7 @@ namespace lyren::gfx {
         void trim();
 
         // The next draw of t also reads the image back and hands fn premultiplied BGRA rows, tightly packed.
-        void capture_next(const Target &t, std::move_only_function<void(const uint8_t *bgra, uint32_t width, uint32_t height)> fn) {
+        void capture_next(const Target &t, std::move_only_function<void(uint8_t *bgra, uint32_t width, uint32_t height)> fn) {
             capture_target_ = &t;
             capture_ = std::move(fn);
         }
@@ -208,7 +224,7 @@ namespace lyren::gfx {
         std::vector<Staging> staging_pool_;
         std::vector<Retired> retired_;
         uint64_t submitted_ = 0, completed_ = 0;
-        std::move_only_function<void(const uint8_t *, uint32_t, uint32_t)> capture_;
+        std::move_only_function<void(uint8_t *, uint32_t, uint32_t)> capture_;
         const Target *capture_target_ = nullptr;
     };
 

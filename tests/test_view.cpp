@@ -3936,10 +3936,10 @@ TEST_CASE("stage backdrop respects floating window rounded corners across render
     scene.ui.window_radius = 16.f;
     scene.shell.stage.show(true);
     scene.draw(640, 640);
-    const gfx::Image first = scene.g.renderer.render_offscreen(640, 640, scene.painter.prims());
-    REQUIRE(first.px.size() == 640u * 640u * 4u);
-    auto alpha_at = [](const gfx::Image &img, uint32_t x, uint32_t y) {
-        return img.px[(static_cast<size_t>(y) * img.w + x) * 4 + 3];
+    const auto first = scene.g.renderer.render_offscreen(640, 640, scene.painter.prims());
+    REQUIRE(first.pixels().size() == 640u * 640u * 4u);
+    auto alpha_at = [](const gfx::Readback &img, uint32_t x, uint32_t y) {
+        return img.pixels()[(static_cast<size_t>(y) * img.w + x) * 4 + 3];
     };
     CHECK(alpha_at(first, 0, 0) == 0);
     CHECK(alpha_at(first, 639, 0) == 0);
@@ -3950,7 +3950,7 @@ TEST_CASE("stage backdrop respects floating window rounded corners across render
     // Re-baking the low-res float backdrop in place on a second frame must preserve clean barriers and rounded clips.
     scene.shell.stage.toggle_fullscreen();
     scene.draw(640, 640);
-    const gfx::Image second = scene.g.renderer.render_offscreen(640, 640, scene.painter.prims());
+    const auto second = scene.g.renderer.render_offscreen(640, 640, scene.painter.prims());
     CHECK(alpha_at(second, 0, 0) == 0);
     CHECK(alpha_at(second, 639, 639) == 0);
     CHECK(alpha_at(second, 320, 320) == 255);

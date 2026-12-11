@@ -14,7 +14,7 @@ namespace lyren::ui {
         out = {c.r * a, c.g * a, c.b * a, a};
     }
 
-    gfx::Image Painter::render_offscreen(gfx::Renderer &renderer, uint32_t width, uint32_t height, float scale, std::function_ref<void(Painter &)> paint) {
+    gfx::Readback Painter::render_offscreen(gfx::Renderer &renderer, uint32_t width, uint32_t height, float scale, std::function_ref<void(Painter &)> paint) {
         if (!atlas_) {
             return {};
         }
