@@ -88,6 +88,8 @@ namespace lyren {
         Shell(const Shell &) = delete;
         Shell &operator=(const Shell &) = delete;
 
+        // Computes and advances this frame's sidebar width so the title bar and shell share the same seam.
+        float sidebar_width(ui::Ui &ui, float total_w);
         // area: below the title bar. The now-playing stage covers the whole window in the stage theme.
         void draw(ui::Ui &ui, ui::Rect area, const ui::Theme &stage_theme);
         // Accent taken from the current cover, cross-faded after a change; returns fallback while idle or before the first cover loads.
@@ -208,6 +210,8 @@ namespace lyren {
         const ui::Theme *stage_theme_ = nullptr;
         bool compact_ = false;
         bool side_compact_ = false;
+        bool side_w_ready_ = false;
+        float side_w_ = 220.f;
         bool recording_shortcut_ = false;
         uint64_t visit_ = 0; // the page visit on show last frame
         Page last_page_ = Page::recommend;

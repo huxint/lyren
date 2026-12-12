@@ -1532,7 +1532,7 @@ TEST_CASE("share URL redirect, search source switcher, alternatives modal, and m
 
     const ui::Painter::Run *qq_tab = nullptr;
     for (const auto &run : search_runs) {
-        if (!run.icon && run.text == "QQ Music" && run.box.y < 140.f) {
+        if (!run.icon && run.text == "QQ Music" && run.box.y > Scene::titlebar && run.box.y < 140.f) {
             qq_tab = &run;
             break;
         }
@@ -1546,7 +1546,7 @@ TEST_CASE("share URL redirect, search source switcher, alternatives modal, and m
 
     const ui::Painter::Run *ncm_tab = nullptr;
     for (const auto &run : qq_runs) {
-        if (!run.icon && run.text == "NetEase" && run.box.x > 260.f && run.box.y < 140.f) {
+        if (!run.icon && run.text == "NetEase" && run.box.y > Scene::titlebar && run.box.y < 140.f) {
             ncm_tab = &run;
             break;
         }
@@ -3603,7 +3603,7 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     CHECK(cov_fwd->box.x + cov_fwd->box.w * 0.5f > end_cx);
     scene.draw_dt(1180, 760, 1.0);
 
-    // 3. Scrolling past the hero header docks the 48px sticky bar, clips tracks below it without bleed-through, and plays all.
+    // 3. Scrolling past the hero header docks the sticky bar, clips tracks below it without bleed-through, and plays all.
     const ui::Id pl_scroll = ui::sub_id(scene.ui.id("tracks"), scene.shell.browser.route().serial);
     scene.ui.scroll_to(pl_scroll, 340.f, false);
     const auto sticky_runs = scene.draw_dt(1180, 760, 0.5);
@@ -3611,9 +3611,9 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     const ui::Painter::Run *sticky_title = nullptr;
     const ui::Painter::Run *sticky_play = nullptr;
     for (const auto &run : sticky_runs) {
-        if (!run.icon && run.text == "Late Night Tape 1" && run.box.y >= Scene::titlebar && run.box.bottom() <= Scene::titlebar + 48.f) {
+        if (!run.icon && run.text == "Late Night Tape 1" && run.box.y >= Scene::titlebar && run.box.bottom() <= Scene::titlebar + metrics::sticky_h) {
             sticky_title = &run;
-        } else if (run.icon && run.text == "play-fill" && run.box.x > 600.f && run.box.y >= Scene::titlebar && run.box.bottom() <= Scene::titlebar + 48.f) {
+        } else if (run.icon && run.text == "play-fill" && run.box.x > 600.f && run.box.y >= Scene::titlebar && run.box.bottom() <= Scene::titlebar + metrics::sticky_h) {
             sticky_play = &run;
         }
     }

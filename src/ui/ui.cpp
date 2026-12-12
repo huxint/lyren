@@ -596,6 +596,10 @@ namespace lyren::ui {
         auto is_sep = [](const MenuItem &m) {
             return m.label.empty() && !m.action;
         };
+        const bool has_icons = std::ranges::any_of(menu_, [](const MenuItem &m) {
+            return !m.icon.empty();
+        });
+        const float text_x = has_icons ? 36.f : 12.f;
         float w = 0, h = pad * 2;
         for (auto &m : menu_) {
             w = std::max(w, p_->measure(m.label, st) + (m.submenu || m.checked ? 18.f : 0.f));
@@ -604,7 +608,7 @@ namespace lyren::ui {
         const float max_h = std::max(item_h + pad * 2, height - 8.f);
         const bool scrollable = h > max_h;
         const float box_h = std::min(h, max_h);
-        w = std::clamp(w + 68 + (scrollable ? 8.f : 0.f), 176.f, 320.f);
+        w = std::clamp(w + (has_icons ? 64.f : 40.f) + (scrollable ? 8.f : 0.f), has_icons ? 176.f : 136.f, 320.f);
         float x = std::clamp(menu_x_, 4.f, std::max(4.f, width - w - 4));
         float y = menu_y_ + box_h > height - 4 ? std::max(4.f, menu_y_ - box_h) : menu_y_;
         y = std::clamp(y, 4.f, std::max(4.f, height - box_h - 4));
@@ -671,7 +675,8 @@ namespace lyren::ui {
                 if (!m.icon.empty()) {
                     p_->icon(m.icon, {row.x + 10, row.y + (row.h - 16) / 2, 16, 16}, m.danger ? t.danger : t.text_dim);
                 }
-                p_->text_in({row.x + 36, row.y, row.w - (m.submenu || m.checked ? 62.f : 44.f), row.h}, m.label, {.size = st.size, .color = fg});
+                const float trail = m.submenu || m.checked ? 26.f : 12.f;
+                p_->text_in({row.x + text_x, row.y, std::max(0.f, row.w - text_x - trail), row.h}, m.label, {.size = st.size, .color = fg});
                 if (m.submenu) {
                     p_->icon("chevron-right", {row.right() - 22, row.y + (row.h - 14) / 2, 14, 14}, t.faint());
                 } else if (m.checked) {
@@ -740,13 +745,14 @@ namespace lyren::ui {
             if (modal_bare_) {
                 body(*this, panel);
             } else {
+                const Rect inner = panel.inset(28, 24);
                 p_->shadow({panel.x, panel.y + 12, panel.w, panel.h}, t.radius_l() + 4, 56, t.shadow);
                 p_->shadow({panel.x, panel.y + 2, panel.w, panel.h}, t.radius_l() + 4, 4, t.shadow.with_alpha(0.45f));
                 p_->rect(panel, t.elevated, t.radius_l() + 4, t.surface_edge(1.3f), 1);
-                if (icon_button(id("modal-close"), {panel.right() - 46, panel.y + 14, 32, 32}, "x", 17, false, tr("Close"))) {
+                if (icon_button(id("modal-close"), {inner.right() - 30, inner.y, 30, 30}, "x", 16, false, tr("Close"))) {
                     close_modal();
                 }
-                body(*this, panel.inset(28, 24));
+                body(*this, inner);
             }
         }
         modal_running_ = false;

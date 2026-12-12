@@ -362,7 +362,8 @@ namespace lyren::test {
             ui::Rect bar = ui::cut_top(area, titlebar);
             // As the app does: the title bar takes input first and is drawn over the page.
             painter.defer(true);
-            ui::cut_left(bar, 8);
+            ui::cut_left(bar, shell.sidebar_width(ui, w));
+            ui::cut_right(bar, metrics::shell_gap);
             shell.chrome.top_bar(ui, bar, w / 2);
             painter.defer(false);
             shell.draw(ui, area, stage_);

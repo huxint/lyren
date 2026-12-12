@@ -42,7 +42,7 @@ namespace lyren {
         Fade edge(p, edge_a);
         // On the stage the panel is a pane of glass over the cover, standing clear of the player below it.
         const Rect frame{slot.x + 8, slot.y, slot.w - 8, slot.h - std::round(4 * stage)};
-        p.rect(frame, t.surface, std::min(t.radius_l(), frame.w * 0.5f), t.surface_edge(1.1f), 1);
+        p.rect(frame, t.surface, std::min(t.radius_sheet(), frame.w * 0.5f), t.surface_edge(1.1f), 1);
         ui.push_clip(frame);
         // Both views follow one spring so reversing a switch keeps their position and opacity continuous.
         const float mix = ui.spring(ui.id("panel-content"), panel_last_ == Kind::comments ? 1.f : 0.f, 280);
@@ -71,23 +71,25 @@ namespace lyren {
         const auto &songs = playback_.queue();
         const int current = playback_.index();
 
+        const Rect head{r.x + metrics::panel_inset, r.y, r.w - metrics::panel_inset * 2, metrics::panel_header_h};
+        const Rect close = panel_close_rect(r);
         const auto title = t.style(type::heading, t.text, text::semibold);
         const float title_w = p.measure(lyren::tr("Queue"), title);
-        ui.label({r.x + 20, r.y + 16, title_w + 1, 28}, lyren::tr("Queue"), title);
+        ui.label({head.x, head.y, title_w + 1, head.h}, lyren::tr("Queue"), title);
         constexpr float row_h = 54;
-        const Rect view{r.x + 8, r.y + 58, r.w - 16, r.h - 66};
+        const Rect view{r.x + 8, r.y + metrics::panel_header_h + 6, r.w - 16, r.h - metrics::panel_header_h - 14};
         const ui::Id scroll = ui.id("queue-scroll");
 
-        float right = r.right() - 14;
-        if (ui.icon_button(ui.id("queue-close"), {right - 30, r.y + 15, 30, 30}, "x", 16, false, lyren::tr("Close"))) {
+        float right = close.right();
+        if (ui.icon_button(ui.id("queue-close"), close, "x", 16, false, lyren::tr("Close"))) {
             shell_.panel.show(Kind::none);
             return;
         }
         right -= 34;
 
         if (!songs.empty()) {
-            ui.label({r.x + 28 + title_w, r.y + 17, 48, 28}, int_text(songs.size()), t.style(type::label, t.faint(), text::tabular_nums));
-            const Rect more_r{right - 30, r.y + 15, 30, 30};
+            p.text(head.x + title_w + 8, text_baseline_in(p, head, title.size), int_text(songs.size()), t.style(type::label, t.faint(), text::tabular_nums), 48);
+            const Rect more_r{right - 30, close.y, 30, 30};
             if (ui.icon_button(ui.id("queue-more"), more_r, "ellipsis", 16, false, lyren::tr("More"))) {
                 std::vector<ui::MenuItem> menu;
                 menu.push_back({"folder-plus", std::string(lyren::tr("Save queue as playlist")), [this, &ui] {
@@ -138,12 +140,12 @@ namespace lyren {
             if (const float loc_a = ui.anim(ui.id("queue-loc-a"), offscreen ? 1.f : 0.f, pace::steady); loc_a > 0.01f) {
                 Fade fade(p, loc_a);
                 ui::Enabled reachable(ui, offscreen, 1);
-                if (ui.icon_button(ui.id("queue-locate"), {right - 30, r.y + 15, 30, 30}, "locate", 15, false, lyren::tr("Locate current song"))) {
+                if (ui.icon_button(ui.id("queue-locate"), {right - 30, close.y, 30, 30}, "locate", 16, false, lyren::tr("Locate current song"))) {
                     ui.scroll_to(scroll, std::max(0.f, cur_top - (view.h - row_h) / 2), true);
                 }
             }
         }
-        p.rect({r.x + 20, r.y + 52, r.w - 40, 1}, t.line());
+        p.rect({head.x, r.y + metrics::panel_header_h, head.w, 1}, t.line());
         if (songs.empty()) {
             drag_from_ = drag_slot_ = settle_idx_ = -1;
             dragging_ = false;
@@ -435,21 +437,25 @@ namespace lyren {
             } else if (hot > 0 && on_k < 1.f) {
                 p.rect(row.inset(2), t.fill(hot * (1.f - on_k)), t.radius_s());
             }
-            const Rect thumb{row.x + 10, row.y + 9, 36, 36};
+            const Rect thumb{row.x + (metrics::panel_inset - 8), row.y + 9, 36, 36};
             cover(ui, thumb, track.cover, t.radius_s());
-            const float text_w = std::max(0.f, row.w - 58 - (pointed || hot > 0.01f || on || on_k > 0.01f ? 44 : 12));
-            p.text(row.x + 58, row.y + 23, track.title, t.style(type::label, t.text.mix(t.accent, on_k), on ? text::medium : 0), text_w);
-            p.text(row.x + 58, row.y + 41, track.artist, t.style(type::caption, t.text_dim), text_w);
+            const float action_cx = close.x + close.w * 0.5f;
+            const float tx = thumb.right() + 12;
+            const float text_right = pointed || hot > 0.01f || on || on_k > 0.01f ? action_cx - 20 : head.right();
+            const float text_w = std::max(0.f, text_right - tx);
+            const auto [b1, b2] = two_line_baselines(p, row, t.fs(type::label), t.fs(type::caption), 4.f);
+            p.text(tx, b1, track.title, t.style(type::label, t.text.mix(t.accent, on_k), on ? text::medium : 0), text_w);
+            p.text(tx, b2, track.artist, t.style(type::caption, t.text_dim), text_w);
             if (hot > 0.01f) {
                 Fade fade(p, hot);
                 ui::Enabled reachable(ui, pointed, 1.f);
-                if (ui.icon_button(remove_id, {row.right() - 38, row.y + 13, 28, 28}, "x", 14, false, lyren::tr("Remove"))) {
+                if (ui.icon_button(remove_id, {action_cx - 14, row.y + (row.h - 28) * 0.5f, 28, 28}, "x", 14, false, lyren::tr("Remove"))) {
                     remove = i;
                 }
             }
             if (on_k > 0.01f && hot < 0.99f) {
                 Fade fade(p, on_k * (1.f - hot));
-                live_equalizer(ui, ui.id("playing"), {row.right() - 31, row.y + 20, 14, 14}, t.accent);
+                live_equalizer(ui, ui.id("playing"), {action_cx - 7, row.y + (row.h - 14) * 0.5f, 14, 14}, t.accent);
             }
             if (interactive) {
                 const auto row_it = ui.interact(row_id, row);

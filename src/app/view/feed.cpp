@@ -280,9 +280,7 @@ namespace lyren {
                         live_equalizer(ui, ui.id("eq"), ui::center(knob, 13, 13), t.accent);
                     }
                     if (eq_k < 0.99f) {
-                        Rect glyph = ui::center(knob, 12, 12);
-                        glyph.x += 1;
-                        p.icon("play-fill", glyph, t.accent.with_alpha(1.f - eq_k));
+                        p.icon("play-fill", ui::center(knob, 12, 12), t.accent.with_alpha(1.f - eq_k));
                     }
                 } else {
                     p.icon("chevron-right", ui::center(knob, 16, 16), t.text_dim.mix(t.text, hot));

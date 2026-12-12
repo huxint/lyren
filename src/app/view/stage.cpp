@@ -282,14 +282,15 @@ namespace lyren {
 
         // From the console to a small cover the text stays beside it. To a large one the cover lifts and grows with the
         // rising sheet, and the text sets off once the cover clears its space.
-        const Caption in_console{console.caption.x, small.y + 19, t.fs(type::body), t.fs(type::caption), 19, console.caption.w};
+        const auto [console_b1, console_b2] = two_line_baselines(p, small, t.fs(type::body), t.fs(type::caption), 4.f);
+        const Caption in_console{console.caption.x, console_b1, t.fs(type::body), t.fs(type::caption), console_b2 - console_b1, console.caption.w};
         const float rise = std::lerp(np, 1 - (1 - np) * (1 - np), 0.35f * under), grow = std::lerp(np, np * np, 0.45f * under);
         const float size = std::lerp(small.w, staged.w, grow);
         const Rect cover{std::lerp(small.x, staged.x, rise), std::lerp(small.bottom(), staged.bottom(), rise) - size, size, size};
         const float late = smooth01((np - 0.35f) / 0.65f), f = std::lerp(np, late, under);
         Caption cap = in_console.mix(on_stage, f);
         cap.x = std::lerp(cover.right() + std::lerp(12.f, 20.f, np) + (on_stage.x - beside.x) * np, std::lerp(in_console.x, on_stage.x, late), under);
-        cap.y = std::lerp(cover.y + std::lerp(20.f, 24.f, np) + (on_stage.y - beside.y) * np, std::lerp(in_console.y, on_stage.y, late), under);
+        cap.y = std::lerp(cover.y + std::lerp(console_b1 - small.y, 24.f, np) + (on_stage.y - beside.y) * np, std::lerp(in_console.y, on_stage.y, late), under);
 
         // The larger the cover, the higher it floats over the stage.
         const float depth = smooth01((size - 64) / 136);
@@ -408,7 +409,7 @@ namespace lyren {
             const float x = cap.x + dx, y = cap.y + dy, k = cap.sub / t.fs(type::lead);
             const bool likes = provider(song).capabilities.likes;
             const float title_w = line(x, y, song.title, cap.title, t.fs(type::display), t.text, cap.w - (likes ? 40 : 0), f > 0.5f ? text::semibold : text::medium);
-            const float artist_w = line(x, y + cap.gap, song.artist, cap.sub, t.fs(type::lead), t.text_dim, cap.w);
+            const float artist_w = line(x, y + cap.gap, song.artist, cap.sub, t.fs(type::lead), t.text_dim, cap.w - (likes ? 40.f * (1.f - f) : 0.f));
             if (live) {
                 text_w = std::max(title_w, artist_w);
             }
@@ -464,13 +465,16 @@ namespace lyren {
                     p.rect({x, std::round(format_y + 3), fw, 1}, ink.with_alpha(0.6f * fhot));
                 }
             }
-            // The heart follows the title.
+            // In the console the heart locks vertically onto the player bar's centreline at the right edge of the info
+            // column; as the stage rises it glides up beside the enlarged song title.
             if (!likes || extras <= 0.01f) {
                 return;
             }
             Fade calm(p, extras);
             const float heart_px = std::lerp(16.f, 20.f, f);
-            const Rect at{x + std::min(title_w + 8, cap.w - 32), y - 0.35f * cap.title - 16, 32, 32};
+            const float hx = std::lerp(cap.x + cap.w - 32, x + std::min(title_w + 8, cap.w - 32), f);
+            const float hy = std::lerp(small.y + (small.h - 32) * 0.5f, cap_center_y(y, cap.title) - 16, f);
+            const Rect at{hx, hy, 32, 32};
             if (live && settled && (!fullscreen_ || chrome_ > 0.01f)) {
                 heart(ui, ui.id("np-like"), at, song, heart_px);
                 return;
@@ -581,7 +585,7 @@ namespace lyren {
         const float expand = std::clamp(k, 0.f, 1.f);
         const float container_a = smooth01(k / 0.3f);
         const Rect frame = expand >= 0.999f ? window : mix(origin, window, expand);
-        const float rad = std::lerp(t.radius_l(), ui.window_radius, expand);
+        const float rad = std::lerp(t.radius_sheet(), ui.window_radius, expand);
         if (expand < 0.999f) {
             p.rect(window, ui::Color{0, 0, 0, 0.32f * expand}, ui.window_radius);
         }

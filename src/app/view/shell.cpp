@@ -371,6 +371,25 @@ namespace lyren {
         }
     }
 
+    float Shell::sidebar_width(ui::Ui &ui, float total_w) {
+        // A small dead band keeps resizing near the breakpoint from repeatedly folding the sidebar.
+        if (total_w < 888) {
+            compact_ = true;
+        } else if (total_w > 912) {
+            compact_ = false;
+        }
+        const float target_panel_w = SidePanel::width(panel.kind(), ui.width);
+        const float page_if_expanded = total_w - metrics::sidebar_w - metrics::shell_gap - target_panel_w;
+        if (compact_ || (target_panel_w > 0.f && page_if_expanded < 468.f)) {
+            side_compact_ = true;
+        } else if (!compact_ && (target_panel_w <= 0.f || page_if_expanded > 492.f)) {
+            side_compact_ = false;
+        }
+        side_w_ = ui.spring(ui.id("side-w"), side_compact_ ? metrics::rail_w : metrics::sidebar_w, 280);
+        side_w_ready_ = true;
+        return side_w_;
+    }
+
     void Shell::draw(ui::Ui &ui, Rect area, const ui::Theme &stage_theme) {
         stage_theme_ = &stage_theme;
         const auto &t = ui.theme();
@@ -387,24 +406,12 @@ namespace lyren {
         }
 
         const Rect strip = ui::cut_bottom(area, PlayerBar::height);
-        // A small dead band keeps resizing near the breakpoint from repeatedly folding the sidebar.
-        if (area.w < 888) {
-            compact_ = true;
-        } else if (area.w > 912) {
-            compact_ = false;
-        }
         sync_stage_comments();
-        const float target_panel_w = SidePanel::width(panel.kind(), ui.width);
-        const float page_if_expanded = area.w - 220.f - 8.f - target_panel_w;
-        if (compact_ || (target_panel_w > 0.f && page_if_expanded < 468.f)) {
-            side_compact_ = true;
-        } else if (!compact_ && (target_panel_w <= 0.f || page_if_expanded > 492.f)) {
-            side_compact_ = false;
-        }
-        const Rect side = ui::cut_left(area, ui.spring(ui.id("side-w"), side_compact_ ? 64 : 220, 280));
-        ui::cut_right(area, 8);
+        const float sw = std::exchange(side_w_ready_, false) ? side_w_ : sidebar_width(ui, area.w);
+        const Rect side = ui::cut_left(area, sw);
+        ui::cut_right(area, metrics::shell_gap);
         // The panel beside the page slides in from the right.
-        const float panel_w = ui.spring(ui.id("panel-w"), target_panel_w, 320);
+        const float panel_w = ui.spring(ui.id("panel-w"), SidePanel::width(panel.kind(), ui.width), 320);
         const Rect slot = panel_w > 0.5f ? ui::cut_right(area, panel_w) : Rect{};
 
         // The now-playing stage comes up over the whole window; once it covers it the sidebar and page are not drawn.
@@ -416,7 +423,7 @@ namespace lyren {
             page(ui, area);
             chrome.sidebar(ui, side);
         }
-        Rect stage_page{side.x + 8, area.y, area.right() - side.x - 8, area.h};
+        Rect stage_page{side.x + metrics::shell_gap, area.y, area.right() - side.x - metrics::shell_gap, area.h};
         const float wide = stage.fit(ui, stage_page);
         if (up > 0) {
             UseTheme on_stage(ui, stage_theme);
@@ -452,14 +459,14 @@ namespace lyren {
             last_page_ = on;
         }
         // The page is an architectural sheet with a whisper wash of its own colour at the top.
-        p.rect(area, t.surface, t.radius_l(), t.surface_edge(1.1f), 1);
+        p.rect(area, t.surface, t.radius_sheet(), t.surface_edge(1.1f), 1);
         const float enter = ui.progress(browser.entered, browser.peer_switch ? 180.f : ui::pace::glide);
         if (on != Page::search && on != Page::settings && on != Page::profile && on != Page::recommend && on != Page::stats) {
             const float hue = pages.hue(ui);
             const ui::Color tint = hue >= 0 ? ui::hsl(hue, 0.45f, 0.5f) : t.accent;
             const float wash = ((hue < 0 && t.neutral_accent) ? (t.dark ? 0.04f : 0.03f) : (t.dark ? 0.075f : 0.055f)) * pages.wash_scale(ui);
             if (wash > 0.001f) {
-                p.gradient({area.x, area.y, area.w, 240}, tint.with_alpha(wash * enter), tint.with_alpha(0), t.radius_l());
+                p.gradient({area.x, area.y, area.w, 240}, tint.with_alpha(wash * enter), tint.with_alpha(0), t.radius_sheet());
             }
         }
         ui.push_clip(area);
@@ -545,7 +552,7 @@ namespace lyren {
             const auto reset_lbl = lyren::tr("Reset");
             const float reset_w = modified ? u.button_width(reset_lbl, true) : 0.f;
             if (modified) {
-                const Rect reset_r{r.right() - 40 - reset_w, r.y + 1, reset_w, 28};
+                const Rect reset_r{r.right() - 36 - reset_w, r.y + 1, reset_w, 28};
                 if (u.button(u.id("sc-reset"), reset_r, reset_lbl, ui::ButtonKind::ghost, "rotate-ccw")) {
                     st.recording.reset();
                     std::inplace_vector<SettingChange, 20> defaults;

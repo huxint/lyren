@@ -47,7 +47,7 @@ namespace lyren {
         const Source source = *sign_in.source;
         const bool imported = provider(source).capabilities.session_import;
         ui.resize_modal(imported ? 540 : 400, std::min(imported ? 600.f : 540.f, ui.height - 40));
-        if (ui.icon_button(ui.id("login-back"), {r.x - 8, r.y - 2, 32, 32}, "arrow-left", 18, false, lyren::tr("Back"))) {
+        if (ui.icon_button(ui.id("login-back"), {r.x - 8, r.y, 30, 30}, "arrow-left", 16, false, lyren::tr("Back"))) {
             return accounts_.cancel();
         }
         if (imported) {

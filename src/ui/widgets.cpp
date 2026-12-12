@@ -46,7 +46,7 @@ namespace lyren::ui {
         const TextStyle st = t.style(type::label, fg, text::medium);
         const auto *sh = label.empty() ? nullptr : &p_->shape(label, st);
         const float tw = sh ? sh->width * st.size : 0.f, iw = icon.empty() ? 0 : label.empty() ? 16 : 22;
-        const float x = r.x + (r.w - tw - iw) / 2;
+        const float x = r.x + (r.w - tw - iw) / 2 - (!icon.empty() && sh ? 2.f : 0.f);
         if (!icon.empty()) {
             p_->icon(icon, {x, r.y + (r.h - 16) / 2, 16, 16}, fg);
         }
@@ -61,7 +61,7 @@ namespace lyren::ui {
 
     float Ui::button_width(std::string_view label, bool icon) {
         const float w = p_->measure(label, theme_->style(type::label, {}, text::medium));
-        return std::round(w + (icon ? 22 : 0) + (label.empty() ? 18 : 36));
+        return std::round(w + (icon ? 22 : 0) + (label.empty() ? 18 : icon ? 32 : 36));
     }
 
     bool Ui::icon_button(Id id, Rect r, std::string_view icon, float icon_size, bool active, std::string_view tip) {

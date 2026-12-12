@@ -134,30 +134,29 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const float art = compact ? 36.f : C::art;
-        const Rect thumb{r.x + C::inset, r.y + (compact ? 12.f : 16.f), art, art};
+        const Rect thumb{r.x + C::inset, r.y + (metrics::panel_header_h - art) * 0.5f, art, art};
         static constexpr std::array placeholders = {"music", "disc-album", "list-music", "message-square"};
         cover(ui, thumb, thread().cover, t.radius_s(), placeholders[static_cast<size_t>(thread().subject)]);
 
-        const Rect close{r.right() - C::inset - C::btn + 6, thumb.y + (art - C::btn) / 2, C::btn, C::btn};
+        const Rect close = panel_close_rect(r);
         const float tx = thumb.right() + 12;
         const float tw = std::max(0.f, close.x - tx - C::gap);
-        const float title_h = std::ceil(t.fs(type::lead) * 1.4f), sub_h = std::ceil(t.fs(type::caption) * 1.45f);
-        const float ty = thumb.y + (art - title_h - sub_h - 1) / 2;
         if (tw > 0) {
-            ui.label({tx, ty, tw, title_h}, thread().title, t.style(type::lead, t.text, text::semibold));
+            const auto [b1, b2] = two_line_baselines(p, thumb, t.fs(type::lead), t.fs(type::caption), 3.f);
+            p.text(tx, b1, thread().title, t.style(type::lead, t.text, text::semibold), tw);
             std::string sub(lyren::tr(platform(thread().source).name));
             const Feed &shown = thread().feeds[thread().tab]->page ? *thread().feeds[thread().tab] : *thread().feeds[1 - thread().tab];
             if (shown.page || shown.total > 0) {
                 sub += ", " + lyren::trf("{} comments", std::string_view(grouped(shown.total)));
             }
-            ui.label({tx, ty + title_h + 1, tw, sub_h}, sub, t.style(type::caption, t.text_dim, text::tabular_nums));
+            p.text(tx, b2, sub, t.style(type::caption, t.text_dim, text::tabular_nums), tw);
         }
         if (ui.icon_button(ui.id("comments-close"), close, "x", C::icon, false, lyren::tr("Close"))) {
             shell_.panel.show(SidePanel::Kind::none);
         }
 
         const float tab_h = 36;
-        const Rect bar{r.x + C::inset, thumb.bottom() + (compact ? 6.f : 10.f), std::max(0.f, r.w - C::inset * 2), tab_h};
+        const Rect bar{r.x + C::inset, r.y + metrics::panel_header_h + (compact ? 2.f : 4.f), std::max(0.f, r.w - C::inset * 2), tab_h};
         const bool sortable = provider(thread().source).capabilities.comment_sort;
         std::inplace_vector<std::string_view, 2> labels;
         labels.push_back(lyren::tr(sortable ? "Popular" : "Comments"));
@@ -185,8 +184,9 @@ namespace lyren {
         using C = CommentStyle;
         auto &p = ui.painter();
         const auto &t = ui.theme();
-        const Rect bar{r.x + C::inset, r.y + C::padding - 4, std::max(0.f, r.w - C::inset * 2), C::btn};
-        if (ui.icon_button(ui.id("replies-back"), {bar.x - 6, bar.y, C::btn, C::btn}, "chevron-left", C::icon + 2, false, lyren::tr("Back"))) {
+        const Rect close = panel_close_rect(r);
+        const Rect bar{r.x + C::inset, close.y, std::max(0.f, r.w - C::inset * 2), close.h};
+        if (ui.icon_button(ui.id("replies-back"), {bar.x - 6, bar.y, C::btn, C::btn}, "chevron-left", C::icon, false, lyren::tr("Back"))) {
             thread().replies.reset();
             thread().tab_since = ui.now;
             back_slide_at_ = ui.now;
@@ -199,31 +199,30 @@ namespace lyren {
         const float hw = std::ceil(p.measure(heading, head_style));
         ui.label({bar.x + C::btn, bar.y, hw + 1, bar.h}, heading, head_style);
         if (total > 0) {
-            ui.label({bar.x + C::btn + hw + C::gap, bar.y + 1, 80, bar.h}, grouped(total), t.style(type::caption, t.faint(), text::tabular_nums));
+            p.text(bar.x + C::btn + hw + C::gap, text_baseline_in(p, bar, head_style.size), grouped(total), t.style(type::caption, t.faint(), text::tabular_nums), 80);
         }
         {
             ui::Enabled ready(ui, !reply->feed->loading);
-            if (ui.icon_button(ui.id("comments-refresh"), {bar.right() - C::btn * 2 - C::small_gap + 6, bar.y, C::btn, C::btn}, "refresh-cw", C::small_icon, false,
-                               lyren::tr("Refresh"))) {
+            if (ui.icon_button(ui.id("comments-refresh"), {close.x - C::btn - C::small_gap, close.y, C::btn, C::btn}, "refresh-cw", C::small_icon, false, lyren::tr("Refresh"))) {
                 reply->feed = std::make_shared<Feed>();
                 comments_.load_replies(reply);
             }
         }
-        if (ui.icon_button(ui.id("comments-close"), {bar.right() - C::btn + 6, bar.y, C::btn, C::btn}, "x", C::icon, false, lyren::tr("Close"))) {
+        if (ui.icon_button(ui.id("comments-close"), close, "x", C::icon, false, lyren::tr("Close"))) {
             shell_.panel.show(SidePanel::Kind::none);
         }
 
-        const float ry = bar.bottom() + 10;
-        const float tx = bar.x + 24 + 10;
+        const float ry = r.y + metrics::panel_header_h + 6;
+        const float tx = bar.x + C::avatar + 12;
         const float tw = std::max(0.f, bar.right() - tx);
-        cover(ui, {bar.x, ry + 1, 24, 24}, reply->root.avatar, 12, "user");
+        cover(ui, {bar.x, ry + 1, C::avatar, C::avatar}, reply->root.avatar, C::avatar / 2, "user");
         const auto name_style = t.style(type::label, t.text, text::medium);
         const float nw = std::min(std::ceil(p.measure(reply->root.user, name_style)) + 1, tw);
         if (nw > 0) {
             ui.label({tx, ry, nw, 22}, reply->root.user, name_style);
         }
         if (const float time_x = tx + nw + C::gap; time_x < bar.right() && !reply->root.time.empty()) {
-            ui.label({time_x, ry + 1, bar.right() - time_x, 22}, reply->root.time, t.style(type::micro, t.faint()));
+            p.text(time_x, text_baseline_in(p, {tx, ry, tw, 22}, name_style.size), reply->root.time, t.style(type::micro, t.faint()), bar.right() - time_x);
         }
         const float line_h = std::round(t.fs(type::label) * 1.55f);
         const std::string_view root_preview = utf8::truncate_bytes(reply->root.text, C::preview_limit);
@@ -244,7 +243,7 @@ namespace lyren {
             ui.label({tx, y, tw, line_h}, line, t.style(type::label, t.text_dim));
             y += line_h;
         }
-        y += 12;
+        y = std::max(y, ry + C::avatar + 2) + 12;
         p.rect({r.x + C::inset, y, std::max(0.f, r.w - C::inset * 2), 1}, t.line());
         return y + 1 - r.y;
     }
@@ -459,8 +458,8 @@ namespace lyren {
                 const float tool_w = std::max(0.f, left_w - count_w);
                 if (sung && tool_w > C::small_icon + 16) {
                     const auto quote_label = lyren::tr("Quote lyric");
-                    const float qw = std::min(tool_w, std::ceil(p.measure(quote_label, t.style(type::caption, {}))) + C::small_icon + C::gap * 2 + 4);
-                    const Rect qbtn{foot.x - 4, foot.y + (footer_h - 26) / 2, qw, 26};
+                    const float qw = std::min(tool_w + 6.f, std::ceil(p.measure(quote_label, t.style(type::caption, {}))) + C::small_icon + C::gap * 2 + 4);
+                    const Rect qbtn{foot.x - 6, foot.y + (footer_h - 26) / 2, qw, 26};
                     const auto qid = ui.id("comment-quote-lyric");
                     const auto it = ui.interact(qid, qbtn);
                     if (it.hovered) {
@@ -717,8 +716,7 @@ namespace lyren {
         const float mx = tx + name_w + C::gap;
         if (!c.time.empty() && mx < meta_right) {
             const auto time_style = t.style(type::micro, t.faint());
-            const float tw_time = std::min(std::ceil(p.measure(c.time, time_style)) + 1, meta_right - mx);
-            ui.label({mx, top + 1, tw_time, ident_h}, c.time, time_style);
+            p.text(mx, text_baseline_in(p, {tx, top, name_w, ident_h}, name_style.size), c.time, time_style, meta_right - mx);
         }
 
         if (!c.user_id.empty() && caps.profiles) {

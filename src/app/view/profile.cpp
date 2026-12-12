@@ -23,7 +23,7 @@ namespace lyren {
     namespace {
         // The page is an editorial column: the main content and, when there is room for both, a framed studio rail beside it.
         constexpr float rail_gap = 32, rail_min = 276, rail_max = 324, page_w = PostFeed::column + rail_gap + rail_max;
-        constexpr float tabs_h = 38, sticky_h = 52, section_gap = 20;
+        constexpr float tabs_h = 38, sticky_h = metrics::sticky_h, section_gap = 20;
         // The head: the picture's diameter, the room around a count for its hover pill, and how much of a long
         // signature is worth wrapping for the two lines that show.
         constexpr float face_wide = 104, face_compact = 72, stat_pad = 10, stat_gap = 4;
@@ -53,7 +53,7 @@ namespace lyren {
         }
 
         float studio_card_radius(const ui::Theme &t) {
-            return t.radius_l() * 0.8f;
+            return t.radius_sheet();
         }
 
         void skeleton_list(ui::Ui &ui, float x, float y, float w, size_t count, float row_h, float thumb, float thumb_r) {
@@ -196,7 +196,7 @@ namespace lyren {
             }
         }
         const Profile &who = patched ? *patched : *page->info;
-        Rect body = r.inset(r.w >= 760 ? 36.f : r.w < 480 ? 16.f : 24.f, 0);
+        Rect body = r.inset(r.w < 680 ? 20.f : 32.f, 0);
         if (body.w > page_w) {
             body = ui::center(body, page_w, body.h);
         }
@@ -212,7 +212,7 @@ namespace lyren {
         // Anchored to the viewport's top edge with matching corner radii so scrolling never pokes square corners outside
         // the rounded page sheet.
         const Rect clip = ui.clip();
-        const float corner = t.radius_l();
+        const float corner = t.radius_sheet();
         if (const float scroll_fade = 1 - smooth01(off / 200); scroll_fade > 0.01f) {
             const float shift = std::min(off * 0.22f, 44.f);
             const float full_h = header_h_ > 0 ? header_h_ + tabs_h : 228.f;
@@ -309,7 +309,7 @@ namespace lyren {
         Fade fade(p, in);
 
         const float d = ui.spring(ui.id("profile-face-d"), compact ? face_compact : face_wide, 280);
-        const Rect face{r.x, r.y + 24, d, d};
+        const Rect face{r.x, r.y + metrics::page_top, d, d};
         {
             const ui::Id fid = ui.id("profile-face");
             const auto it = ui.interact(fid, face);
@@ -623,9 +623,8 @@ namespace lyren {
             } else {
                 rolling_count(ui, ui::sub_id(id, 0xc7), value, stat.value, stat_number, number);
             }
-            // A pixel down, so the smaller name stands on the number's baseline.
             if (const float label_w = slot.right() - stat_pad - value.right() - 6; label_w > 0) {
-                ui.label({value.right() + 6, y + 1, label_w, h}, stat.label, t.style(type::label, t.text_dim.mix(t.text, 0.55f * hot)));
+                p.text(value.right() + 6, text_baseline_in(p, value, number.size), stat.label, t.style(type::label, t.text_dim.mix(t.text, 0.55f * hot)), label_w);
             }
             x += stat.w + stat_gap;
         }
@@ -1154,15 +1153,14 @@ namespace lyren {
                 live_equalizer(ui, ui::sub_id(id, 1), ui::center(art, 13, 13), white);
             }
             if (const float icon_a = veil * (1.f - eq_a); icon_a > 0.01f) {
-                Rect glyph = ui::center(art, 13, 13);
-                glyph.x += on && playback_.playing() ? 0 : 1;
-                p.icon(on && playback_.playing() ? "pause-fill" : "play-fill", glyph, white.with_alpha(icon_a));
+                p.icon(on && playback_.playing() ? "pause-fill" : "play-fill", ui::center(art, 13, 13), white.with_alpha(icon_a));
             }
         }
         const float time_w = show_time && track.duration > 0 ? 48.f : 0.f;
         const float tx = art.right() + 12, tw = std::max(0.f, row.right() - tx - time_w - (time_w > 0 ? 12.f : 8.f));
-        p.text(tx, row.y + (rank > 0 ? 23.f : 22.f), track.title, t.style(type::label, t.text.mix(t.accent, on_k), text::medium), tw);
-        p.text(tx, row.y + (rank > 0 ? 41.f : 40.f), track.artist, t.style(type::caption, t.text_dim), tw);
+        const auto [b1, b2] = two_line_baselines(p, row, t.fs(type::label), t.fs(type::caption), 4.f);
+        p.text(tx, b1, track.title, t.style(type::label, t.text.mix(t.accent, on_k), text::medium), tw);
+        p.text(tx, b2, track.artist, t.style(type::caption, t.text_dim), tw);
         if (time_w > 0) {
             ui.label({row.right() - time_w - 8, row.y, time_w, row.h}, mmss(track.duration), t.style(type::caption, t.faint(), text::tabular_nums), Align::right);
         }

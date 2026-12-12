@@ -306,11 +306,11 @@ namespace lyren {
 
             float tools_left = c.duration.x - 4;
             if (!ordering && !tracks.empty()) {
-                const float sel_x = c.duration.x - 32;
-                if (ui.icon_button(ui.id("select-songs"), {sel_x, head.y + (head.h - 28) / 2, 28, 28}, "square-check", 15, false, lyren::tr("Select songs"))) {
+                const Rect sel_r = ui::center(c.like, 28, 28);
+                if (ui.icon_button(ui.id("select-songs"), sel_r, "square-check", 16, false, lyren::tr("Select songs"))) {
                     toggle_selecting();
                 }
-                const float filter_right = sel_x - 4;
+                const float filter_right = sel_r.x - 4;
                 const ui::Id filter_id = ui.id("track-filter");
                 if (!choosing && std::exchange(filter_focus_, false)) {
                     ui.focus = filter_id;
@@ -338,7 +338,7 @@ namespace lyren {
                 if (box_a < 0.99f) {
                     Fade btn_fade(p, 1.f - box_a);
                     ui::Enabled btn_live(ui, !choosing && !want_filter && box_a < 0.5f, 1.f);
-                    if (ui.icon_button(ui.id("open-filter"), {filter_right - 28, head.y + (head.h - 28) / 2, 28, 28}, "search", 15, false, lyren::tr("Filter songs"))) {
+                    if (ui.icon_button(ui.id("open-filter"), {filter_right - 28, head.y + (head.h - 28) / 2, 28, 28}, "search", 16, false, lyren::tr("Filter songs"))) {
                         filter_open_ = filter_focus_ = true;
                     }
                 }
@@ -736,7 +736,7 @@ namespace lyren {
         const float pick_k = ui.anim_zero(ui::sub_id(row_id, 0x60), picking ? 1.f : 0.f, pace::quick);
         const float chosen_k = ui.anim_zero(ui::sub_id(row_id, 0x61), chosen ? 1.f : 0.f, pace::quick);
         if (ordering) {
-            p.icon("grip-vertical", ui::center(c.index, 15, 15), t.text_dim.mix(t.text, hot));
+            p.icon("grip-vertical", ui::center(c.index, 16, 16), t.text_dim.mix(t.text, hot));
         } else {
             if (pick_k > 0.01f) {
                 p.icon(chosen ? "square-check" : "square", ui::center(c.index, 18, 18), t.text_dim.mix(t.accent, chosen_k).with_alpha(pick_k));
@@ -746,7 +746,7 @@ namespace lyren {
                     Fade fade(p, play_a);
                     ui::Enabled live(ui, !picking && pointed, 1.f);
                     if (draggable) {
-                        p.icon("grip-vertical", {r.x + 6, r.y + (r.h - 14) / 2, 12, 14}, t.faint());
+                        p.icon("grip-vertical", {r.x + 2, r.y + (r.h - 14) / 2, 12, 14}, t.faint());
                     }
                     if (ui.icon_button(play_id, ui::center(c.index, 30, 30), on && playback_.playing() ? "pause-fill" : "play-fill", 14)) {
                         if (playback_.is_current(track)) {
@@ -772,16 +772,18 @@ namespace lyren {
         cover(ui, art, track.cover, t.radius_s());
         const float tx = art.right() + 14, tw = std::max(0.f, c.title.right() - tx - 8);
         const auto title = t.style(type::body, t.text.mix(t.accent, on_k), on ? text::medium : 0);
+        const auto sub_style = t.style(type::caption, t.text_dim);
         const auto alias_style = t.style(type::body, t.faint());
         constexpr std::string_view open_p = " (", close_p = ")";
-        const float mid_y = r.y + 25 - p.ascent(title.size) * 0.5f;
+        const auto [b1, b2] = two_line_baselines(p, r, title.size, sub_style.size, 4.f);
+        const float mid_y = cap_center_y(b1, title.size);
 
         const auto vip_style = t.style(type::micro, t.text_dim, text::semibold);
         const float vip_h = std::round(vip_style.size * 1.34f);
         const float vip_w = track.paid ? std::ceil(p.measure("VIP", vip_style)) + 10 : 0.f;
         const float vip_reserve = track.paid && tw > vip_w + 36 ? vip_w + 7 : 0.f;
         const float lim = std::max(0.f, tw - vip_reserve);
-        const float w = p.text(tx, r.y + 25, track.title, title, lim);
+        const float w = p.text(tx, b1, track.title, title, lim);
         float after_x = tx + w;
         if (!track.alias.empty() && after_x + 24 < tx + lim) {
             const float rem = tx + lim - after_x;
@@ -789,12 +791,12 @@ namespace lyren {
             const float alias_w = p.measure(track.alias, alias_style);
             const float close_w = p.measure(close_p, alias_style);
             float ax = after_x;
-            ax += p.text(ax, r.y + 25, open_p, alias_style, rem);
+            ax += p.text(ax, b1, open_p, alias_style, rem);
             if (open_w + alias_w + close_w <= rem) {
-                ax += p.text(ax, r.y + 25, track.alias, alias_style);
-                ax += p.text(ax, r.y + 25, close_p, alias_style);
+                ax += p.text(ax, b1, track.alias, alias_style);
+                ax += p.text(ax, b1, close_p, alias_style);
             } else if (rem > open_w) {
-                ax += p.text(ax, r.y + 25, track.alias, alias_style, rem - open_w);
+                ax += p.text(ax, b1, track.alias, alias_style, rem - open_w);
             }
             after_x = ax;
         }
@@ -806,10 +808,10 @@ namespace lyren {
 
         float sub_x = tx;
         if (pins_.is_pinned(track)) {
-            p.icon("pin", {sub_x, r.y + 33, 11, 11}, pins_.is_cached(track) ? t.accent.with_alpha(0.85f) : t.faint());
+            p.icon("pin", {sub_x, std::round(cap_center_y(b2, sub_style.size) - 5.5f), 11, 11}, pins_.is_cached(track) ? t.accent.with_alpha(0.85f) : t.faint());
             sub_x += 15;
         }
-        p.text(sub_x, r.y + 43, track.artist, t.style(type::caption, t.text_dim), std::max(0.f, tx + tw - sub_x));
+        p.text(sub_x, b2, track.artist, sub_style, std::max(0.f, tx + tw - sub_x));
         if (c.album.w > 0) {
             if (const float album_a = smooth01((album_k - 0.15f) / 0.85f); album_a > 0.01f) {
                 Fade af(p, album_a);

@@ -34,7 +34,7 @@ namespace lyren {
         float tab_enter(ui::Ui &ui, ui::Rect &content) const;
 
     private:
-        static constexpr float sticky_bar_h = 48.f;
+        static constexpr float sticky_bar_h = 52.f;
         struct CoverMorph {
             bool active = false;
             float k = 1.f;

@@ -36,12 +36,13 @@ namespace lyren {
         Fade under_stage(p, std::clamp(1.f - covered * 2.5f, 0.f, 1.f));
         ui::Enabled reachable(ui, covered <= 0.2f, 1);
         Rect r = bar;
-        const Rect nav = ui::cut_left(r, 64);
+        constexpr float ctl_h = 30;
+        const Rect nav = ui::cut_left(r, 70);
         {
             const bool can = browser_.can_go_back() || shell_.stage.open();
             Fade fade(p, ui.anim(ui.id("back-en"), can ? 1.f : 0.28f, pace::quick));
             ui::Enabled possible(ui, can, 1.f);
-            if (ui.icon_button(ui.id("back"), {nav.x + 2, bar.y + (bar.h - 28) / 2, 28, 28}, "chevron-left", 18, false, lyren::tr("Back"))) {
+            if (ui.icon_button(ui.id("back"), {nav.x, bar.y + (bar.h - ctl_h) / 2, ctl_h, ctl_h}, "chevron-left", 16, false, lyren::tr("Back"))) {
                 shell_.back();
             }
         }
@@ -49,7 +50,7 @@ namespace lyren {
             const bool can = browser_.can_go_forward() && !shell_.stage.open();
             Fade fade(p, ui.anim(ui.id("forward-en"), can ? 1.f : 0.28f, pace::quick));
             ui::Enabled possible(ui, can, 1.f);
-            if (ui.icon_button(ui.id("forward"), {nav.x + 32, bar.y + (bar.h - 28) / 2, 28, 28}, "chevron-right", 18, false, lyren::tr("Forward"))) {
+            if (ui.icon_button(ui.id("forward"), {nav.x + 32, bar.y + (bar.h - ctl_h) / 2, ctl_h, ctl_h}, "chevron-right", 16, false, lyren::tr("Forward"))) {
                 shell_.forward();
             }
         }
@@ -66,7 +67,7 @@ namespace lyren {
         platform_w = std::min(136.f, std::ceil(platform_w));
         const auto *active_entry = env_.providers.entry(browser_.active(), browser_.active_key().instance);
         const std::string_view active_short = active_entry ? lyren::tr(active_entry->short_name) : lyren::tr(platform(browser_.active()).short_name);
-        const Rect selector = ui::center(ui::cut_left(r, platform_w + 57), platform_w + 57, 30);
+        const Rect selector = ui::center(ui::cut_left(r, platform_w + 57), platform_w + 57, ctl_h);
         const ui::Id platform_id = ui.id("platform");
         const auto picked = ui.interact(platform_id, selector);
         if (picked.hovered) {
@@ -77,7 +78,7 @@ namespace lyren {
         p.rect(pill, t.fill(1 + 0.85f * hot), t.round(pill.h));
         p.icon(platform(browser_.active()).logo, {pill.x + 9, pill.y + (pill.h - 16) / 2, 16, 16}, t.text_dim.mix(t.text, hot));
         ui.label({pill.x + 31, pill.y, platform_w + 1, pill.h}, active_short, name_style);
-        p.icon("chevron-down", {pill.right() - 20, pill.y + (pill.h - 10) / 2, 10, 10}, t.text_dim.mix(t.text, hot));
+        p.icon("chevron-down", {pill.right() - 21, pill.y + (pill.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
         if (picked.clicked) {
             std::vector<ui::MenuItem> items;
             for (const auto &entry : entries) {
@@ -99,17 +100,17 @@ namespace lyren {
         }
         ui::cut_left(r, 8);
 
-        const Rect settings = ui::cut_right(r, 38);
+        const Rect settings = ui::cut_right(r, 36);
         const bool on_settings = browser_.route().page == Page::settings;
         const bool has_update = shell_.updates.has_update();
-        const Rect settings_btn = ui::center(settings, 30, 30);
+        const Rect settings_btn = ui::center(settings, ctl_h, ctl_h);
         SmallText<64> settings_tip_buf;
         std::string_view settings_tip = lyren::tr("Settings");
         if (has_update) {
             settings_tip_buf = small_trf<64>("Update available: v{}", shell_.updates.latest());
             settings_tip = settings_tip_buf;
         }
-        if (ui.icon_button(ui.id("settings"), settings_btn, "settings", 17, on_settings, settings_tip)) {
+        if (ui.icon_button(ui.id("settings"), settings_btn, "settings", 16, on_settings, settings_tip)) {
             if (on_settings) {
                 shell_.back();
             } else {
@@ -120,21 +121,21 @@ namespace lyren {
             p.rect({settings_btn.right() - 7, settings_btn.y + 3, 6, 6}, t.accent, 3);
         }
         if (any_accounts) {
-            const Rect account = ui::cut_right(r, 38);
+            const Rect account = ui::cut_right(r, 36);
             if (const auto &mine = shelf().account; mine && env_.has_account(browser_.active(), browser_.active_key().instance)) {
                 // Signed in: the avatar opens the listener's own page; from there, or with a right click, the accounts.
-                const Rect face = ui::center(account, 26, 26);
+                const Rect face = ui::center(account, 28, 28);
                 const ui::Id id = ui.id("account");
-                const auto it = ui.interact(id, face.inset(-2));
+                const auto it = ui.interact(id, face.inset(-1));
                 if (it.hovered) {
                     ui.cursor = wl::Cursor::pointer;
                 }
                 const bool here = browser_.route().page == Page::profile && library_.own(browser_.route().card);
                 const float ring = ui.anim(id, here ? 1 : it.hovered ? 0.5f : 0, pace::quick);
                 if (ring > 0) {
-                    p.rect(face.inset(-3), {0, 0, 0, 0}, 16, (here ? t.accent : t.text).with_alpha(ring * (here ? 0.9f : 0.5f)), 1.5f);
+                    p.rect(face.inset(-2), {0, 0, 0, 0}, 16, (here ? t.accent : t.text).with_alpha(ring * (here ? 0.9f : 0.5f)), 1.5f);
                 }
-                cover(ui, face, mine->avatar, 13, "user");
+                cover(ui, face, mine->avatar, 14, "user");
                 if (it.hovered && !it.held) {
                     ui.tooltip(id, face, here ? lyren::tr("Accounts") : lyren::tr("My profile"));
                 }
@@ -143,7 +144,7 @@ namespace lyren {
                 } else if (it.clicked) {
                     browser_.open_own_profile();
                 }
-            } else if (ui.icon_button(ui.id("account"), ui::center(account, 30, 30), "user", 17, false, lyren::tr("Accounts"))) {
+            } else if (ui.icon_button(ui.id("account"), ui::center(account, ctl_h, ctl_h), "user", 16, false, lyren::tr("Accounts"))) {
                 shell_.account.open(ui);
             }
         }
@@ -151,7 +152,7 @@ namespace lyren {
         if (w > 120) {
             const float x = std::clamp(center_x - w / 2, r.x + 12, std::max(r.x + 12, r.right() - 12 - w));
             const ui::Id search_id = ui.id("search");
-            const Rect search_box{x, bar.y + (bar.h - control::medium) / 2, w, control::medium};
+            const Rect search_box{x, bar.y + (bar.h - ctl_h) / 2, w, ctl_h};
             auto sync_suggestions = [&] {
                 browser_.update_suggestions(browser_.query);
                 sync_quick_jumps(browser_.query);
@@ -402,10 +403,20 @@ namespace lyren {
         if (history_header) {
             const Rect hdr{box.x + kpad, y, box.w - kpad * 2, khead_h};
             const auto clear_lbl = lyren::tr("Clear");
-            const float cw = u.button_width(clear_lbl);
+            const auto clear_st = th.style(type::micro, th.text_dim, text::medium);
+            const float cw = std::ceil(pp.measure(clear_lbl, clear_st)) + 16.f;
             const Rect clear_r{hdr.right() - cw, hdr.y + (hdr.h - 22) / 2, cw, 22};
             const ui::Id clear_id = u.id("search-clear-history");
-            if (u.button(clear_id, clear_r, clear_lbl, ui::ButtonKind::ghost)) {
+            const auto cit = u.interact(clear_id, clear_r);
+            if (cit.hovered) {
+                u.cursor = wl::Cursor::pointer;
+            }
+            const auto [chot, cdown] = u.feel(clear_id, cit, pace::quick);
+            if (chot > 0) {
+                pp.rect(clear_r.inset(cdown * 0.8f), th.fill(1.15f * chot + 0.6f * cdown), th.round(clear_r.h));
+            }
+            u.label(clear_r, clear_lbl, th.style(type::micro, th.text_dim.mix(th.text, chot), text::medium), ui::Align::center);
+            if (cit.clicked) {
                 clear_all = true;
             }
             if (!closing && u.is_active(clear_id)) {
@@ -478,11 +489,11 @@ namespace lyren {
             if (it.clicked) {
                 pick_jump = static_cast<int>(i);
             }
-            pp.icon(entry.icon, {row.x + 10, row.y + (row.h - 14) / 2, 14, 14}, kb_sel ? th.accent : th.text_dim.mix(th.text, hot * 0.5f));
+            pp.icon(entry.icon, {row.x + 8, row.y + (row.h - 16) / 2, 16, 16}, kb_sel ? th.accent : th.text_dim.mix(th.text, hot * 0.5f));
             const std::string_view hint = lyren::tr(entry.kind == JumpKind::page ? "Page" : entry.kind == JumpKind::playlist ? "Playlist" : "Queue");
             const float hint_w = std::ceil(pp.measure(hint, hint_st)) + 2.f;
-            u.label({row.right() - 10.f - hint_w, row.y, hint_w, row.h}, hint, hint_st, ui::Align::right);
-            u.label({row.x + 32, row.y, std::max(0.f, row.w - 32 - 18.f - hint_w), row.h}, entry.title,
+            u.label({row.right() - 8.f - hint_w, row.y, hint_w, row.h}, hint, hint_st, ui::Align::right);
+            u.label({row.x + 32, row.y, std::max(0.f, row.w - 32 - 16.f - hint_w), row.h}, entry.title,
                     th.style(type::label, kb_sel ? th.text : th.text.with_alpha(0.92f), kb_sel ? text::medium : 0));
         }
         u.pop_id();
@@ -509,14 +520,14 @@ namespace lyren {
             if (kb_sel || hot > 0) {
                 pp.rect(row, th.fill(kb_sel ? 1.35f : hot), th.radius_s());
             }
-            float right_pad = 10.f;
+            float right_pad = 8.f;
             if (entry.from_history) {
-                right_pad = 34.f;
+                right_pad = 32.f;
                 const float x_a = kb_sel ? 1.f : hot;
                 if (x_a > 0.01f) {
                     Fade x_fade(pp, x_a);
                     ui::Enabled x_en(u, hovering_row || kb_sel, 1.f);
-                    const Rect del_r{row.right() - 28, row.y + (row.h - 24) / 2, 24, 24};
+                    const Rect del_r{row.right() - 26, row.y + (row.h - 24) / 2, 24, 24};
                     const auto dit = u.interact(del_id, del_r);
                     if (dit.hovered) {
                         u.cursor = wl::Cursor::pointer;
@@ -545,7 +556,7 @@ namespace lyren {
                 pick_term = entry.text;
             }
             const std::string_view icon = entry.is_link ? "link" : entry.from_history ? "history" : "search";
-            pp.icon(icon, {row.x + 10, row.y + (row.h - 14) / 2, 14, 14}, kb_sel || entry.is_link ? th.accent : th.text_dim.mix(th.text, hot * 0.5f));
+            pp.icon(icon, {row.x + 8, row.y + (row.h - 16) / 2, 16, 16}, kb_sel || entry.is_link ? th.accent : th.text_dim.mix(th.text, hot * 0.5f));
             const std::string_view shown_label = entry.label.empty() ? std::string_view(entry.text) : std::string_view(entry.label);
             u.label({row.x + 32, row.y, std::max(0.f, row.w - 32 - right_pad), row.h}, shown_label,
                     th.style(type::label, kb_sel || entry.is_link ? th.text : th.text.with_alpha(0.92f), kb_sel || entry.is_link ? text::medium : 0));
@@ -623,9 +634,9 @@ namespace lyren {
         const auto &playlists = shelf().playlists;
         const size_t online_start = lists + local_lists.size();
         const auto &route = browser_.route();
-        constexpr float item_h = 35, step = 37, head_h = 36, rail = 64;
+        constexpr float item_h = 35, step = 37, head_h = 36, rail = metrics::rail_w;
         // Labels fade as the sidebar folds into the rail.
-        const float labels = std::clamp((r.w - rail) / 156, 0.f, 1.f);
+        const float labels = std::clamp((r.w - rail) / (metrics::sidebar_w - rail), 0.f, 1.f);
         const float y_discover = 4.f + head_h;
         const float y_mine = y_discover + step * static_cast<float>(mine) + head_h;
         const float y_local = y_mine + step * static_cast<float>(lists - mine) + head_h;
@@ -686,7 +697,7 @@ namespace lyren {
         auto heading_at = [&](float section_y, bool divider, std::string_view text) {
             const float y = r.y + section_y - head_h - off;
             if (labels > 0.01f) {
-                ui.label({r.x + 18, y + 13, r.w - 84, 20}, text, t.style(type::micro, t.faint().with_alpha(labels), text::semibold));
+                ui.label({r.x + metrics::sidebar_left, y + 12, r.w - 84, 22}, text, t.style(type::micro, t.faint().with_alpha(labels), text::semibold));
             }
             if (labels < 0.99f && divider) {
                 p.rect({r.x + 20, y + head_h / 2, r.w - 40, 1}, t.line(1 - labels));
@@ -709,17 +720,18 @@ namespace lyren {
             if (hot > 0 && active_k < 1.f) {
                 p.rect(row.inset(down), t.fill(hot * (1.f - active_k)), t.radius_s());
             }
-            const float ix = row.x + 11 + ((row.w - 22) / 2 - 8.5f) * (1 - labels);
-            const Rect glyph{ix, row.y + (row.h - 17) / 2, 17, 17};
+            const float icon_cx = r.x + std::lerp(r.w * 0.5f, metrics::sidebar_icon_cx, labels);
             if (playlist) {
-                const Rect art_r = glyph.inset(-3.5f);
+                const Rect art_r{icon_cx - 10, row.y + (row.h - 20) * 0.5f, 20, 20};
                 cover(ui, art_r, playlist->cover, 5, "list-music");
             } else {
+                const Rect glyph{icon_cx - 8, row.y + (row.h - 16) * 0.5f, 16, 16};
                 p.icon(icon, glyph, t.text_dim.mix(t.text, hot * 0.7f).mix(t.accent, active_k));
             }
             if (labels > 0.01f) {
                 const ui::Color color = t.text_dim.mix(t.text, 0.45f + 0.55f * std::max(hot, active_k));
-                ui.label({row.x + 39, row.y, row.w - 47, row.h}, label, t.style(type::body, color.with_alpha(labels), on ? text::medium : 0));
+                const float tx = r.x + metrics::sidebar_text_x;
+                ui.label({tx, row.y, std::max(0.f, row.right() - tx - 8), row.h}, label, t.style(type::body, color.with_alpha(labels), on ? text::medium : 0));
             } else if (it.hovered && !it.held) {
                 ui.tooltip(id, row, label);
             }
@@ -779,14 +791,15 @@ namespace lyren {
         heading_at(y_mine, true, lyren::tr("My music"));
         heading_at(y_local, true, lyren::tr("Local playlists"));
         const float action_a = smooth01((labels - 0.5f) / 0.5f);
+        const float right_btn_x = r.x + metrics::sidebar_right_cx - 13;
         if (action_a > 0.01f) {
             Fade fade(p, action_a);
             ui::Enabled reachable(ui, action_a > 0.5f, 1.f);
             const float y = r.y + y_local - head_h - off;
-            if (ui.icon_button(ui.id("import-playlist"), {r.right() - 66, y + 8, 26, 26}, "upload", 15, false, lyren::tr("Import playlist"))) {
+            if (ui.icon_button(ui.id("import-playlist"), {right_btn_x - 28, y + 10, 26, 26}, "upload", 14, false, lyren::tr("Import playlist"))) {
                 shell_.dialogs.import_playlist(ui);
             }
-            if (ui.icon_button(ui.id("new-local-playlist"), {r.right() - 38, y + 8, 26, 26}, "plus", 15, false, lyren::tr("New local playlist"))) {
+            if (ui.icon_button(ui.id("new-local-playlist"), {right_btn_x, y + 10, 26, 26}, "plus", 14, false, lyren::tr("New local playlist"))) {
                 shell_.dialogs.edit_local_playlist(ui);
             }
         }
@@ -797,7 +810,7 @@ namespace lyren {
                 ui::Enabled reachable(ui, action_a > 0.5f, 1.f);
                 const float y = r.y + y_online - head_h - off;
                 ui::Enabled idle(ui, !library_.writing(browser_.active(), "") && shelf().account.has_value());
-                if (ui.icon_button(ui.id("new-playlist"), {r.right() - 38, y + 8, 26, 26}, "plus", 15, false, lyren::tr("New playlist"))) {
+                if (ui.icon_button(ui.id("new-playlist"), {right_btn_x, y + 10, 26, 26}, "plus", 14, false, lyren::tr("New playlist"))) {
                     shell_.dialogs.edit_playlist(ui);
                 }
             }

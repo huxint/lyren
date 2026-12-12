@@ -105,9 +105,9 @@ namespace lyren {
                 ui.label({rr.x + 20, rr.y, tw, rr.h}, title, t.style(type::body, t.text.with_alpha(alpha)));
                 return;
             }
-            const float mid = rr.y + rr.h / 2;
-            p.text(rr.x + 20, mid - 3, title, t.style(type::body, t.text.with_alpha(alpha)), tw);
-            p.text(rr.x + 20, mid + 16, hint, t.style(type::caption, t.text_dim.with_alpha(alpha)), tw);
+            const auto [b1, b2] = two_line_baselines(p, rr, t.fs(type::body), t.fs(type::caption), 4.f);
+            p.text(rr.x + 20, b1, title, t.style(type::body, t.text.with_alpha(alpha)), tw);
+            p.text(rr.x + 20, b2, hint, t.style(type::caption, t.text_dim.with_alpha(alpha)), tw);
         }
 
         bool toggle(std::string_view id, std::string_view title, std::string_view hint, bool &on, bool first, bool last, bool enabled = true) {
@@ -151,7 +151,7 @@ namespace lyren {
                 return ui.segmented(ui.id(id), {rr.x + 20, rr.y + head_h + 4, rr.w - 40, 32}, labels, selected);
             }
             const float cw = std::min(ideal, w * 0.62f);
-            const Rect rr = row(hint.empty() ? 58 : 68, first, last);
+            const Rect rr = row(hint.empty() ? 56 : 68, first, last);
             if (!visible(rr)) {
                 return false;
             }
@@ -168,7 +168,7 @@ namespace lyren {
                     std::string_view section, std::string_view key, bool first, bool last, float alpha = 1.f, bool enabled = true, float label_w = 46.f, OnChange &&on_change = {},
                     OnCommit &&on_commit = {}) {
             const auto &t = ui.theme();
-            const Rect rr = row(64, first, last);
+            const Rect rr = row(hint.empty() ? 56 : 68, first, last);
             const ui::Id slider_id = ui.id(id);
             const bool active_or_draft = ui.is_active(slider_id) || page.sliders_.contains(id);
             if (!visible(rr) && !active_or_draft) {
@@ -195,7 +195,7 @@ namespace lyren {
         }
 
         bool button(std::string_view id, std::string_view title, std::string_view hint, std::string_view label, std::string_view icon, bool first, bool last) {
-            const Rect rr = row(68, first, last);
+            const Rect rr = row(hint.empty() ? 56 : 68, first, last);
             if (!visible(rr)) {
                 return false;
             }
@@ -209,7 +209,7 @@ namespace lyren {
             auto &p = ui.painter();
             const auto &t = ui.theme();
             const float cw = std::min(max_cw, w * 0.42f);
-            const Rect rr = row(hint.empty() ? 58 : 68, first, last);
+            const Rect rr = row(hint.empty() ? 56 : 68, first, last);
             if (!visible(rr)) {
                 return std::nullopt;
             }
@@ -237,7 +237,7 @@ namespace lyren {
             const float label_w = std::max(p.measure(title, t.style(type::body, {})), p.measure(hint, t.style(type::caption, {})));
             const bool stacked = w - 40 - std::min(label_w, w * 0.4f) - 24 < n * 22 + (n - 1) * 6;
             const float head_h = hint.empty() ? 42.f : 56.f;
-            const Rect rr = row(stacked ? head_h + 44 : (hint.empty() ? 60 : 68), first, last);
+            const Rect rr = row(stacked ? head_h + 44 : (hint.empty() ? 56 : 68), first, last);
             if (!visible(rr)) {
                 return -1;
             }
@@ -840,16 +840,16 @@ namespace lyren {
         constexpr float rail_w = 204, rail_gap = 36;
         const float wide_canvas = std::min(r.w - 64.f, 980.f);
         const float wide_left = r.x + std::round((r.w - wide_canvas) / 2);
-        const Rect wide_title{wide_left + 10, r.y + 28, rail_w - 10, 38};
+        const Rect wide_title{wide_left + 14, r.y + metrics::page_top, rail_w - 14, 38};
         const float wide_cx = wide_left + rail_w + rail_gap;
         const float wide_cw = std::max(280.f, wide_canvas - rail_w - rail_gap);
         const Rect wide_vp{wide_cx - 10, r.y, wide_cw + 20, r.h};
 
-        const float narrow_pad = r.w < 580 ? 20.f : 32.f;
+        const float narrow_pad = r.w < 680 ? 20.f : 32.f;
         const float narrow_cw = std::min(r.w - 2 * narrow_pad, 740.f);
         const float narrow_cx = r.x + std::round((r.w - narrow_cw) / 2);
-        const Rect narrow_title{narrow_cx, r.y + 24, narrow_cw, 38};
-        constexpr float bar_y = 74, bar_h = 40;
+        const Rect narrow_title{narrow_cx, r.y + metrics::page_top, narrow_cw, 38};
+        constexpr float bar_y = 78, bar_h = 40;
         const Rect narrow_vp{narrow_cx - 10, r.y + bar_y + bar_h, narrow_cw + 20, std::max(0.f, r.h - bar_y - bar_h)};
 
         // Shared-element "Settings" title glides seamlessly between left rail and top header across the breakpoint.
@@ -923,7 +923,7 @@ namespace lyren {
             .x = content_x + slide_x,
             .y = start_y,
             .w = content_w,
-            .radius = t.radius_l() * 0.8f,
+            .radius = t.radius_sheet(),
             .entered_at = entered_at,
             .card_fill = t.dark ? t.surface.mix(t.elevated, 0.55f) : t.bg.mix(t.surface, 0.35f),
         };
@@ -932,8 +932,8 @@ namespace lyren {
 
         if (rail_k > 0.01f) {
             Fade fade(p, rail_k);
-            ui.label({rows.x, rows.y, rows.w, 30}, lyren::tr(categories[static_cast<size_t>(tab_)].title), t.style(type::title, t.text, text::semibold));
-            rows.y += 44.f * rail_k;
+            ui.label({rows.x, rows.y, rows.w, 38}, lyren::tr(categories[static_cast<size_t>(tab_)].title), t.style(type::title, t.text, text::semibold));
+            rows.y += 56.f * rail_k;
         }
 
         bool moving = false;
@@ -1882,15 +1882,15 @@ namespace lyren {
                 }
 
                 const float tx = rr.x + 20, text_w = std::max(0.f, right - tx);
-                const float mid = rr.y + rr.h / 2;
                 const auto title_st = t.style(type::body, t.text, text::semibold);
+                const auto [b1, b2] = two_line_baselines(p, rr, title_st.size, t.fs(type::caption), 4.f);
                 const float name_w = std::min(std::ceil(p.measure("Lyren", title_st)) + 1, text_w);
-                p.text(tx, mid - 3, "Lyren", title_st, name_w);
+                p.text(tx, b1, "Lyren", title_st, name_w);
                 const auto ver_text = small_format<32>("v{}", upd.current());
                 const auto ver_st = t.style(type::micro, t.text_dim, text::medium | text::tabular_nums);
                 const float vw = std::ceil(p.measure(ver_text, ver_st)) + 14;
                 if (name_w + 8 + vw <= text_w) {
-                    const Rect pill{tx + name_w + 8, mid - 16, vw, 18};
+                    const Rect pill{tx + name_w + 8, std::round(cap_center_y(b1, title_st.size) - 9.f), vw, 18};
                     p.rect(pill, t.fill(1.25f), 9);
                     ui.label(pill, ver_text, ver_st, Align::center);
                 }
@@ -1915,7 +1915,7 @@ namespace lyren {
                         status_str = std::string(lyren::tr("Could not check for updates"));
                         break;
                 }
-                p.text(tx, mid + 16, status_str, t.style(type::caption, status_col), text_w);
+                p.text(tx, b2, status_str, t.style(type::caption, status_col), text_w);
             }
         }
     }

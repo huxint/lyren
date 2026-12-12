@@ -139,8 +139,15 @@ namespace lyren::ui {
         float radius_s() const {
             return radius * 0.6f;
         }
+        float radius_sheet() const {
+            return radius * 1.2f;
+        }
         float radius_l() const {
             return radius * 1.6f;
+        }
+        // Concentric outer window radius for sheets inset by gap.
+        float radius_window(float gap = 8.f) const {
+            return radius > 0.f ? radius_sheet() + gap : 0.f;
         }
         // The corners of a control h tall: fully round at the default radius, squarer as the theme's radius shrinks.
         float round(float h) const {

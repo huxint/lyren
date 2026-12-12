@@ -259,9 +259,7 @@ namespace lyren {
             p.gradient({cov.x, cov.y + cov.h * 0.55f, cov.w, cov.h * 0.45f}, {0, 0, 0, 0}, {0, 0, 0, 0.24f * hot}, radius);
             const Rect b{cov.right() - 42, cov.bottom() - 42 + 4 * (1 - hot), 32, 32};
             p.rect(b, t.accent.with_alpha(hot), 16);
-            Rect glyph = ui::center(b, 13, 13);
-            glyph.x += 1;
-            p.icon("play-fill", glyph, t.on_accent().with_alpha(hot));
+            p.icon("play-fill", ui::center(b, 13, 13), t.on_accent().with_alpha(hot));
         }
         const Align align = round ? Align::center : Align::left;
         ui.label({r.x, r.y + r.w + 10, r.w, 20}, c.title, t.style(type::body, t.text, text::medium), align);

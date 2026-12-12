@@ -12,6 +12,7 @@
 #include <fstream>
 #include <utility>
 
+#include "app/view/draw.hpp"
 #include "core/i18n.hpp"
 #include "core/log.hpp"
 #include "gfx/image.hpp"
@@ -22,7 +23,7 @@
 
 namespace lyren {
 
-    constexpr float titlebar_h = 48;
+    constexpr float titlebar_h = metrics::titlebar_h;
     constexpr int shadow_margin = 28, resize_border = 8;
 
     static wl::Cursor cursor_for(uint32_t edges) {
@@ -854,7 +855,7 @@ namespace lyren {
         p.begin(scale, m, m);
 
         bool floating = window_->client_side() && m > 0;
-        float radius = floating ? frame_theme_.radius_l() : 0;
+        float radius = floating ? frame_theme_.radius_window(metrics::shell_gap) : 0;
         if (floating) {
             p.shadow({0, 0, w, h}, radius, 22, frame_theme_.shadow, true);
         }
@@ -889,27 +890,36 @@ namespace lyren {
         const auto &saved = ui.use_theme(mixed);
         const auto &t = mixed;
         ui::Rect r = bar;
+        const float side_w = shell_.sidebar_width(ui, bar.w);
+        const float shown = std::clamp(1.f - stage * 2.5f, 0.f, 1.f);
         if (window_->client_side() && !window_->fullscreen()) {
             const float active = ui.anim(ui.id("win-act"), window_->activated() ? 1.f : 0.f, ui::pace::steady);
-            ui::Rect ctl = ui::cut_right(r, 3 * 36 + 2 * 4 + 16);
-            float x = ctl.x + 4, y = bar.y + (bar.h - 28) / 2;
-            if (window_button(ui.id("win-min"), {x, y, 36, 28}, "minus", 16, false, active)) {
+            ui::Rect ctl = ui::cut_right(r, 3 * 36 + 2 * 4 + 24);
+            if (shown > 0.01f) {
+                p.rect({ctl.x + 6, bar.y + (bar.h - 16) / 2, 1, 16}, t.line(0.9f * shown));
+            }
+            float x = ctl.x + 16, y = bar.y + (bar.h - 30) / 2;
+            if (window_button(ui.id("win-min"), {x, y, 36, 30}, "minus", 16, false, active)) {
                 window_->minimize();
             }
-            if (window_button(ui.id("win-max"), {x + 40, y, 36, 28}, window_->maximized() ? "copy" : "square", 14, false, active)) {
+            if (window_button(ui.id("win-max"), {x + 40, y, 36, 30}, window_->maximized() ? "copy" : "square", 14, false, active)) {
                 window_->toggle_maximize();
             }
-            if (window_button(ui.id("win-close"), {x + 80, y, 36, 28}, "x", 16, true, active)) {
+            if (window_button(ui.id("win-close"), {x + 80, y, 36, 30}, "x", 16, true, active)) {
                 handle_close();
             }
-            const float shown = std::clamp(1.f - stage * 2.5f, 0.f, 1.f);
-            const auto brand_style = t.style(ui::type::lead, t.text_dim.mix(t.text, active).with_alpha(shown), text::semibold);
-            float name_w = p.measure("Lyren", brand_style);
-            ui::Rect mark = ui::cut_left(r, 52 + name_w);
-            p.icon("lyren", {mark.x + 16, bar.y + (bar.h - 18) / 2, 18, 18}, t.accent.with_alpha(shown));
-            p.text_in({mark.x + 41, bar.y, name_w + 1, bar.h}, "Lyren", brand_style);
+            const ui::Rect mark = ui::cut_left(r, side_w);
+            const float labels = std::clamp((side_w - metrics::rail_w) / (metrics::sidebar_w - metrics::rail_w), 0.f, 1.f);
+            const float icon_cx = mark.x + std::lerp(side_w * 0.5f, metrics::sidebar_icon_cx, labels);
+            p.icon("lyren", {icon_cx - 10, bar.y + (bar.h - 20) / 2, 20, 20}, t.accent.with_alpha(shown));
+            if (shown * labels > 0.01f) {
+                const auto brand_style = t.style(ui::type::lead, t.text_dim.mix(t.text, active).with_alpha(shown * labels), text::semibold);
+                const float avail = std::max(0.f, mark.right() - (mark.x + metrics::sidebar_text_x) - 8);
+                p.text_in({mark.x + metrics::sidebar_text_x, bar.y, avail, bar.h}, "Lyren", brand_style);
+            }
         } else {
-            ui::cut_left(r, 8);
+            ui::cut_left(r, side_w);
+            ui::cut_right(r, metrics::shell_gap);
         }
         shell_.chrome.top_bar(ui, r, bar.w / 2);
         ui.use_theme(saved);

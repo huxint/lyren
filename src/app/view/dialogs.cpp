@@ -184,16 +184,19 @@ namespace lyren {
             if (hot > 0) {
                 p.rect(row.inset(2 + down * 0.5f), t.fill(hot), t.radius_s());
             }
-            const Rect art_box{row.x + 10, row.y + 8, 40, 40};
+            const Rect art_box{row.x + 8, row.y + 8, 40, 40};
             if (art) {
                 cover(ui, art_box, *art, t.radius_s(), "list-music");
             } else {
                 p.rect(art_box, t.fill(1.4f), t.radius_s());
                 p.icon("plus", ui::center(art_box, 18, 18), t.text_dim);
             }
-            p.text(art_box.right() + 14, row.y + (detail.empty() ? 34 : 25), title, t.style(type::body, t.text), row.w - 80);
-            if (!detail.empty()) {
-                p.text(art_box.right() + 14, row.y + 43, detail, t.style(type::caption, t.text_dim), row.w - 80);
+            if (detail.empty()) {
+                p.text(art_box.right() + 14, text_baseline_in(p, row, t.fs(type::body)), title, t.style(type::body, t.text), row.w - 78);
+            } else {
+                const auto [b1, b2] = two_line_baselines(p, row, t.fs(type::body), t.fs(type::caption), 4.f);
+                p.text(art_box.right() + 14, b1, title, t.style(type::body, t.text), row.w - 78);
+                p.text(art_box.right() + 14, b2, detail, t.style(type::caption, t.text_dim), row.w - 78);
             }
             return it.clicked;
         };
@@ -201,7 +204,7 @@ namespace lyren {
         bool create_local = false, create_online = false;
         std::optional<Card> picked_local, picked_online;
         float y = view.y - off;
-        ui.label({view.x + 10, y, r.w, head_h}, lyren::tr("Local playlists"), t.style(type::micro, t.faint(), text::semibold));
+        ui.label({r.x, y, r.w, head_h}, lyren::tr("Local playlists"), t.style(type::micro, t.faint(), text::semibold));
         y += head_h;
         ui.push_id(ui.id("picker-local"));
         if (entry(0, y, lyren::tr("New local playlist"), {}, nullptr, false)) {
@@ -218,7 +221,7 @@ namespace lyren {
 
         if (online_source) {
             y += 10.f;
-            ui.label({view.x + 10, y, r.w, head_h}, lyren::tr(platform(*online_source).name), t.style(type::micro, t.faint(), text::semibold));
+            ui.label({r.x, y, r.w, head_h}, lyren::tr(platform(*online_source).name), t.style(type::micro, t.faint(), text::semibold));
             y += head_h;
             ui.push_id(ui.id("picker-online"));
             if (entry(0, y, lyren::tr("New playlist"), {}, nullptr, library_.writing(*online_source, ""))) {
@@ -1019,9 +1022,7 @@ namespace lyren {
                 cover(ui, art, row.match->cover, t.radius_s());
                 if (hot > 0) {
                     p.rect(art, ui::Color{0, 0, 0, 0.36f * hot}, t.radius_s());
-                    Rect glyph = ui::center(art, 14, 14);
-                    glyph.x += 1;
-                    p.icon("play-fill", glyph, white.with_alpha(hot));
+                    p.icon("play-fill", ui::center(art, 14, 14), white.with_alpha(hot));
                 }
             } else {
                 p.rect(art, t.fill(0.65f), t.radius_s());

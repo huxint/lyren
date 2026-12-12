@@ -499,24 +499,12 @@ namespace lyren {
             }
             const float full_ic = play ? 15.f : 17.f, dock_ic = play ? 13.f : 14.f;
             if (!keep_disc || dock <= 0.01f) {
-                Rect glyph = ui::center(disc, full_ic, full_ic);
-                if (play) {
-                    glyph.x += 1;
-                }
-                p.icon(action_icon, glyph, glyph_c);
+                p.icon(action_icon, ui::center(disc, full_ic, full_ic), glyph_c);
             } else if (dock >= 0.99f) {
-                Rect glyph = ui::center(disc, dock_ic, dock_ic);
-                if (play) {
-                    glyph.x += 0.5f;
-                }
-                p.icon(action_icon, glyph, glyph_c);
+                p.icon(action_icon, ui::center(disc, dock_ic, dock_ic), glyph_c);
             } else {
                 p.set_zoom(std::lerp(1.f, dock_ic / full_ic, dock), disc.x + disc.w / 2, disc.y + disc.h / 2);
-                Rect glyph = ui::center(disc, full_ic, full_ic);
-                if (play) {
-                    glyph.x += 1;
-                }
-                p.icon(action_icon, glyph, glyph_c);
+                p.icon(action_icon, ui::center(disc, full_ic, full_ic), glyph_c);
                 p.set_zoom(1);
             }
         }
@@ -600,7 +588,7 @@ namespace lyren {
         }
         auto &p = ui.painter();
         const auto &t = ui.theme();
-        const float corner = t.radius_l();
+        const float corner = t.radius_sheet();
         ui.push_clip({scroll_clip.x, scroll_clip.y, scroll_clip.w, sticky_bar_h});
         p.rect({scroll_clip.x, scroll_clip.y, scroll_clip.w, std::max(sticky_bar_h, corner * 2.f)}, t.surface.with_alpha(pinned), {corner, corner, 0, 0});
         {
@@ -787,7 +775,7 @@ namespace lyren {
         const float hero_sub_h = std::max(18.f, std::ceil(t.fs(type::caption) * 1.45f));
         const float hero_h = std::max(80.f, 19.f + hero_title_h + 2.f + hero_sub_h + 19.f);
         constexpr float hero_gap = 14, after_heroes = 18;
-        constexpr float dock_h = 56, pill_h = 36, pill_gap = 10, pill_pad_y = (dock_h - pill_h) / 2;
+        constexpr float dock_h = metrics::sticky_h, pill_h = 36, pill_gap = 10, pill_pad_y = (dock_h - pill_h) / 2;
         const int hero_cols = std::min(hero_count, std::max(1, static_cast<int>((body.w + hero_gap) / 260)));
         const int hero_rows = hero_count ? (hero_count + hero_cols - 1) / hero_cols : 0;
         const float heroes_block_h = hero_rows ? static_cast<float>(hero_rows) * hero_h + static_cast<float>(hero_rows - 1) * hero_gap : 0.f;
@@ -797,7 +785,7 @@ namespace lyren {
         const ui::Id scroll = ui.id("recommend");
         const float off = ui.begin_scroll(scroll, r, content);
         const Rect clip = ui.clip();
-        const float corner = t.radius_l();
+        const float corner = t.radius_sheet();
         // Top accent wash dissolves as the page scrolls so the docked sticky bar meets a clean, unified surface.
         if (const float wash_a = 1 - smooth01(off / 180.f); wash_a > 0.01f) {
             p.gradient({clip.x, clip.y, clip.w, 240}, t.accent.with_alpha((t.dark ? 0.10f : 0.055f) * wash_a), t.accent.with_alpha(0), corner);
@@ -1234,7 +1222,7 @@ namespace lyren {
         }
         const int tab = lib.release_tab;
         Listing &res = lib.releases[tab];
-        const Rect refresh_r{tab_bar.right() - control::medium, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, control::medium, control::medium};
+        const Rect refresh_r{tab_bar.right() - 30, tab_bar.y + (tab_bar.h - 30) / 2, 30, 30};
         if (res.loading) {
             ui.spinner(ui::center(refresh_r, 16, 16), t.text_dim, 2);
         } else if (ui.icon_button(ui.id("release-refresh"), refresh_r, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
@@ -1320,7 +1308,7 @@ namespace lyren {
         const std::array enabled = {provider().capabilities.collect_albums, provider().capabilities.follow_artists};
         page_tabs(ui, ui.id("collection-tabs"), {tab_bar.x, tab_bar.y, tab_bar.w - 44, tab_bar.h}, tabs, lib.collection_tab, enabled);
         const Listing &res = lib.collection[lib.collection_tab];
-        const Rect refresh_r{tab_bar.right() - control::medium, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, control::medium, control::medium};
+        const Rect refresh_r{tab_bar.right() - 30, tab_bar.y + (tab_bar.h - 30) / 2, 30, 30};
         if (res.loading) {
             ui.spinner(ui::center(refresh_r, 16, 16), ui.theme().text_dim, 2);
         } else if (ui.icon_button(ui.id("collection-refresh"), refresh_r, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
@@ -1364,21 +1352,21 @@ namespace lyren {
         const auto &cached = lib.dislikes[lib.dislike_tab];
         const Library::DislikeList &list = cached ? *cached : none;
         const bool loading = !cached || list.loading;
-        const Rect refresh_r{tab_bar.right() - control::medium, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, control::medium, control::medium};
+        const Rect refresh_r{tab_bar.right() - 30, tab_bar.y + (tab_bar.h - 30) / 2, 30, 30};
         if (loading) {
             ui.spinner(ui::center(refresh_r, 16, 16), t.text_dim, 2);
         } else if (ui.icon_button(ui.id("dislike-refresh"), refresh_r, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
             spawn(library_.load_dislikes(browser_.active(), static_cast<DislikeKind>(lib.dislike_tab)));
         }
-        Rect content{body.x, tab_bar.bottom() + 12, body.w, r.bottom() - tab_bar.bottom() - 20};
+        Rect content{body.x - 12, tab_bar.bottom() + 12, body.w + 24, r.bottom() - tab_bar.bottom() - 20};
         Fade fade(p, tab_enter(ui, content));
         if (!list.error.empty()) {
-            page_status(ui, content, false, list.error, false);
+            page_status(ui, content.inset(12, 0), false, list.error, false);
             return;
         }
         if (list.items.empty()) {
             if (!loading) {
-                empty(ui, content, "thumbs-down", lyren::tr("Nothing disliked here"));
+                empty(ui, content.inset(12, 0), "thumbs-down", lyren::tr("Nothing disliked here"));
             } else {
                 page_status(ui, content, true, "", false, Placeholder::rows);
             }
@@ -1400,15 +1388,16 @@ namespace lyren {
             if (const float hot = ui.anim(ui.id("row"), ui.hovering(row) || ui.is_active(restore_id) ? 1 : 0, pace::quick); hot > 0) {
                 p.rect(row.inset(0, 2), t.fill(hot), t.radius_s());
             }
-            const Rect art{row.x + 10, row.y + 12, 44, 44};
+            const Rect art{row.x + 12, row.y + 12, 44, 44};
             const float art_r = lib.dislike_tab == 1 ? 22.f : t.radius_s();
             cover(ui, art, item.cover, art_r, icons[lib.dislike_tab]);
-            const float text_x = art.right() + 14, text_w = row.w - (text_x - row.x) - restore_w - 24;
-            ui.label({text_x, row.y + 13, text_w, 22}, item.name.empty() ? item.id : item.name, t.style(type::body, t.text, text::medium));
-            ui.label({text_x, row.y + 37, text_w, 18}, lyren::tr("Hidden from recommendations"), t.style(type::caption, t.text_dim));
+            const float text_x = art.right() + 14, text_w = std::max(0.f, row.right() - 12 - restore_w - 16 - text_x);
+            const auto [b1, b2] = two_line_baselines(p, row, t.fs(type::body), t.fs(type::caption), 4.f);
+            p.text(text_x, b1, item.name.empty() ? item.id : item.name, t.style(type::body, t.text, text::medium), text_w);
+            p.text(text_x, b2, lyren::tr("Hidden from recommendations"), t.style(type::caption, t.text_dim), text_w);
             {
                 ui::Enabled idle(ui, !loading && !list.pending.contains(item.id));
-                if (ui.button(restore_id, {row.right() - restore_w - 10, row.y + (row.h - control::medium) / 2, restore_w, control::medium}, lyren::tr("Restore"),
+                if (ui.button(restore_id, {row.right() - 12 - restore_w, row.y + (row.h - control::medium) / 2, restore_w, control::medium}, lyren::tr("Restore"),
                               ui::ButtonKind::secondary, "check")) {
                     library_.set_dislike(item, false);
                 }
@@ -2153,7 +2142,7 @@ namespace lyren {
         const bool busy = res.loading || a.loading;
         const bool has_err = !res.error.empty() || !a.error.empty();
         const float retry_w = ui.button_width(lyren::tr("Retry"), true);
-        const Rect retry{bar.right() - retry_w, bar.y + (bar.h - control::small) / 2 - 2, retry_w, control::small};
+        const Rect retry{bar.right() - retry_w, bar.y + (bar.h - control::small) / 2, retry_w, control::small};
         const float bar_reserve = !busy && has_err ? retry_w + 16.f : busy ? 32.f : 0.f;
         if (page_tabs(ui, ui.id("artist-tabs"), {bar.x, bar.y, std::max(0.f, bar.w - bar_reserve), bar.h}, std::span(tabs).first(provider(c).capabilities.artist_intro ? 3 : 2),
                       a.tab)) {
@@ -2169,7 +2158,7 @@ namespace lyren {
         {
             Fade fade(p, tab_enter(ui, content));
             if (cur.loading || a.loading) {
-                ui.spinner({bar.right() - 22, bar.y + 9, 16, 16}, t.text_dim, 2);
+                ui.spinner(ui::center({bar.right() - 30, bar.y + (bar.h - 30) / 2, 30, 30}, 16, 16), t.text_dim, 2);
             } else if ((!cur.error.empty() || !a.error.empty()) && ui.button(ui.id("artist-retry"), retry, lyren::tr("Retry"), ui::ButtonKind::secondary, "refresh-cw")) {
                 if (!a.error.empty()) {
                     browser_.reload_artist();
@@ -2287,7 +2276,7 @@ namespace lyren {
         float title_max_w = body.w;
         if (searchable.size() > 1) {
             const auto sw_st = t.style(type::label, {}, text::medium);
-            const float sw_y = r.y + 32.f;
+            const float sw_y = r.y + metrics::page_top + (38.f - control::medium) / 2;
             std::inplace_vector<std::string_view, 16> labels;
             float inline_w = 0.f;
             for (const auto *entry : searchable) {
@@ -2336,8 +2325,9 @@ namespace lyren {
 
         const Rect tab_bar{body.x, r.y + 96.f, body.w, 38};
         p.rect({tab_bar.x, tab_bar.bottom() - 1, tab_bar.w, 1}, t.line());
-        const float action_w = shown.error.empty() ? control::medium : ui.button_width(lyren::tr("Retry"), true);
-        const Rect action_r{tab_bar.right() - action_w, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, action_w, control::medium};
+        constexpr float tab_act_h = 30.f;
+        const float action_w = shown.error.empty() ? tab_act_h : ui.button_width(lyren::tr("Retry"), true);
+        const Rect action_r{tab_bar.right() - action_w, tab_bar.y + (tab_bar.h - tab_act_h) / 2, action_w, tab_act_h};
         auto reload = [&] {
             if (shown.error.empty()) {
                 shown = {};
@@ -2347,7 +2337,7 @@ namespace lyren {
             browser_.load_results(tab, true);
         };
         if (shown.loading) {
-            ui.spinner(ui::center({tab_bar.right() - control::medium, action_r.y, control::medium, control::medium}, 16, 16), t.text_dim, 2);
+            ui.spinner(ui::center({tab_bar.right() - tab_act_h, action_r.y, tab_act_h, tab_act_h}, 16, 16), t.text_dim, 2);
         } else if (shown.error.empty()) {
             if (ui.icon_button(ui.id("search-refresh"), action_r, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
                 reload();
@@ -2421,7 +2411,8 @@ namespace lyren {
         p.rect({tab_bar.x, tab_bar.bottom() - 1, tab_bar.w, 1}, t.line());
 
         float right = tab_bar.right();
-        const Rect scan_r{right - control::medium, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, control::medium, control::medium};
+        constexpr float local_act_h = 30.f;
+        const Rect scan_r{right - local_act_h, tab_bar.y + (tab_bar.h - local_act_h) / 2, local_act_h, local_act_h};
         if (scanning) {
             ui.spinner(ui::center(scan_r, 16, 16), t.text_dim, 2);
         } else if (has_local && ui.icon_button(ui.id("local-rescan"), scan_r, "refresh-cw", 16, false, lyren::tr("Rescan"))) {
@@ -2432,8 +2423,8 @@ namespace lyren {
         const auto folders_lbl = lyren::tr("Folders");
         const float local_ck = ui.spring(ui.id("local-compact"), r.w < 640 ? 1.f : 0.f, 240.f);
         const float folders_full = ui.button_width(folders_lbl, true);
-        const float fw = std::round(std::lerp(folders_full, control::medium, local_ck));
-        const Rect folders_r{right - fw, tab_bar.y + (tab_bar.h - control::medium) / 2 - 2, fw, control::medium};
+        const float fw = std::round(std::lerp(folders_full, local_act_h, local_ck));
+        const Rect folders_r{right - fw, tab_bar.y + (tab_bar.h - local_act_h) / 2, fw, local_act_h};
         if (morph_button(ui, ui.id("local-folders"), folders_r, folders_lbl, ui::ButtonKind::secondary, "folder", local_ck, folders_full)) {
             shell_.dialogs.manage_local_folders(ui);
         }

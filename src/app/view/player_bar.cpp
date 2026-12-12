@@ -38,7 +38,7 @@ namespace lyren {
         // The floating card dissolves seamlessly as the stage container takes over the window.
         const float card_a = 1 - smooth01(stage / 0.3f);
         if (card_a > 0.005f) {
-            p.rect(l.card, t.surface.with_alpha(card_a), t.radius_l(), t.surface_edge(1.1f).with_alpha(card_a), 1);
+            p.rect(l.card, t.surface.with_alpha(card_a), t.radius_sheet(), t.surface_edge(1.1f).with_alpha(card_a), 1);
         }
         if (chrome <= 0.005f) {
             return;
@@ -272,17 +272,16 @@ namespace lyren {
 
     void PlayerBar::transport(ui::Ui &ui, Rect r) {
         const float cx = std::round(r.x + r.w / 2), cy = r.y + r.h / 2;
-        play_mode_button(ui, ui.id("mode"), {cx - 110, cy - 16, 32, 32}, 17);
-        // With nothing queued the rest of the transport is dimmed and does not respond.
+        // With nothing queued the transport is dimmed and does not respond.
         ui::Enabled live(ui, playback_.current() != nullptr);
-        if (ui.icon_button(ui.id("prev"), {cx - 66, cy - 16, 32, 32}, "skip-back-fill", 17, false, lyren::tr("Previous"))) {
+        if (ui.icon_button(ui.id("prev"), {cx - 66, cy - 16, 32, 32}, "skip-back-fill", 16, false, lyren::tr("Previous"))) {
             playback_.skip(-1);
         }
         // Play and pause turn into each other; a ring turns round them while the song is on its way.
         if (play_morph_button(ui, ui.id("play"), {cx - 18, cy - 18, 36, 36}, playback_.playing(), 15, false, playback_.waiting())) {
             playback_.toggle();
         }
-        if (ui.icon_button(ui.id("next"), {cx + 34, cy - 16, 32, 32}, "skip-forward-fill", 17, false, lyren::tr("Next"))) {
+        if (ui.icon_button(ui.id("next"), {cx + 34, cy - 16, 32, 32}, "skip-forward-fill", 16, false, lyren::tr("Next"))) {
             playback_.skip(1);
         }
     }
@@ -496,9 +495,9 @@ namespace lyren {
         const bool compact = shell_.compact();
 
         // Group 1: Volume (a narrow window keeps only its icon, and the wheel turns it over either).
-        const float slider_w = ui.spring(ui.id("volume-w"), compact ? 0.f : 76.f, pace::glide);
-        const float vol_k = std::clamp(slider_w / 76.f, 0.f, 1.f);
-        const Rect slider{r.right() - 2 - slider_w, cy - 10, slider_w, 20};
+        const float slider_w = ui.spring(ui.id("volume-w"), compact ? 0.f : 72.f, pace::glide);
+        const float vol_k = std::clamp(slider_w / 72.f, 0.f, 1.f);
+        const Rect slider{r.right() - slider_w, cy - 10, slider_w, 20};
         float volume = playback_.volume();
         if (slider_w > 8) {
             Fade fade(p, vol_k);
@@ -506,9 +505,9 @@ namespace lyren {
                 playback_.set_volume(volume);
             }
         }
-        const Rect speaker{slider.x - std::lerp(32.f, 36.f, vol_k), cy - 16, 32, 32};
+        const Rect speaker{slider.x - std::lerp(32.f, 34.f, vol_k), cy - 16, 32, 32};
         const bool silent = volume == 0;
-        if (ui.icon_button(ui.id("mute"), speaker, silent ? "volume-x" : volume < 0.5f ? "volume-1" : "volume-2", 18, false, lyren::tr(silent ? "Unmute" : "Mute"))) {
+        if (ui.icon_button(ui.id("mute"), speaker, silent ? "volume-x" : volume < 0.5f ? "volume-1" : "volume-2", 16, false, lyren::tr(silent ? "Unmute" : "Mute"))) {
             playback_.toggle_mute();
         }
         if (auto &wheel = ui.input().scroll_y; wheel != 0 && ui.hovering({speaker.x, speaker.y, r.right() - speaker.x, speaker.h})) {
@@ -518,13 +517,11 @@ namespace lyren {
             ui.redraw();
         }
 
-        const float step = std::lerp(34.f, 36.f, vol_k);
-        const float group_gap = std::lerp(10.f, 14.f, vol_k);
+        const float step = 34.f;
+        const float group_gap = std::lerp(10.f, 12.f, vol_k);
 
-        // Group 2: Right-sliding panels (queue + stage comments), the stage's lyric translation, desktop lyrics, and the
-        // active page-mode sleep indicator. Immersive fullscreen keeps only the translation beside the volume; the rest
-        // fold away towards it. Keeping comments beside queue preserves spatial causality and caps the right side at 4
-        // icons (232 px) in every state.
+        // Group 2: Right-sliding panels (queue + stage comments), play mode, stage lyric translation, desktop lyrics,
+        // and the active page-mode sleep indicator. Immersive fullscreen keeps only translation beside volume.
         const float keep = 1 - shell_.stage.immersive();
         const float stage_shown = smooth01((stage - 0.7f) / 0.3f);
         const bool has_t = playback_.has_translation(), has_r = playback_.has_romanization();
@@ -542,7 +539,7 @@ namespace lyren {
             x -= step * std::clamp(present, 0.f, 1.f) * keep;
         };
         leaving(1.f, [&](Rect at) {
-            if (ui.icon_button(ui.id("queue"), at, "list-music", 18, shell_.panel.kind() == SidePanel::Kind::queue, lyren::tr("Queue"))) {
+            if (ui.icon_button(ui.id("queue"), at, "list-music", 16, shell_.panel.kind() == SidePanel::Kind::queue, lyren::tr("Queue"))) {
                 shell_.panel.toggle(SidePanel::Kind::queue);
             }
         });
@@ -551,9 +548,12 @@ namespace lyren {
         const float comment_present = ui.spring(ui.id("stage-comment-present"), stage_shown > 0.f && has_comments ? stage_shown : 0.f, 220);
         leaving(track ? comment_present : 0.f, [&](Rect at) {
             const bool on = shell_.comments_open(track->source, Subject::song, track->id, true);
-            if (ui.icon_button(ui.id("comments"), at, "message-square", 17, on, lyren::tr("Comments"))) {
+            if (ui.icon_button(ui.id("comments"), at, "message-square", 16, on, lyren::tr("Comments"))) {
                 shell_.toggle_comments(track->source, Subject::song, track->id, track->title + " · " + track->artist, track->cover, true);
             }
+        });
+        leaving(1.f, [&](Rect at) {
+            play_mode_button(ui, ui.id("mode"), at, 16);
         });
         if (aux_present > 0.01f) {
             // The lyrics' translation and romanization, on the stage only: a click steps through them, a right click picks.
@@ -567,7 +567,7 @@ namespace lyren {
                                          : aux == LyricAux::translation  ? lyren::tr("Translation")
                                                                          : lyren::tr("Secondary lyrics");
             const bool pick = ui.context_click(at);
-            if (ui.icon_button(ui.id("translation"), at, "languages", 17, on, tip)) {
+            if (ui.icon_button(ui.id("translation"), at, "languages", 16, on, tip)) {
                 shell_.stage.cycle_aux();
             }
             if (pick) {
@@ -579,7 +579,7 @@ namespace lyren {
             // The lyrics on the desktop: a click turns them on and off, a right click picks how they show.
             auto &desktop = shell_.desktop;
             const bool pick = ui.context_click(at);
-            if (ui.icon_button(ui.id("desktop-lyrics"), at, "captions", 18, desktop.enabled(), lyren::tr("Desktop lyrics"))) {
+            if (ui.icon_button(ui.id("desktop-lyrics"), at, "captions", 16, desktop.enabled(), lyren::tr("Desktop lyrics"))) {
                 desktop.set_enabled(!desktop.enabled());
             }
             if (pick) {
@@ -626,7 +626,7 @@ namespace lyren {
                 } else {
                     tip = std::string(lyren::tr("Sleep timer"));
                 }
-                if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 17, active, tip)) {
+                if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 16, active, tip)) {
                     open_sleep_menu(ui, at);
                 }
             }

@@ -24,6 +24,47 @@ namespace lyren {
     // What stays dark whatever the theme: the modules of a QR code, the body of a record.
     inline constexpr ui::Color ink{0.07f, 0.07f, 0.08f, 1};
 
+    // Shared optical alignment rails and chrome geometry, in logical pixels.
+    namespace metrics {
+        inline constexpr float titlebar_h = 48;
+        inline constexpr float shell_gap = 8;
+        inline constexpr float sidebar_w = 220;
+        inline constexpr float rail_w = 64;
+        inline constexpr float sidebar_left = 18;
+        inline constexpr float sidebar_icon_cx = 28;
+        inline constexpr float sidebar_text_x = 46;
+        inline constexpr float sidebar_right_cx = 199;
+        inline constexpr float panel_header_h = 56;
+        inline constexpr float panel_inset = 20;
+        inline constexpr float sticky_h = 52;
+        inline constexpr float page_top = 28;
+    } // namespace metrics
+
+    // Baseline of single-line text vertically centred inside r (matches Painter::text_in).
+    inline float text_baseline_in(ui::Painter &p, ui::Rect r, float size) {
+        const float a = p.ascent(size), d = p.descent(size);
+        return r.y + (r.h - a - d) * 0.5f + a;
+    }
+
+    // Visual vertical centre of uppercase/CJK glyphs on a line with baseline y.
+    inline float cap_center_y(float baseline, float size) {
+        return baseline - size * 0.36f;
+    }
+
+    // Baselines for a vertically centred two-line text stack inside r, derived from actual font metrics.
+    inline std::pair<float, float> two_line_baselines(ui::Painter &p, ui::Rect r, float top_size, float sub_size, float gap = 4.f) {
+        const float a1 = p.ascent(top_size), d1 = p.descent(top_size);
+        const float a2 = p.ascent(sub_size), d2 = p.descent(sub_size);
+        const float top = r.y + (r.h - (a1 + d1 + gap + a2 + d2)) * 0.5f;
+        return {top + a1, top + a1 + d1 + gap + a2};
+    }
+
+    // Shared close-button frame for SidePanel views so the close icon never shifts between Queue, Comments, and Replies.
+    inline ui::Rect panel_close_rect(ui::Rect r) {
+        constexpr float btn = 30, outset = 6;
+        return {r.right() - metrics::panel_inset - btn + outset, r.y + (metrics::panel_header_h - btn) * 0.5f, btn, btn};
+    }
+
     // Stack-backed formatted string for hot per-frame UI paths (zero heap allocations).
     template <size_t N = 24>
     struct SmallText {
@@ -493,14 +534,16 @@ namespace lyren {
         }
     }
 
-    // A section heading with an optional quiet count or note beside it.
+    // A section heading with an optional quiet count or note beside it, sharing the same typographic baseline.
     inline void section_heading(ui::Ui &ui, float x, float y, float w, std::string_view title, std::string_view note = {}) {
+        auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto style = t.style(ui::type::heading, t.text, text::semibold);
-        const float tw = std::min(std::ceil(ui.painter().measure(title, style)) + 1, w);
+        const ui::Rect box{x, y, w, 26};
+        const float tw = std::min(std::ceil(p.measure(title, style)) + 1, w);
         ui.label({x, y, tw, 26}, title, style);
         if (!note.empty() && tw + 12 < w) {
-            ui.label({x + tw + 8, y + 1, w - tw - 8, 26}, note, t.style(ui::type::label, t.faint(), text::tabular_nums));
+            p.text(x + tw + 8, text_baseline_in(p, box, style.size), note, t.style(ui::type::label, t.faint(), text::tabular_nums), w - tw - 8);
         }
     }
 
@@ -541,12 +584,9 @@ namespace lyren {
         p.rect(disc, bg, disc.w / 2);
         const float morph = ui.anim(ui::sub_id(id, 1), playing ? 1.f : 0.f, 240, ui::ease::emphasized);
         {
-            // The triangle's weight sits left of its box, so it stands a little right of the centre.
             Fade fade(p, 1 - morph);
             p.set_zoom((icon_size - 5 * morph) / icon_size, disc.x + disc.w / 2, disc.y + disc.h / 2);
-            ui::Rect glyph = ui::center(disc, icon_size, icon_size);
-            glyph.x += 1;
-            p.icon("play-fill", glyph, fg);
+            p.icon("play-fill", ui::center(disc, icon_size, icon_size), fg);
             p.set_zoom(1);
         }
         {
