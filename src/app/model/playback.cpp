@@ -600,13 +600,13 @@ namespace lyren {
         env_.redraw();
     }
 
-    void Playback::keep_only_current() {
+    Playback::Snapshot Playback::keep_only_current() {
         if (!current() || queue_.size() <= 1) {
-            return;
+            return {};
         }
-        Track cur = std::move(queue_[static_cast<size_t>(current_)]);
-        queue_.clear();
-        queue_.push_back(std::move(cur));
+        auto snap = queue_state();
+        snap.queue = std::exchange(queue_, std::vector<Track>(1, *current()));
+        ++queue_gen_;
         ++queue_version_;
         current_ = 0;
         radio_ = false;
@@ -615,68 +615,76 @@ namespace lyren {
         schedule_prefetch();
         touch();
         env_.redraw();
+        return snap;
     }
 
-    Playback::Snapshot Playback::snapshot() {
+    Playback::Snapshot Playback::queue_state() const {
         const auto state = player_.state();
         const double pos = state == State::playing || state == State::paused ? player_.position() : resume_at_ > 0 ? resume_at_ : last_pos_;
-        return {.queue = queue_, .current = current_, .position = pos, .playing = playing(), .radio = radio_, .radio_source = radio_source_, .play_gen = play_gen_};
+        return {.current = current_, .position = pos, .playing = playing(), .radio = radio_, .radio_source = radio_source_, .play_gen = play_gen_};
     }
 
     void Playback::restore(Snapshot snap) {
         if (snap.queue.empty()) {
-            clear();
-            return;
-        }
-        const int idx = snap.current >= 0 && snap.current < static_cast<int>(snap.queue.size()) ? snap.current : -1;
-        if (idx >= 0 && current() && snap.play_gen == play_gen_ && same(*current(), snap.queue[static_cast<size_t>(idx)])) {
-            ++queue_gen_;
-            ++queue_version_;
-            current_ = idx;
-            queue_ = std::move(snap.queue);
-            radio_ = snap.radio;
-            radio_source_ = snap.radio_source;
-            reset_shuffle(false);
-            invalidate_gapless();
-            schedule_prefetch();
-            touch();
-            env_.redraw();
             return;
         }
         ++queue_gen_;
         ++queue_version_;
-        set_current(idx, true);
-        queue_ = std::move(snap.queue);
-        radio_ = snap.radio;
-        radio_source_ = snap.radio_source;
-        reset_shuffle();
-        if (current()) {
-            if (snap.playing) {
-                start(snap.position, true);
-            } else {
-                halt();
-                resume_at_ = last_pos_ = snap.position;
-                drop_lyrics();
-                start_lyrics(*current());
-                touch();
+        bool preserve;
+        if (snap.removed >= 0) {
+            // Undo just this edit. Keep later additions and a song the user has since switched to.
+            const int at = std::min(snap.removed, static_cast<int>(queue_.size()));
+            queue_.insert(queue_.begin() + at, std::move(snap.queue.front()));
+            if (current_ >= at) {
+                ++current_;
             }
+            preserve = current() && (snap.current != snap.removed || snap.play_gen != play_gen_);
+            if (!preserve) {
+                set_current(at, true);
+            }
+        } else {
+            preserve = snap.current >= 0 && current() && snap.play_gen == play_gen_ && same(*current(), snap.queue[static_cast<size_t>(snap.current)]);
+            if (preserve) {
+                current_ = snap.current;
+            } else {
+                set_current(snap.current, true);
+            }
+            queue_ = std::move(snap.queue);
+        }
+        if (snap.removed < 0 || !preserve) {
+            radio_ = snap.radio;
+            radio_source_ = snap.radio_source;
+        }
+        reset_shuffle(!preserve);
+        if (preserve) {
+            invalidate_gapless();
+            schedule_prefetch();
+            touch();
+        } else if (current() && snap.playing) {
+            start(snap.position, true);
         } else {
             halt();
             drop_lyrics();
+            if (current()) {
+                resume_at_ = last_pos_ = snap.position;
+                start_lyrics(*current());
+            }
             touch();
         }
         env_.redraw();
     }
 
-    void Playback::remove(int i) {
+    Playback::Snapshot Playback::remove(int i) {
         if (i < 0 || i >= static_cast<int>(queue_.size())) {
-            return;
+            return {};
         }
-        const bool was_playing = playing();
+        auto snap = i == current_ ? queue_state() : Snapshot{};
+        snap.removed = i;
         if (i == current_) {
             previous_ = *current();
             changed_at_ = env_.now();
         }
+        snap.queue.push_back(std::move(queue_[static_cast<size_t>(i)]));
         queue_.erase(queue_.begin() + i);
         ++queue_version_;
         reset_shuffle(false);
@@ -691,7 +699,7 @@ namespace lyren {
                 ++queue_gen_;
                 radio_ = false;
             }
-            if (current() && was_playing) {
+            if (current() && snap.playing) {
                 start();
             } else {
                 halt();
@@ -704,22 +712,26 @@ namespace lyren {
             invalidate_gapless();
             schedule_prefetch();
         }
+        snap.play_gen = play_gen_;
         touch();
+        return snap;
     }
 
-    void Playback::clear() {
+    Playback::Snapshot Playback::clear() {
         ++queue_gen_;
         if (queue_.empty()) {
-            return;
+            return {};
         }
+        auto snap = queue_state();
         set_current(-1, true);
-        queue_.clear();
+        snap.queue = std::exchange(queue_, {});
         ++queue_version_;
         radio_ = false;
         reset_shuffle();
         halt();
         drop_lyrics();
         touch();
+        return snap;
     }
 
     Task<void> Playback::heartbeat(Track seed, std::string liked_playlist) {

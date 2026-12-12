@@ -233,6 +233,12 @@ namespace lyren {
     // The original stage view (95b21a6) starts the highlight fade 200 ms before the lyric cue so it is visible when the vocal begins.
     // The desktop island and comment quotes follow the same highlighted line.
     inline constexpr double lyric_lead = 0.2;
+    inline constexpr double lyric_release = 0.32;
+
+    // Once the last syllable has settled, a timed line no longer needs animation frames.
+    inline bool lyric_moving(const LyricLine &line, double now) {
+        return !line.words.empty() && now < line.words.back().time() + line.words.back().duration() + lyric_release;
+    }
 
     // Where the wipe of a word-timed line stands at time within text, one of its wrapped lines: px from the start
     // of text, a soft edge's width before it while it is unsung and past its end once sung.
@@ -262,7 +268,7 @@ namespace lyren {
     // line so a word split across wrapped rows keeps the same timing. The returned offsets are relative to s.
     inline void fill_lyric_wave(std::vector<ui::Painter::Lift> &out, const text::Shaped &shaped, const LyricLine &line, std::string_view s, float size, double now, float amount) {
         out.clear();
-        if (amount <= 0) {
+        if (amount <= 0 || !lyric_moving(line, now)) {
             return;
         }
         const auto from = static_cast<uint32_t>(s.data() - line.text.data()), to = from + static_cast<uint32_t>(s.size());
@@ -287,7 +293,7 @@ namespace lyren {
                 const double start = w.time() + w.duration() * (right > left ? (g.x - left) / (right - left) : 0);
                 const double duration = w.duration() * (right > left ? (std::min(next, right) - g.x) / (right - left) : 1);
                 constexpr double attack = 0.28;
-                const double peak = start + std::min(0.12, duration * 0.35), release = std::max(0.32, start + duration - peak + 0.18);
+                const double peak = start + std::min(0.12, duration * 0.35), release = std::max(lyric_release, start + duration - peak + 0.18);
                 // Even a zero-duration syllable has a soft attack and release; a long note keeps settling instead of
                 // holding a raised glyph still until the next word arrives.
                 k = now < peak ? smooth01(static_cast<float>((now - peak + attack) / attack)) : 1 - smooth01(static_cast<float>((now - peak) / release));

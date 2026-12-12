@@ -70,8 +70,12 @@ namespace lyren {
 
     private:
         struct Block {
-            size_t main_end, roma_end, end; // successive ends in wrapped_
+            uint32_t main_end, roma_end, end; // successive ends in wrapped_
             float y = 0, h = 0;
+        };
+        // Adjacent lines share one spring until a ripple or a pause separates them.
+        struct ScrollRun {
+            size_t first;
             ui::Spring scroll;
             float held = 0; // the scroll target before a ripple reaches this line
         };
@@ -132,6 +136,7 @@ namespace lyren {
         uint32_t warmed_px_ = 0;
         std::string audio_label_;
         std::vector<Block> layout_;
+        std::vector<ScrollRun> scrolls_;
         std::vector<std::string_view> wrapped_; // all display lines, borrowing from the current lyrics
         float layout_w_ = 0, layout_size_ = 0;
         float layout_roma_k_ = -1.f, layout_trans_k_ = -1.f;

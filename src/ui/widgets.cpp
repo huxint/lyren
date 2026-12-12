@@ -143,8 +143,8 @@ namespace lyren::ui {
             cursor = wl::Cursor::pointer;
         }
         bool changed = false;
-        if (it.pressed || it.held) {
-            const float v = std::clamp((in_->x - r.x) / r.w, 0.f, 1.f);
+        if ((it.pressed || it.held || it.released) && r.w > 0) {
+            const float v = std::clamp((it.drag_x - r.x) / r.w, 0.f, 1.f);
             changed = v != value;
             value = v;
         }
@@ -153,7 +153,7 @@ namespace lyren::ui {
         const float hot_clamped = std::clamp(hot, 0.f, 1.f);
         const float th = 2.6f + 1.4f * hot_clamped;
         const float cy = r.y + r.h / 2;
-        const bool dragging = !it.pressed && it.held;
+        const bool dragging = !it.pressed && (it.held || it.released);
         const float shown = std::clamp(spring(sub_id(id, 0x53), value, dragging ? 0.f : 180.f), 0.f, 1.f);
         const float filled = std::clamp(r.w * shown, 0.f, r.w);
         const Color fill = accent ? t.accent : t.text_dim.mix(t.text, hot_clamped);
@@ -313,9 +313,8 @@ namespace lyren::ui {
         if (it.clicked) {
             on = !on;
         }
-        float k = spring(id, on ? 1 : 0, 220);
-        float hot = anim_zero(sub_id(id, 1), it.hovered ? 1 : 0, 150);
-        float down = anim_zero(sub_id(id, 0xd0), it.held ? 1 : 0, 90);
+        const float k = std::clamp(spring(id, on ? 1 : 0, 220, 0.12f), 0.f, 1.f);
+        const auto [hot, down] = feel(sub_id(id, 1), it);
         p_->rect(r, t.text.with_alpha(0.16f + 0.06f * hot).mix(t.accent, k), t.round(r.h));
         // The knob stretches while pressed; flip ink cleanly on bright accents (e.g. dark neutral mode).
         float d = r.h - 6, stretch = 4 * down;
@@ -395,10 +394,11 @@ namespace lyren::ui {
             return;
         }
         constexpr float tau = 2 * std::numbers::pi_v<float>;
-        float start = static_cast<float>(std::fmod(now * 1.3, 1.0)) * tau;
-        float sweep = tau * (0.18f + 0.16f * static_cast<float>(std::sin(now * 2.4)));
+        const double time = theme_->motion > 0 ? now : 0;
+        float start = static_cast<float>(std::fmod(time * 1.3, 1.0)) * tau;
+        float sweep = tau * (0.18f + 0.16f * static_cast<float>(std::sin(time * 2.4)));
         p_->arc(r, thickness, start, sweep + 0.6f, color);
-        animating_ = true;
+        animating_ |= theme_->motion > 0;
     }
 
     void Ui::skeleton(Rect r, float radius) {

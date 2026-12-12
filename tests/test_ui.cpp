@@ -39,6 +39,97 @@ TEST_CASE("spring retargeting preserves velocity and handles long frame gaps") {
     CHECK(std::abs(large.velocity) < 1e-3);
 }
 
+TEST_CASE("coalesced pointer events retain their endpoints and interrupted motion settles") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    Painter painter(shaper, fonts);
+    Theme theme;
+    Ui ui;
+    FrameInput input{.x = 180, .y = 25, .inside = true};
+    const Rect box{0, 0, 100, 50};
+    auto begin = [&](double now) {
+        painter.begin(1, 0, 0);
+        ui.begin(painter, theme, 200, 100, now, input);
+    };
+    SUBCASE("a tap between frames still responds, and reduced motion stops a return in flight") {
+        auto press = [&](double now) {
+            begin(now);
+            const auto it = ui.interact(1, box);
+            const auto feel = ui.feel(1, it);
+            ui.end();
+            input.consumed();
+            return feel.down;
+        };
+        input.actions = {{20, 25, BTN_LEFT, true}, {22, 25, BTN_LEFT, false}};
+        press(1);
+        REQUIRE(ui.animating());
+        CHECK(press(1.025) > 0);
+        theme.motion = 0;
+        CHECK(press(1.04) == 0);
+        CHECK_FALSE(ui.animating());
+    }
+    SUBCASE("a slider commits the release coordinate, even outside the widget or before later pointer motion") {
+        float value = 0;
+        input.actions = {{20, 25, BTN_LEFT, true}, {75, 25, BTN_LEFT, false}};
+        begin(1);
+        CHECK(ui.slider(1, box, value));
+        ui.end();
+        CHECK(value == doctest::Approx(0.75));
+        input.actions = {{20, 25, BTN_LEFT, true}};
+        input.left_down = true;
+        begin(2);
+        ui.slider(1, box, value);
+        ui.end();
+        input.actions = {{-15, 25, BTN_LEFT, false}};
+        input.left_down = false;
+        begin(2.01);
+        CHECK(ui.slider(1, box, value));
+        ui.end();
+        CHECK(value == 0);
+    }
+    SUBCASE("an interrupted modal never brightens during dismissal") {
+        float alpha = 0;
+        begin(1);
+        ui.open_modal(180, 90, [&](Ui &u, Rect) {
+            alpha = u.painter().alpha();
+        });
+        ui.end();
+        begin(1.02);
+        ui.end();
+        const float at_close = alpha;
+        REQUIRE(at_close > 0);
+        ui.close_modal();
+        begin(1.08);
+        ui.end();
+        CHECK(alpha < at_close);
+        begin(1.2);
+        ui.end();
+        CHECK_FALSE(ui.animating());
+    }
+    SUBCASE("a new wheel tick after a stall does not borrow the stalled interval") {
+        auto scroll = [&](double now, float dy) {
+            input.x = 20;
+            input.scroll_y = dy;
+            input.wheel = dy != 0;
+            begin(now);
+            const float offset = ui.begin_scroll(1, box, 3'000'000);
+            ui.end_scroll();
+            ui.end();
+            return offset;
+        };
+        scroll(1, 600);
+        CHECK(scroll(2, -80) > 520);
+        CHECK(scroll(3, 0) == doctest::Approx(520));
+        ui.scroll_to(1, 2'000'000);
+        scroll(4, 200);
+        for (int i = 1; i <= 480; ++i) {
+            scroll(4 + i / 240., 0);
+        }
+        CHECK(ui.scroll_offset(1) == 2'000'200);
+        CHECK_FALSE(ui.animating());
+    }
+}
+
 TEST_CASE("lyric wave preserves cluster timing across wrapped rows") {
     LyricLine line{.time = 1, .text = "春风来", .words = {{1000, 1200, 0, 9}}};
     // More than one glyph may belong to one text cluster.

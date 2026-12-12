@@ -203,14 +203,11 @@ namespace lyren {
             }
             return mins > 0 ? small_format<24>("{}m", mins) : small_format<24>("{}s", seconds);
         }
-    } // namespace
 
-    std::string Pages::date_label() const {
-        const auto today = browser_.today();
-        return std::format("{}/{}", static_cast<unsigned>(today.month()), static_cast<unsigned>(today.day()));
-    }
+        SmallText<8> date_label(std::chrono::year_month_day day) {
+            return small_format<8>("{}/{}", static_cast<unsigned>(day.month()), static_cast<unsigned>(day.day()));
+        }
 
-    namespace {
         // Smoothly morphs a button between a labelled pill (compact == 0) and an icon-only circle (compact == 1).
         bool morph_button(ui::Ui &ui, ui::Id id, ui::Rect r, std::string_view label, ui::ButtonKind kind, std::string_view icon, float compact, float full_w) {
             const float ck = std::clamp(compact, 0.f, 1.f);
@@ -769,7 +766,6 @@ namespace lyren {
         const auto today = browser_.today();
         const auto day = small_format<8>("{:02}", static_cast<unsigned>(today.day()));
         const std::string_view month_lbl = month_short(today.month());
-        const std::string date = date_label();
         if (features.daily.songs) {
             heroes.push_back({Page::daily, "hero-daily", day, month_lbl, "Daily mix", "Fresh picks, every day", {}, "play-fill"});
         }
@@ -806,8 +802,17 @@ namespace lyren {
         if (const float wash_a = 1 - smooth01(off / 180.f); wash_a > 0.01f) {
             p.gradient({clip.x, clip.y, clip.w, 240}, t.accent.with_alpha((t.dark ? 0.10f : 0.055f) * wash_a), t.accent.with_alpha(0), corner);
         }
-        const auto &profile = lib.account;
-        const std::string subtitle = std::format("{}, {}", date, profile ? lyren::trf("Picked for you, {}", profile->name) : lyren::tr("Picked for you"));
+        auto heading = [&](float y) {
+            subtitle_.clear();
+            auto out = std::back_inserter(subtitle_);
+            std::format_to(out, "{}, ", std::string_view(date_label(today)));
+            if (lib.account) {
+                std::vformat_to(out, lyren::tr("Picked for you, {}"), std::make_format_args(lib.account->name));
+            } else {
+                subtitle_.append(lyren::tr("Picked for you"));
+            }
+            page_title(ui, body, y, lyren::tr("For you"), subtitle_);
+        };
 
         // Compute the compact docked pill targets once on the stack so single-row hero cards morph smoothly into the
         // sticky bar, and multi-row layouts share the exact same docked proportions when pinned.
@@ -863,7 +868,7 @@ namespace lyren {
             constexpr float row_wait_y = pill_pad_y + pill_h + hero_gap;
             if (const float title_a = 1 - smooth01((off - 12.f) / 56.f); title_a > 0.01f) {
                 Fade f(p, title_a);
-                page_title(ui, body, r.y + top_pad - off, lyren::tr("For you"), subtitle);
+                heading(r.y + top_pad - off);
             }
             draw_backing(under);
             const float hw = (body.w - hero_gap * static_cast<float>(hero_cols - 1)) / static_cast<float>(hero_cols);
@@ -916,7 +921,7 @@ namespace lyren {
         ui.push_clip({clip.x, cut_y, clip.w, std::max(0.f, clip.bottom() - cut_y)});
         float y = r.y + top_pad - off;
         if (!hero_count) {
-            page_title(ui, body, y, lyren::tr("For you"), subtitle);
+            heading(y);
         }
         y += title_h + heroes_h;
         if (!lib.daily_lists.empty()) {
@@ -2188,7 +2193,6 @@ namespace lyren {
                                 .scroll_id = page_scroll,
                                 .viewport = r,
                                 .offset = off,
-                                .max_offset = std::max(0.f, total_h - r.h),
                                 .list_top_rel = content_top_rel,
                                 .sticky_top = pinned > 0.01f ? sticky_bar_h : 0.f,
                             };
@@ -2955,14 +2959,16 @@ namespace lyren {
                         }
                     }
                 } else {
-                    std::string subtitle;
+                    subtitle_.clear();
+                    auto caption = [&](std::string_view fmt, const auto &...args) {
+                        std::vformat_to(std::back_inserter(subtitle_), lyren::tr(fmt), std::make_format_args(args...));
+                    };
                     if (page == Page::daily) {
-                        subtitle = lyren::trf("{}, made for your taste", date_label());
+                        caption("{}, made for your taste", std::string_view(date_label(browser_.today())));
                     } else if (page == Page::recent) {
-                        subtitle = shelf().recent_tab == 0 || !signed_in() ? lyren::trf("{} songs, on this device", tracks.size())
-                                                                           : lyren::trf("{} songs, from all your devices", tracks.size());
+                        caption(shelf().recent_tab == 0 || !signed_in() ? "{} songs, on this device" : "{} songs, from all your devices", tracks.size());
                     } else if (page == Page::liked && list) {
-                        subtitle = lyren::trf("{} songs", tracks.size());
+                        caption("{} songs", tracks.size());
                     } else if (page == Page::pinned) {
                         const bool caching = pins_.caching();
                         if (!pinned_cache_pending_ &&
@@ -2981,21 +2987,20 @@ namespace lyren {
                                 });
                             });
                         }
-                        subtitle = lyren::trf("{} songs, {}", tracks.size(), std::string_view(format_bytes(pinned_cache_bytes_)));
+                        caption("{} songs, {}", tracks.size(), std::string_view(format_bytes(pinned_cache_bytes_)));
                         if (caching) {
-                            subtitle += ", ";
-                            subtitle += lyren::tr("Caching...");
+                            std::format_to(std::back_inserter(subtitle_), ", {}", lyren::tr("Caching..."));
                         }
                     } else if (page == Page::cloud && list) {
-                        subtitle = lyren::trf("Cloud uploads ({} songs)", tracks.size());
+                        caption("Cloud uploads ({} songs)", tracks.size());
                     } else if (page == Page::local_playlist) {
-                        subtitle = lyren::trf("{} songs, drag to reorder", tracks.size());
+                        caption("{} songs, drag to reorder", tracks.size());
                     } else if (built_in) {
-                        subtitle = std::string(lyren::tr(c.subtitle));
+                        subtitle_ = lyren::tr(c.subtitle);
                     } else {
-                        subtitle = card_subtitle(c);
+                        subtitle_ = card_subtitle(c);
                     }
-                    ui.label({tx, sub_y, tw, 20}, subtitle, sub);
+                    ui.label({tx, sub_y, tw, 20}, subtitle_, sub);
                 }
             }
 
@@ -3263,7 +3268,6 @@ namespace lyren {
                         .scroll_id = tracks_scroll,
                         .viewport = r,
                         .offset = off,
-                        .max_offset = std::max(0.f, total_h - r.h),
                         .list_top_rel = body_top_rel + err_banner_h,
                         .sticky_top = pinned > 0.01f ? sticky_bar_h : 0.f,
                     };

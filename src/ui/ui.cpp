@@ -236,7 +236,7 @@ namespace lyren::ui {
         }
         Rect hit = intersect(r, clip());
         it.hovered = in_->inside && layer_ == pointer_layer_ && (active_ == 0 || active_ == id) && hit.contains(in_->x, in_->y);
-        it.px = in_->x, it.py = in_->y;
+        it.px = it.drag_x = in_->x, it.py = it.drag_y = in_->y;
         for (auto &a : in_->actions) {
             if (a.consumed) {
                 continue;
@@ -248,16 +248,18 @@ namespace lyren::ui {
                 }
                 a.consumed = consumed_ = true;
                 it.mods = a.mods;
+                it.px = a.x, it.py = a.y;
                 if (a.button == BTN_LEFT) {
                     it.pressed = true;
                     it.double_clicked |= a.double_click;
                     active_ = pressed_id_ = id;
                 } else if (a.button == BTN_RIGHT) {
                     it.right_clicked = true;
-                    it.px = a.x, it.py = a.y;
                 }
             } else if (a.button == BTN_LEFT && active_ == id) {
                 a.consumed = consumed_ = true;
+                it.released = true;
+                it.drag_x = a.x, it.drag_y = a.y;
                 it.clicked |= over;
                 active_ = 0;
             }
@@ -286,101 +288,63 @@ namespace lyren::ui {
         return false;
     }
 
-    float Ui::anim(Id id, float target, float ms, Bezier curve) {
-        auto [it, fresh] = anims_.try_emplace(id, Anim{target, target, now, 0, curve, frame_});
-        Anim &a = it->second;
-        a.frame = frame_;
-        auto value = [&] {
-            float t = a.ms > 0 ? static_cast<float>((now - a.start) * 1000 / a.ms) : 1;
-            return t >= 1 ? a.to : a.from + (a.to - a.from) * a.curve(t);
-        };
-        if (target != a.to) {
-            a.from = value();
-            a.to = target, a.start = now, a.ms = ms * theme_->motion, a.curve = curve;
-        }
-        float v = value();
-        if (v != a.to) {
-            animating_ = true;
-        }
-        return v;
-    }
-
-    float Ui::anim_zero(Id id, float target, float ms, Bezier curve) {
+    float Ui::animate(Id id, float target, float ms, Bezier curve, bool zero) {
         auto it = anims_.find(id);
         if (it == anims_.end()) {
-            if (target == 0.f) {
-                return 0.f;
-            }
-            const float dur = ms * theme_->motion;
-            if (dur <= 0.f) {
+            if (zero && (target == 0 || theme_->motion == 0)) {
                 return target;
             }
-            it = anims_.emplace(id, Anim{0.f, target, now, dur, curve, frame_}).first;
-            animating_ = true;
-            return 0.f;
+            const float initial = zero ? 0.f : target;
+            it = anims_.emplace(id, Anim{initial, initial, now, 0, curve, frame_}).first;
         }
         Anim &a = it->second;
         a.frame = frame_;
-        auto value = [&] {
-            float t = a.ms > 0 ? static_cast<float>((now - a.start) * 1000 / a.ms) : 1;
-            return t >= 1 ? a.to : a.from + (a.to - a.from) * a.curve(t);
-        };
-        if (target != a.to) {
-            a.from = value();
-            a.to = target, a.start = now, a.ms = ms * theme_->motion, a.curve = curve;
+        float value = a.to;
+        if (a.ms > 0) {
+            const float t = static_cast<float>((now - a.start) * 1000 / a.ms);
+            if (t < 1) {
+                value = std::lerp(a.from, a.to, a.curve(t));
+            } else {
+                a.ms = 0;
+            }
         }
-        const float v = value();
-        if (v != a.to) {
+        if (ms <= 0 || theme_->motion == 0) {
+            value = target;
+            a.to = target, a.ms = 0;
+        } else if (target != a.to) {
+            a = {value, target, now, ms * theme_->motion, curve, frame_};
+        }
+        if (value != target) {
             animating_ = true;
-        } else if (v == 0.f) {
+        } else if (zero && value == 0) {
             anims_.erase(it);
         }
-        return v;
+        return value;
     }
 
-    float Ui::spring_zero(Id id, float target, float response_ms, float bounce) {
+    double Ui::follow(Id id, double initial, double target, float response_ms, float bounce, bool zero, bool tap) {
+        const double response = static_cast<double>(response_ms) * theme_->motion / 1000;
         auto it = springs_.find(id);
         if (it == springs_.end()) {
-            if (target == 0.f) {
-                return 0.f;
-            }
-            if (response_ms * theme_->motion <= 0.f) {
+            if (zero && ((target == 0 && !tap) || response <= 0)) {
                 return target;
             }
-            it = springs_.emplace(id, Following{{0.0}, static_cast<double>(target), now, frame_}).first;
-            animating_ = true;
-            return 0.f;
+            it = springs_.emplace(id, Following{{initial}, target, now, frame_}).first;
         }
         Following &s = it->second;
-        const double t = static_cast<double>(target);
-        const double response = static_cast<double>(response_ms) * theme_->motion / 1000.0;
-        if (response > 0) {
-            s.motion.advance(s.target, now - s.time, response, bounce);
-        }
-        s.target = t, s.time = now, s.frame = frame_;
-        const double eps = std::max(0.005, std::abs(t) * 1e-9);
-        if (response <= 0 || (std::abs(s.motion.value - t) < eps && std::abs(s.motion.velocity) < eps * 10.0)) {
-            if (t == 0.0) {
-                springs_.erase(it);
-                return 0.f;
-            }
-            s.motion = {t};
-        } else {
-            animating_ = true;
-        }
-        return static_cast<float>(s.motion.value);
-    }
-
-    double Ui::spring_d(Id id, double target, float response_ms, float bounce) {
-        auto [it, fresh] = springs_.try_emplace(id, Following{{target}, target, now, frame_});
-        Following &s = it->second;
-        const double response = static_cast<double>(response_ms) * theme_->motion / 1000.0;
-        if (response > 0) {
-            s.motion.advance(s.target, now - s.time, response, bounce);
-        }
+        s.motion.advance(s.target, now - s.time, response, bounce);
         s.target = target, s.time = now, s.frame = frame_;
+        // A press and release can arrive in one frame. Give a short tap enough momentum to register,
+        // without restarting a held button's return or depending on the monitor's refresh rate.
+        if (tap && response > 0 && s.motion.value < 0.5) {
+            s.motion.velocity = std::max(s.motion.velocity, (0.5 - s.motion.value) * 20 / response);
+        }
         const double eps = std::max(0.005, std::abs(target) * 1e-9);
-        if (response <= 0 || (std::abs(s.motion.value - target) < eps && std::abs(s.motion.velocity) < eps * 10.0)) {
+        if (response <= 0 || (std::abs(s.motion.value - target) < eps && std::abs(s.motion.velocity) < eps * 10)) {
+            if (zero && target == 0) {
+                springs_.erase(it);
+                return 0;
+            }
             s.motion = {target};
         } else {
             animating_ = true;
@@ -390,12 +354,31 @@ namespace lyren::ui {
 
     float Ui::progress(double since, float ms, Bezier curve) {
         ms *= theme_->motion;
-        float t = ms > 0 ? static_cast<float>((now - since) * 1000 / ms) : 1;
+        if (ms <= 0) {
+            return 1;
+        }
+        if (now < since) {
+            wake(since);
+            return 0;
+        }
+        const float t = static_cast<float>((now - since) * 1000 / ms);
         if (t >= 1) {
             return 1;
         }
         animating_ = true;
-        return curve(std::max(t, 0.f));
+        return curve(t);
+    }
+
+    float Ui::overlay_progress(double opened, double closed, float enter_ms, float exit_ms) {
+        if (closed < 0) {
+            return progress(opened, enter_ms);
+        }
+        if (theme_->motion == 0) {
+            return 0;
+        }
+        // Interrupted entrances must fade from the opacity at dismissal, without continuing to brighten.
+        const float at_close = ease::emphasized(static_cast<float>((closed - opened) * 1000 / (enter_ms * theme_->motion)));
+        return at_close * (1.f - progress(closed, exit_ms, ease::exit));
     }
 
     // Scrolling.
@@ -412,29 +395,34 @@ namespace lyren::ui {
         Scroll &s = scrolls_[id];
         s.view = view, s.content = content, s.seen = now;
         scroll_stack_.push_back(id);
-        float max = max_offset(s);
+        const double max = max_offset(s);
 
         bool input = in_->scroll_y != 0 || in_->scroll_stop;
         if (input && !wheel_taken_ && hovering(view)) {
             wheel_taken_ = consumed_ = true;
             if (in_->wheel) {
-                if (!s.smooth) {
-                    s.target = s.offset, s.wheel_vel = 0, s.last_frame = now - 1 / 120.0;
+                if (s.smooth) {
+                    // Time since the last frame belongs to the old target, including after a frame stall.
+                    step_scroll(s);
+                    if ((s.target - s.motion.value) * in_->scroll_y < 0) {
+                        s.target = s.motion.value;
+                    }
+                } else {
+                    s.target = s.motion.value, s.motion.velocity = 0, s.last_frame = now - 1 / 120.0;
                 }
-                s.target = std::clamp(s.target + in_->scroll_y, 0.f, max);
+                s.target = std::clamp(s.target + in_->scroll_y, 0., max);
                 s.smooth = true, s.coasting = false;
             } else if (in_->scroll_y != 0) {
-                // Touchpad: follow the fingers and estimate their speed for the coast after they lift.
-                double dt = now - s.last_input;
-                float v = in_->scroll_y / static_cast<float>(std::clamp(dt, 1 / 240.0, 1 / 30.0));
-                s.velocity = dt < 0.1 ? 0.4f * s.velocity + 0.6f * v : v;
-                s.offset = s.target = std::clamp(s.offset + in_->scroll_y, 0.f, max);
-                s.wheel_vel = 0;
+                // Follow the fingers. A reversal starts a fresh velocity estimate instead of flinging the old way.
+                const double dt = now - s.last_input;
+                const double v = in_->scroll_y / std::clamp(dt, 1 / 240.0, 1 / 30.0);
+                s.motion.velocity = !s.smooth && !s.coasting && dt < 0.1 && v * s.motion.velocity > 0 ? std::lerp(s.motion.velocity, v, 1 - std::exp(-dt / 0.018)) : v;
+                s.motion.value = s.target = std::clamp(s.motion.value + in_->scroll_y, 0., max);
                 s.smooth = s.coasting = false;
                 s.last_input = now;
             }
             if (in_->scroll_stop && !in_->wheel && !s.smooth) {
-                s.coasting = now - s.last_input < 0.1 && std::abs(s.velocity) > 60;
+                s.coasting = now - s.last_input < 0.1 && std::abs(s.motion.velocity) > 60;
                 s.last_frame = now;
             }
             s.last_move = now;
@@ -445,14 +433,14 @@ namespace lyren::ui {
             Id bar = sub_id(id, 0x5c);
             Interaction it = interact(bar, {view.right() - bar_hit, view.y, bar_hit, view.h});
             if (it.pressed) {
-                Rect thumb = thumb_rect(view, s.offset, content, max);
-                s.grab = thumb.contains(in_->x, in_->y) ? in_->y - thumb.y : thumb.h / 2;
+                Rect thumb = thumb_rect(view, s.motion.value, content, max);
+                s.grab = thumb.contains(it.px, it.py) ? it.py - thumb.y : thumb.h / 2;
             }
-            if ((it.pressed || it.held) && s.grab >= 0) {
+            if ((it.pressed || it.held || it.released) && s.grab >= 0) {
                 float travel = std::max(0.f, view.h - thumb_rect(view, 0, content, max).h);
-                float y = std::clamp(in_->y - s.grab - view.y, 0.f, travel);
-                s.offset = s.target = travel > 0 ? y / travel * max : 0;
-                s.wheel_vel = 0;
+                float y = std::clamp(it.drag_y - s.grab - view.y, 0.f, travel);
+                s.motion.value = s.target = travel > 0 ? y / travel * max : 0;
+                s.motion.velocity = 0;
                 s.smooth = s.coasting = false;
                 s.last_move = now;
             }
@@ -461,40 +449,35 @@ namespace lyren::ui {
             }
         }
         push_clip(view);
-        return s.offset;
+        return s.motion.value;
     }
 
     void Ui::step_scroll(Scroll &s) {
-        float max = max_offset(s);
-        double dt = now - s.last_frame;
-        s.last_frame = now;
+        const double max = max_offset(s);
+        const double dt = now - std::exchange(s.last_frame, now);
+        auto &[offset, velocity] = s.motion;
+        s.target = std::clamp(s.target, 0., max);
         if (s.smooth) {
-            const double response = 0.15 * theme_->motion;
-            Spring sp{s.offset, s.wheel_vel};
-            sp.advance(s.target, dt, response, 0);
-            s.offset = static_cast<float>(sp.value);
-            s.wheel_vel = sp.velocity;
-            if (response <= 0 || (std::abs(s.target - s.offset) < 0.25f && std::abs(s.wheel_vel) < 5.0)) {
-                s.offset = s.target, s.wheel_vel = 0, s.smooth = false;
-            } else {
-                animating_ = true;
+            s.motion.advance(s.target, dt, 0.15 * theme_->motion);
+            if (std::abs(s.target - offset) < 0.25 && std::abs(velocity) < 5) {
+                s.motion = {s.target};
+                s.smooth = false;
             }
             s.last_move = now;
-        } else if (s.coasting) {
-            float decay = static_cast<float>(std::exp(-dt / 0.35));
-            s.offset += s.velocity * 0.35f * (1 - decay);
-            s.velocity *= decay;
-            s.coasting = s.offset > 0 && s.offset < max && std::abs(s.velocity) > 15;
-            if (s.coasting) {
-                animating_ = true;
-            }
+        } else if (s.coasting && theme_->motion > 0) {
+            const double decay = std::exp(-dt / 0.35);
+            offset += velocity * 0.35 * (1 - decay);
+            velocity *= decay;
+            s.coasting = offset > 0 && offset < max && std::abs(velocity) > 15;
             s.last_move = now;
+        } else {
+            s.coasting = false;
         }
-        s.offset = std::clamp(s.offset, 0.f, max);
-        s.target = std::clamp(s.target, 0.f, max);
-        if ((s.offset <= 0.f && s.wheel_vel < 0) || (s.offset >= max && s.wheel_vel > 0)) {
-            s.wheel_vel = 0;
+        offset = std::clamp(offset, 0., max);
+        if ((offset <= 0 && velocity < 0) || (offset >= max && velocity > 0)) {
+            velocity = 0;
         }
+        animating_ |= s.smooth || s.coasting;
     }
 
     void Ui::end_scroll() {
@@ -519,7 +502,7 @@ namespace lyren::ui {
         }
         float wide = anim_zero(sub_id(id, 0x5e), hot ? 1 : 0, 120);
         float w = 4 + 3 * wide;
-        Rect thumb = thumb_rect(s.view, s.offset, s.content, max_offset(s));
+        Rect thumb = thumb_rect(s.view, s.motion.value, s.content, max_offset(s));
         p_->rect({thumb.right() - w - 2, thumb.y + 2, w, thumb.h - 4}, t.text.with_alpha((0.25f + 0.2f * wide) * shown), w / 2);
     }
 
@@ -530,14 +513,46 @@ namespace lyren::ui {
         s.target = laid_out ? std::clamp(offset, 0.f, max_offset(s)) : std::max(0.f, offset);
         const bool glide = smooth && theme_->motion > 0;
         if (!glide) {
-            s.offset = s.target;
-            s.wheel_vel = 0;
+            s.motion = {s.target};
         } else if (!s.smooth) {
-            s.wheel_vel = 0;
+            s.motion.velocity = 0;
             s.last_frame = now;
         }
         s.smooth = glide, s.coasting = false;
         redraw_ = true;
+    }
+
+    std::optional<float> Ui::drag_y() const {
+        if (disabled || !active_ || modal_open() || menu_open()) {
+            return {};
+        }
+        for (const auto &a : in_->actions) {
+            if (a.button == BTN_LEFT && !a.press && !a.consumed) {
+                return a.y;
+            }
+        }
+        return in_->left_down ? std::optional{in_->y} : std::nullopt;
+    }
+
+    float Ui::drag_scroll(Id id, float y, float top, float bottom, float dt) {
+        Scroll &s = scrolls_[id];
+        s.smooth = s.coasting = false;
+        s.motion.velocity = 0;
+        if (in_->left_down) {
+            cursor = wl::Cursor::grabbing;
+            constexpr float edge = 44;
+            const float k = std::clamp((std::max(top - y, y - bottom) + edge) / edge, 0.f, 1.f);
+            if (k > 0) {
+                const double delta = (160 + 560 * k * k) * dt * (y < (top + bottom) / 2 ? -1 : 1);
+                const double next = std::clamp(s.motion.value + delta, 0., static_cast<double>(max_offset(s)));
+                if (next != s.motion.value) {
+                    s.motion.value = s.target = next;
+                    s.last_move = now;
+                    keep_animating();
+                }
+            }
+        }
+        return s.motion.value;
     }
 
     // Menu, modal and toasts.
@@ -568,15 +583,12 @@ namespace lyren::ui {
         if (menu_.empty()) {
             return;
         }
-        float shown = progress(menu_time_, pace::steady);
-        if (menu_closed_ >= 0) {
-            shown = std::min(shown, 1.f - progress(menu_closed_, 120, ease::exit));
-            if (shown <= 0) {
-                menu_.clear();
-                menu_closed_ = -1;
-                redraw_ = true;
-                return;
-            }
+        const float shown = overlay_progress(menu_time_, menu_closed_, pace::steady, 120);
+        if (menu_closed_ >= 0 && shown <= 0) {
+            menu_.clear();
+            menu_closed_ = -1;
+            redraw_ = true;
+            return;
         }
         const Theme &t = *theme_;
         const TextStyle st = t.style(type::label, t.text);
@@ -707,15 +719,12 @@ namespace lyren::ui {
         }
         const Theme &t = *theme_;
         Rect all{0, 0, width, height};
-        float shown = progress(modal_time_, 280);
-        if (modal_closed_ >= 0) {
-            shown = std::min(shown, 1 - progress(modal_closed_, 160, ease::exit));
-            if (shown <= 0) {
-                modal_ = nullptr;
-                modal_closed_ = -1;
-                redraw_ = true;
-                return;
-            }
+        const float shown = overlay_progress(modal_time_, modal_closed_, 280, 160);
+        if (modal_closed_ >= 0 && shown <= 0) {
+            modal_ = nullptr;
+            modal_closed_ = -1;
+            redraw_ = true;
+            return;
         }
         layer_ = Layer::modal;
         layer_rects_.push_back({Layer::modal, all});
@@ -862,7 +871,7 @@ namespace lyren::ui {
         float y = height - toast_bottom;
         std::move_only_function<void()> chosen_action;
         uint64_t dismissed_serial = 0;
-        constexpr double fade = 0.22;
+        const double fade = 0.22 * t.motion;
         for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
             Toast &ts = *it;
             const bool has_action = !ts.action_label.empty() && (bool(ts.on_action) || ts.dismissing);
@@ -880,15 +889,14 @@ namespace lyren::ui {
             if (now < ts.until - fade) {
                 wake(ts.until - fade);
             } else {
-                out = 1 - progress(ts.until - fade, static_cast<float>(fade * 1000), ease::exit);
+                out = 1 - progress(ts.until - fade, 220, ease::exit);
             }
             const float action_w = has_action ? std::max(52.f, button_width(ts.action_label)) : 0.f;
             const float extra = has_action ? action_w + 4.f : 0.f;
             const float max_tw = std::max(80.f, width - 160 - extra);
             const float tw = std::min(p_->measure(ts.text, st), max_tw);
             const float target_w = tw + 56 + extra;
-            const float total_w = ts.sized ? spring(sub_id(id("toast-w"), ts.serial), target_w, 180.f) : target_w;
-            ts.sized = true;
+            const float total_w = spring(sub_id(id("toast-w"), ts.serial), target_w, 180.f);
             Rect r{(width - total_w) / 2, y - 40 + (1 - in) * 16, total_w, 40};
             p_->set_alpha(in * out);
             p_->shadow({r.x, r.y + 6, r.w, r.h}, t.round(r.h), 24, t.shadow.with_alpha(0.8f));

@@ -94,8 +94,7 @@ namespace lyren {
         Library &library_;
         Browser &browser_;
         Store store_ = Store::loading;
-        bool dirty_ = false;  // session state changed since the last completed write
-        bool saving_ = false; // a write is currently in flight
+        bool dirty_ = false; // session state changed since the last completed write
         creds::Credentials credentials_;
         std::string saved_json_;
         Loop::TimerId save_timer_ = 0;
@@ -103,6 +102,7 @@ namespace lyren {
         SignIn sign_in_;
         uint64_t gen_ = 0;          // disowns the sign-in requests under way
         uint64_t qr_image_gen_ = 0; // identifies each QR image payload for the view
+        Task<void> load_task_, write_task_;
         std::array<Task<void>, source_kinds.size()> init_tasks_;
     };
 

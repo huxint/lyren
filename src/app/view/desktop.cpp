@@ -163,17 +163,6 @@ namespace lyren {
         }
     }
 
-    void DesktopLyrics::lyric_frames(ui::Ui &ui, int line, bool timed) {
-        if (!playback_.playing()) {
-            return;
-        }
-        if (timed) {
-            ui.keep_animating();
-        } else if (const auto next = static_cast<size_t>(line + 1); next < playback_.lyrics().size()) {
-            ui.wake(ui.now + playback_.wall_seconds(playback_.lyrics()[next].time - lyric_lead - playback_.song_time()));
-        }
-    }
-
     Rect DesktopLyrics::draw(ui::Ui &ui, float width, float height) {
         const bool closing = overlay_closing_;
         const float alpha = ui.anim_zero(ui.id("desktop-overlay"), closing ? 0.f : 1.f, closing ? 150.f : 200.f, closing ? ease::exit : ease::standard);
@@ -221,6 +210,13 @@ namespace lyren {
         const std::string_view trans = options.translation && line ? std::string_view(line->translation) : std::string_view{};
         const bool timed = line && !line->words.empty();
         const float change = show_line(ui, island_.line, text, timed, trans);
+        if (playback_.playing()) {
+            if (line && lyric_moving(*line, now)) {
+                ui.keep_animating();
+            } else if (const auto next = static_cast<size_t>(at + 1); next < playback_.lyrics().size()) {
+                ui.wake(ui.now + playback_.wall_seconds(playback_.lyrics()[next].time - lyric_lead - now));
+            }
+        }
         const double duration = clock.duration();
         const float done = clock.progress(elapsed);
 
@@ -560,7 +556,6 @@ namespace lyren {
             const float pill_y = panel.bottom() + 34 <= ui.height ? panel.bottom() + 8 : panel.y - 34;
             draw_volume_pill(ui, center, pill_y);
         }
-        lyric_frames(ui, at, timed);
         return panel;
     }
 
@@ -801,7 +796,7 @@ namespace lyren {
         }
         ui.pop_clip();
         if (playback_.playing()) {
-            if ((timed && finished < 1) || (two_lines && following && now >= following->time - prepare)) {
+            if ((timed && (following ? finished < 1 : lyric_moving(*line, now))) || (two_lines && following && now >= following->time - prepare)) {
                 ui.keep_animating();
             } else if (following) {
                 ui.wake(ui.now + playback_.wall_seconds(following->time - (two_lines ? prepare : 0.0) - now));

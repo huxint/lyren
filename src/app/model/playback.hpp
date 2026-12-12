@@ -120,13 +120,10 @@ namespace lyren {
         void enqueue(std::span<const Track> tracks);
         // Reorders one entry within the queue without interrupting playback.
         void move(int from, int to);
-        // Drops every queued track except the current one.
-        void keep_only_current();
-        void remove(int i);
-        void clear();
-        // Queue state captured before a destructive operation so it can be restored on undo.
+        // Undo owns the displaced queue, or just the removed song and its insertion point.
         struct Snapshot {
             std::vector<Track> queue;
+            int removed = -1;
             int current = -1;
             double position = 0;
             bool playing = false;
@@ -134,7 +131,9 @@ namespace lyren {
             Source radio_source = Source::netease;
             uint64_t play_gen = 0;
         };
-        Snapshot snapshot();
+        Snapshot keep_only_current();
+        Snapshot remove(int i);
+        Snapshot clear();
         void restore(Snapshot snap);
         // seed, then the songs the service mixes with it from the liked playlist.
         Task<void> heartbeat(Track seed, std::string liked_playlist);
@@ -274,6 +273,7 @@ namespace lyren {
         };
 
         void set_current(int i, bool replacing_queue = false, int dir = 1);
+        Snapshot queue_state() const;
         void reset_shuffle(bool clear_failures = true);
         void stop_skip_run(std::string_view reason = {});
         void replace(std::vector<Track> list, int i, bool clear_failures = true);

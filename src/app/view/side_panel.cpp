@@ -23,10 +23,9 @@ namespace lyren {
         if (kind == panel_) {
             return;
         }
-        if (panel_ != Kind::none && kind != Kind::none) {
-            panel_from_ = panel_, panel_time_ = env_.now();
-        }
         panel_ = kind;
+        drag_from_ = drag_slot_ = -1;
+        dragging_ = false;
         if (kind != Kind::none) {
             panel_last_ = kind;
         }
@@ -41,29 +40,28 @@ namespace lyren {
         const auto &t = ui.theme();
         const float edge_a = smooth01((slot.w - 8.f) / 36.f);
         Fade edge(p, edge_a);
-        ui::Enabled reachable(ui, panel_ != Kind::none && edge_a >= 0.5f, 1.f);
         // On the stage the panel is a pane of glass over the cover, standing clear of the player below it.
         const Rect frame{slot.x + 8, slot.y, slot.w - 8, slot.h - std::round(4 * stage)};
         p.rect(frame, t.surface, std::min(t.radius_l(), frame.w * 0.5f), t.surface_edge(1.1f), 1);
         ui.push_clip(frame);
-        auto content = [&](Kind kind, Rect r) {
+        // Both views follow one spring so reversing a switch keeps their position and opacity continuous.
+        const float mix = ui.spring(ui.id("panel-content"), panel_last_ == Kind::comments ? 1.f : 0.f, 280);
+        auto content = [&](Kind kind, float weight, float dx) {
+            const float alpha = smooth01((weight - 0.2f) / 0.8f);
+            if (alpha <= 0.005f) {
+                return;
+            }
+            Fade fade(p, alpha);
+            ui::Enabled live(ui, panel_ == kind && edge_a >= 0.5f && alpha >= 0.5f, 1.f);
+            const Rect r{frame.x + dx, frame.y, width(kind, ui.width) - 8, frame.h};
             if (kind == Kind::queue) {
                 queue(ui, r);
             } else {
                 shell_.comments_view.draw(ui, r);
             }
         };
-        // Switching between the two: the old one fades out as the new one comes in from the right.
-        const float in = ui.progress(panel_time_, pace::glide);
-        if (in < 1 && panel_from_ != Kind::none && panel_from_ != panel_last_) {
-            Fade out(p, std::max(0.f, 1 - in * 2.5f));
-            ui::Enabled inert(ui, false, 1);
-            content(panel_from_, {frame.x, frame.y, width(panel_from_, ui.width) - 8, frame.h});
-        }
-        {
-            Fade fade(p, in);
-            content(panel_last_, {frame.x + (1 - in) * 16, frame.y, width(panel_last_, ui.width) - 8, frame.h});
-        }
+        content(Kind::queue, 1 - mix, -12 * mix);
+        content(Kind::comments, mix, 12 * (1 - mix));
         ui.pop_clip();
     }
 
@@ -101,8 +99,7 @@ namespace lyren {
                                 }});
                 if (current >= 0 && songs.size() > 1) {
                     menu.push_back({"list-minus", std::string(lyren::tr("Keep only current")), [this, &ui] {
-                                        auto snap = playback_.snapshot();
-                                        playback_.keep_only_current();
+                                        auto snap = playback_.keep_only_current();
                                         ui.toast(std::string(lyren::tr("Kept current song")), "list-minus", false, std::string(lyren::tr("Undo")),
                                                  [this, snap = std::move(snap)]() mutable {
                                                      playback_.restore(std::move(snap));
@@ -124,8 +121,7 @@ namespace lyren {
                 menu.push_back({});
                 menu.push_back({"trash", std::string(lyren::tr("Clear")),
                                 [this, &ui] {
-                                    auto snap = playback_.snapshot();
-                                    playback_.clear();
+                                    auto snap = playback_.clear();
                                     ui.toast(std::string(lyren::tr("Queue cleared")), "trash", false, std::string(lyren::tr("Undo")), [this, snap = std::move(snap)]() mutable {
                                         playback_.restore(std::move(snap));
                                     });
@@ -206,8 +202,9 @@ namespace lyren {
         };
 
         if (drag_from_ >= 0) {
-            if (ui.input().left_down) {
-                if (!dragging_ && std::abs(ui.input().y - drag_press_y_) > 5.f) {
+            const auto pointer = ui.drag_y();
+            if (pointer) {
+                if (!dragging_ && std::abs(*pointer - drag_press_y_) > 5.f) {
                     dragging_ = true;
                     settle_idx_ = -1;
                     drag_slot_ = drag_from_;
@@ -216,28 +213,10 @@ namespace lyren {
                     drag_vel_ = 0;
                 }
                 if (dragging_) {
-                    ui.cursor = wl::Cursor::grabbing;
-                    const float max_off = std::max(0.f, static_cast<float>(count) * row_h - view.h);
-                    constexpr float edge = 44.f;
-                    float scroll_delta = 0;
-                    if (ui.input().y < view.y + edge && off > 0.f) {
-                        const float k = std::clamp((view.y + edge - ui.input().y) / edge, 0.f, 1.f);
-                        scroll_delta = -(160.f + 560.f * k * k) * dt;
-                    } else if (ui.input().y > view.bottom() - edge && off < max_off) {
-                        const float k = std::clamp((ui.input().y - (view.bottom() - edge)) / edge, 0.f, 1.f);
-                        scroll_delta = (160.f + 560.f * k * k) * dt;
-                    }
-                    if (scroll_delta != 0) {
-                        const float next_off = std::clamp(off + scroll_delta, 0.f, max_off);
-                        if (std::abs(next_off - off) > 0.01f) {
-                            ui.scroll_to(scroll, next_off, false);
-                            off = next_off;
-                            ui.keep_animating();
-                        }
-                    }
+                    off = ui.drag_scroll(scroll, *pointer, view.y, view.bottom(), dt);
                     const float min_y = std::max(0.f, off);
                     const float max_y = std::max(min_y, std::min(off + view.h - row_h, static_cast<float>(count - 1) * row_h));
-                    const float raw_y = ui.input().y - view.y + off - drag_grab_y_;
+                    const float raw_y = *pointer - view.y + off - drag_grab_y_;
                     drag_y_ = std::clamp(raw_y, min_y, max_y);
                     if (dt > 1e-4f) {
                         const float inst_vel = std::clamp((drag_y_ - drag_last_y_) / dt, -1800.f, 1800.f);
@@ -262,8 +241,9 @@ namespace lyren {
                         }
                     }
                 }
-            } else {
-                if (dragging_ && drag_slot_ >= 0 && drag_slot_ < count) {
+            }
+            if (!pointer || !ui.input().left_down) {
+                if (pointer && dragging_) {
                     const int from = drag_from_, to = drag_slot_;
                     motion(from) = {.y = {drag_y_, std::clamp(drag_vel_ * 0.2f, -360.f, 360.f)}, .held_y = drag_y_, .index = from};
                     if (from != to) {
@@ -476,10 +456,10 @@ namespace lyren {
                 if (row_it.hovered && !dragging_) {
                     ui.cursor = wl::Cursor::pointer;
                 }
-                if (row_it.pressed && !row_it.double_clicked && live_count > 1) {
+                if (row_it.pressed && row_it.held && !row_it.double_clicked && live_count > 1) {
                     drag_from_ = i;
-                    drag_press_y_ = ui.input().y;
-                    drag_grab_y_ = std::clamp(ui.input().y - row.y, 0.f, row_h);
+                    drag_press_y_ = row_it.py;
+                    drag_grab_y_ = std::clamp(row_it.py - row.y, 0.f, row_h);
                     dragging_ = false;
                 }
                 if (row_it.double_clicked) {
@@ -528,8 +508,7 @@ namespace lyren {
             } else if (settle_idx_ > remove) {
                 --settle_idx_;
             }
-            auto snap = playback_.snapshot();
-            playback_.remove(remove);
+            auto snap = playback_.remove(remove);
             queue_version_ = playback_.queue_version();
             ui.toast(std::string(lyren::tr("Removed from queue")), "list-minus", false, std::string(lyren::tr("Undo")), [this, snap = std::move(snap)]() mutable {
                 playback_.restore(std::move(snap));

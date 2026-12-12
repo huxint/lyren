@@ -3,6 +3,7 @@
 #include <chrono>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +40,33 @@ namespace lyren {
         similar,
         search,
         profile
+    };
+
+    // A list in display order. Only actions that outlive the view need their own copy of the songs.
+    struct TrackView {
+        const std::vector<Track> &source;
+        const std::vector<uint32_t> *order;
+
+        TrackView(const std::vector<Track> &tracks, const std::vector<uint32_t> *indices = nullptr)
+        : source(tracks),
+          order(indices) {}
+        size_t size() const {
+            return order ? order->size() : source.size();
+        }
+        bool empty() const {
+            return size() == 0;
+        }
+        const Track &operator[](size_t i) const {
+            return source[order ? (*order)[i] : i];
+        }
+        auto rows() const {
+            return std::views::iota(size_t{0}, size()) | std::views::transform([view = *this](size_t i) -> const Track & {
+                       return view[i];
+                   });
+        }
+        std::vector<Track> copy() const {
+            return order ? std::ranges::to<std::vector<Track>>(rows()) : source;
+        }
     };
 
     // Where the listener is in the app: the platform, the page and the way back, the search, and what the page on
@@ -96,8 +124,13 @@ namespace lyren {
             StringHashSet chosen;
             uint64_t revision = 1;
 
+            bool contains(const Track &track) const {
+                return !chosen.empty() && with_track_key(track, [this](std::string_view k) {
+                    return chosen.contains(k);
+                });
+            }
             // The picked songs of tracks, in its order.
-            std::vector<Track> of(const std::vector<Track> &tracks) const;
+            std::vector<Track> of(TrackView tracks) const;
         };
 
         Browser(Env &env, Library &library, Social &social, Source active, std::string instance = {});
@@ -221,8 +254,8 @@ namespace lyren {
         Selection &selection() {
             return selection_;
         }
-        void choose(const std::vector<Track> &tracks, int i, bool range);
-        void choose_all();
+        void choose(TrackView tracks, int i, bool range);
+        void choose_all(TrackView tracks);
         void reset_selection() {
             const uint64_t next = selection_.revision + 1;
             selection_ = {.revision = next};

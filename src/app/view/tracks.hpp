@@ -17,24 +17,23 @@ namespace lyren {
             ui::Id scroll_id = 0;
             ui::Rect viewport{};
             float offset = 0;
-            float max_offset = 0;
             float list_top_rel = 0;
             float sticky_top = 0;
         };
 
         // Clears per-frame active-list tracking before the page draws.
         void begin_frame() {
-            active_tracks_ = nullptr;
+            active_tracks_.reset();
         }
         size_t prepare_count(ui::Id id, const std::vector<Track> &tracks);
         // since: when the list appeared, for the staggered entrance. Returns true when the last rows are visible.
         bool list(ui::Ui &ui, ui::Rect r, ui::Id id, const std::vector<Track> &tracks, double since, const ScrollHost *host = nullptr);
         // What can be done with the i-th song, or with the picked ones when it is among them.
-        void menu(ui::Ui &ui, float x, float y, const std::vector<Track> &tracks, int i, bool in_queue = false);
+        void menu(ui::Ui &ui, float x, float y, TrackView tracks, int i, bool in_queue = false);
 
         // Keyboard navigation on the track list drawn this frame.
         bool has_list() const {
-            return active_tracks_ != nullptr && !active_tracks_->empty();
+            return active_tracks_ && !active_tracks_->empty();
         }
         bool has_selected() const;
         void move_selection(ui::Ui &ui, int delta);
@@ -58,10 +57,9 @@ namespace lyren {
         };
 
         void sync_view(ui::Id id, const std::vector<Track> &tracks);
-        bool is_picked_list(const std::vector<Track> &tracks) const;
-        const std::vector<Track> &displayed_tracks(const std::vector<Track> &tracks);
+        TrackView displayed_tracks(const std::vector<Track> &tracks);
         void remove_from_local_playlist(ui::Ui &ui, std::string id, std::span<const Track> targets, bool single);
-        void row(ui::Ui &ui, ui::Rect r, ui::Id row_key, const std::vector<Track> &tracks, int i, int display_i, std::optional<Track> &toggled_like, bool draggable, float album_k);
+        void row(ui::Ui &ui, ui::Rect r, ui::Id row_key, TrackView tracks, int i, int display_i, std::optional<Track> &toggled_like, bool draggable, float album_k);
 
         ui::Id view_id_ = 0;
         const std::vector<Track> *view_source_ = nullptr;
@@ -74,7 +72,7 @@ namespace lyren {
         std::string filter_;
         std::string prev_filter_;
 
-        std::vector<Track> view_tracks_;
+        std::vector<uint32_t> view_order_;
         std::string cached_filter_;
         SortKey cached_sort_ = SortKey::none;
         bool cached_desc_ = false;
@@ -89,7 +87,7 @@ namespace lyren {
         bool chosen_all_ = false;
 
         int playing_selection_ = -1; // single-selected row that was active on the last frame
-        const std::vector<Track> *active_tracks_ = nullptr;
+        std::optional<TrackView> active_tracks_;
         ui::Id active_scroll_id_ = 0;
         float active_view_h_ = 0;
         float active_rows_top_rel_ = 0;
@@ -101,7 +99,6 @@ namespace lyren {
         bool dragging_ = false;
         float drag_start_y_ = 0;
         float drag_grab_y_ = 0;
-        float drag_pointer_y_ = 0;
         double drag_last_frame_ = 0;
         double drag_settle_until_ = -10;
     };

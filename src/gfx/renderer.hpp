@@ -105,7 +105,8 @@ namespace lyren::gfx {
         TextureId create_texture(uint32_t width, uint32_t height, VkFormat format, bool smooth);
         TextureId create_render_texture(uint32_t width, uint32_t height, VkFormat format = VK_FORMAT_R16G16B16A16_SFLOAT);
         void upload(TextureId tex, uint32_t x, uint32_t y, uint32_t w, uint32_t h, const void *pixels, uint32_t pitch);
-        void render_texture(TextureId tex, std::span<const Prim> prims, const std::array<float, 4> &clear = {});
+        // The queue owns the primitives through submission. Reuse each render texture's storage on later frames.
+        std::vector<Prim> &render_texture(TextureId tex);
         // Drops pending staged uploads for tex before a draw (used when resetting an atlas sheet mid-frame).
         void discard_uploads(TextureId tex);
         void destroy_texture(TextureId tex);
@@ -151,7 +152,6 @@ namespace lyren::gfx {
         struct Render {
             TextureId tex;
             std::vector<Prim> prims;
-            std::array<float, 4> clear;
         };
         struct Copy {
             TextureId tex;

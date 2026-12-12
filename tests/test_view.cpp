@@ -740,6 +740,18 @@ TEST_CASE("recommend sticky header docks above scrolled cards, stays clickable, 
     CHECK(std::abs(daily_deeper->box.y - pinned_y) < 0.01f);
     CHECK_FALSE(scene.ui.animating());
 
+    // The page is still drawn while the stage rises. Its dock must not consume a click through the stage.
+    const float x = daily_deeper->box.x + daily_deeper->box.w / 2, y = daily_deeper->box.y + daily_deeper->box.h / 2;
+    scene.shell.stage.show(true);
+    scene.draw_dt(1440, 760, 0.016);
+    scene.draw_dt(1440, 760, 0.35);
+    scene.button(x, y, true, 1440, 760, 0.016);
+    scene.button(x, y, false, 1440, 760, 0.016);
+    CHECK(scene.shell.browser.route().page == Page::recommend);
+    CHECK(scene.shell.stage.open());
+    scene.shell.stage.show(false);
+    scene.point(-1, -1);
+
     // Narrow scrolled layout: clicking docked Daily mix or Personal FM routes to the hero target, not a playlist card underneath.
     for (int i = 0; i < 8; ++i) {
         scene.draw(760, 760);
@@ -1088,6 +1100,12 @@ TEST_CASE("global shortcuts, keyboard list navigation, multi-select without play
     REQUIRE(alpha_asc != nullptr);
     CHECK((zeta_asc == nullptr || alpha_asc->box.y < zeta_asc->box.y));
 
+    scene.click(*alpha_asc);
+    scene.key(XKB_KEY_Return);
+    REQUIRE(scene.shell.playback.queue().size() == 16);
+    CHECK(scene.shell.playback.queue().front().title == "Alpha Song");
+    CHECK(scene.shell.playback.queue().back().title == "Zeta Song");
+
     title_hdr = scene.find("Title");
     REQUIRE(title_hdr != nullptr);
     scene.click(*title_hdr);
@@ -1095,6 +1113,19 @@ TEST_CASE("global shortcuts, keyboard list navigation, multi-select without play
     const auto *alpha_desc = scene.find("Alpha Song");
     REQUIRE(zeta_desc != nullptr);
     CHECK((alpha_desc == nullptr || zeta_desc->box.y < alpha_desc->box.y));
+
+    scene.config().theme.motion = 1;
+    scene.apply_theme();
+    title_hdr = scene.find("Title");
+    REQUIRE(title_hdr != nullptr);
+    scene.click(*title_hdr);
+    scene.point(-1, -1);
+    scene.draw();
+    scene.draw();
+    REQUIRE(scene.find("Zeta Song"));
+    REQUIRE(scene.find("Alpha Song"));
+    CHECK(scene.find("Zeta Song")->box.y < scene.find("Alpha Song")->box.y);
+    CHECK_FALSE(scene.ui.animating());
 }
 
 TEST_CASE("queue panel reorders rows, trims to current, and restores cleared queue via Undo toast") {
@@ -1635,6 +1666,12 @@ TEST_CASE("queue drag reordering and stage lyric layout transitions") {
         REQUIRE(settled1 != nullptr);
         CHECK(std::abs(settled1->box.x - rest_x1) < 0.5f);
         CHECK_FALSE(scene.ui.animating());
+
+        // A fast drag can cross the last row and release between two frames.
+        scene.button(start_x, start_y, true, 1180, 760, 0.016);
+        scene.button(start_x, target_y, false, 1180, 760, 0.016);
+        CHECK(scene.shell.playback.queue()[62].id == "song-61");
+        CHECK(scene.shell.playback.index() == 62);
     }
 
     SUBCASE("stage pause dots keep their dedicated vertical opening during manual lyric scrolling") {

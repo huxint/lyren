@@ -29,19 +29,21 @@ namespace lyren::ui {
         return {};
     }
 
-    std::vector<gfx::Prim> Painter::capture(float scale, std::function_ref<void(Painter &)> paint) {
+    void Painter::capture(std::vector<gfx::Prim> &dest, float scale, std::function_ref<void(Painter &)> paint) {
         Painter sub(shaper_, fonts_);
         sub.atlas_ = atlas_;
+        sub.prims_ = std::move(dest);
         sub.begin(scale, 0, 0);
         paint(sub);
-        return std::move(sub.prims_);
+        dest = std::move(sub.prims_);
     }
 
     void Painter::begin(float scale, float origin_x, float origin_y) {
         prims_.clear();
         deferred_.clear();
         deferring_ = false;
-        clips_.assign(1, {0, 0, 1e9f, 1e9f});
+        clips_.clear();
+        clip_ = {0, 0, 1e9f, 1e9f};
         scale_ = scale, ox_ = origin_x, oy_ = origin_y, alpha_ = 1;
         zoom_ = 1;
         wipe_.reset();
@@ -54,14 +56,14 @@ namespace lyren::ui {
     }
 
     bool Painter::clipped_out(float x0, float y0, float x1, float y1, float pad) const {
-        const auto &c = clips_.back();
+        const auto &c = clip_;
         return x1 + pad <= c[0] || y1 + pad <= c[1] || x0 - pad >= c[2] || y0 - pad >= c[3];
     }
 
     gfx::Prim &Painter::emit(gfx::Kind kind, float x0, float y0, float x1, float y1) {
         gfx::Prim &p = (deferring_ ? deferred_ : prims_).emplace_back();
         p.rect[0] = x0, p.rect[1] = y0, p.rect[2] = x1 - x0, p.rect[3] = y1 - y0;
-        p.clip = clips_.back();
+        p.clip = clip_;
         p.info[0] = static_cast<uint32_t>(kind);
         return p;
     }
@@ -173,7 +175,7 @@ namespace lyren::ui {
             if (ix1 <= ix0 || iy1 <= iy0) {
                 return false;
             }
-            const auto &c = clips_.back();
+            const auto &c = clip_;
             const float mid_y0 = std::max(c[1], iy0), mid_y1 = std::min(c[3], iy1);
             emit_strip({c[0], c[1], c[2], std::min(c[3], iy0)});
             emit_strip({c[0], std::max(c[1], iy1), c[2], c[3]});
@@ -192,7 +194,7 @@ namespace lyren::ui {
                 return;
             }
         }
-        emit_strip(clips_.back());
+        emit_strip(clip_);
     }
 
     void Painter::icon(std::string_view name, Rect r, Color color) {
@@ -281,7 +283,7 @@ namespace lyren::ui {
         }
         const float px = style.size * scale_;
         const float bx = (x + ox_) * scale_, by = snap(baseline + oy_);
-        const auto &c = clips_.back();
+        const auto &c = clip_;
         if (zoom_ == 1.f && lifts_.empty() && (by - px * 1.6f >= c[3] || by + px * 0.8f <= c[1])) {
             return;
         }
@@ -351,7 +353,7 @@ namespace lyren::ui {
         const float cx = zx_ / scale_ - ox_, cy = zy_ / scale_ - oy_;
         const float x0 = cx + (box.x - cx) * zoom_, y0 = cy + (box.y - cy) * zoom_;
         const float x1 = x0 + box.w * zoom_, y1 = y0 + box.h * zoom_;
-        const auto &c = clips_.back();
+        const auto &c = clip_;
         const float left = std::max(x0, c[0] / scale_ - ox_), top = std::max(y0, c[1] / scale_ - oy_);
         const float right = std::min(x1, c[2] / scale_ - ox_), bottom = std::min(y1, c[3] / scale_ - oy_);
         if (right <= left || bottom <= top) {
@@ -401,7 +403,7 @@ namespace lyren::ui {
         if (!recording_ && zoom_ == 1.f && lifts_.empty()) {
             const float px = style.size * scale_;
             const float by = snap(baseline + oy_);
-            const auto &c = clips_.back();
+            const auto &c = clip_;
             if (by - px * 1.6f >= c[3] || by + px * 0.8f <= c[1]) {
                 return 0.f;
             }
@@ -434,7 +436,7 @@ namespace lyren::ui {
             const float px = style.size * scale_;
             const float a = ascent(style.size), d = descent(style.size);
             const float by = snap(r.y + (r.h - a - d) / 2 + a + oy_);
-            const auto &c = clips_.back();
+            const auto &c = clip_;
             if (by - px * 1.6f >= c[3] || by + px * 0.8f <= c[1]) {
                 return 0.f;
             }
@@ -450,11 +452,12 @@ namespace lyren::ui {
     }
 
     void Painter::push_clip(Rect r) {
-        auto &c = clips_.back();
-        clips_.push_back({std::max(c[0], snap(r.x + ox_)), std::max(c[1], snap(r.y + oy_)), std::min(c[2], snap(r.right() + ox_)), std::min(c[3], snap(r.bottom() + oy_))});
+        clips_.push_back(clip_);
+        clip_ = {std::max(clip_[0], snap(r.x + ox_)), std::max(clip_[1], snap(r.y + oy_)), std::min(clip_[2], snap(r.right() + ox_)), std::min(clip_[3], snap(r.bottom() + oy_))};
     }
 
     void Painter::pop_clip() {
+        clip_ = clips_.back();
         clips_.pop_back();
     }
 

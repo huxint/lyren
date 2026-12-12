@@ -315,20 +315,21 @@ namespace lyren {
             ui::Enabled possible(ui, seekable, 1);
             it = ui.interact(id, r);
         }
-        const float pointer = r.w > 0 ? (ui.input().x - r.x) / r.w : 0.f;
+        const float pointer = r.w > 0 ? (it.drag_x - r.x) / r.w : 0.f;
         const bool in_playable = pointer >= from && pointer <= to;
-        if (it.pressed && in_playable) {
-            dragging_ = true;
+        if (it.pressed) {
+            dragging_ = it.px >= sx && it.px <= sx + width;
             dragged_ = false;
-            press_x_ = ui.input().x;
+            press_x_ = it.px;
         }
-        if (dragging_ && (it.pressed || it.held)) {
-            dragged_ |= std::abs(ui.input().x - press_x_) > 3.f;
+        dragging_ &= it.held || it.released;
+        if (dragging_) {
+            dragged_ |= std::abs(it.drag_x - press_x_) > 3.f;
             drag_v_ = std::clamp(pointer, from, to);
         }
         const bool snap_chorus = has_chorus && !(dragging_ && dragged_) && std::abs((dragging_ ? press_x_ : ui.input().x) - chorus_left) <= 8.f;
         const float active_v = snap_chorus ? std::clamp(clock.fraction(chorus_from), from, to) : drag_v_;
-        const bool released = dragging_ && !ui.is_active(id);
+        const bool released = dragging_ && it.released;
         if (released) {
             dragging_ = false;
             const double target_sec = snap_chorus ? std::clamp(chorus_from, static_cast<double>(from) * duration, static_cast<double>(to) * duration) : drag_v_ * duration;
@@ -351,10 +352,10 @@ namespace lyren {
 
         // While the music sounds the played part is a taut acoustic string that swells with the audio, and letting go plucks it.
         const bool wave = env_.config.interface.progress == ProgressStyle::wave && t.motion > 0;
-        const auto &meter = playback_.levels(ui.now);
         const float live = ui.anim(ui.id("string-live"), playback_.playing() && !playback_.player().buffering() && wave ? 1.f : 0.f, 460, ease::standard);
-        const float amplitude = ui.spring(ui.id("string-amplitude"), (2.3f + 0.8f * stage + 1.9f * meter.all()) * live, 220, 0.16f);
-        const float phase = -static_cast<float>(std::fmod(ui.now * 0.7, 1.0)) * 2 * std::numbers::pi_v<float>;
+        const float strength = live > 0 ? (2.3f + 0.8f * stage + 1.9f * playback_.levels(ui.now).all()) * live : 0.f;
+        const float amplitude = ui.spring(ui.id("string-amplitude"), strength, 220, 0.16f);
+        const float phase = amplitude > 0 ? -static_cast<float>(std::fmod(ui.now * 0.7, 1.0)) * 2 * std::numbers::pi_v<float> : 0.f;
         ui::Pluck pluck;
         const float age = t.motion > 0 ? static_cast<float>((ui.now - pluck_time_) / t.motion) : 1.f;
         if (t.motion > 0 && age >= 0 && age < 0.78f) {

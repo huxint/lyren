@@ -10,11 +10,11 @@
 
 namespace lyren {
 
-    std::vector<Track> Browser::Selection::of(const std::vector<Track> &tracks) const {
+    std::vector<Track> Browser::Selection::of(TrackView tracks) const {
         std::vector<Track> picked;
         picked.reserve(chosen.size());
-        for (const auto &track : tracks) {
-            if (chosen.contains(track.id)) {
+        for (const auto &track : tracks.rows()) {
+            if (contains(track)) {
                 picked.push_back(track);
             }
         }
@@ -868,8 +868,8 @@ namespace lyren {
                     if (selection_.choosing) {
                         StringHashSet remaining;
                         for (const auto &track : list->tracks) {
-                            if (selection_.chosen.contains(track.id)) {
-                                remaining.insert(track.id);
+                            if (selection_.contains(track)) {
+                                remaining.insert(key(track));
                             }
                         }
                         selection_.chosen = std::move(remaining);
@@ -1115,25 +1115,25 @@ namespace lyren {
         env_.redraw();
     }
 
-    void Browser::choose(const std::vector<Track> &tracks, int i, bool range) {
+    void Browser::choose(TrackView tracks, int i, bool range) {
         if (route_.page == Page::playlist && route_.list) {
             route_.list->ordering = false;
         }
         auto &s = selection_;
         ++s.revision;
         if (!s.choosing && s.selected >= 0 && s.selected < static_cast<int>(tracks.size())) {
-            s.chosen.insert(tracks[static_cast<size_t>(s.selected)].id);
+            s.chosen.insert(key(tracks[static_cast<size_t>(s.selected)]));
             s.anchor = s.selected;
         }
         s.choosing = true;
         if (range && s.anchor >= 0) {
             for (int at = std::min(i, s.anchor); at <= std::max(i, s.anchor) && at < static_cast<int>(tracks.size()); ++at) {
-                s.chosen.insert(tracks[static_cast<size_t>(at)].id);
+                s.chosen.insert(key(tracks[static_cast<size_t>(at)]));
             }
         } else {
-            const auto &id = tracks[static_cast<size_t>(i)].id;
+            auto id = key(tracks[static_cast<size_t>(i)]);
             if (!s.chosen.erase(id)) {
-                s.chosen.insert(id);
+                s.chosen.insert(std::move(id));
             }
             s.anchor = i;
         }
@@ -1141,20 +1141,19 @@ namespace lyren {
         env_.redraw();
     }
 
-    void Browser::choose_all() {
+    void Browser::choose_all(TrackView tracks) {
         auto &s = selection_;
-        if (!s.list) {
-            return;
-        }
         if (route_.page == Page::playlist && route_.list) {
             route_.list->ordering = false;
         }
         s.choosing = true;
         ++s.revision;
         s.chosen.clear();
-        for (const auto &track : *s.list) {
-            s.chosen.insert(track.id);
+        s.chosen.reserve(tracks.size());
+        for (const auto &track : tracks.rows()) {
+            s.chosen.insert(key(track));
         }
+        env_.redraw();
     }
 
     void Browser::on_library(const Library::Event &event) {
@@ -1330,23 +1329,22 @@ namespace lyren {
                     for (const auto &track : fresh) {
                         actual.emplace(track.id, track.type);
                     }
-                    std::vector<std::string_view> done;
-                    for (const auto &track : asked) {
+                    auto done = [&](const Track &track) {
                         const auto it = actual.find(track.id);
-                        if ((it != actual.end() && it->second == track.type) == event.on) {
-                            done.push_back(track.id);
-                        }
-                    }
-                    if (done.size() != asked.size()) {
-                        for (auto id : done) {
-                            if (auto it = s.chosen.find(id); it != s.chosen.end()) {
-                                s.chosen.erase(it);
+                        return (it != actual.end() && it->second == track.type) == event.on;
+                    };
+                    if (!std::ranges::all_of(asked, done)) {
+                        for (const auto &track : asked) {
+                            if (done(track)) {
+                                s.chosen.erase(key(track));
                             }
                         }
                         if (event.on) {
-                            std::erase_if(s.chosen, [&](const std::string &id) {
-                                return actual.contains(id);
-                            });
+                            for (const auto &track : fresh) {
+                                with_track_key(track, [&](std::string_view k) {
+                                    s.chosen.erase(k);
+                                });
+                            }
                         }
                         ++s.revision;
                     }
@@ -1380,8 +1378,8 @@ namespace lyren {
                     s.selected = s.anchor = -1;
                     StringHashSet remaining;
                     for (const auto &track : list->tracks) {
-                        if (s.chosen.contains(track.id)) {
-                            remaining.insert(track.id);
+                        if (s.contains(track)) {
+                            remaining.insert(key(track));
                         }
                     }
                     s.chosen = std::move(remaining);

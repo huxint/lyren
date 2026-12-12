@@ -345,14 +345,15 @@ namespace lyren {
             ui::Enabled possible(ui, seekable, 1);
             pit = ui.interact(id, bar);
         }
-        const float pointer = bar.w > 0 ? (ui.input().x - bar.x) / bar.w : 0.f;
-        if (pit.pressed && pointer >= from && pointer <= to) {
-            state.dragging = true;
+        const float pointer = bar.w > 0 ? (pit.drag_x - bar.x) / bar.w : 0.f;
+        if (pit.pressed) {
+            state.dragging = pit.px >= bar.x + bar.w * from && pit.px <= bar.x + bar.w * to;
         }
-        if (state.dragging && (pit.pressed || pit.held)) {
+        state.dragging &= pit.held || pit.released;
+        if (state.dragging) {
             state.value = std::clamp(pointer, from, to);
         }
-        const bool released = state.dragging && !ui.is_active(id);
+        const bool released = state.dragging && pit.released;
         if (released) {
             state.dragging = false;
             playback_.seek(state.value * duration);
@@ -363,7 +364,7 @@ namespace lyren {
         }
         const float hot = ui.anim(ui::sub_id(id, 1), reaching ? 1.f : 0.f, ui::pace::quick);
         const bool held = state.dragging || released;
-        const bool direct = !pit.pressed && state.dragging;
+        const bool direct = !pit.pressed && held;
         const float value = ui.spring(ui::sub_id(id, 2), held ? state.value : clock.progress(position), direct ? 0.f : 200.f);
         const float track_h = 2.5f + 1.f * hot;
         const float cy = bar.y + bar.h * 0.5f;

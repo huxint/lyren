@@ -259,6 +259,7 @@ TEST_CASE("Playback queue enqueue, batch play_next, move, remove, keep_only_curr
     SavedState saved;
     saved.queue = {make_track("a"), make_track("b"), make_track("c")};
     saved.current = 1;
+    saved.position = 42;
     Playback playback(rig.env, player, true, saved);
     REQUIRE(playback.index() == 1);
 
@@ -299,8 +300,7 @@ TEST_CASE("Playback queue enqueue, batch play_next, move, remove, keep_only_curr
     CHECK(playback.current()->id == "b");
 
     // Snapshot before keep_only_current / clear and restore cleanly.
-    auto snap = playback.snapshot();
-    playback.keep_only_current();
+    auto snap = playback.keep_only_current();
     REQUIRE(playback.queue().size() == 1);
     CHECK(playback.index() == 0);
     CHECK(playback.current()->id == "b");
@@ -313,6 +313,29 @@ TEST_CASE("Playback queue enqueue, batch play_next, move, remove, keep_only_curr
     REQUIRE(playback.queue().size() == 7);
     CHECK(playback.index() == 5);
     CHECK(playback.current()->id == "b");
+
+    // Undo a single deletion without discarding a later enqueue or moving playback to its neighbour.
+    auto removed = playback.remove(1);
+    playback.enqueue(make_track("last"));
+    playback.restore(std::move(removed));
+    REQUIRE(playback.queue().size() == 8);
+    CHECK(playback.queue()[1].id == "n2");
+    CHECK(playback.queue().back().id == "last");
+    CHECK(playback.index() == 5);
+    CHECK(playback.current()->id == "b");
+
+    auto playing = playback.remove(5);
+    CHECK(playback.current()->id == "c");
+    playback.restore(std::move(playing));
+    CHECK(playback.current()->id == "b");
+    CHECK(playback.position() == doctest::Approx(42));
+
+    auto other = playback.remove(1);
+    playback.clear();
+    playback.restore(std::move(other));
+    REQUIRE(playback.current() != nullptr);
+    CHECK(playback.current()->id == "n2");
+    CHECK(playback.position() == 0);
 }
 
 TEST_CASE("Browser search_on and open_mention resolve profiles, fall back to search, and cancel stale lookups") {
@@ -441,8 +464,23 @@ TEST_CASE("Browser navigation, selection, playlist deletion, and async album col
     REQUIRE(picked.size() == 3);
     CHECK(picked[0].id == "2");
     CHECK(picked[2].id == "4");
-    browser.choose_all();
+    browser.choose_all(tracks);
     CHECK(browser.selection().chosen.size() == 4);
+
+    // A mixed playlist may contain the same numeric ID from different services and servers.
+    const std::vector<Track> mixed{{.id = "42"},
+                                   {.id = "42", .source = Source::qq},
+                                   {.id = "42", .source = Source::subsonic, .instance = "home"},
+                                   {.id = "42", .source = Source::subsonic, .instance = "work"}};
+    const std::vector<uint32_t> order{3, 1, 0, 2};
+    const TrackView sorted(mixed, &order);
+    browser.reset_selection();
+    browser.choose(sorted, 0, false);
+    browser.choose(sorted, 1, true);
+    const auto selection = browser.selection().of(sorted);
+    REQUIRE(selection.size() == 2);
+    CHECK(selection.front().instance == "work");
+    CHECK(selection.back().source == Source::qq);
 }
 
 TEST_CASE("shuffle skips unplayable tracks without repeating failed picks") {

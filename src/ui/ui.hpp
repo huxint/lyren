@@ -112,13 +112,15 @@ namespace lyren::ui {
 
     struct Interaction {
         bool hovered = false;
-        bool pressed = false; // left press landed on it this frame
-        bool held = false;    // left button still down after pressing it
-        bool clicked = false; // released over it
+        bool pressed = false;  // left press landed on it this frame
+        bool held = false;     // left button still down after pressing it
+        bool released = false; // released after pressing it, even outside its bounds
+        bool clicked = false;  // released over it
         bool double_clicked = false;
         bool right_clicked = false;
-        float px = 0, py = 0; // pointer (or the right-click) position
-        uint32_t mods = 0;    // modifiers when the press happened
+        float px = 0, py = 0;         // press position, or the pointer when there was no press
+        float drag_x = 0, drag_y = 0; // ends at the actual release, even if the pointer has moved on
+        uint32_t mods = 0;            // modifiers when the press happened
     };
 
     // How a pressable surface responds: hot eases in under the pointer; down follows a press held over it on a
@@ -207,22 +209,29 @@ namespace lyren::ui {
         bool disabled = false; // while set, widgets ignore the pointer; the caller draws them dimmed
 
         // Eased value that follows target over ms (scaled by theme motion). The first call returns target.
-        float anim(Id id, float target, float ms = 160, Bezier curve = ease::standard);
+        float anim(Id id, float target, float ms = 160, Bezier curve = ease::standard) {
+            return animate(id, target, ms, curve, false);
+        }
         // Zero-rest eased value (hover, press): avoids storing resting widgets and animates from 0 when activated.
-        float anim_zero(Id id, float target, float ms = 160, Bezier curve = ease::standard);
+        float anim_zero(Id id, float target, float ms = 160, Bezier curve = ease::standard) {
+            return animate(id, target, ms, curve, true);
+        }
         // Position and velocity stay continuous when retargeted. response_ms reaches 99% of a step; bounce (0..1)
         // overshoots a little.
-        double spring_d(Id id, double target, float response_ms = 280, float bounce = 0);
+        double spring_d(Id id, double target, float response_ms = 280, float bounce = 0) {
+            return follow(id, target, target, response_ms, bounce);
+        }
         float spring(Id id, float target, float response_ms = 280, float bounce = 0) {
             return static_cast<float>(spring_d(id, static_cast<double>(target), response_ms, bounce));
         }
         // Seeds the spring at initial on first encounter, then springs towards target.
         float spring_from(Id id, float initial, float target, float response_ms = 280, float bounce = 0) {
-            springs_.try_emplace(id, Following{{static_cast<double>(initial)}, static_cast<double>(target), now, frame_});
-            return spring(id, target, response_ms, bounce);
+            return static_cast<float>(follow(id, initial, target, response_ms, bounce));
         }
         // Zero-rest spring: avoids storing resting widgets and springs from 0 when activated.
-        float spring_zero(Id id, float target, float response_ms = 280, float bounce = 0);
+        float spring_zero(Id id, float target, float response_ms = 280, float bounce = 0) {
+            return static_cast<float>(follow(id, 0, target, response_ms, bounce, true));
+        }
         // A spring's value as of its last call, or fallback before the first.
         double spring_value_d(Id id, double fallback) const {
             auto it = springs_.find(id);
@@ -233,14 +242,14 @@ namespace lyren::ui {
         }
         // Hover and press for a widget that interact() just returned it for.
         Feel feel(Id id, const Interaction &it, float hover_ms = 150) {
-            return {anim_zero(id, it.hovered ? 1 : 0, hover_ms), spring_zero(sub_id(id, 0xd0), it.held && it.hovered ? 1 : 0, 200, 0.3f)};
+            return {anim_zero(id, it.hovered ? 1 : 0, hover_ms), static_cast<float>(follow(sub_id(id, 0xd0), 0, it.held && it.hovered ? 1 : 0, 200, 0.28f, true, it.clicked))};
         }
         // Eased 0..1 for a transition that started at the given time.
         float progress(double since, float ms, Bezier curve = ease::emphasized);
         // The arrival of the i-th of several things that appeared at `since`, each setting off a little after the one
         // before it; the same 0..1 serves as their opacity and as how far they have risen into place.
         float cascade(double since, int i, float ms = pace::arrive) {
-            return progress(since + 0.018 * std::min(i, 10), ms);
+            return progress(since + 0.018 * std::min(i, 10) * theme_->motion, ms);
         }
         void keep_animating() {
             animating_ = true;
@@ -295,16 +304,19 @@ namespace lyren::ui {
         void end_scroll();
         // smooth: glide there like the wheel does.
         void scroll_to(Id id, float offset, bool smooth = false);
+        // Captured row drags are updated before drawing the rows, even when the source is now offscreen.
+        std::optional<float> drag_y() const;
+        float drag_scroll(Id id, float y, float top, float bottom, float dt);
         // Where the view stands, as of its last frame.
         float scroll_offset(Id id) const {
             auto it = scrolls_.find(id);
-            return it == scrolls_.end() ? 0 : it->second.offset;
+            return it == scrolls_.end() ? 0 : static_cast<float>(it->second.motion.value);
         }
         // Moves the view, and any glide under way, by delta at once; the next begin_scroll keeps it in range. For keeping
         // what is on show in place when the content around it is laid out anew.
         void scroll_by(Id id, float delta) {
             Scroll &s = scrolls_[id];
-            s.offset += delta, s.target += delta, s.seen = now;
+            s.motion.value += delta, s.target += delta, s.seen = now;
         }
 
         void open_menu(float x, float y, std::vector<MenuItem> items);
@@ -397,8 +409,9 @@ namespace lyren::ui {
         };
         struct Scroll {
             Rect view;
-            float offset = 0, target = 0, velocity = 0, content = 0;
-            double wheel_vel = 0;
+            Spring motion;
+            double target = 0;
+            float content = 0;
             double last_frame = 0, last_input = -10, last_move = -10;
             double seen = 0; // when it was last on show or told where to stand
             bool smooth = false, coasting = false;
@@ -427,7 +440,7 @@ namespace lyren::ui {
             std::string action_label;
             std::move_only_function<void()> on_action;
             double start = -1, until = 0;
-            bool dismissing = false, reset_timer = false, sized = false;
+            bool dismissing = false, reset_timer = false;
         };
         struct Tip {
             Id id = 0;
@@ -437,6 +450,9 @@ namespace lyren::ui {
         };
 
         Layer layer_at(float x, float y) const;
+        float animate(Id id, float target, float ms, Bezier curve, bool zero);
+        double follow(Id id, double initial, double target, float response_ms, float bounce, bool zero = false, bool tap = false);
+        float overlay_progress(double opened, double closed, float enter_ms, float exit_ms);
         float max_offset(const Scroll &s) const {
             return std::max(0.f, s.content - s.view.h);
         }

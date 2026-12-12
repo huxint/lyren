@@ -26,7 +26,7 @@ namespace lyren {
         const auto &t = ui.theme();
         // The stage keeps only the window buttons in its title strip.
         const float covered = shell_.stage.raised(ui);
-        if (covered >= 1) {
+        if (covered >= 0.4f) {
             search_was_open_ = false;
             search_pop_closed_ = -1;
             search_pop_jumps_.clear();
@@ -34,7 +34,7 @@ namespace lyren {
             return;
         }
         Fade under_stage(p, std::clamp(1.f - covered * 2.5f, 0.f, 1.f));
-        ui::Enabled reachable(ui, covered <= 0.5f, 1);
+        ui::Enabled reachable(ui, covered <= 0.2f, 1);
         Rect r = bar;
         const Rect nav = ui::cut_left(r, 64);
         {

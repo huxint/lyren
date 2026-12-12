@@ -407,7 +407,9 @@ namespace lyren {
         // The now-playing stage comes up over the whole window; once it covers it the sidebar and page are not drawn.
         tracks.begin_frame();
         const float up = stage.raised(ui);
-        if (!(stage.open() && up >= 1)) {
+        if (up < 1) {
+            // The page paints first. It must not take clicks intended for the stage above it.
+            ui::Enabled live(ui, !stage.open() && up < 0.5f, 1.f);
             page(ui, area);
             chrome.sidebar(ui, side);
         }
@@ -415,6 +417,7 @@ namespace lyren {
         const float wide = stage.fit(ui, stage_page);
         if (up > 0) {
             UseTheme on_stage(ui, stage_theme);
+            ui::Enabled live(ui, stage.open(), 1.f);
             stage.draw(ui, {0, 0, ui.width, ui.height}, strip, stage_page, up, wide);
         }
         {

@@ -1341,8 +1341,8 @@ namespace lyren {
                     if (!it.held && !ui.is_active(bid)) {
                         eq_reset_band_ = -1;
                     }
-                } else if (it.pressed || it.held) {
-                    const float norm = std::clamp(1.f - (ui.input().y - rail_top) / rail_h, 0.f, 1.f);
+                } else if (it.pressed || it.held || it.released) {
+                    const float norm = std::clamp(1.f - (it.drag_y - rail_top) / rail_h, 0.f, 1.f);
                     const float db = std::round((audio::eq_min_db + norm * (audio::eq_max_db - audio::eq_min_db)) * 2.f) * 0.5f;
                     if (active_eq.bands[i] != db) {
                         active_eq.bands[i] = db;
@@ -1350,13 +1350,14 @@ namespace lyren {
                         playback_.preview_eq(active_eq);
                     }
                     eq_drag_band_ = static_cast<int>(i);
-                } else if (eq_drag_band_ == static_cast<int>(i) && !ui.is_active(bid)) {
+                }
+                if (eq_drag_band_ == static_cast<int>(i) && !ui.is_active(bid)) {
                     eq_drag_band_ = -1;
                     commit_bands = true;
                 }
 
                 const float hot = ui.anim(bid, (it.hovered || it.held) ? 1.f : 0.f, pace::quick);
-                const bool dragging = !it.pressed && it.held;
+                const bool dragging = !it.pressed && (it.held || it.released);
                 const float val = active_eq.bands[i];
                 const float shown_val = ui.spring(ui::sub_id(bid, 1), val, dragging ? 0.f : 220.f);
                 const float norm = std::clamp((shown_val - audio::eq_min_db) / (audio::eq_max_db - audio::eq_min_db), 0.f, 1.f);

@@ -41,8 +41,7 @@ namespace lyren {
 
         void queue(ui::Ui &ui, ui::Rect r);
 
-        Kind panel_ = Kind::none, panel_last_ = Kind::queue, panel_from_ = Kind::none; // last: the one drawn while it closes
-        double panel_time_ = -10;
+        Kind panel_ = Kind::none, panel_last_ = Kind::queue; // last: the one drawn while it closes
         int drag_from_ = -1, drag_slot_ = -1, settle_idx_ = -1;
         bool dragging_ = false;
         float drag_press_y_ = 0, drag_grab_y_ = 0;

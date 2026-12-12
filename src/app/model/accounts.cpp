@@ -44,7 +44,8 @@ namespace lyren {
                 save(true);
             }
         });
-        spawn(load_sessions());
+        load_task_ = load_sessions();
+        load_task_.await_suspend({}).resume();
     }
 
     Accounts::~Accounts() {
@@ -170,7 +171,6 @@ namespace lyren {
     }
 
     Task<void> Accounts::write() {
-        saving_ = true;
         while (dirty_) {
             const uint64_t gen = save_gen_;
             std::string json = snapshot();
@@ -180,7 +180,6 @@ namespace lyren {
             }
             auto r = co_await creds::save(env_.loop, json);
             if (!r) {
-                saving_ = false;
                 env_.notify(lyren::trf("Could not save credentials: {}", r.error()), "triangle-alert", true);
                 co_return;
             }
@@ -189,7 +188,6 @@ namespace lyren {
                 dirty_ = false;
             }
         }
-        saving_ = false;
     }
 
     void Accounts::save(bool immediate) {
@@ -199,20 +197,19 @@ namespace lyren {
         dirty_ = true;
         ++save_gen_;
         env_.loop.cancel(save_timer_);
-        save_timer_ = 0;
-        if (immediate) {
-            if (!saving_) {
-                spawn(write());
-            }
-            return;
-        }
-        // Routine responses often set several cookies in a row; write once they settle.
-        save_timer_ = env_.loop.after(1s, [this] {
+        auto start = [this] {
             save_timer_ = 0;
-            if (!saving_) {
-                spawn(write());
+            if (write_task_.done()) {
+                write_task_ = write();
+                write_task_.await_suspend({}).resume();
             }
-        });
+        };
+        if (immediate) {
+            start();
+        } else {
+            // Routine responses often set several cookies in a row; write once they settle.
+            save_timer_ = env_.loop.after(1s, start);
+        }
     }
 
     void Accounts::flush() {
@@ -222,10 +219,11 @@ namespace lyren {
             return;
         }
         std::string json = snapshot();
-        if (!saving_ && json == saved_json_) {
+        if (write_task_.done() && json == saved_json_) {
             dirty_ = false;
             return;
         }
+        write_task_ = {};
         if (auto r = creds::save_sync(json); !r) {
             log::warn("credentials: {}", r.error());
         } else {

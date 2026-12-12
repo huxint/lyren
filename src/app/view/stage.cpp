@@ -298,46 +298,47 @@ namespace lyren {
         // The thumbnail stays through the move; the stage's larger picture fades in over it once it has loaded.
         const float change = ui.progress(playback_.changed_at(), 520);
         const int preview_px = Images::tier(small.w * p.scale()), sharp_px = Images::tier((wide_ ? std::max(420.f, large.cover.w) : stacked.cover.w) * p.scale());
-        const auto *cur_sharp = (np > 0 && sharp_px > preview_px) ? &images_.get(track->cover, static_cast<uint32_t>(sharp_px)) : nullptr;
-        const float cur_sharp_shown = cur_sharp && cur_sharp->ready ? ui.progress(cur_sharp->ready_at, 240, ease::standard) : 0.f;
-        const auto *cur_preview = cur_sharp_shown < 1 ? &images_.get(track->cover, static_cast<uint32_t>(preview_px)) : nullptr;
-        const float cur_preview_shown = cur_preview && cur_preview->ready ? ui.progress(cur_preview->ready_at, 320, ease::standard) : 0.f;
-        const bool cover_opaque = change >= 1.f && (cur_sharp_shown >= 1.f || cur_preview_shown >= 1.f);
+        struct Artwork {
+            const Images::Entry *sharp, *preview;
+            float sharp_alpha, preview_alpha;
+        };
+        auto artwork = [&](std::string_view url) {
+            const auto *sharp = np > 0 && sharp_px > preview_px ? &images_.get(url, static_cast<uint32_t>(sharp_px)) : nullptr;
+            const float alpha = sharp && sharp->ready ? ui.progress(sharp->ready_at, 240, ease::standard) : 0.f;
+            const auto *preview = alpha < 1 ? &images_.get(url, static_cast<uint32_t>(preview_px)) : nullptr;
+            return Artwork{sharp, preview, alpha, preview && preview->ready ? ui.progress(preview->ready_at, 320, ease::standard) : 0.f};
+        };
+        const auto current_art = artwork(track->cover);
+        const bool cover_opaque = change >= 1.f && (current_art.sharp_alpha >= 1.f || current_art.preview_alpha >= 1.f);
         const std::optional<Rect> shadow_hole = cover_opaque ? std::optional<Rect>(cover.inset(radius + 1.f)) : std::nullopt;
         if (depth > 0) {
             p.shadow({cover.x, cover.y + 12, cover.w, cover.h}, radius, 64, t.accent.with_alpha(0.08f * depth * presence), false, shadow_hole);
         }
         p.shadow({cover.x, cover.y + std::lerp(2.f, 18.f, depth), cover.w, cover.h}, radius, std::lerp(8.f, 48.f, depth), t.shadow.with_alpha(std::lerp(0.4f, 0.9f, depth)), false,
                  shadow_hole);
-        auto artwork = [&](const std::string &url) {
-            const auto *sharp = (np > 0 && sharp_px > preview_px) ? &images_.get(url, static_cast<uint32_t>(sharp_px)) : nullptr;
-            const float sharp_shown = sharp && sharp->ready ? ui.progress(sharp->ready_at, 240, ease::standard) : 0.f;
-            if (sharp_shown < 1) {
-                const auto &preview = images_.get(url, static_cast<uint32_t>(preview_px));
-                const float shown = preview.ready ? ui.progress(preview.ready_at, 320, ease::standard) : 0;
-                if (shown < 1) {
-                    p.rect(cover, t.fill(1.4f), radius);
-                    p.set_zoom(cover.w * 0.36f / 24, cover.x + cover.w / 2, cover.y + cover.h / 2);
-                    p.icon("music", ui::center(cover, 24, 24), t.text_dim.with_alpha(0.5f * (1 - shown)));
-                    p.set_zoom(1);
-                }
-                if (preview.ready) {
-                    Fade fade(p, shown);
-                    p.image(cover, preview.tex, radius);
-                }
+        auto paint_art = [&](const Artwork &art) {
+            if (art.sharp_alpha < 1 && art.preview_alpha < 1) {
+                p.rect(cover, t.fill(1.4f), radius);
+                p.set_zoom(cover.w * 0.36f / 24, cover.x + cover.w / 2, cover.y + cover.h / 2);
+                p.icon("music", ui::center(cover, 24, 24), t.text_dim.with_alpha(0.5f * (1 - art.preview_alpha)));
+                p.set_zoom(1);
             }
-            if (sharp && sharp->ready) {
-                Fade fade(p, sharp_shown);
-                p.image(cover, sharp->tex, radius);
+            if (art.preview_alpha > 0) {
+                Fade fade(p, art.preview_alpha);
+                p.image(cover, art.preview->tex, radius);
+            }
+            if (art.sharp_alpha > 0) {
+                Fade fade(p, art.sharp_alpha);
+                p.image(cover, art.sharp->tex, radius);
             }
         };
         const Track &before = playback_.previous();
         if (change < 1 && !before.cover.empty()) {
-            artwork(before.cover);
+            paint_art(artwork(before.cover));
         }
         {
             Fade fade(p, change);
-            artwork(track->cover);
+            paint_art(current_art);
         }
         p.rect(cover, {}, radius, t.surface_edge(0.9f).mix(white.with_alpha(0.10f), depth), 1);
 
@@ -380,7 +381,8 @@ namespace lyren {
             }
             const float zoom = size / raster, limit = w / zoom;
             const TextStyle style{.size = raster, .color = color, .features = features};
-            const float width = p.measure(s, style);
+            const auto &shaped = p.shape(s, style);
+            const float width = shaped.width * raster;
             const float asc = p.ascent(size), desc = p.descent(size);
             p.push_clip({x - 1, y - asc - 2, w + 1, asc + desc + 4});
             p.set_zoom(zoom, x, y);
@@ -388,7 +390,7 @@ namespace lyren {
                 const float soft = std::min(24.f, w * 0.35f) / zoom;
                 p.set_wipe(x + limit - soft * 0.5f, soft, color.with_alpha(0));
             }
-            p.text(x, y, s, style);
+            p.text_shaped(x, y, s, shaped, style);
             p.clear_wipe();
             p.set_zoom(1);
             p.pop_clip();
@@ -697,7 +699,7 @@ namespace lyren {
         };
         if (!backdrop_valid_ || key != backdrop_key_) {
             const Rect canvas{0, 0, static_cast<float>(bw), static_cast<float>(bh)};
-            auto sub_prims = p.capture(1.f, [&](ui::Painter &bp) {
+            p.capture(images_.renderer().render_texture(backdrop_tex_), 1.f, [&](ui::Painter &bp) {
                 bp.rect(canvas, bd.base);
                 const float cw = canvas.w * 0.46f, ch = canvas.h * 0.46f;
                 const float blur = std::max(canvas.w, canvas.h) * 0.34f;
@@ -734,7 +736,6 @@ namespace lyren {
                 bp.hgradient(canvas, bd.deep.with_alpha(0.08f), bd.deep.with_alpha(0.46f));
                 bp.gradient(canvas, bd.deep.with_alpha(0.f), bd.deep.with_alpha(0.38f));
             });
-            images_.renderer().render_texture(backdrop_tex_, sub_prims);
             backdrop_key_ = key;
             backdrop_valid_ = true;
         }
@@ -820,6 +821,7 @@ namespace lyren {
         if (layout_serial_ != serial) {
             layout_ = std::vector<Block>{};
             wrapped_ = std::vector<std::string_view>{};
+            scrolls_.clear();
             settled_.reset();
             last_target_ = {};
             layout_dirty_ = false;
@@ -897,6 +899,12 @@ namespace lyren {
         const bool relayout = !new_lines && reflow;
         const bool was_manual = (selecting_ && !need_scroll_freeze_) || ui.now < manual_until_;
         const bool was_settled = new_lines || settled_.has_value();
+        auto run_at = [&](size_t i) {
+            return std::prev(std::ranges::upper_bound(scrolls_, i, {}, &ScrollRun::first));
+        };
+        auto scroll_at = [&](size_t i) {
+            return run_at(i)->scroll.value;
+        };
 
         // Keep the line pinned at the anchor across layout rebuilds (toggling translation/romanization, fullscreen
         // size changes, resizing, or font updates) so springs shift cleanly into the new coordinate space.
@@ -914,7 +922,7 @@ namespace lyren {
             const size_t old_idx = static_cast<size_t>(std::clamp((focus_ + 1) / 2, 0, static_cast<int>(layout_.size()) - 1));
             const float old_gap = last_target_.gap;
             const size_t old_gap_at = last_target_.gap_at;
-            old_pos = was_manual ? manual_ : static_cast<float>(layout_[old_idx].scroll.value) + (old_gap > 0 && old_idx >= old_gap_at ? old_gap : 0.f);
+            old_pos = was_manual ? manual_ : static_cast<float>(scroll_at(old_idx)) + (old_gap > 0 && old_idx >= old_gap_at ? old_gap : 0.f);
             const float old_dots_center = old_gap > 0 ? layout_[old_gap_at].y + std::round(layout_size_ * 1.45f) * 0.5f : 0.f;
             if (!was_manual && old_gap > 0 && old_idx == old_gap_at && std::abs(old_pos - old_dots_center) < old_gap) {
                 pin_kind = PinKind::pause_dots;
@@ -943,17 +951,18 @@ namespace lyren {
         if (rewrap) {
             layout_.resize(lines.size());
             wrapped_.clear();
+            wrapped_.reserve(lines.size());
             for (auto &&[block, l] : std::views::zip(layout_, lines)) {
                 p.wrap_into(wrapped_, l.text, main.size, text_w, main.features, true);
-                block.main_end = wrapped_.size();
+                block.main_end = static_cast<uint32_t>(wrapped_.size());
                 if (!l.romanization.empty()) {
                     p.wrap_into(wrapped_, l.romanization, roma.size, text_w, roma.features, true);
                 }
-                block.roma_end = wrapped_.size();
+                block.roma_end = static_cast<uint32_t>(wrapped_.size());
                 if (!l.translation.empty()) {
                     p.wrap_into(wrapped_, l.translation, sub.size, text_w, sub.features, true);
                 }
-                block.end = wrapped_.size();
+                block.end = static_cast<uint32_t>(wrapped_.size());
             }
             layout_w_ = text_w, layout_size_ = main.size, layout_dirty_ = false;
         }
@@ -987,29 +996,46 @@ namespace lyren {
                 manual_ = new_pos;
             }
             const float gap_diff = last_target_.gap > 0 ? room - last_target_.gap : 0.f;
-            for (auto &&[i, block] : std::views::enumerate(layout_)) {
-                const float d = delta - (static_cast<size_t>(i) >= last_target_.gap_at ? gap_diff : 0.f);
-                block.scroll.value += d;
-                block.held += d;
+            for (auto &[first, spring, held] : scrolls_) {
+                const float d = delta - (first >= last_target_.gap_at ? gap_diff : 0.f);
+                spring.value += d;
+                held += d;
             }
             settled_.reset();
         }
-        if (new_lines) {
-            for (auto &&[i, block] : std::views::enumerate(layout_)) {
-                block.held = target.at(static_cast<size_t>(i));
-                block.scroll = {block.held};
+        auto settle = [&] {
+            scrolls_.clear();
+            scrolls_.push_back({0, {target.at(0)}, target.at(0)});
+            if (target.gap_at > 0) {
+                const float after = target.at(target.gap_at);
+                scrolls_.push_back({target.gap_at, {after}, after});
             }
             settled_ = target;
+            ripple_ = false;
+        };
+        constexpr int ripple_steps = 5;
+        if (new_lines) {
+            settle();
         } else if (focus != focus_) {
-            // Only the next line coming up ripples down the lyrics; a jump (a click, a seek, going back) moves them as one.
+            // A seek moves the lines as one. On a normal advance only the next few lines have distinct delays.
             ripple_ = !selecting_ && focus > focus_ && focus - focus_ <= 2 && ui.now >= manual_until_;
             switched_ = ui.now;
+            for (int step = has_dots ? 0 : 1; step <= (ripple_ ? ripple_steps : 0); ++step) {
+                const size_t first = static_cast<size_t>(dots_idx + step);
+                if (first >= blocks.size()) {
+                    break;
+                }
+                auto it = run_at(first);
+                if (it->first != first) {
+                    scrolls_.insert(std::next(it), {first, it->scroll, it->held});
+                }
+            }
         }
         focus_ = focus;
 
         if (selecting_ && std::exchange(need_scroll_freeze_, false)) {
             if (ui.now >= manual_until_) {
-                manual_ = focused.scroll.value + target.gap;
+                manual_ = scroll_at(static_cast<size_t>(dots_idx)) + target.gap;
             }
             ripple_ = false;
         }
@@ -1017,7 +1043,7 @@ namespace lyren {
         // The wheel browses freely for a few seconds, then the view glides back to the current line.
         if (ui.hovering(r) && ui.input().scroll_y != 0) {
             if (!selecting_ && ui.now >= manual_until_) {
-                manual_ = focused.scroll.value + target.gap;
+                manual_ = scroll_at(static_cast<size_t>(dots_idx)) + target.gap;
             }
             manual_ = std::clamp(manual_ + ui.input().scroll_y, 0.f, total + (has_dots ? room : 0.f));
             ui.input().scroll_y = 0;
@@ -1042,10 +1068,8 @@ namespace lyren {
         if (settled_ != target) {
             bool moving = false;
             const float response = (ripple_ ? 0.5f : 0.6f) * t.motion;
-            for (auto &&[i, block] : std::views::enumerate(layout_)) {
-                ui::Spring &spring = block.scroll;
-                float &held = block.held;
-                const float offset = target.at(static_cast<size_t>(i));
+            for (auto &[i, spring, held] : scrolls_) {
+                const float offset = target.at(i);
                 if (t.motion == 0) {
                     spring = {offset}, held = offset;
                     continue;
@@ -1054,7 +1078,7 @@ namespace lyren {
                     spring.advance(offset, static_cast<float>(ui.now - last), 0.18f * t.motion);
                     held = offset;
                 } else {
-                    const double at = switched_ + (ripple_ ? 0.028 * std::clamp(static_cast<int>(i) - dots_idx, 0, 5) * t.motion : 0);
+                    const double at = switched_ + (ripple_ ? 0.028 * std::clamp(static_cast<int>(i) - dots_idx, 0, ripple_steps) * t.motion : 0);
                     if (at > last) {
                         spring.advance(held, static_cast<float>(std::min(ui.now, at) - last), response);
                     }
@@ -1074,8 +1098,7 @@ namespace lyren {
                 settled_.reset();
                 ui.keep_animating();
             } else {
-                settled_ = target;
-                ripple_ = false;
+                settle();
             }
         }
 
@@ -1094,18 +1117,21 @@ namespace lyren {
             return smooth01(std::min(top - r.y, r.bottom() - top - h) / fade_band);
         };
         const float sel_mode = ui.anim(ui.id("lyric-sel-mode"), selecting_ ? 1.f : 0.f, ui::pace::steady);
-        // Settled rows stay in layout order. During a ripple their springs can move independently.
-        const auto above_view = [&](const Block &b) {
-            return anchor + (b.y + b.h - b.scroll.value) * zoom < 0;
-        };
-        const auto first = settled_ ? std::ranges::partition_point(blocks, above_view) : blocks.begin();
+        // Bound the visible range even while the runs move independently.
+        const auto [lo, hi] = std::ranges::minmax_element(scrolls_, {}, [](const ScrollRun &run) {
+            return run.scroll.value;
+        });
+        const auto first = std::ranges::partition_point(blocks, [&](const Block &b) {
+            return anchor + (b.y + b.h - lo->scroll.value) * zoom < 0;
+        });
         for (size_t i = static_cast<size_t>(first - blocks.begin()); i < blocks.size(); ++i) {
             const Block &block = blocks[i];
-            float top = r.y + anchor + block.y - block.scroll.value;
+            const double offset = scroll_at(i);
+            float top = r.y + anchor + block.y - offset;
             if (static_cast<int>(i) == pause) {
                 // The dots grow in, breathe, light up one by one over the pause and shrink away just before the line.
                 // Anchor them to the actual opening between the preceding and upcoming lines so they never collide with text.
-                const float prev_bottom = i > 0 ? r.y + anchor + blocks[i - 1].y + blocks[i - 1].h - blocks[i - 1].scroll.value : top - gap - dots_h;
+                const float prev_bottom = i > 0 ? r.y + anchor + blocks[i - 1].y + blocks[i - 1].h - scroll_at(i - 1) : top - gap - dots_h;
                 const float open = i > 0 ? smooth01((top - prev_bottom - gap) / dots_h) : 1.f;
                 const auto dt = static_cast<float>(now - pause_from), done = static_cast<float>((now - pause_from) / (pause_to - pause_from));
                 const float show = std::min(smooth01(dt / 0.4f), smooth01(static_cast<float>(pause_to - now) / 0.45f)) * open * stage_k;
@@ -1121,9 +1147,9 @@ namespace lyren {
                     }
                 }
             }
-            const float vis_top = r.y + anchor + (block.y - block.scroll.value) * zoom;
+            const float vis_top = r.y + anchor + (block.y - offset) * zoom;
             const float vis_h = block.h * zoom;
-            if (settled_ && vis_top > r.bottom()) {
+            if (anchor + (block.y - hi->scroll.value) * zoom > r.h) {
                 break;
             }
             if (vis_top + vis_h < r.y || vis_top > r.bottom()) {
@@ -1170,9 +1196,9 @@ namespace lyren {
                 if (const float fill_k = std::max(picked_k * (1.35f + 0.35f * hot), hot); fill_k > 0.01f) {
                     // Join contiguous selected lyric lines seamlessly without pinched inner corners or seam hairlines.
                     const bool prev_touch = picked && i > 0 && std::ranges::binary_search(selected_, i - 1) &&
-                                            std::abs((block.y - block.scroll.value) - (blocks[i - 1].y + blocks[i - 1].h + gap - blocks[i - 1].scroll.value)) < 1.f;
+                                            std::abs((block.y - offset) - (blocks[i - 1].y + blocks[i - 1].h + gap - scroll_at(i - 1))) < 1.f;
                     const bool next_touch = picked && i + 1 < blocks.size() && std::ranges::binary_search(selected_, i + 1) &&
-                                            std::abs((blocks[i + 1].y - blocks[i + 1].scroll.value) - (block.y + block.h + gap - block.scroll.value)) < 1.f;
+                                            std::abs((blocks[i + 1].y - scroll_at(i + 1)) - (block.y + block.h + gap - offset)) < 1.f;
                     const float sc = p.scale();
                     const auto snap = [sc](float v) {
                         return std::round(v * sc) / sc;
@@ -1202,7 +1228,7 @@ namespace lyren {
             }
             const float blk_zoom = scale * zoom, py = top + block.h / 2;
             p.set_zoom(blk_zoom, r.x + text_w / 2 * centered, py);
-            const text::Shaped *shaped_main = (on > 0 && !l.words.empty() && t.motion > 0) ? &p.shape(l.text, main) : nullptr;
+            const text::Shaped *shaped_main = (on > 0 && t.motion > 0 && lyric_moving(l, now)) ? &p.shape(l.text, main) : nullptr;
             float y = top;
             auto row = [&](std::string_view s, const TextStyle &style, float lh, ui::Color color, bool wiped, float dy = 0.f) {
                 const float x = centered == 0 ? r.x : r.x + (text_w - std::min(p.measure(s, style), text_w)) / 2 * centered;
@@ -1373,7 +1399,7 @@ namespace lyren {
         if (!playback_.playing() || selecting_) {
             return;
         }
-        if (pause >= 0 || (current >= 0 && !lines[static_cast<size_t>(current)].words.empty())) {
+        if (pause >= 0 || (current >= 0 && lyric_moving(lines[static_cast<size_t>(current)], now))) {
             ui.keep_animating();
         } else if (const auto next = static_cast<size_t>(current + 1); next < lines.size()) {
             ui.wake(ui.now + playback_.wall_seconds(lines[next].time - lyric_lead - now));

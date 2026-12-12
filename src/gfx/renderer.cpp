@@ -393,24 +393,20 @@ namespace lyren::gfx {
     }
 
     void Renderer::record_renders(VkCommandBuffer cmd, VkDeviceAddress prims_addr, size_t prim_offset) {
-        if (renders_.empty()) {
-            return;
-        }
-        for (const auto &r : renders_) {
-            Texture &t = textures_[r.tex];
-            if (!t.image) {
-                prim_offset += r.prims.size();
+        for (auto &r : renders_) {
+            if (r.prims.empty()) {
                 continue;
             }
+            Texture &t = textures_[r.tex];
             const bool fresh = t.layout == VK_IMAGE_LAYOUT_UNDEFINED;
-            draw_pass(cmd, t.image, t.view, t.format, t.width, t.height, prims_addr + prim_offset * sizeof(Prim), r.prims.size(), r.clear, VK_IMAGE_LAYOUT_UNDEFINED,
+            draw_pass(cmd, t.image, t.view, t.format, t.width, t.height, prims_addr + prim_offset * sizeof(Prim), r.prims.size(), {}, VK_IMAGE_LAYOUT_UNDEFINED,
                       fresh ? VK_PIPELINE_STAGE_2_NONE : VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT);
             image_barrier(cmd, t.image, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
                           VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
             t.layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
             prim_offset += r.prims.size();
+            r.prims.clear();
         }
-        renders_.clear();
     }
 
     void Renderer::record_pass(VkCommandBuffer cmd, VkImage image, VkImageView view, VkFormat format, uint32_t width, uint32_t height, VkDeviceAddress prims_addr,
@@ -795,17 +791,14 @@ namespace lyren::gfx {
         return allocate_texture(width, height, format, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, true);
     }
 
-    void Renderer::render_texture(TextureId tex, std::span<const Prim> prims, const std::array<float, 4> &clear) {
-        for (auto &r : renders_) {
-            if (r.tex == tex) {
-                r.prims.assign(prims.begin(), prims.end());
-                r.clear = clear;
-                ++texture_version_;
-                return;
-            }
-        }
-        renders_.push_back({tex, {prims.begin(), prims.end()}, clear});
+    std::vector<Prim> &Renderer::render_texture(TextureId tex) {
         ++texture_version_;
+        auto it = std::ranges::find(renders_, tex, &Render::tex);
+        if (it == renders_.end()) {
+            return renders_.emplace_back(tex).prims;
+        }
+        it->prims.clear();
+        return it->prims;
     }
 
     void Renderer::destroy_staging(const Staging &st) {
@@ -892,11 +885,25 @@ namespace lyren::gfx {
     }
 
     void Renderer::discard_uploads(TextureId tex) {
-        std::erase_if(copies_, [tex](const Copy &c) {
+        const auto removed = std::erase_if(copies_, [tex](const Copy &c) {
             return c.tex == tex;
         });
-        if (copies_.empty() && !staging_chunks_.empty()) {
-            release_staging_chunks();
+        if (!removed) {
+            return;
+        }
+        // Until submission, copies are in chunk order. A hidden window may not submit again for hours:
+        // one surviving upload must not pin the buffers of all the covers evicted in the meantime.
+        uint32_t kept = 0, last = UINT32_MAX;
+        for (auto &copy : copies_) {
+            if (copy.chunk != last) {
+                last = copy.chunk;
+                std::swap(staging_chunks_[kept++], staging_chunks_[last]);
+            }
+            copy.chunk = kept - 1;
+        }
+        while (staging_chunks_.size() > kept) {
+            recycle_staging(staging_chunks_.back());
+            staging_chunks_.pop_back();
         }
     }
 
@@ -904,7 +911,9 @@ namespace lyren::gfx {
         if (copies_.empty()) {
             return;
         }
-        std::ranges::stable_sort(copies_, {}, &Copy::tex);
+        if (!std::ranges::is_sorted(copies_, {}, &Copy::tex)) {
+            std::ranges::stable_sort(copies_, {}, &Copy::tex);
+        }
 
         // Batch all pre-copy layout transitions into a single pipeline barrier.
         upload_barriers_.clear();

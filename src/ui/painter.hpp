@@ -61,7 +61,7 @@ namespace lyren::ui {
         // Called between UI frames. Retry if rasterizing the scene replaces a glyph atlas.
         gfx::Readback render_offscreen(gfx::Renderer &renderer, uint32_t width, uint32_t height, float scale, std::function_ref<void(Painter &)> paint);
         // Captures primitives for a low-res sub-pass without disturbing the current frame.
-        std::vector<gfx::Prim> capture(float scale, std::function_ref<void(Painter &)> paint);
+        void capture(std::vector<gfx::Prim> &dest, float scale, std::function_ref<void(Painter &)> paint);
         std::span<const gfx::Prim> prims() const {
             return prims_;
         }
@@ -197,6 +197,7 @@ namespace lyren::ui {
         text::Fonts &fonts_;
         std::vector<gfx::Prim> prims_, deferred_;
         bool deferring_ = false;
+        std::array<float, 4> clip_{};
         std::vector<std::array<float, 4>> clips_;
         float scale_ = 1, ox_ = 0, oy_ = 0, alpha_ = 1;
         float zoom_ = 1, zx_ = 0, zy_ = 0; // zx_, zy_ in buffer pixels

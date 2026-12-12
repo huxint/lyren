@@ -49,7 +49,6 @@ namespace lyren {
         void capture_grid_card(ui::Ui &ui, ui::Rect grid_r, ui::Id id, std::span<const Card> cards, int index, bool round);
         void open_captured_card(const Card &card);
         void open_grid_card(ui::Ui &ui, ui::Rect grid_r, ui::Id id, std::span<const Card> cards, int index, bool round);
-        std::string date_label() const;
         void recommend_page(ui::Ui &ui, ui::Rect r);
         void toplist_page(ui::Ui &ui, ui::Rect r);
         void square_page(ui::Ui &ui, ui::Rect r);
@@ -84,7 +83,7 @@ namespace lyren {
         int caption_count_ = -1;
         std::string playlist_songs_, playlist_plays_, playlist_saves_, playlist_preview_;
         std::weak_ptr<const Browser::TrackList> caption_album_;
-        std::string album_preview_;
+        std::string album_preview_, subtitle_;
 
         // Cached listening stats and pinned cache size to avoid per-frame work.
         int stats_range_ = 0;
