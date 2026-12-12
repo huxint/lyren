@@ -735,7 +735,10 @@ namespace lyren::ui {
         layer_rects_.push_back({Layer::modal, all});
         p_->set_alpha(shown);
         p_->rect(all, {0, 0, 0, t.dark ? 0.56f : 0.32f}, window_radius);
-        Rect panel = center(all, spring(id("modal-w"), modal_w_, 300), spring(id("modal-h"), modal_h_, 300));
+        const float max_w = std::max(280.f, width - 32.f), max_h = std::max(180.f, height - 32.f);
+        const float pw = std::min(spring(id("modal-w"), std::min(modal_w_, max_w), 300), max_w);
+        const float ph = std::min(spring(id("modal-h"), std::min(modal_h_, max_h), 300), max_h);
+        Rect panel = center(all, pw, ph);
         panel = panel.inset((1 - shown) * 8);
         panel.y += (1 - shown) * 10;
         auto body = std::move(modal_); // the body may replace the modal while it runs

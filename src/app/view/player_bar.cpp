@@ -27,7 +27,7 @@ namespace lyren {
         l.tools = ui::cut_right(r, side);
         l.centre = r;
         l.cover = {l.left.x, l.card.y + (l.card.h - 48) / 2, 48, 48};
-        l.caption = {l.cover.right() + 12, l.cover.y, std::max(0.f, l.left.right() - l.cover.right() - 16), l.cover.h};
+        l.caption = {l.cover.right() + 12, l.cover.y, std::max(0.f, l.left.right() - l.cover.right() - 24), l.cover.h};
         return l;
     }
 
@@ -46,7 +46,7 @@ namespace lyren {
         Fade fade(p, chrome);
         ui::Enabled live(ui, chrome >= 0.5f, 1.f);
         stage_left(ui, l.left, stage * (1 - shell_.stage.immersive()));
-        const Rect centre = ui::center(l.centre, std::min(l.centre.w, 600.f), l.centre.h);
+        const Rect centre = ui::center(l.centre, std::min(std::max(120.f, l.centre.w - 16.f), 600.f), l.centre.h);
         transport(ui, {centre.x, l.card.y + 8, centre.w, 36});
         string(ui, {centre.x, l.card.y + 46, centre.w, 20}, l.card.y - 6, stage);
         tools(ui, l.tools, stage);
@@ -497,6 +497,9 @@ namespace lyren {
         // Group 1: Volume (a narrow window keeps only its icon, and the wheel turns it over either).
         const float slider_w = ui.spring(ui.id("volume-w"), compact ? 0.f : 72.f, pace::glide);
         const float vol_k = std::clamp(slider_w / 72.f, 0.f, 1.f);
+        const float btn = std::lerp(28.f, 32.f, vol_k);
+        const float step = std::lerp(30.f, 34.f, vol_k);
+        const float group_gap = std::lerp(8.f, 12.f, vol_k);
         const Rect slider{r.right() - slider_w, cy - 10, slider_w, 20};
         float volume = playback_.volume();
         if (slider_w > 8) {
@@ -505,7 +508,7 @@ namespace lyren {
                 playback_.set_volume(volume);
             }
         }
-        const Rect speaker{slider.x - std::lerp(32.f, 34.f, vol_k), cy - 16, 32, 32};
+        const Rect speaker{slider.x - std::lerp(btn, btn + 2.f, vol_k), cy - btn * 0.5f, btn, btn};
         const bool silent = volume == 0;
         if (ui.icon_button(ui.id("mute"), speaker, silent ? "volume-x" : volume < 0.5f ? "volume-1" : "volume-2", 16, false, lyren::tr(silent ? "Unmute" : "Mute"))) {
             playback_.toggle_mute();
@@ -516,9 +519,6 @@ namespace lyren {
             wheel = 0;
             ui.redraw();
         }
-
-        const float step = 34.f;
-        const float group_gap = std::lerp(10.f, 12.f, vol_k);
 
         // Group 2: Right-sliding panels (queue + stage comments), play mode, stage lyric translation, desktop lyrics,
         // and the active page-mode sleep indicator. Immersive fullscreen keeps only translation beside volume.
@@ -534,7 +534,7 @@ namespace lyren {
             if (const float shown = std::clamp(present, 0.f, 1.f) * smooth01((keep - 0.5f) / 0.5f); shown > 0.01f) {
                 Fade appear(p, shown);
                 ui::Enabled there(ui, shown >= 0.5f, 1);
-                draw(Rect{x - 32, cy - 16, 32, 32});
+                draw(Rect{x - btn, cy - btn * 0.5f, btn, btn});
             }
             x -= step * std::clamp(present, 0.f, 1.f) * keep;
         };
@@ -559,7 +559,7 @@ namespace lyren {
             // The lyrics' translation and romanization, on the stage only: a click steps through them, a right click picks.
             Fade appear(p, std::clamp(aux_present, 0.f, 1.f));
             ui::Enabled there(ui, stage_shown >= 0.9f && aux_present >= 0.5f, 1);
-            const Rect at{x - 32, cy - 16, 32, 32};
+            const Rect at{x - btn, cy - btn * 0.5f, btn, btn};
             const LyricAux aux = shell_.stage.aux();
             const bool on = (wants_translation(aux) && has_t) || (wants_romanization(aux) && has_r);
             const std::string_view tip = aux == LyricAux::both           ? lyren::tr("Translation & Romanization")
@@ -611,7 +611,7 @@ namespace lyren {
             if (present > 0.01f) {
                 Fade appear(p, std::clamp(present, 0.f, 1.f));
                 ui::Enabled there(ui, show_here && present >= 0.5f, 1);
-                const Rect at{x - 32, cy - 16, 32, 32};
+                const Rect at{x - btn, cy - btn * 0.5f, btn, btn};
                 std::string tip;
                 if (smode == Playback::SleepMode::after_track) {
                     tip = std::string(lyren::tr("Sleep timer: after current song"));

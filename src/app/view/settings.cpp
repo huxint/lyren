@@ -849,7 +849,7 @@ namespace lyren {
         const float narrow_cw = std::min(r.w - 2 * narrow_pad, 740.f);
         const float narrow_cx = r.x + std::round((r.w - narrow_cw) / 2);
         const Rect narrow_title{narrow_cx, r.y + metrics::page_top, narrow_cw, 38};
-        constexpr float bar_y = 78, bar_h = 40;
+        constexpr float bar_y = 78, bar_h = 38;
         const Rect narrow_vp{narrow_cx - 10, r.y + bar_y + bar_h, narrow_cw + 20, std::max(0.f, r.h - bar_y - bar_h)};
 
         // Shared-element "Settings" title glides seamlessly between left rail and top header across the breakpoint.
@@ -901,7 +901,7 @@ namespace lyren {
             if (ui.tabs(ui.id("settings-tabs"), {narrow_cx, ty, narrow_cw, bar_h}, tab_labels, picked)) {
                 select_tab(picked);
             }
-            p.rect({r.x, ty + bar_h - 1, r.w, 1}, t.line(0.85f));
+            p.rect({narrow_cx, ty + bar_h - 1, narrow_cw, 1}, t.line(0.85f));
         }
 
         const float content_x = std::lerp(narrow_cx, wide_cx, rail_k);

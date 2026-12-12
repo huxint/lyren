@@ -346,7 +346,10 @@ namespace lyren::ui {
         }
         // Changes the size of the open modal; the panel animates to it.
         void resize_modal(float w, float h) {
-            modal_w_ = w, modal_h_ = h;
+            if (modal_w_ != w || modal_h_ != h) {
+                modal_w_ = w, modal_h_ = h;
+                redraw_ = true;
+            }
         }
         void close_modal() {
             if (modal_closed_ < 0) {

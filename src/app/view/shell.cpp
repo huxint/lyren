@@ -572,8 +572,9 @@ namespace lyren {
             // Single-key shortcut switch directly under the header.
             {
                 const Rect bar{r.x, r.y + 46, r.w, 40};
-                p.text(bar.x, bar.y + 15, lyren::tr("Single-key shortcuts"), t.style(ui::type::body, t.text), bar.w - 60);
-                p.text(bar.x, bar.y + 32, lyren::tr("Click a shortcut to rebind, Backspace to clear"), t.style(ui::type::micro, t.faint()), bar.w - 60);
+                const auto [b1, b2] = two_line_baselines(p, bar, t.fs(ui::type::body), t.fs(ui::type::micro), 4.f);
+                p.text(bar.x, b1, lyren::tr("Single-key shortcuts"), t.style(ui::type::body, t.text), bar.w - 60);
+                p.text(bar.x, b2, lyren::tr("Click a shortcut to rebind, Backspace to clear"), t.style(ui::type::micro, t.faint()), bar.w - 60);
                 bool single = sc.single_key;
                 if (u.toggle(u.id("sc-single-key"), {bar.right() - 44, bar.y + (bar.h - 24) / 2, 44, 24}, single)) {
                     set_setting("shortcuts", "single_key", single ? "true" : "false");
@@ -757,6 +758,8 @@ namespace lyren {
                 y += gap;
                 draw_global(view.x, y, content_w);
             }
+            scroll_fade(p, view, t.elevated, off);
+            scroll_fade(p, view, t.elevated, total_h + 4 - view.h - off, 18.f, 0.95f, true);
             u.end_scroll();
             recording_shortcut_ = st.recording.has_value() && u.modal_open();
         });

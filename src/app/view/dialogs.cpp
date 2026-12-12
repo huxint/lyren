@@ -236,6 +236,8 @@ namespace lyren {
             }
             ui.pop_id();
         }
+        scroll_fade(p, view, t.elevated, off);
+        scroll_fade(p, view, t.elevated, list_h - view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
 
         if (!ui.modal_open()) {
@@ -742,6 +744,8 @@ namespace lyren {
                 shell_.set_setting("local", "folders", toml_string_array(next));
             }
         }
+        scroll_fade(p, list_view, t.elevated, off);
+        scroll_fade(p, list_view, t.elevated, list_h - list_view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
 
         const float by = r.bottom() - ui::control::large;
@@ -1097,6 +1101,8 @@ namespace lyren {
             }
         }
         ui.pop_id();
+        scroll_fade(p, view, t.elevated, off);
+        scroll_fade(p, view, t.elevated, list_h - view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
 
         if (play_now_track) {

@@ -1248,7 +1248,7 @@ namespace lyren {
             for (size_t i = 0; i < categories.size(); ++i) {
                 const auto name = lyren::tr(categories[i].name);
                 const float w = ui.chip_width(name);
-                if (ui.chip(ui.id(static_cast<uint64_t>(i)), {cx, bar_y + 2, w, 30}, name, static_cast<int>(i) == lib.release_category[tab])) {
+                if (ui.chip(ui.id(static_cast<uint64_t>(i)), {cx, bar_y, w, control::medium}, name, static_cast<int>(i) == lib.release_category[tab])) {
                     library_.set_release_category(browser_.active(), static_cast<int>(i));
                 }
                 cx += w + 6;
@@ -1257,7 +1257,7 @@ namespace lyren {
         } else {
             const std::string_view category = lyren::tr(categories[lib.release_category[tab]].name);
             const float cw = std::min(ui.chip_width(category, true), std::max(60.f, body.right() - filter_x));
-            const Rect pill{tab == 0 ? body.right() - cw : body.x, bar_y + 2, cw, 30};
+            const Rect pill{tab == 0 ? body.right() - cw : body.x, bar_y, cw, control::medium};
             if (ui.chip(ui.id("release-category"), pill, category, true, "chevron-down")) {
                 std::vector<ui::MenuItem> items;
                 for (size_t i = 0; i < categories.size(); ++i) {

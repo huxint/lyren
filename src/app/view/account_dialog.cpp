@@ -69,7 +69,8 @@ namespace lyren {
         }
         constexpr float row_h = 64, step = 72;
         const Rect view{r.x, r.y + 70, r.w, r.h - 100};
-        const float off = ui.begin_scroll(ui.id("accounts-list"), view, entries.empty() ? 0.f : step * static_cast<float>(entries.size()) - (step - row_h));
+        const float content_h = entries.empty() ? 0.f : step * static_cast<float>(entries.size()) - (step - row_h);
+        const float off = ui.begin_scroll(ui.id("accounts-list"), view, content_h);
         for (size_t i = 0; i < entries.size(); ++i) {
             const auto &entry = *entries[i];
             const Rect row{r.x, view.y + static_cast<float>(i) * step - off, r.w, row_h};
@@ -113,14 +114,17 @@ namespace lyren {
                 right = button.x - 8;
             }
             const float text_w = std::max(0.f, right - face.right() - 18);
-            ui.label({face.right() + 14, row.y + 12, text_w, 22}, lyren::tr(entry.name), t.style(type::lead, t.text, text::medium));
+            const auto [b1, b2] = two_line_baselines(p, row, t.fs(type::lead), t.fs(type::caption), 3.f);
+            p.text(face.right() + 14, b1, lyren::tr(entry.name), t.style(type::lead, t.text, text::medium), text_w);
             const std::string_view status = account               ? std::string_view(account->name)
                                             : in                  ? lyren::tr("Loading account")
                                             : signer_only         ? lyren::tr("Signing service connected, not signed in")
                                             : caps.session_import ? lyren::tr("Not signed in, anonymous playback ready")
                                                                   : lyren::tr("Not signed in");
-            ui.label({face.right() + 14, row.y + 34, text_w, 18}, status, t.style(type::caption, account || signer_only ? t.accent : t.text_dim));
+            p.text(face.right() + 14, b2, status, t.style(type::caption, account || signer_only ? t.accent : t.text_dim), text_w);
         }
+        scroll_fade(p, view, t.elevated, off);
+        scroll_fade(p, view, t.elevated, content_h - view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
         if (accounts_.needs_store_recovery()) {
             if (ui.button(ui.id("recover-sign-ins"), {r.x, r.bottom() - control::small, r.w, control::small}, lyren::tr("Back up old file and save current sign-ins"),

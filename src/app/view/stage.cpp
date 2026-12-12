@@ -31,10 +31,11 @@ namespace lyren {
         };
 
         Layout layout(Rect page, bool wide, float fs_k = 0.f) {
-            Rect body = page.inset(52, 32);
             if (!wide) {
-                return {{body.x, body.y + 4, 64, 64}, {body.x, body.y + 96, body.w, body.h - 96}};
+                Rect body = page.inset(24, 16);
+                return {{body.x, body.y, 72, 72}, {body.x, body.y + 92, body.w, std::max(80.f, body.h - 92)}};
             }
+            Rect body = page.inset(52, 32);
             const float max_w = std::lerp(1320.f, 1480.f, fs_k);
             if (body.w > max_w) {
                 body = ui::center(body, max_w, body.h);
@@ -268,13 +269,24 @@ namespace lyren {
         // while the cover is small.
         Layout large = layout(page, true, fs_k_);
         const Layout stacked = layout(page, false, fs_k_);
-        const Rect body = page.inset(56, 44);
+        const Rect narrow_body = page.inset(24, 16);
         const float presence = t.motion > 0 ? ui.spring(ui.id("cover-presence"), playback_.playing() ? 1.f : 0.f, 520) : 1.f;
         const float resting = 0.97f + 0.03f * presence;
         large.cover = ui::center(large.cover, large.cover.w * resting, large.cover.h * resting);
         const Rect staged = mix(stacked.cover, large.cover, wide);
         const float under = smooth01((staged.w - stacked.cover.w) / (std::min(160.f, large.cover.w) - stacked.cover.w));
-        const Caption beside{staged.right() + 20, staged.y + 24, t.fs(type::title), t.fs(type::label), 24, body.right() - staged.right() - 20};
+        const auto &player = playback_.player();
+        const bool has_audio_info = !player.codec().empty() || !playback_.level().empty() || playback_.fallback_source().has_value();
+        const float beside_title_sz = t.fs(type::title), beside_sub_sz = t.fs(type::label), beside_fmt_sz = t.fs(type::micro);
+        const float ba1 = p.ascent(beside_title_sz), bd1 = p.descent(beside_title_sz);
+        const float ba2 = p.ascent(beside_sub_sz), bd2 = p.descent(beside_sub_sz);
+        const float ba3 = p.ascent(beside_fmt_sz), bd3 = p.descent(beside_fmt_sz);
+        const float bg1 = has_audio_info ? 4.f : 5.f, bg2 = 4.f;
+        const float beside_block_h = ba1 + bd1 + bg1 + ba2 + bd2 + (has_audio_info ? bg2 + ba3 + bd3 : 0.f);
+        const float beside_b1 = (stacked.cover.h - beside_block_h) * 0.5f + ba1;
+        const float beside_gap = bd1 + bg1 + ba2;
+        const float beside_fgap = bd2 + bg2 + ba3;
+        const Caption beside{staged.right() + 18, staged.y + beside_b1, beside_title_sz, beside_sub_sz, beside_gap, std::max(0.f, narrow_body.right() - staged.right() - 18)};
         const Caption below{staged.x, staged.bottom() + 44, t.fs(type::display), t.fs(type::lead), 28, staged.w};
         Caption on_stage = beside.mix(below, under);
         on_stage.x = std::lerp(beside.x, below.x, smooth01((under - 0.4f) / 0.6f));
@@ -289,8 +301,8 @@ namespace lyren {
         const Rect cover{std::lerp(small.x, staged.x, rise), std::lerp(small.bottom(), staged.bottom(), rise) - size, size, size};
         const float late = smooth01((np - 0.35f) / 0.65f), f = std::lerp(np, late, under);
         Caption cap = in_console.mix(on_stage, f);
-        cap.x = std::lerp(cover.right() + std::lerp(12.f, 20.f, np) + (on_stage.x - beside.x) * np, std::lerp(in_console.x, on_stage.x, late), under);
-        cap.y = std::lerp(cover.y + std::lerp(console_b1 - small.y, 24.f, np) + (on_stage.y - beside.y) * np, std::lerp(in_console.y, on_stage.y, late), under);
+        cap.x = std::lerp(cover.right() + std::lerp(12.f, 18.f, np) + (on_stage.x - beside.x) * np, std::lerp(in_console.x, on_stage.x, late), under);
+        cap.y = std::lerp(cover.y + std::lerp(console_b1 - small.y, beside_b1, np) + (on_stage.y - beside.y) * np, std::lerp(in_console.y, on_stage.y, late), under);
 
         // The larger the cover, the higher it floats over the stage.
         const float depth = smooth01((size - 64) / 136);
@@ -402,8 +414,6 @@ namespace lyren {
         // Immersive fullscreen keeps the title and the artist; the heart and the stream's format leave with the controls.
         const float extras = std::lerp(1.f, chrome_, fs_k_);
         float text_w = 0;
-        const auto &player = playback_.player();
-        const bool has_audio_info = !player.codec().empty() || !playback_.level().empty() || playback_.fallback_source().has_value();
         auto caption = [&](const Track &song, float alpha, float dx, float dy, bool live) {
             Fade fade(p, alpha);
             const float x = cap.x + dx, y = cap.y + dy, k = cap.sub / t.fs(type::lead);
@@ -440,8 +450,8 @@ namespace lyren {
                 if (const float spd = playback_.speed(); std::abs(spd - 1.f) > 1e-3f) {
                     append(small_format<16>("{:g}x", spd));
                 }
-                const float format_y = y + cap.gap + 24 * k;
-                const float fs = t.fs(type::caption) * k;
+                const float format_y = y + cap.gap + std::lerp(beside_fgap, 24.f * k, under);
+                const float fs = std::lerp(beside_fmt_sz, t.fs(type::caption) * k, under);
                 const float est_w = std::min(p.measure(format, {.size = fs}), cap.w);
                 float fhot = 0;
                 if (settled && np >= 1 && est_w > 0 && (!fullscreen_ || chrome_ > 0.01f)) {
@@ -465,14 +475,17 @@ namespace lyren {
                     p.rect({x, std::round(format_y + 3), fw, 1}, ink.with_alpha(0.6f * fhot));
                 }
             }
-            // In the console the heart locks vertically onto the player bar's centreline at the right edge of the info
-            // column; as the stage rises it glides up beside the enlarged song title.
+            // In the console the heart locks vertically onto the player bar's centreline and tracks the text block with
+            // a calm minimum anchor so short titles are neither stranded in wide windows nor cramped in narrow ones.
             if (!likes || extras <= 0.01f) {
                 return;
             }
             Fade calm(p, extras);
             const float heart_px = std::lerp(16.f, 20.f, f);
-            const float hx = std::lerp(cap.x + cap.w - 32, x + std::min(title_w + 8, cap.w - 32), f);
+            const float max_hx = std::max(0.f, cap.w - 32.f);
+            const float hx_console = cap.x + std::clamp(std::max(title_w, artist_w) + 12.f, std::min(116.f, max_hx), max_hx);
+            const float hx_stage = x + std::min(title_w + 6.f, max_hx);
+            const float hx = std::lerp(hx_console, hx_stage, f);
             const float hy = std::lerp(small.y + (small.h - 32) * 0.5f, cap_center_y(y, cap.title) - 16, f);
             const Rect at{hx, hy, 32, 32};
             if (live && settled && (!fullscreen_ || chrome_ > 0.01f)) {
@@ -776,14 +789,15 @@ namespace lyren {
             Fade head_fade(p, head_k);
             ui::Enabled head_live(ui, head_k >= 0.5f, 1.f);
             // Immersive fullscreen keeps only the way out of it, sliding into the close button's place.
+            const float top_y = window.y + (metrics::titlebar_h - 30.f) * 0.5f;
             if (const float close_k = smooth01((0.5f - fs_k_) / 0.5f); close_k > 0.01f) {
                 Fade close_fade(p, close_k);
                 ui::Enabled close_live(ui, close_k >= 0.5f, 1.f);
-                if (top_btn(ui.id("stage-close"), {window.x + 14, window.y + 6, 36, 36}, "chevron-down", 20, lyren::tr("Close"))) {
+                if (top_btn(ui.id("stage-close"), {window.x + 25, top_y, 30, 30}, "chevron-down", 16, lyren::tr("Close"))) {
                     show(false);
                 }
             }
-            if (top_btn(ui.id("stage-fullscreen"), {window.x + 54 - 40 * fs_k_, window.y + 6, 36, 36}, fs ? "minimize" : "maximize", 17,
+            if (top_btn(ui.id("stage-fullscreen"), {window.x + 59 - 34 * fs_k_, top_y, 30, 30}, fs ? "minimize" : "maximize", 16,
                         lyren::tr(fs ? "Exit fullscreen" : "Fullscreen"))) {
                 if (fs) {
                     exit_fullscreen();

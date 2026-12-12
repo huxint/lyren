@@ -448,10 +448,11 @@ namespace lyren {
     inline TrackColumns track_columns(ui::Rect r, float album_k = -1.f) {
         TrackColumns c;
         r = r.inset(12, 0);
-        c.index = ui::cut_left(r, 40);
+        const bool narrow = r.w < 460.f;
+        c.index = ui::cut_left(r, narrow ? 34.f : 40.f);
         ui::cut_left(r, 4);
         c.duration = ui::cut_right(r, 48);
-        c.like = ui::cut_right(r, 44);
+        c.like = ui::cut_right(r, narrow ? 36.f : 44.f);
         const float k = album_k < 0.f ? (r.w > 460 ? 1.f : 0.f) : std::clamp(album_k, 0.f, 1.f);
         if (k > 0.01f) {
             c.album = ui::cut_right(r, std::round(r.w * 0.36f * k));
