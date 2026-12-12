@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.7](https://github.com/huxint/lyren/compare/v0.1.6...v0.1.7) (2026-12-12)
+
+
+### Features
+
+* **ui:** unify optical alignment rails, symmetry, and typography metrics ([e474d6f](https://github.com/huxint/lyren/commit/e474d6f05e57fb7928e5067d41c5d4ac3e624aca))
+
+
+### Bug Fixes
+
+* **qq:** fall back to DoSearchForQQMusicLite on 2001 and defer startup lyrics until sessions load ([9457b88](https://github.com/huxint/lyren/commit/9457b881fa249d1787fa718a36411ddc1bbb94b8))
+* **ui:** align compact stage, player bar, narrow pages, and modals ([cddf6e3](https://github.com/huxint/lyren/commit/cddf6e3a42ecf0b9bdec51ca4deb997a539edc56))
+
+
+### Performance
+
+* **images:** cache covers on disk and eliminate redundant fetches ([63640ad](https://github.com/huxint/lyren/commit/63640ad2dfc3b83f16d61e8d64e71506276d23b3))
+* reduce memory overhead and polish motion and pointer interactions ([17d3f33](https://github.com/huxint/lyren/commit/17d3f33ee085b041fee1302e9c85728ad82be633))
+
 ## [0.1.6](https://github.com/huxint/lyren/compare/v0.1.5...v0.1.6) (2026-12-11)
 
 
