@@ -15,10 +15,11 @@
 
 namespace lyren {
 
-    Accounts::Accounts(Env &env, Library &library, Browser &browser)
+    Accounts::Accounts(Env &env, Library &library, Browser &browser, std::move_only_function<void()> on_ready)
     : env_(env),
       library_(library),
-      browser_(browser) {
+      browser_(browser),
+      on_ready_(std::move(on_ready)) {
         for (const auto &entry : env_.providers.entries()) {
             if (!entry.provider || !entry.provider->capabilities.accounts) {
                 continue;
@@ -73,6 +74,13 @@ namespace lyren {
                     start_initialize(entry.source);
                 }
             }
+            notify_ready();
+        }
+    }
+
+    void Accounts::notify_ready() {
+        if (auto cb = std::exchange(on_ready_, {})) {
+            cb();
         }
     }
 
@@ -102,6 +110,7 @@ namespace lyren {
         for (Source source : initialize_sources) {
             start_initialize(source);
         }
+        notify_ready();
     }
 
     Task<void> Accounts::recover_store() {

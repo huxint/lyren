@@ -56,9 +56,6 @@ namespace lyren {
         };
         config_changed(nullptr);
         apply_volume();
-        if (current()) {
-            start_lyrics(*current());
-        }
     }
 
     Playback::~Playback() {
@@ -1077,6 +1074,12 @@ namespace lyren {
         has_translation_ = has_romanization_ = false;
         lyrics_loading_ = current() != nullptr;
         ++lyrics_serial_;
+    }
+
+    void Playback::ensure_lyrics() {
+        if (current() && lyrics_id_.empty()) {
+            start_lyrics(*current());
+        }
     }
 
     void Playback::start_lyrics(Track t) {

@@ -20,7 +20,7 @@ namespace lyren::qq {
         };
     } // namespace
 
-    Task<Reply> Client::call(std::vector<Rpc> parts, Comm comm, net::Retry retry) {
+    Task<Reply> Client::call(std::vector<Rpc> parts, Comm comm, net::Retry retry, bool renew_on_2001) {
         const uint64_t gen = session_gen;
         const bool authenticated = (comm == Comm::app || comm == Comm::android) && logged_in() && refresh_session;
         if (authenticated) {
@@ -37,7 +37,7 @@ namespace lyren::qq {
         if (gen != session_gen) {
             co_return Reply{.error = "QQ Music session changed; retry the action"};
         }
-        if (!authenticated || !reply.needs_login) {
+        if (!authenticated || !reply.needs_login || !renew_on_2001) {
             co_return reply;
         }
         // Another request may have renewed this same session while our response was in flight.

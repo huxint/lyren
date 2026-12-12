@@ -50,6 +50,7 @@ namespace lyren {
         void connect(Bus &bus, std::move_only_function<void(std::string_view token)> raise, std::move_only_function<void(std::span<const std::string> uris)> open_uris = {},
                      std::move_only_function<void()> toggle_lyrics = {});
         void save(SavedStateView &to);
+        void ensure_lyrics();
         void config_changed(const Config::Playback *previous);
         // An account left: its radio and the listen being counted for it end.
         void forget(Source source);

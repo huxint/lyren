@@ -62,7 +62,10 @@ namespace lyren {
       social(env, library),
       comments(env, library),
       browser(env, library, social, saved.source, std::move(saved.source_instance)),
-      accounts(env, library, browser),
+      accounts(env, library, browser,
+               [this] {
+                   playback.ensure_lyrics();
+               }),
       local_playlists(env),
       updates(env, app_version(), std::move(saved.notified_version)),
       local(d.local),

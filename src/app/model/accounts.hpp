@@ -44,7 +44,7 @@ namespace lyren {
             }
         };
 
-        Accounts(Env &env, Library &library, Browser &browser);
+        Accounts(Env &env, Library &library, Browser &browser, std::move_only_function<void()> on_ready = {});
         ~Accounts();
         Accounts(const Accounts &) = delete;
         Accounts &operator=(const Accounts &) = delete;
@@ -79,6 +79,7 @@ namespace lyren {
         };
         Task<void> load_sessions(std::optional<Source> connected = {});
         void restore_sessions(creds::Credentials saved, std::optional<Source> connected);
+        void notify_ready();
         void start_initialize(Source source);
         Task<void> initialize(Source source);
         Task<void> scan();
@@ -104,6 +105,7 @@ namespace lyren {
         uint64_t qr_image_gen_ = 0; // identifies each QR image payload for the view
         Task<void> load_task_, write_task_;
         std::array<Task<void>, source_kinds.size()> init_tasks_;
+        std::move_only_function<void()> on_ready_;
     };
 
 } // namespace lyren

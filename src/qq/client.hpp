@@ -53,7 +53,7 @@ namespace lyren::qq {
         }
 
         uint64_t music_id() const;
-        Task<Reply> call(std::vector<Rpc> parts, Comm comm = Comm::app, net::Retry retry = net::Retry::network);
+        Task<Reply> call(std::vector<Rpc> parts, Comm comm = Comm::app, net::Retry retry = net::Retry::network, bool renew_on_2001 = true);
 
     private:
         Task<Reply> request(const std::vector<Rpc> &parts, Comm comm, net::Retry retry);

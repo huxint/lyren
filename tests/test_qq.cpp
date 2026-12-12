@@ -1142,3 +1142,60 @@ TEST_CASE("QQ playlists load metadata for owned liked directories and toplists, 
     CHECK(top->play_count == 99000);
     REQUIRE(top->tracks.size() == 1);
 }
+
+TEST_CASE("QQ search falls back from DoSearchForQQMusicMobile 2001 to DoSearchForQQMusicLite without double renewal") {
+    bool lite_also_2001 = false;
+    SUBCASE("tracks recover via Lite after Mobile 2001") {}
+    SUBCASE("double 2001 does not trigger a second renewal") {
+        lite_also_2001 = true;
+    }
+
+    std::atomic<int> mobile_calls = 0, lite_calls = 0;
+    test::Server server([&](std::string_view req) {
+        const auto body = http_body(req);
+        if (body.contains("DoSearchForQQMusicMobile")) {
+            ++mobile_calls;
+            return test::ok(R"({"code":0,"req_0":{"code":2001,"data":{"meta":{"is_filter":-12,"nextpage":-1,"sum":0}}}})");
+        }
+        if (body.contains("DoSearchForQQMusicLite")) {
+            ++lite_calls;
+            if (lite_also_2001) {
+                return test::ok(R"({"code":0,"req_0":{"code":2001,"data":{"meta":{"is_filter":-12,"nextpage":-1,"sum":0}}}})");
+            }
+            return test::ok(
+                R"({"code":0,"req_0":{"code":0,"data":{"meta":{"sum":1,"nextpage":-1},"body":{"item_song":[{"id":97773,"mid":"0039MnYb0qxYhV","title":"<em>晴天</em>","interval":269}]}}}})");
+        }
+        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{}}})");
+    });
+
+    Loop loop;
+    net::Http http;
+    qq::Qq provider(loop, http, server.url() + '/');
+    provider.session() = {{"musicid", "123"}, {"musickey", "old-key"}};
+    int forced_renewals = 0;
+    provider.client.refresh_session = [&](bool force) -> Task<Result<void>> {
+        if (force) {
+            ++forced_renewals;
+            provider.session()["musickey"] = "new-key";
+        }
+        co_return Result<void>{};
+    };
+
+    auto tracks = run(loop, provider.search("晴天", SearchKind::tracks, 0, 10));
+    CHECK(mobile_calls == 2);
+    CHECK(lite_calls == 1);
+    CHECK(forced_renewals == 1);
+    if (lite_also_2001) {
+        CHECK_FALSE(tracks);
+    } else {
+        REQUIRE(tracks);
+        REQUIRE(tracks->tracks.size() == 1);
+        CHECK(tracks->tracks[0].title == "晴天");
+    }
+
+    // Lite does not support user search (returns 500013), so user 2001 stays on Mobile only.
+    const int lite_before_users = lite_calls.load();
+    auto users = run(loop, provider.search("晴天", SearchKind::users, 0, 10));
+    CHECK_FALSE(users);
+    CHECK(lite_calls == lite_before_users);
+}

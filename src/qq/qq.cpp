@@ -1263,7 +1263,12 @@ namespace lyren::qq {
         static constexpr std::array types = {0, 2, 1, 3, 8}; // songs, albums, artists, playlists, users
         std::string param = std::format(R"({{"query":{},"search_type":{},"page_num":{},"num_per_page":{},"searchid":"{}"}})", glz::write_json(glz::escape_bytes_t{query}).value(),
                                         types[static_cast<int>(kind)], offset / limit + 1, limit, crypto::random_u64() % 100000000000000);
-        co_return parse_search(co_await client.call({{"music.search.SearchCgiService", "DoSearchForQQMusicMobile", param}}), kind, limit);
+        auto reply = co_await client.call({{"music.search.SearchCgiService", "DoSearchForQQMusicMobile", param}});
+        if (reply.error.empty() && reply.needs_login && kind != SearchKind::users) {
+            // Mobile and Lite enforce separate 2001 gates while sharing the same item_* response shape for non-user kinds.
+            reply = co_await client.call({{"music.search.SearchCgiService", "DoSearchForQQMusicLite", param}}, Comm::app, net::Retry::network, false);
+        }
+        co_return parse_search(reply, kind, limit);
     }
 
     Result<Batch> parse_search(const Reply &reply, SearchKind kind, int limit) {
