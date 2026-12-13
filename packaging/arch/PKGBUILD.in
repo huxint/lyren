@@ -47,10 +47,16 @@ checkdepends=(
 source=(
   "${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz"
   "fdk-aac-2.0.3.tar.gz::https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v2.0.3.tar.gz"
+  "glaze-9.0.0.tar.gz::https://github.com/stephenberry/glaze/archive/refs/tags/v9.0.0.tar.gz"
+  "nanosvg-239e102.tar.gz::https://github.com/memononen/nanosvg/archive/239e102ec2c691f2902e20ace2ed36ee4a35cfe6.tar.gz"
+  "doctest-2.5.3.tar.gz::https://github.com/doctest/doctest/archive/refs/tags/v2.5.3.tar.gz"
 )
 sha256sums=(
   '@SOURCE_SHA256@'
   'e25671cd96b10bad896aa42ab91a695a9e573395262baed4e4a2ff178d6a3a78'
+  'dd7b033c5bf6e4308615bb7834c541291d5b20f64121d9a68222a39414635517'
+  '2bc68bdb518d7800252042e5cad50a0ab321596f0cbf49ef2a752926329063d2'
+  '174ebc4e769928959614789c5b4e9c3d0a0f81a62bb608756b127bfebfb21331'
 )
 
 prepare() {
@@ -59,6 +65,10 @@ prepare() {
   cmake -S fdk-aac-2.0.3 -B fdk -DCMAKE_INSTALL_PREFIX="$srcdir/fdk" -DBUILD_SHARED_LIBS=OFF -Wno-dev
   cmake --build fdk
   cmake --install fdk
+  mkdir -p deps/glaze deps/nanosvg deps/doctest
+  bsdtar -xf "$srcdir/glaze-9.0.0.tar.gz" --strip-components=1 -C deps/glaze
+  bsdtar -xf "$srcdir/nanosvg-239e102.tar.gz" --strip-components=1 -C deps/nanosvg
+  bsdtar -xf "$srcdir/doctest-2.5.3.tar.gz" --strip-components=1 -C deps/doctest
 }
 
 build() {
@@ -67,6 +77,9 @@ build() {
   PKG_CONFIG_PATH="$srcdir/fdk/lib/pkgconfig" cmake -S "${pkgname}-${pkgver}" -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
+    -DLYREN_GLAZE_INCLUDE_DIR="$srcdir/deps/glaze/include" \
+    -DLYREN_NANOSVG_INCLUDE_DIR="$srcdir/deps/nanosvg/src" \
+    -DLYREN_DOCTEST_INCLUDE_DIR="$srcdir/deps/doctest" \
     -DLYREN_LTO=OFF \
     -DLYREN_NATIVE=OFF \
     -DBUILD_TESTING=OFF \

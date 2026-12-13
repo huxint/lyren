@@ -1,18 +1,21 @@
-# Third-party headers are vendored under third_party/, so the build never
-# fetches sources. Every other library comes from the host system.
+# Header-only build dependencies that are not available as system packages are
+# fetched by the packaging script and passed in through these paths.
 set(THIRD_PARTY ${CMAKE_SOURCE_DIR}/third_party)
+set(LYREN_GLAZE_INCLUDE_DIR "${THIRD_PARTY}/glaze/include" CACHE PATH "glaze include directory")
+set(LYREN_NANOSVG_INCLUDE_DIR "${THIRD_PARTY}/nanosvg/src" CACHE PATH "nanosvg include directory")
+set(LYREN_DOCTEST_INCLUDE_DIR "${THIRD_PARTY}" CACHE PATH "directory containing doctest/doctest.h")
 
 add_library(vulkan_headers INTERFACE)
 
 add_library(glaze INTERFACE)
-target_include_directories(glaze SYSTEM INTERFACE ${THIRD_PARTY}/glaze/include)
+target_include_directories(glaze SYSTEM INTERFACE ${LYREN_GLAZE_INCLUDE_DIR})
 
 add_library(nanosvg INTERFACE)
-target_include_directories(nanosvg SYSTEM INTERFACE ${THIRD_PARTY}/nanosvg/src)
+target_include_directories(nanosvg SYSTEM INTERFACE ${LYREN_NANOSVG_INCLUDE_DIR})
 
 if(BUILD_TESTING)
   add_library(doctest INTERFACE)
-  target_include_directories(doctest SYSTEM INTERFACE ${THIRD_PARTY})
+  target_include_directories(doctest SYSTEM INTERFACE ${LYREN_DOCTEST_INCLUDE_DIR})
 endif()
 
 find_package(Threads REQUIRED)
