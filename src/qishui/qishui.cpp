@@ -468,7 +468,7 @@ namespace lyren::qishui {
                         .profiles = true,
                         .profile_playlists = true};
         radio_title = "For You";
-        release_categories[0] = {{"", "All"}};
+        release_categories[0] = {{"7060812597884869927", "All"}, {"7061475546400005410", "Western"}};
         reload_after_edit = true;
         first_use_ = unix_timestamp();
         features.recent_plays = [this] {
@@ -756,7 +756,8 @@ namespace lyren::qishui {
         Json body{{"track_id", id}, {"media_type", "track"}, {"queue_type", "favorite_track_playlist"}, {"scene_name", "library"}};
         auto response = co_await ok(co_await client.call("/luna/pc/track_v2", {}, json::write(body)));
         if (!response.contains("track") && response.contains("track_info")) {
-            response["track"] = std::move(response["track_info"]);
+            Json info = std::move(response["track_info"]);
+            response["track"] = std::move(info);
         }
         co_return response;
     }
@@ -771,13 +772,26 @@ namespace lyren::qishui {
         lyric_id_ = track.id;
         lyric_text_ = json::text(json::field(response, "lyric"), "content");
         lyric_type_ = json::text(json::field(response, "lyric"), "type");
+        const auto &track_obj = json::first(response, {"track", "track_info"});
         uint32_t duration = track.duration;
-        if (const auto milliseconds = json::number(json::field(json::field(response, "track"), "duration")); milliseconds > 0) {
+        if (const auto milliseconds = json::number(json::field(track_obj, "duration")); milliseconds > 0) {
             duration = static_cast<uint32_t>(std::min(milliseconds / 1000.0, double(std::numeric_limits<uint32_t>::max())));
         }
+        auto with_chorus = [&](Result<Stream> s) {
+            if (s) {
+                const auto &chorus = json::field(track_obj, "chorus");
+                const double start = json::number(json::field(chorus, "start"));
+                const double span = json::number(json::field(chorus, "duration"));
+                if (start >= 0 && span > 0) {
+                    s->highlight_from = start / 1000.0;
+                    s->highlight_to = (start + span) / 1000.0;
+                }
+            }
+            return s;
+        };
         auto direct = parse_stream(response, quality, duration);
         if (direct) {
-            co_return direct;
+            co_return with_chorus(std::move(direct));
         }
         const auto url = json::text(json::field(response, "track_player"), "url_player_info");
         if (!url.empty()) {
@@ -789,7 +803,7 @@ namespace lyren::qishui {
             if (!json::text(error, "Code").empty()) {
                 co_return std::unexpected("Qishui Music could not authorize this audio stream");
             }
-            co_return parse_stream(player, quality, duration);
+            co_return with_chorus(parse_stream(player, quality, duration));
         }
         co_return direct;
     }
@@ -909,21 +923,49 @@ namespace lyren::qishui {
         co_return co_await write("/luna/dislike", Json{{"item_id", track.id}, {"author_ids", authors}, {"dislike_item_type", 1}, {"action_type", 0}});
     }
 
-    Task<Result<std::vector<Track>>> Qishui::new_songs(std::string) {
-        return tracks({.source = Source::qishui, .id = "top:7060812597884869927"});
+    Task<Result<std::vector<Track>>> Qishui::new_songs(std::string area) {
+        return tracks({.source = Source::qishui, .id = "top:" + (area.empty() ? std::string("7060812597884869927") : std::move(area))});
     }
 
     Task<Result<Categories>> Qishui::categories() {
-        co_return Categories{};
+        auto response = co_await ok(co_await client.call("/luna/pc/feed/mode", {}, "{}"));
+        Categories result;
+        for (const auto &block : json::array(json::field(response, "feed_mode_block"))) {
+            auto title = json::text(block, "title");
+            std::vector<Category> entries;
+            for (const auto &mode : json::array(json::field(block, "feed_mode"))) {
+                auto name = json::text(mode, "text");
+                const auto &scene = json::field(json::field(mode, "entity"), "feed_scene_mode");
+                const int64_t mode_id = json::count(json::field(scene, "scene_mode_id"));
+                const auto sub_queue = json::text(scene, "sub_queue_type");
+                if (name.empty() || mode_id <= 0 || sub_queue.empty()) {
+                    continue;
+                }
+                entries.push_back({.id = std::format("{}:{}", mode_id, sub_queue), .name = std::move(name)});
+                if (result.hot.size() < 8) {
+                    result.hot.push_back(entries.back());
+                }
+            }
+            if (!entries.empty()) {
+                result.groups.emplace_back(std::move(title), std::move(entries));
+            }
+        }
+        co_return result;
     }
 
     Task<Result<Batch>> Qishui::square(std::string category, int offset) {
-        uint64_t category_id = 0;
+        int64_t mode_id = 0;
+        std::string_view sub_queue;
         if (!category.empty()) {
-            const auto [end, error] = std::from_chars(category.data(), category.data() + category.size(), category_id);
-            if (error != std::errc{} || end != category.data() + category.size()) {
+            const size_t colon = category.find(':');
+            if (colon == 0 || colon == category.npos || colon + 1 >= category.size()) {
                 co_return std::unexpected("Invalid Qishui Music playlist category");
             }
+            const auto [end, error] = std::from_chars(category.data(), category.data() + colon, mode_id);
+            if (error != std::errc{} || end != category.data() + colon || mode_id <= 0) {
+                co_return std::unexpected("Invalid Qishui Music playlist category");
+            }
+            sub_queue = std::string_view(category).substr(colon + 1);
         }
         if (offset == 0) {
             square_category_ = category;
@@ -933,12 +975,18 @@ namespace lyren::qishui {
             co_return std::unexpected("Qishui Music list changed; refresh the page");
         }
         const auto revision = square_revision_;
-        auto response = co_await ok(co_await client.call("/luna/feed/playlist-square", {}, json::write(Json{{"category_id", category_id}})));
+        Json response;
+        if (category.empty()) {
+            response = co_await ok(co_await client.call("/luna/feed/playlist-square", {}, json::write(Json{{"category_id", 0}})));
+        } else {
+            Json body{{"scene_name", "discovery_playlist"}, {"scene_mode", Json{{"scene_mode_id", mode_id}, {"sub_queue_type", std::string(sub_queue)}}}, {"count", 20}};
+            response = co_await ok(co_await client.call("/luna/pc/discover/mix", {}, json::write(body)));
+        }
         if (revision != square_revision_) {
             co_return std::unexpected("Qishui Music list changed; refresh the page");
         }
         Batch result;
-        for (const auto &item : json::array(json::field(response, "items"))) {
+        for (const auto &item : json::array(json::field(response, category.empty() ? "items" : "inner_block"))) {
             co_await ok(collect_discovery(item, result.cards));
         }
         // This is a recommendation feed: repeated requests return another batch, without a cursor.

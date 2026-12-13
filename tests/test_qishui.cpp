@@ -707,4 +707,63 @@ TEST_CASE("Qishui lenient cookie parsing, signer error attribution, and connecti
         CHECK(chart->cover == "https://img.example/bg/hot~tplv-resize:{size}:{size}.png");
         REQUIRE(chart->tracks.size() == 1);
     }
+
+    SUBCASE("categories, scene-mode square discovery, and chorus highlights") {
+        std::string mix_body;
+        test::Server api([&](std::string_view req) {
+            const auto body_text = req.substr(req.find("\r\n\r\n") + 4);
+            if (req.starts_with("POST /luna/pc/feed/mode?")) {
+                return test::ok(R"({"status_code":0,"feed_mode_block":[
+                    {"title":"场景音乐","feed_mode":[
+                        {"text":"深夜 EMO","entity":{"feed_scene_mode":{"scene_mode_id":4,"sub_queue_type":"scene_mode_emo"}}},
+                        {"text":"无效","entity":{"feed_scene_mode":{"scene_mode_id":0,"sub_queue_type":""}}},
+                        {"text":"助眠模式","entity":{"feed_scene_mode":{"scene_mode_id":8,"sub_queue_type":"scene_mode_bedtime"}}}
+                    ]}
+                ]})");
+            }
+            if (req.starts_with("POST /luna/pc/discover/mix?")) {
+                mix_body = std::string(body_text);
+                return test::ok(R"({"status_code":0,"has_more":true,"inner_block":[{"resources":[
+                    {"type":"playlist","entity":{"playlist":{"id":"pl-emo-1","title":"深夜歌单","count_tracks":12}}}
+                ]}]})");
+            }
+            if (req.starts_with("POST /luna/pc/track_v2?")) {
+                return test::ok(R"({"status_code":0,
+                    "track_info":{"id":"t-chorus","name":"Song","duration":180000,"chorus":{"start":45000,"duration":28000}},
+                    "lyric":{"content":"","type":"lrc"},
+                    "track_player":{"video_model":{"video_list":[
+                        {"main_url":"https://audio.example/t.flac","quality":"lossless","duration":180}
+                    ]}}
+                })");
+            }
+            return test::ok(R"({"status_code":0})");
+        });
+        Context c(api.url());
+
+        auto cats = run(c.loop, c.service.categories());
+        REQUIRE(cats);
+        REQUIRE(cats->groups.size() == 1);
+        CHECK(cats->groups[0].first == "场景音乐");
+        REQUIRE(cats->groups[0].second.size() == 2);
+        CHECK(cats->groups[0].second[0].id == "4:scene_mode_emo");
+        CHECK(cats->groups[0].second[0].name == "深夜 EMO");
+        CHECK(cats->hot.size() == 2);
+
+        auto batch = run(c.loop, c.service.square("4:scene_mode_emo", 0));
+        REQUIRE(batch);
+        CHECK(mix_body.contains(R"("scene_name":"discovery_playlist")"));
+        CHECK(mix_body.contains(R"("scene_mode_id":4)"));
+        CHECK(mix_body.contains(R"("sub_queue_type":"scene_mode_emo")"));
+        REQUIRE(batch->cards.size() == 1);
+        CHECK(batch->cards[0].id == "pl-emo-1");
+
+        CHECK_FALSE(run(c.loop, c.service.square("bad", 0)));
+        CHECK_FALSE(run(c.loop, c.service.square("0:x", 0)));
+        CHECK_FALSE(run(c.loop, c.service.square("4:", 0)));
+
+        auto stream = run(c.loop, c.service.stream({.id = "t-chorus", .source = Source::qishui}, Quality::lossless));
+        REQUIRE(stream);
+        CHECK(stream->highlight_from == doctest::Approx(45.0));
+        CHECK(stream->highlight_to == doctest::Approx(73.0));
+    }
 }
