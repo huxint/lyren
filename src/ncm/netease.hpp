@@ -66,6 +66,7 @@ namespace lyren::ncm {
         // Heartbeat mode: songs to follow seed, from the liked playlist and others like them.
         Task<Result<std::vector<Track>>> heartbeat(std::string seed, std::string playlist);
         Task<Result<std::vector<Track>>> similar(std::string id) override;
+        Task<Result<std::vector<Track>>> radar();
         // The account's recent plays on every device.
         Task<Result<std::vector<Track>>> recent_plays();
         Task<Result<std::vector<Track>>> fm() override;

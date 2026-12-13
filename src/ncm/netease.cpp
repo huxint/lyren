@@ -219,6 +219,13 @@ namespace lyren::ncm {
             Strs alias, transNames;
             int32_t musicSize = 0, albumSize = 0;
         };
+        struct NChorus {
+            int64_t id = 0;
+            double startTime = 0, endTime = 0;
+        };
+        struct ChorusReply {
+            std::optional<std::vector<NChorus>> chorus;
+        };
         struct ArtistHeadData {
             std::optional<NArtistHead> artist;
         };
@@ -672,6 +679,9 @@ namespace lyren::ncm {
         features.heartbeat = [this](std::string seed, std::string playlist) {
             return heartbeat(std::move(seed), std::move(playlist));
         };
+        features.radar = [this] {
+            return radar();
+        };
     }
 
     Task<Result<void>> Netease::initialize() {
@@ -762,24 +772,39 @@ namespace lyren::ncm {
     Task<Result<Stream>> Netease::stream(Track t, Quality quality) {
         static constexpr std::array levels = {"standard", "higher", "exhigh", "lossless", "hires"};
         // Cloud-drive uploads only resolve through the older endpoint.
-        Reply reply;
-        if (t.cloud) {
-            reply = co_await client.call("/api/song/enhance/player/url", std::format(R"("ids":"[{}]","br":999000)", t.id));
-        } else {
-            reply =
-                co_await client.call_xeapi("/api/song/enhance/player/url/v1", {{"ids", "[" + t.id + "]"}, {"level", levels[static_cast<int>(quality)]}, {"encodeType", "flac"}});
+        std::vector<Task<Reply>> tasks;
+        tasks.reserve(2);
+        tasks.push_back(
+            t.cloud ? client.call("/api/song/enhance/player/url", std::format(R"("ids":"[{}]","br":999000)", t.id))
+                    : client.call_xeapi("/api/song/enhance/player/url/v1", {{"ids", "[" + t.id + "]"}, {"level", levels[static_cast<int>(quality)]}, {"encodeType", "flac"}}));
+        const bool numeric_song = !t.id.empty() && std::ranges::all_of(t.id, [](unsigned char c) {
+            return std::isdigit(c);
+        });
+        if (numeric_song) {
+            tasks.push_back(client.call("/api/song/chorus", std::format(R"("ids":"[{}]")", t.id)));
         }
-        co_return parse<UrlReply>(reply).and_then([&](auto r) -> Result<Stream> {
+        auto replies = co_await when_all(std::move(tasks));
+        co_return parse<UrlReply>(replies[0]).and_then([&](auto r) -> Result<Stream> {
             if (!r.data || r.data->empty() || !r.data->front().url || r.data->front().url->empty()) {
                 return std::unexpected("This song is unavailable (membership or licensing restriction)");
             }
             const NUrl &u = r.data->front();
-            return Stream{.url = https(*u.url),
-                          .level = u.level.value_or(""),
-                          .trial_start = u.freeTrialInfo ? u.freeTrialInfo->start : 0,
-                          .gain = u.gain.value_or(0.f),
-                          .peak = u.peak.value_or(0.f),
-                          .trial = u.freeTrialInfo.has_value()};
+            Stream out{.url = https(*u.url),
+                       .level = u.level.value_or(""),
+                       .trial_start = u.freeTrialInfo ? u.freeTrialInfo->start : 0,
+                       .gain = u.gain.value_or(0.f),
+                       .peak = u.peak.value_or(0.f),
+                       .trial = u.freeTrialInfo.has_value()};
+            if (numeric_song) {
+                if (auto c = parse<ChorusReply>(replies[1]); c && c->chorus && !c->chorus->empty()) {
+                    const auto &h = c->chorus->front();
+                    if (h.startTime >= 0 && h.endTime > h.startTime) {
+                        out.highlight_from = h.startTime / 1000.0;
+                        out.highlight_to = h.endTime / 1000.0;
+                    }
+                }
+            }
+            return out;
         });
     }
 
@@ -1025,6 +1050,12 @@ namespace lyren::ncm {
             .transform([&](auto r) -> std::vector<Track> {
                 return tracks_of(r.songs);
             });
+    }
+
+    Task<Result<std::vector<Track>>> Netease::radar() {
+        co_return (co_await playlist({.source = Source::netease, .id = "3136952023"})).transform([](PlaylistInfo info) {
+            return std::move(info.tracks);
+        });
     }
 
     Task<Result<std::vector<Track>>> Netease::recent_plays() {

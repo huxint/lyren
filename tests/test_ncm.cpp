@@ -479,3 +479,54 @@ TEST_CASE("NetEase playlist detail parses metadata, tags, 64-bit play counts, an
     mode = 2;
     CHECK_FALSE(test::run(loop, provider.playlist({.id = "99"})));
 }
+
+TEST_CASE("NetEase stream parses chorus interval concurrently and radar delegates to the radar playlist") {
+    using namespace lyren;
+    std::atomic<int> chorus_mode = 0;
+    std::string radar_req_body;
+    test::Server server([&](std::string_view req) {
+        if (req.contains("/song/enhance/player/url")) {
+            return test::ok(R"({"code":200,"data":[{"url":"http://m10.music.126.net/song.flac","level":"lossless","gain":-3.5,"peak":0.9}]})");
+        }
+        if (req.contains("/song/chorus")) {
+            if (chorus_mode == 0) {
+                return test::ok(R"({"code":200,"chorus":[{"id":65766,"startTime":59228,"endTime":93609}]})");
+            }
+            if (chorus_mode == 1) {
+                return test::ok(R"({"code":200,"chorus":[{"id":65766,"startTime":93000,"endTime":90000}]})");
+            }
+            return std::string("HTTP/1.1 500 Error\r\nContent-Length: 0\r\n\r\n");
+        }
+        if (req.contains("/playlist/detail")) {
+            radar_req_body = std::string(req.substr(req.find("\r\n\r\n") + 4));
+            return test::ok(R"({"code":200,"playlist":{"id":3136952023,"name":"私人雷达","tracks":[{"id":1,"name":"RadarTrack","dt":180000}]}})");
+        }
+        return test::ok(R"({"code":200})");
+    });
+    Loop loop;
+    net::Http http;
+    Netease provider(loop, http, server.url());
+
+    auto valid = test::run(loop, provider.stream({.id = "65766", .cloud = true}, Quality::lossless));
+    REQUIRE_MESSAGE(valid.has_value(), (valid ? std::string{} : valid.error()));
+    CHECK(valid->highlight_from == doctest::Approx(59.228));
+    CHECK(valid->highlight_to == doctest::Approx(93.609));
+
+    chorus_mode = 1;
+    auto inverted = test::run(loop, provider.stream({.id = "65766", .cloud = true}, Quality::lossless));
+    REQUIRE(inverted);
+    CHECK(inverted->highlight_from == 0.0);
+    CHECK(inverted->highlight_to == 0.0);
+
+    chorus_mode = 2;
+    auto failed_chorus = test::run(loop, provider.stream({.id = "65766", .cloud = true}, Quality::lossless));
+    REQUIRE(failed_chorus);
+    CHECK(failed_chorus->url == "https://m10.music.126.net/song.flac");
+
+    REQUIRE(provider.features.radar);
+    auto radar = test::run(loop, provider.features.radar());
+    REQUIRE(radar);
+    REQUIRE(radar->size() == 1);
+    CHECK(radar->front().title == "RadarTrack");
+    CHECK_FALSE(radar_req_body.empty());
+}
