@@ -67,9 +67,11 @@ namespace lyren {
         return std::hash<std::string_view>{}({reinterpret_cast<const char *>(prims.data()), prims.size_bytes()}) ^ (static_cast<uint64_t>(w) << 32 | h) ^ textures;
     }
 
-    static Providers make_providers(ncm::Netease &ncm, qq::Qq &qq, qishui::Qishui &qishui, kugou::Kugou &kugou, bodian::Bodian &bodian, local::LocalProvider &local) {
+    static Providers make_providers(ncm::Netease &ncm, qq::Qq &qq, qishui::Qishui &qishui, kugou::Kugou &kugou, bodian::Bodian &bodian, local::LocalProvider &local,
+                                    spotify::Spotify &spotify) {
         Providers p{ncm, qq, qishui, kugou, bodian};
         p.add({.source = Source::local, .provider = &local});
+        p.add({.source = Source::spotify, .provider = &spotify});
         return p;
     }
 
@@ -121,6 +123,7 @@ namespace lyren {
       kugou_(loop, http_),
       bodian_(loop, http_),
       local_(loop, &store_),
+      spotify_(loop, http_),
       images_(
           loop, http_, renderer_,
           [this] {
@@ -142,7 +145,7 @@ namespace lyren {
       shell_(ShellDeps{.loop = loop,
                        .http = http_,
                        .player = player_,
-                       .providers = make_providers(ncm_, qq_, qishui_, kugou_, bodian_, local_),
+                       .providers = make_providers(ncm_, qq_, qishui_, kugou_, bodian_, local_, spotify_),
                        .images = images_,
                        .store = &store_,
                        .config = config_.config,

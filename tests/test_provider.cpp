@@ -78,7 +78,7 @@ TEST_CASE("saved state view serializes queue and recent spans identically to own
 }
 
 TEST_CASE("saved state rejects unregistered platforms and modes") {
-    for (std::string_view text : {R"({"source":7})", R"({"queue":[{"source":7,"id":"1"}]})", R"({"recent":[{"source":7,"id":"1"}]})"}) {
+    for (std::string_view text : {R"({"source":8})", R"({"queue":[{"source":8,"id":"1"}]})", R"({"recent":[{"source":8,"id":"1"}]})"}) {
         CAPTURE(text);
         const auto state = parse_state(text);
         REQUIRE_FALSE(state);
@@ -156,7 +156,7 @@ TEST_CASE("credentials round-trip every platform") {
     CHECK_FALSE(creds::from_json(R"({"netease":{"MUSIC_U":"test-cookie"},"qq":)"));
 }
 
-TEST_CASE("parse_share_url reverse-parses share links across all five platforms and surrounding share text") {
+TEST_CASE("parse_share_url reverse-parses share links across supported platforms and surrounding share text") {
     auto check = [](std::string_view input, Source source, ShareLink::Kind kind, std::string_view id) {
         const auto parsed = parse_share_url(input);
         REQUIRE(parsed.has_value());
@@ -203,6 +203,14 @@ TEST_CASE("parse_share_url reverse-parses share links across all five platforms 
           "ABCDEF0123456789ABCDEF0123456789:42");
     CHECK_FALSE(parse_share_url("https://www.kugou.com/song/#hash=GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG").has_value());
     CHECK(short_number(14'272'825'344LL) == "14.3B");
+
+    // Spotify.
+    check(share_url(Track{.id = "4uLU6hMCjMI75M1A2tKUQC", .source = Source::spotify}), Source::spotify, ShareLink::Kind::song, "4uLU6hMCjMI75M1A2tKUQC");
+    check("https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC", Source::spotify, ShareLink::Kind::song, "4uLU6hMCjMI75M1A2tKUQC");
+    check("https://open.spotify.com/album/6XhjNHCxwuxi4X4N8lUe9S", Source::spotify, ShareLink::Kind::album, "6XhjNHCxwuxi4X4N8lUe9S");
+    check("https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M", Source::spotify, ShareLink::Kind::playlist, "37i9dQZF1DXcBWIGoYBM5M");
+    check("https://open.spotify.com/artist/0gxyHStUsqpMadRV0Di1Qt", Source::spotify, ShareLink::Kind::artist, "0gxyHStUsqpMadRV0Di1Qt");
+    check("spotify:track:4uLU6hMCjMI75M1A2tKUQC", Source::spotify, ShareLink::Kind::song, "4uLU6hMCjMI75M1A2tKUQC");
 
     // Bodian Music.
     check(share_url(Track{.id = "228908", .source = Source::bodian}), Source::bodian, ShareLink::Kind::song, "228908");

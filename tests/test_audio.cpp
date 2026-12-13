@@ -1,7 +1,9 @@
 #include <doctest/doctest.h>
 #include <ogg/ogg.h>
+#include <openssl/evp.h>
 #include <opus/opus_multistream.h>
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -25,6 +27,40 @@
 #include "temp_dir.hpp"
 
 using namespace lyren::audio;
+
+TEST_CASE("Spotify spool decrypts AES-CTR and hides the Ogg lead") {
+    const lyren::crypto::Aes128Key key{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
+    std::string plain(5000, '\0');
+    for (size_t i = 0; i < plain.size(); ++i) {
+        plain[i] = static_cast<char>((i * 37 + 11) & 0xff);
+    }
+    plain.replace(167, 4, "OggS");
+
+    std::array<unsigned char, 16> iv{0x72, 0xe0, 0x67, 0xfb, 0xdd, 0xcb, 0xcf, 0x77, 0xeb, 0xe8, 0xbc, 0x64, 0x3f, 0x63, 0x0d, 0x93};
+    std::string cipher = plain;
+    std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx{EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free};
+    REQUIRE(ctx);
+    REQUIRE(EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_ctr(), nullptr, key.data(), iv.data()) == 1);
+    int written = 0;
+    REQUIRE(EVP_EncryptUpdate(ctx.get(), reinterpret_cast<unsigned char *>(cipher.data()), &written, reinterpret_cast<const unsigned char *>(plain.data()),
+                              static_cast<int>(plain.size())) == 1);
+    REQUIRE(written == static_cast<int>(plain.size()));
+
+    lyren::test::Server server([&](std::string_view) {
+        return lyren::test::ok(cipher);
+    });
+    lyren::net::Http http;
+    auto spool = Spool::url(http, server.url(), {}, {}, SpotifyCrypto{.key = key, .skip = 167});
+    REQUIRE(spool->size() == plain.size() - 167);
+
+    std::string out(plain.size() - 167, '\0');
+    REQUIRE(spool->read_exact(0, out.data(), out.size()));
+    CHECK(out == plain.substr(167));
+
+    std::string seek(64, '\0');
+    REQUIRE(spool->read_exact(1000, seek.data(), seek.size()));
+    CHECK(seek == plain.substr(1167, 64));
+}
 
 TEST_CASE("audio output rejects more channels than the PipeWire format can store") {
     // Vorbis permits up to 255 channels; PipeWire's raw format and control arrays hold at most 64.

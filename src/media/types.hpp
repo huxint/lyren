@@ -23,7 +23,8 @@ namespace lyren {
         kugou,
         bodian,
         local,
-        subsonic
+        subsonic,
+        spotify
     };
 
     // Stable state-file values: list = 0, one = 1, shuffle = 2.
@@ -57,6 +58,7 @@ namespace lyren {
         platforms[4],
         Platform{Source::local, "local", "Local library", "Local", "", "folder"},
         Platform{Source::subsonic, "subsonic", "Subsonic", "Subsonic", "Connect your Subsonic server", "source-subsonic"},
+        Platform{Source::spotify, "spotify", "Spotify", "Spotify", "Connect your local Spotify service", "source-spotify"},
     };
 
     inline bool valid_source(Source source) {
@@ -335,7 +337,8 @@ namespace lyren {
         std::vector<std::string> tags;
         int64_t play_count = -1, subscribed_count = -1;
         int count = -1;
-        std::optional<bool> collected, commentable, collectable;
+        int next_offset = -1;
+        std::optional<bool> collected, commentable, collectable, owned;
         std::vector<Track> tracks;
     };
 
@@ -367,6 +370,12 @@ namespace lyren {
         std::string cursor; // where the next page starts
     };
 
+    enum class Cipher : uint8_t {
+        none,
+        cenc,
+        spotify_ogg
+    };
+
     struct Stream {
         std::string url;
         std::string level;                            // the quality the server granted
@@ -374,8 +383,10 @@ namespace lyren {
         double highlight_from = 0, highlight_to = 0;  // the service's chorus window in the song, s; empty when the end is not after the start
         float gain = 0;                               // finite loudness correction, dB
         float peak = 0;                               // nonnegative finite sample peak, 0 when unknown
-        std::optional<crypto::Aes128Key> decrypt_key; // CENC AES-128-CTR; absent for clear media
-        bool trial = false;                           // only a preview clip is playable
+        std::optional<crypto::Aes128Key> decrypt_key; // CENC or Spotify AES key; absent for clear media
+        Cipher cipher = Cipher::none;
+        uint32_t skip = 0;  // Spotify Ogg: 0xA7; MP3: 0
+        bool trial = false; // only a preview clip is playable
     };
 
     struct Account {

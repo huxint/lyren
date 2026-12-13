@@ -394,6 +394,9 @@ namespace lyren {
             card.count = info.count;
             card.count_kind = Card::Count::songs;
         }
+        if (info.owned) {
+            card.owned = *info.owned;
+        }
         if (!card.owned) {
             card.collectable = info.collectable.value_or(card.collectable);
         }
@@ -401,9 +404,23 @@ namespace lyren {
     }
 
     void Browser::ensure() {
+        if (!env_.provider(active_.source, active_.instance).available()) {
+            for (const auto &entry : env_.providers.entries()) {
+                if (entry.provider->available()) {
+                    switch_platform(entry.source, entry.instance);
+                    return;
+                }
+            }
+        }
         const Page page = route_.page;
         auto &lib = shelf();
         const bool signed_in = env_.signed_in(active_.source, active_.instance);
+        if (signed_in) {
+            auto &provider = env_.provider(active_.source, active_.instance);
+            if (provider.on_demand && !lib.playlists_loaded && lib.playlists_loading == 0 && lib.error.empty()) {
+                spawn(library_.load(active_.source, true));
+            }
+        }
         if (page == Page::search && route_.search) {
             if (!results(route_.search->tab).loaded) {
                 load_results(route_.search->tab);

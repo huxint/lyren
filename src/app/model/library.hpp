@@ -55,6 +55,7 @@ namespace lyren {
             Card liked; // the playlist behind the liked songs
             StringHashSet liked_ids;
             bool playlists_loaded = false;
+            int playlists_loading = 0;
             std::string error; // why the account's data did not load
 
             Listing recommended, toplists;
@@ -166,6 +167,7 @@ namespace lyren {
 
         // The account.
         Task<void> load(Source source, bool prefetch = true);
+        void set_account(Source source, Account account);
         void reset(Source source);
         Task<void> sign_out(Source source);
 

@@ -54,6 +54,7 @@ namespace lyren {
     private:
         void reload();
         void sync_spool();
+        bool offline_supported(const Track &track) const;
         void enqueue_missing();
         void pump();
         Task<void> cache_one(uint64_t gen, Track track);

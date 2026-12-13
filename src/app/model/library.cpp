@@ -32,12 +32,27 @@ namespace lyren {
         }
     }
 
+    void Library::set_account(Source source, Account account) {
+        shelf(source).account = std::move(account);
+        env_.redraw();
+    }
+
     Task<void> Library::load(Source source, bool prefetch) {
         Provider &p = env_.provider(source);
         if (!env_.signed_in(source)) {
             co_return;
         }
         Shelf &lib = shelf(source);
+        struct Loading {
+            int &n;
+            explicit Loading(int &n)
+            : n(n) {
+                ++n;
+            }
+            ~Loading() {
+                --n;
+            }
+        } loading{lib.playlists_loading};
         uint64_t gen = ++lib.gen;
         lib.error.clear();
         std::string uid;
@@ -116,6 +131,7 @@ namespace lyren {
         fresh.collection_gen = lib.collection_gen + 1;
         fresh.square_gen = lib.square_gen + 1;
         fresh.radio_gen = lib.radio_gen + 1;
+        fresh.playlists_loading = lib.playlists_loading;
         for (size_t tab = 0; tab < fresh.release_gen.size(); ++tab) {
             fresh.release_gen[tab] = lib.release_gen[tab] + 1;
         }

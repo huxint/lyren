@@ -129,6 +129,16 @@
 - 汽水音乐个人主页读取 `/luna/pc/me` 获取简介、关注/粉丝数与会员状态，他人公开歌单读取 `/luna/pc/user/playlist`；评论携带作者 ID 以打开主页。
 - 波点音乐通过 `ucenter/users/pub/{uid}` 读取个人与他人的公开资料，通过 `service/playlist/fond` 与 `service/playlist/userCreate` 读取他人公开歌单；评论携带作者 ID 以打开主页。
 
+## Spotify
+
+Spotify 通过用户自备的本地 HTTP 服务接入。Lyren 主仓只包含客户端和契约，不包含 Spotify 协议实现；服务只绑定 `127.0.0.1`，负责 OAuth、audio key、CDN URL 和写操作，Lyren 负责下载、解密、解码和播放。
+
+- 未配置或未登录时，Spotify 从音源和搜索中隐藏。
+- 已登录但当前不是活动音源时，不后台加载资料库、首页和 Daily Mix，切过去再按需加载。
+- 能力通过 `/capabilities` 协商；服务未声明的能力不显示入口。
+- Spotify 不支持离线/pin，界面隐藏缓存入口。
+- 完整端点、数据模型和能力规则见 [Spotify 服务契约](spotify-service-contract.md)。
+
 ## 共享请求约定
 
 平台适配器实现 `Provider` 契约，并复用 HTTP 请求、图片缓存、播放缓冲和解码器。分页保留服务端继续位置，播放使用歌曲所属平台的账号和媒体资源。

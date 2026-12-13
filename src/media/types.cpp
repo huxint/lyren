@@ -87,6 +87,8 @@ namespace lyren {
                 return track.album_id.empty() ? "https://www.kugou.com/song/#hash=" + track.id
                                               : std::format("https://www.kugou.com/song/#hash={}&album_id={}", track.id, track.album_id);
             }
+            case Source::spotify:
+                return "https://open.spotify.com/track/" + track.id;
             case Source::local:
             case Source::subsonic:
                 return {};
@@ -102,6 +104,10 @@ namespace lyren {
             case Source::local:
             case Source::subsonic:
                 return {};
+            case Source::spotify: {
+                constexpr std::array paths = {"playlist", "album", "artist"};
+                return card.kind == CardKind::user ? "" : std::format("https://open.spotify.com/{}", paths[static_cast<size_t>(card.kind)]) + "/" + card.id;
+            }
             case Source::netease: {
                 constexpr std::array paths = {"playlist", "album", "artist"};
                 return std::format("https://music.163.com/{}?id={}", paths[static_cast<size_t>(card.kind)], card.id);
@@ -221,6 +227,9 @@ namespace lyren {
                 pos = input.find("http://");
             }
             if (pos == input.npos) {
+                pos = input.find("spotify:");
+            }
+            if (pos == input.npos) {
                 return {};
             }
             size_t end = pos;
@@ -278,6 +287,24 @@ namespace lyren {
 
     std::optional<ShareLink> parse_share_url(std::string_view input) {
         const std::string_view url = extract_url(input);
+        if (url.starts_with("spotify:")) {
+            const auto first = url.find(':');
+            const auto second = first == url.npos ? url.npos : url.find(':', first + 1);
+            if (second == url.npos) {
+                return std::nullopt;
+            }
+            using Kind = ShareLink::Kind;
+            const std::string_view type = url.substr(first + 1, second - first - 1);
+            const std::string_view id = url.substr(second + 1);
+            const auto kind = type == "track" ? Kind::song : type == "album" ? Kind::album : type == "playlist" ? Kind::playlist : type == "artist" ? Kind::artist : Kind::user;
+            if (type != "track" && type != "album" && type != "playlist" && type != "artist") {
+                return std::nullopt;
+            }
+            if (!valid_token(id)) {
+                return std::nullopt;
+            }
+            return ShareLink{Source::spotify, kind, std::string(id)};
+        }
         const size_t scheme = url.find("://");
         if (scheme == url.npos) {
             return std::nullopt;
@@ -400,6 +427,23 @@ namespace lyren {
             }
             if (auto id = query_param(query, "artist_id"); !id.empty()) {
                 return make(Source::qishui, Kind::artist, id);
+            }
+            return std::nullopt;
+        }
+
+        // Spotify
+        if (host == "open.spotify.com" || host == "play.spotify.com") {
+            if (auto seg = segment_after(path, "/track/"); !seg.empty()) {
+                return make(Source::spotify, Kind::song, seg);
+            }
+            if (auto seg = segment_after(path, "/album/"); !seg.empty()) {
+                return make(Source::spotify, Kind::album, seg);
+            }
+            if (auto seg = segment_after(path, "/playlist/"); !seg.empty()) {
+                return make(Source::spotify, Kind::playlist, seg);
+            }
+            if (auto seg = segment_after(path, "/artist/"); !seg.empty()) {
+                return make(Source::spotify, Kind::artist, seg);
             }
             return std::nullopt;
         }

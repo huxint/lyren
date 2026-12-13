@@ -300,7 +300,11 @@ namespace lyren {
             return audio::Spool::file(paths::expand_user_path(s.url).string());
         }
         const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
-        return audio::Spool::url(env_.http, s.url, cache_key, std::move(on_cached));
+        std::optional<audio::SpotifyCrypto> spotify;
+        if (s.cipher == Cipher::spotify_ogg && s.decrypt_key) {
+            spotify = audio::SpotifyCrypto{.key = *s.decrypt_key, .skip = s.skip};
+        }
+        return audio::Spool::url(env_.http, s.url, cache_key, std::move(on_cached), std::move(spotify));
     }
 
     double Playback::sleep_remaining() const {

@@ -906,8 +906,8 @@ namespace lyren {
                 playback_.enqueue(*songs);
                 ui.toast(std::string(lyren::tr("Added to queue")), "list-plus");
             });
-            if (std::ranges::any_of(*songs, [](const Track &tr) {
-                    return tr.source != Source::local;
+            if (std::ranges::any_of(*songs, [&](const Track &tr) {
+                    return tr.source != Source::local && provider(tr).capabilities.offline;
                 })) {
                 const bool all_pinned = std::ranges::all_of(*songs, [&](const Track &tr) {
                     return tr.source == Source::local || pins_.is_pinned(tr);
@@ -1067,7 +1067,7 @@ namespace lyren {
         add("folder-plus", "Add to playlist", [this, &ui, track] {
             shell_.dialogs.pick_playlist(ui, {track});
         });
-        if (track.source != Source::local) {
+        if (track.source != Source::local && caps.offline) {
             const bool pinned = pins_.is_pinned(track);
             add(pinned ? "pin-off" : "pin", pinned ? "Remove offline cache" : "Cache offline", [this, track] {
                 pins_.toggle_pin(track);

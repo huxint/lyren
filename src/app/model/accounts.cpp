@@ -149,7 +149,8 @@ namespace lyren {
     }
 
     Task<void> Accounts::initialize(Source source) {
-        auto r = co_await env_.provider(source).initialize();
+        auto &provider = env_.provider(source);
+        auto r = co_await provider.initialize();
         if (!r) {
             env_.notify(std::format("{}: {}", lyren::tr(platform(source).name), r.error()), "user", true);
         }
@@ -158,16 +159,29 @@ namespace lyren {
             browser_.ensure();
             browser_.warm(source);
         }
-        if (env_.signed_in(source)) {
-            if (!active) {
-                // Give the active platform's initial views and visible covers the network first.
-                co_await lyren::sleep{env_.loop, 300ms};
-                if (!env_.signed_in(source)) {
-                    co_return;
-                }
+        if (!env_.signed_in(source)) {
+            if (source == Source::spotify && library_.shelf(source).account) {
+                library_.reset(source);
             }
-            co_await library_.load(source, source == browser_.active());
+            co_return;
         }
+        if (!active) {
+            if (provider.on_demand) {
+                if (auto account = co_await provider.account()) {
+                    library_.set_account(source, std::move(*account));
+                }
+                co_return;
+            }
+            // Give the active platform's initial views and visible covers the network first.
+            co_await lyren::sleep{env_.loop, 300ms};
+            if (!env_.signed_in(source)) {
+                co_return;
+            }
+        } else if (provider.on_demand) {
+            // Browser::ensure() starts the on-demand library load for the active source.
+            co_return;
+        }
+        co_await library_.load(source, source == browser_.active());
     }
 
     std::string Accounts::snapshot() {
@@ -246,6 +260,10 @@ namespace lyren {
             return false;
         }
         const auto &session = env_.provider(source).session();
+        if (source == Source::spotify) {
+            const auto it = session.find("service_url");
+            return it != session.end() && !it->second.empty();
+        }
         const auto it = session.find("signer_url");
         return it != session.end() && !it->second.empty();
     }
@@ -267,6 +285,14 @@ namespace lyren {
             const auto v = get(map, a);
             return std::string(v.empty() ? get(map, b) : v);
         };
+        if (sign_in_.source == Source::spotify) {
+            sign_in_.signer_url = std::string(get(map, "service_url"));
+            sign_in_.signer_token = std::string(get(map, "service_token"));
+            sign_in_.error.clear();
+            sign_in_.check.reset();
+            sign_in_.settings = compose_settings();
+            return true;
+        }
         sign_in_.signer_url = std::string(get(map, "signer_url"));
         sign_in_.signer_token = std::string(get(map, "signer_token"));
         sign_in_.cookie = first_val("cookie", "cookie_jar");
@@ -284,6 +310,13 @@ namespace lyren {
 
     std::string Accounts::compose_settings() const {
         StringMap<std::string> out;
+        if (sign_in_.source == Source::spotify) {
+            out["service_url"] = sign_in_.signer_url;
+            if (!sign_in_.signer_token.empty()) {
+                out["service_token"] = sign_in_.signer_token;
+            }
+            return *glz::write_json(out);
+        }
         out["signer_url"] = sign_in_.signer_url;
         if (!sign_in_.signer_token.empty()) {
             out["signer_token"] = sign_in_.signer_token;
@@ -308,13 +341,21 @@ namespace lyren {
         auto &p = env_.provider(source);
         if (p.capabilities.session_import) {
             const auto &s = p.session();
-            sign_in_.signer_url = std::string(get(s, "signer_url"));
-            sign_in_.signer_token = std::string(get(s, "signer_token"));
-            sign_in_.cookie = std::string(get(s, "cookie_jar"));
-            sign_in_.device_id = std::string(get(s, "custom_device_id"));
-            sign_in_.iid = std::string(get(s, "custom_iid"));
-            sign_in_.fp = std::string(get(s, "custom_fp"));
-            sign_in_.show_advanced = !sign_in_.device_id.empty() || !sign_in_.iid.empty() || !sign_in_.fp.empty();
+            if (source == Source::spotify) {
+                sign_in_.signer_url = std::string(get(s, "service_url"));
+                if (sign_in_.signer_url.empty()) {
+                    sign_in_.signer_url = "http://127.0.0.1:8787";
+                }
+                sign_in_.signer_token = std::string(get(s, "service_token"));
+            } else {
+                sign_in_.signer_url = std::string(get(s, "signer_url"));
+                sign_in_.signer_token = std::string(get(s, "signer_token"));
+                sign_in_.cookie = std::string(get(s, "cookie_jar"));
+                sign_in_.device_id = std::string(get(s, "custom_device_id"));
+                sign_in_.iid = std::string(get(s, "custom_iid"));
+                sign_in_.fp = std::string(get(s, "custom_fp"));
+                sign_in_.show_advanced = !sign_in_.device_id.empty() || !sign_in_.iid.empty() || !sign_in_.fp.empty();
+            }
         } else if (p.capabilities.qr_login) {
             spawn(scan());
         }
@@ -348,6 +389,10 @@ namespace lyren {
         }
     }
 
+    void Accounts::refresh(Source source) {
+        start_initialize(source);
+    }
+
     void Accounts::sign_out(Source source) {
         if (!env_.signed_in(source) && signer_connected(source)) {
             spawn([](Accounts *self, Source source) -> Task<void> {
@@ -357,7 +402,7 @@ namespace lyren {
                 if (source == self->browser_.active()) {
                     self->browser_.ensure();
                 }
-                self->env_.notify(std::string(lyren::tr("Disconnected signing service")), "log-out");
+                self->env_.notify(std::string(lyren::tr(source == Source::spotify ? "Disconnected Spotify service" : "Disconnected signing service")), "log-out");
                 self->env_.redraw();
             }(this, source));
             return;

@@ -17,6 +17,7 @@
 #include "kugou/kugou.hpp"
 #include "bodian/bodian.hpp"
 #include "local/local.hpp"
+#include "spotify/spotify.hpp"
 #include "net/http.hpp"
 #include "core/loop.hpp"
 #include "sys/bus.hpp"
@@ -156,6 +157,7 @@ namespace lyren {
         kugou::Kugou kugou_;
         bodian::Bodian bodian_;
         local::LocalProvider local_;
+        spotify::Spotify spotify_;
         Images images_;
         Shell shell_;
         TrayMenu tray_view_;

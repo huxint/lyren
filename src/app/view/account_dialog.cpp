@@ -28,6 +28,7 @@ namespace lyren {
         scroll_feedback_ = false;
         clear_qr();
         accounts_.cancel();
+        accounts_.refresh(Source::spotify);
         ui.open_modal(460, std::min(540.f, ui.height - 40), [this](ui::Ui &u, Rect r) {
             body(u, r);
         });
@@ -51,7 +52,11 @@ namespace lyren {
             return accounts_.cancel();
         }
         if (imported) {
-            import(ui, r, source);
+            if (source == Source::spotify) {
+                spotify_import(ui, r, source);
+            } else {
+                import(ui, r, source);
+            }
         } else {
             scan(ui, r, source);
         }
@@ -79,6 +84,7 @@ namespace lyren {
             const auto &account = library_.shelf(entry.source, entry.instance).account;
             const auto &caps = entry.provider->capabilities;
             const bool in = env_.signed_in(entry.source, entry.instance), qr = caps.qr_login, signer_only = accounts_.signer_connected(entry.source);
+            const bool spotify_offline = entry.source == Source::spotify && signer_only && !env_.provider(entry.source, entry.instance).service_online();
             source_face(ui, face, entry.source, account ? std::optional<std::string_view>(account->avatar) : std::nullopt);
             const ui::Id id = ui.id(entry.id);
             float right = row.right() - 14;
@@ -100,7 +106,8 @@ namespace lyren {
             } else {
                 if (signer_only) {
                     const Rect disc_r{right - control::medium, row.y + (row.h - control::medium) / 2, control::medium, control::medium};
-                    if (ui.icon_button(ui::sub_id(id, 3), disc_r, "log-out", 15, false, lyren::tr("Disconnect signing service"))) {
+                    if (ui.icon_button(ui::sub_id(id, 3), disc_r, "log-out", 15, false,
+                                       lyren::tr(entry.source == Source::spotify ? "Disconnect Spotify service" : "Disconnect signing service"))) {
                         accounts_.sign_out(entry.source);
                     }
                     right = disc_r.x - 8;
@@ -116,12 +123,14 @@ namespace lyren {
             const float text_w = std::max(0.f, right - face.right() - 18);
             const auto [b1, b2] = two_line_baselines(p, row, t.fs(type::lead), t.fs(type::caption), 3.f);
             p.text(face.right() + 14, b1, lyren::tr(entry.name), t.style(type::lead, t.text, text::medium), text_w);
-            const std::string_view status = account               ? std::string_view(account->name)
-                                            : in                  ? lyren::tr("Loading account")
-                                            : signer_only         ? lyren::tr("Signing service connected, not signed in")
-                                            : caps.session_import ? lyren::tr("Not signed in, anonymous playback ready")
-                                                                  : lyren::tr("Not signed in");
-            p.text(face.right() + 14, b2, status, t.style(type::caption, account || signer_only ? t.accent : t.text_dim), text_w);
+            const std::string_view status =
+                (account && in)   ? std::string_view(account->name)
+                : spotify_offline ? lyren::tr("Spotify service is not running")
+                : in              ? lyren::tr("Signed in")
+                : signer_only ? (entry.source == Source::spotify ? lyren::tr("Spotify service connected, not signed in") : lyren::tr("Signing service connected, not signed in"))
+                : caps.session_import ? (entry.source == Source::spotify ? lyren::tr("Spotify service not connected") : lyren::tr("Not signed in, anonymous playback ready"))
+                                      : lyren::tr("Not signed in");
+            p.text(face.right() + 14, b2, status, t.style(type::caption, (account && in) || signer_only ? t.accent : t.text_dim), text_w);
         }
         scroll_fade(p, view, t.elevated, off);
         scroll_fade(p, view, t.elevated, content_h - view.h - off, 18.f, 0.95f, true);
@@ -355,6 +364,101 @@ namespace lyren {
                 accounts_.test_settings();
             }
             if (ui.button(ui.id("account-connect"), connect_btn, connect_lbl, ui::ButtonKind::primary, "link")) {
+                accounts_.import_settings();
+            }
+        }
+    }
+
+    void AccountDialog::spotify_import(ui::Ui &ui, Rect r, Source source) {
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        auto &sign_in = accounts_.sign_in();
+        ui.label({r.x + 32, r.y, r.w - 72, 30}, lyren::trf("Connect {}", lyren::tr(platform(source).name)), t.style(type::title, t.text, text::semibold));
+
+        const float x = r.x + 32, w = std::max(120.f, r.w - 64);
+        float y = r.y + 52;
+        const auto note_lines = p.wrap_lines(
+            lyren::tr(
+                "Spotify playback needs a local service that implements the Lyren Spotify service contract. Start it, sign in there, then paste its address and optional token."),
+            t.fs(type::caption), w - 42);
+        const float note_h = std::max(38.f, static_cast<float>(note_lines.size()) * 17 + 16);
+        const Rect banner{x, y, w, note_h};
+        p.rect(banner, t.accent.with_alpha(t.dark ? 0.12f : 0.08f), t.radius_s());
+        p.icon("info", {banner.x + 12, banner.y + 11, 15, 15}, t.accent);
+        float ly = banner.y + 8;
+        for (const auto &line : note_lines) {
+            ui.label({banner.x + 34, ly, banner.w - 42, 17}, line, t.style(type::caption, t.text_dim));
+            ly += 17;
+        }
+        y += note_h + 22;
+
+        const bool busy = sign_in.importing || sign_in.checking;
+        {
+            ui::Enabled editable(ui, !busy, 0.6f);
+            ui.label({x, y, w, 18}, lyren::tr("Service URL"), t.style(type::label, t.text, text::medium));
+            y += 22;
+            ui.text_box(ui.id("sp-service-url"), {x, y, w, control::medium}, sign_in.signer_url, "http://127.0.0.1:8787", "link");
+            y += control::medium + 14;
+
+            ui.label({x, y, w, 18}, lyren::tr("Access token (required if the service uses auth)"), t.style(type::label, t.text, text::medium));
+            y += 22;
+            ui.text_box(ui.id("sp-service-token"), {x, y, w, control::medium}, sign_in.signer_token, lyren::tr("Bearer token if your service requires one"));
+            y += control::medium + 18;
+        }
+
+        if (sign_in.checking || sign_in.check) {
+            static const SessionCheck pending;
+            const auto &check = sign_in.check ? *sign_in.check : pending;
+            const std::array<std::pair<std::string_view, const SessionCheck::Step *>, 2> rows{{
+                {lyren::tr("Service"), &check.signer},
+                {lyren::tr("Spotify account"), &check.account},
+            }};
+            const Rect card{x, y, w, 62};
+            p.rect(card, t.fill(0.95f), t.radius_s());
+            float ry = card.y + 10;
+            for (const auto &[name, step] : rows) {
+                const Rect icon{card.x + 12, ry + 3, 14, 14};
+                if (sign_in.checking && step->state == SessionCheck::State::pending) {
+                    ui.spinner(icon, t.accent, 1.8f);
+                } else {
+                    const char *glyph = step->state == SessionCheck::State::ok ? "circle-check" : step->state == SessionCheck::State::failed ? "circle-x" : "minus";
+                    const ui::Color color = step->state == SessionCheck::State::ok ? t.accent : step->state == SessionCheck::State::failed ? t.danger : t.faint();
+                    p.icon(glyph, icon, color);
+                }
+                ui.label({card.x + 34, ry, 112, 20}, name, t.style(type::caption, t.text, text::medium));
+                const std::string_view detail = step->detail.empty() ? std::string_view{} : lyren::tr(step->detail);
+                ui.label({card.x + 34 + 112 + 6, ry, std::max(0.f, card.w - 46 - 112), 20}, detail,
+                         t.style(type::caption, step->state == SessionCheck::State::failed ? t.danger : t.text_dim));
+                ry += 24;
+            }
+            y += card.h + 12;
+        }
+
+        if (!sign_in.error.empty()) {
+            for (const auto &line : p.wrap_lines(lyren::tr(sign_in.error), t.fs(type::caption), w)) {
+                ui.label({x, y, w, 18}, line, t.style(type::caption, t.danger));
+                y += 18;
+            }
+        }
+
+        const bool has_input = !sign_in.signer_url.empty();
+        const auto connect_lbl = lyren::tr("Connect");
+        const auto test_lbl = lyren::tr("Test connection");
+        const float connect_w = std::max(96.f, ui.button_width(connect_lbl, true));
+        const float test_w = ui.button_width(test_lbl, true);
+        const Rect connect_btn{r.right() - connect_w, r.bottom() - control::large, connect_w, control::large};
+        const Rect test_btn{connect_btn.x - 8 - test_w, connect_btn.y, test_w, control::large};
+        p.icon("lock", {r.x, connect_btn.y + (connect_btn.h - 13) / 2, 13, 13}, t.faint());
+        ui.label({r.x + 20, connect_btn.y, test_btn.x - r.x - 36, connect_btn.h}, lyren::tr("Connection settings are encrypted on this device"), t.style(type::caption, t.faint()));
+        if (busy) {
+            ui.spinner({test_btn.x - 26, connect_btn.y + (connect_btn.h - 16) / 2, 16, 16}, t.accent, 2);
+        }
+        {
+            ui::Enabled can_test(ui, !busy && has_input);
+            if (ui.button(ui.id("sp-test"), test_btn, test_lbl, ui::ButtonKind::secondary, "link")) {
+                accounts_.test_settings();
+            }
+            if (ui.button(ui.id("sp-connect"), connect_btn, connect_lbl, ui::ButtonKind::primary, "link")) {
                 accounts_.import_settings();
             }
         }

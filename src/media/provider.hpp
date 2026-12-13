@@ -29,6 +29,7 @@ namespace lyren {
         bool library = false, likes = false;
         bool playlist_edit = false, playlist_order = false, private_playlists = false;
         bool collect_playlists = false, collect_albums = false, follow_artists = false;
+        bool offline = true;            // can cache tracks for offline playback
         std::array<bool, 4> comments{}; // song, album, playlist, post
         bool comment_sort = false, comment_replies = false, comment_likes = false, comment_post = false, comment_delete = false;
         bool accounts = true; // false for accountless sources such as a local music library
@@ -91,6 +92,23 @@ namespace lyren {
 
         Features features;
         Capabilities capabilities;
+        // Load the account's library only when the source becomes active, not in the background.
+        bool on_demand = false;
+
+        // A source that is not usable right now (for example Spotify without a signed-in service) is hidden
+        // from source pickers and search.
+        virtual bool available() const {
+            return true;
+        }
+        // Whether the configured backend was reachable at the last check. Sources without a backend stay true.
+        virtual bool service_online() const {
+            return true;
+        }
+        // Whether the source may be used implicitly for cross-platform fallback and lyrics. An explicit pick
+        // in search or a transfer dialog still works.
+        virtual bool automatic() const {
+            return true;
+        }
         std::string_view radio_title = "Personal FM";
         std::array<std::vector<Category>, 2> release_categories; // songs, albums
         bool reload_after_edit = false;                          // server-assigned playlist metadata and order need a readback

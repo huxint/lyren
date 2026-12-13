@@ -98,7 +98,7 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const std::string_view logo = platform(source).logo;
-        if (!avatar) {
+        if (!avatar || avatar->empty()) {
             p.rect(r, t.fill(1.5f), r.w / 2);
             const float s = std::round(r.w * 0.5f);
             p.icon(logo, ui::center(r, s, s), t.text_dim);

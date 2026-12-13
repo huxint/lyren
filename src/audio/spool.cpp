@@ -3,9 +3,12 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <openssl/evp.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <climits>
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -144,6 +147,40 @@ namespace lyren::audio {
             }
             const uint64_t total = include_pinned ? evictable_total : (evictable_total + pinned_total);
             return {.freed = freed, .remaining = {.total = total, .pinned = pinned_total}};
+        }
+
+        // Spotify encrypts every audio file with AES-128-CTR from a fixed IV. Counter mode can start at any
+        // byte, so a seek only needs the counter for the block holding that byte.
+        void spotify_xcrypt(const crypto::Aes128Key &key, uint64_t offset, std::span<std::byte> data) {
+            std::array<unsigned char, 16> counter{
+                0x72, 0xe0, 0x67, 0xfb, 0xdd, 0xcb, 0xcf, 0x77, 0xeb, 0xe8, 0xbc, 0x64, 0x3f, 0x63, 0x0d, 0x93,
+            };
+            uint64_t carry = offset / 16;
+            for (size_t i = counter.size(); i > 0; --i) {
+                carry += counter[i - 1];
+                counter[i - 1] = static_cast<unsigned char>(carry & 0xff);
+                carry >>= 8;
+            }
+            std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctx{EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free};
+            if (!ctx || EVP_EncryptInit_ex(ctx.get(), EVP_aes_128_ctr(), nullptr, key.data(), counter.data()) != 1) {
+                log::error("Spotify audio cipher could not start at offset {}", offset);
+                return;
+            }
+            std::array<unsigned char, 16> skipped{};
+            int written = 0;
+            if (const size_t prefix = offset % 16; prefix > 0 && EVP_EncryptUpdate(ctx.get(), skipped.data(), &written, skipped.data(), static_cast<int>(prefix)) != 1) {
+                log::error("Spotify audio cipher could not skip {} bytes", prefix);
+                return;
+            }
+            while (!data.empty()) {
+                const size_t length = std::min(data.size(), static_cast<size_t>(INT_MAX));
+                auto *buffer = reinterpret_cast<unsigned char *>(data.data());
+                if (EVP_EncryptUpdate(ctx.get(), buffer, &written, buffer, static_cast<int>(length)) != 1 || written != static_cast<int>(length)) {
+                    log::error("Spotify audio cipher could not decrypt {} bytes", length);
+                    return;
+                }
+                data = data.subspan(length);
+            }
         }
 
         int open_cached(const std::string &path) {
@@ -558,8 +595,10 @@ namespace lyren::audio {
         return s;
     }
 
-    std::shared_ptr<Spool> Spool::url(net::Http &http, std::string url, std::string cache_key, std::move_only_function<void(bool ok)> on_complete) {
+    std::shared_ptr<Spool> Spool::url(net::Http &http, std::string url, std::string cache_key, std::move_only_function<void(bool ok)> on_complete,
+                                      std::optional<SpotifyCrypto> spotify) {
         std::shared_ptr<Spool> s(new Spool);
+        s->spotify_ = std::move(spotify);
         const std::string hash = cache_hash(cache_key);
         const bool pinned = !hash.empty() && pinned_snapshot()->contains(hash);
         const uint64_t limit = cache_limit();
@@ -817,16 +856,18 @@ namespace lyren::audio {
 
     size_t Spool::read(uint64_t off, void *buf, size_t n) {
         constexpr uint64_t near = 256 << 10;
+        const uint64_t skip = spotify_ ? spotify_->skip : 0;
         std::unique_lock lk(m_);
         for (;;) {
-            if (closed_ || off >= size_) {
+            if (closed_ || (size_ != unknown && (size_ <= skip || off >= size_ - skip))) {
                 return 0;
             }
-            if (uint64_t a = have_.available(off)) {
+            const uint64_t actual = off + skip;
+            if (uint64_t a = have_.available(actual)) {
                 lk.unlock();
                 ssize_t r;
                 do {
-                    r = ::pread(fd_, buf, std::min<uint64_t>(n, a), static_cast<off_t>(off));
+                    r = ::pread(fd_, buf, std::min<uint64_t>(n, a), static_cast<off_t>(actual));
                 } while (r < 0 && errno == EINTR);
                 if (r < 0) {
                     std::lock_guard err_lk(m_);
@@ -836,15 +877,18 @@ namespace lyren::audio {
                     cv_.notify_all();
                     return 0;
                 }
+                if (spotify_ && r > 0) {
+                    spotify_xcrypt(spotify_->key, actual, std::span<std::byte>(static_cast<std::byte *>(buf), static_cast<size_t>(r)));
+                }
                 return static_cast<size_t>(r);
             }
             if (!error_.empty()) {
                 return 0;
             }
-            read_pos_ = off;
-            bool coming = http_id_ && pos_ <= off && off < end_ && (off < pos_ + near || no_ranges_);
+            read_pos_ = actual;
+            bool coming = http_id_ && pos_ <= actual && actual < end_ && (actual < pos_ + near || no_ranges_);
             if (!coming) {
-                fetch(off);
+                fetch(actual);
             }
             waiting_.store(true, std::memory_order_relaxed);
             cv_.wait(lk);
@@ -869,7 +913,11 @@ namespace lyren::audio {
         cv_.wait(lk, [&] {
             return size_ != unknown || closed_ || !error_.empty();
         });
-        return size_ == unknown || closed_ ? 0 : size_;
+        if (size_ == unknown || closed_) {
+            return 0;
+        }
+        const uint64_t skip = spotify_ ? spotify_->skip : 0;
+        return size_ > skip ? size_ - skip : 0;
     }
 
     void Spool::close() {

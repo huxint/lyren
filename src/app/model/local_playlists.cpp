@@ -337,7 +337,7 @@ namespace lyren {
                 return order;
             }
             for (const auto &entry : env.providers.entries()) {
-                if (entry.source == Source::local) {
+                if (entry.source == Source::local || !entry.provider->available() || !entry.provider->automatic()) {
                     continue;
                 }
                 if (entry.provider->capabilities.supports_search(SearchKind::tracks)) {

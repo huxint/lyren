@@ -82,6 +82,9 @@ namespace lyren {
         if (picked.clicked) {
             std::vector<ui::MenuItem> items;
             for (const auto &entry : entries) {
+                if (!entry.provider->available()) {
+                    continue;
+                }
                 items.push_back({.icon = std::string(platform(entry.source).logo),
                                  .label = std::string(lyren::tr(entry.name)),
                                  .action =

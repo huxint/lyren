@@ -409,7 +409,7 @@ namespace lyren {
             job->initial_parsed = parse_playlist_import(job->initial_content, PlaylistFormat::auto_detect, job->base_dir);
         }
         for (const auto &entry : env_.providers.entries()) {
-            if (entry.source != Source::local && entry.provider->capabilities.supports_search(SearchKind::tracks)) {
+            if (entry.source != Source::local && entry.provider->available() && entry.provider->capabilities.supports_search(SearchKind::tracks)) {
                 job->targets.push_back({{entry.source, entry.instance}, std::string(lyren::tr(entry.short_name))});
             }
         }
@@ -433,7 +433,7 @@ namespace lyren {
         job->name = std::move(name);
         job->tracks = std::move(tracks);
         for (const auto &entry : env_.providers.entries()) {
-            if (entry.source != Source::local && entry.provider->capabilities.supports_search(SearchKind::tracks)) {
+            if (entry.source != Source::local && entry.provider->available() && entry.provider->capabilities.supports_search(SearchKind::tracks)) {
                 job->targets.push_back({{entry.source, entry.instance}, std::string(lyren::tr(entry.name))});
             }
         }
@@ -918,7 +918,7 @@ namespace lyren {
             if (entry.source == state->target.source && entry.instance == state->target.instance) {
                 continue;
             }
-            if (!entry.provider->capabilities.supports_search(SearchKind::tracks)) {
+            if (!entry.provider->available() || !entry.provider->capabilities.supports_search(SearchKind::tracks)) {
                 continue;
             }
             state->rows.push_back({.key = {entry.source, entry.instance}, .name = std::string(lyren::tr(entry.name))});

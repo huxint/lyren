@@ -15,6 +15,9 @@ namespace lyren {
 
     std::string Pins::stream_cache_key(const Track &t, const Stream &s) {
         std::string out = std::format("{}:{}:{}", key(t), s.level, s.trial ? "trial" : "full");
+        if (s.cipher == Cipher::spotify_ogg) {
+            return out;
+        }
         if (s.decrypt_key) {
             out += ':';
             out += encoding::hex({reinterpret_cast<const char *>(s.decrypt_key->data()), s.decrypt_key->size()});
@@ -88,6 +91,14 @@ namespace lyren {
         });
     }
 
+    bool Pins::offline_supported(const Track &track) const {
+        return env_.providers.contains(track.source, track.instance) && env_.provider(track).capabilities.offline;
+    }
+
+    static void notify_offline_unsupported(Env &env, Source source) {
+        env.notify(std::string(lyren::trf("{} does not support offline playback", lyren::tr(platform(source).name))), "triangle-alert", true);
+    }
+
     bool Pins::is_list_pinned(const Card &list) const {
         return !pinned_list_keys_.empty() && with_card_key(list, [this](std::string_view k) {
             return pinned_list_keys_.contains(k);
@@ -111,6 +122,10 @@ namespace lyren {
         if (!env_.store || track.id.empty()) {
             return;
         }
+        if (!offline_supported(track)) {
+            notify_offline_unsupported(env_, track.source);
+            return;
+        }
         const bool next = !is_pinned(track);
         env_.store->set_track_pin(track, next);
         reload();
@@ -124,7 +139,18 @@ namespace lyren {
         if (!env_.store || tracks.empty()) {
             return;
         }
-        env_.store->set_track_pins(tracks, true);
+        std::vector<Track> allowed;
+        allowed.reserve(tracks.size());
+        for (const auto &track : tracks) {
+            if (offline_supported(track)) {
+                allowed.push_back(track);
+            }
+        }
+        if (allowed.empty()) {
+            notify_offline_unsupported(env_, tracks.front().source);
+            return;
+        }
+        env_.store->set_track_pins(allowed, true);
         reload();
         if (!silent_) {
             enqueue_missing();
@@ -143,6 +169,10 @@ namespace lyren {
 
     void Pins::toggle_pin_list(const Card &list, std::span<const Track> tracks) {
         if (!env_.store || list.id.empty()) {
+            return;
+        }
+        if (!env_.providers.contains(list.source, list.instance) || !env_.provider(list.source, list.instance).capabilities.offline) {
+            notify_offline_unsupported(env_, list.source);
             return;
         }
         const bool next = !is_list_pinned(list);

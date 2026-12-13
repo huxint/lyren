@@ -63,6 +63,7 @@ namespace lyren {
         void import_settings();
         void test_settings();
         void sign_out(Source source);
+        void refresh(Source source);
         bool needs_store_recovery() const {
             return store_ == Store::unreadable;
         }

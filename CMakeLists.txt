@@ -91,6 +91,8 @@ add_library(
     src/qishui/client.cpp
     src/qishui/qishui.cpp
     src/qishui/media.cpp
+    src/spotify/client.cpp
+    src/spotify/spotify.cpp
     src/kugou/client.cpp
     src/kugou/kugou.cpp
     src/kugou/lyrics.cpp
@@ -246,6 +248,7 @@ if(BUILD_TESTING)
         tests/test_bodian.cpp
         tests/test_qishui.cpp
         tests/test_provider.cpp
+        tests/test_spotify.cpp
         tests/test_timeline.cpp
         tests/test_lyrics.cpp
         tests/test_image.cpp
