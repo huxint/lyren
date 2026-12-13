@@ -10,6 +10,7 @@ const uint KIND_WAVE = 5u;
 const uint FLAG_GRADIENT = 1u;
 const uint FLAG_CUTOUT = 2u;
 const uint FLAG_HGRADIENT = 4u;
+const uint FLAG_SHIMMER = 8u;
 
 struct Prim {
     vec4 rect;   // x, y, w, h in buffer pixels
@@ -18,7 +19,8 @@ struct Prim {
     vec4 color;  // premultiplied
     vec4 color2; // premultiplied border colour or gradient end
     vec4 radii;  // top-left, top-right, bottom-right, bottom-left; wave: x pluck position, y its height, z its width
-    vec4 params; // rect: x border width; shadow: y sigma; arc: thickness, start, sweep; wave: thickness, amplitude, wavelength, phase;
+    vec4 params; // rect: x border width (or with FLAG_SHIMMER: xy axis / half-width, z centre / half-width); shadow: y sigma;
+                 // arc: thickness, start, sweep; wave: thickness, amplitude, wavelength, phase;
                  // glyph with FLAG_GRADIENT: wipe x, half its width
     uvec4 info;  // x kind, y texture, z flags
 };

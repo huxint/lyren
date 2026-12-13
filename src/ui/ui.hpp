@@ -294,7 +294,7 @@ namespace lyren::ui {
         // Segments under a thumb that glides to the selected one; -1 selects none. proportional sizes each cell to its label.
         bool segmented(Id id, Rect r, std::span<const std::string_view> labels, int &selected, bool proportional = false);
         void spinner(Rect r, Color color, float thickness = 2);
-        // A placeholder for content on its way: it breathes in a wave that sweeps diagonally across the window.
+        // A placeholder for content on its way: all skeletons share one sheen sweeping across the window.
         void skeleton(Rect r, float radius);
         void label(Rect r, std::string_view s, const TextStyle &style, Align align = Align::left);
 

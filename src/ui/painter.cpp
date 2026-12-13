@@ -144,6 +144,23 @@ namespace lyren::ui {
         emit_gradient(r, left, right, radius, gfx::flag_hgradient);
     }
 
+    void Painter::shimmer(Rect r, Color base, Color highlight, float radius, Shimmer band) {
+        if (r.w <= 0 || r.h <= 0 || std::max(base.a, highlight.a) * alpha_ <= 1.f / 512.f || band.half_width <= 0.f) {
+            return;
+        }
+        const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
+        if (clipped_out(x0, y0, x1, y1)) {
+            return;
+        }
+        auto &p = emit(gfx::Kind::rect, x0, y0, x1, y1);
+        premul(p.color, base);
+        premul(p.color2, highlight);
+        p.radii.fill(radius * scale_);
+        const float inv = 1.f / (band.half_width * scale_);
+        p.params = {band.dx * inv, band.dy * inv, (band.at + ox_ * band.dx + oy_ * band.dy) / band.half_width, 0};
+        p.info[2] = gfx::flag_shimmer;
+    }
+
     void Painter::shadow(Rect r, float radius, float blur, Color color, bool cutout, std::optional<Rect> hole) {
         if (r.w <= 0 || r.h <= 0 || color.a * alpha_ <= 1.f / 512.f) {
             return;

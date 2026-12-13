@@ -108,6 +108,10 @@ void main() {
             o = dither(mix(p.color, p.color2, clamp(local.y / p.rect.w + 0.5, 0.0, 1.0)) * cov, cov);
         } else if ((p.info.z & FLAG_HGRADIENT) != 0u) {
             o = dither(mix(p.color, p.color2, clamp(local.x / p.rect.z + 0.5, 0.0, 1.0)) * cov, cov);
+        } else if ((p.info.z & FLAG_SHIMMER) != 0u) {
+            float t = 1.0 - clamp(abs(dot(v_pos, p.params.xy) - p.params.z), 0.0, 1.0);
+            float sheen = t * t * t * (t * (6.0 * t - 15.0) + 10.0);
+            o = dither(mix(p.color, p.color2, sheen) * cov, cov);
         } else if (p.params.x > 0.0) {
             float inner = clamp(0.5 - d - p.params.x, 0.0, 1.0);
             o = p.color * inner + p.color2 * (cov - inner);

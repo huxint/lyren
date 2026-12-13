@@ -45,6 +45,11 @@ namespace lyren::ui {
         float at = 0, lift = 0, spread = 1;
     };
 
+    // A sheen band in window coordinates (logical pixels), projected along unit axis (dx, dy).
+    struct Shimmer {
+        float dx = 1, dy = 0, at = 0, half_width = 1;
+    };
+
     // Turns logical-pixel drawing calls into renderer primitives in buffer pixels. Rectangle edges and text
     // baselines snap to whole buffer pixels so edges stay sharp at fractional scales.
     class Painter {
@@ -74,6 +79,7 @@ namespace lyren::ui {
         void rect(Rect r, Color fill, const std::array<float, 4> &radii);
         void gradient(Rect r, Color top, Color bottom, float radius = 0);
         void hgradient(Rect r, Color left, Color right, float radius = 0);
+        void shimmer(Rect r, Color base, Color highlight, float radius, Shimmer band);
         void shadow(Rect r, float radius, float blur, Color color, bool cutout = false, std::optional<Rect> hole = std::nullopt);
         void icon(std::string_view name, Rect r, Color color);
         // uv selects the part of the texture that fills r. dither breaks 8-bit banding on smooth low-res layers.

@@ -1439,3 +1439,103 @@ TEST_CASE("stale off-screen foreground cover requests are dropped before downloa
     REQUIRE(requested.size() == 1);
     CHECK(requested.front().starts_with("GET /5 "));
 }
+
+TEST_CASE("skeleton shimmer sweeps one shared light band across separate rects in dark and light themes") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    text::Atlas atlas(g.renderer, fonts);
+    ui::Painter painter(atlas, shaper, fonts);
+
+    auto avg_r = [](const gfx::Readback &img, int cx, int cy) {
+        double sum = 0;
+        const auto px = img.pixels();
+        for (int dy = -2; dy <= 2; ++dy) {
+            for (int dx = -2; dx <= 2; ++dx) {
+                const size_t i = (static_cast<size_t>(cy + dy) * img.w + static_cast<size_t>(cx + dx)) * 4;
+                sum += px[i];
+            }
+        }
+        return sum / 25.0;
+    };
+
+    auto band_profile = [&](const gfx::Readback &img, int x0, int x1, int y) {
+        std::vector<std::pair<int, double>> samples;
+        double best = -1.0, lowest = 256.0;
+        for (int x = x0; x <= x1; x += 2) {
+            const double v = avg_r(img, x, y);
+            samples.emplace_back(x, v);
+            best = std::max(best, v);
+            lowest = std::min(lowest, v);
+        }
+        const double floor = lowest + (best - lowest) * 0.25;
+        double wsum = 0.0, xsum = 0.0;
+        for (const auto &[x, v] : samples) {
+            const double w = std::max(0.0, v - floor);
+            wsum += w;
+            xsum += static_cast<double>(x) * w;
+        }
+        return std::tuple{wsum > 0.0 ? xsum / wsum : static_cast<double>(x0), best, lowest};
+    };
+
+    for (bool dark : {true, false}) {
+        CAPTURE(dark);
+        Config cfg;
+        cfg.theme.mode = dark ? ThemeMode::dark : ThemeMode::light;
+        std::string errors;
+        const ui::Theme theme = ui::Theme::from(cfg, errors);
+        const std::array<float, 4> clear{theme.surface.r, theme.surface.g, theme.surface.b, 1.f};
+        ui::Ui ui;
+        ui::FrameInput input;
+
+        auto render = [&](double now, float scale, float ox, float oy) {
+            painter.begin(scale, ox, oy);
+            ui.begin(painter, theme, 1000.f, 500.f, now, input);
+            // Two separate rects with different left edges and widths must share one continuous sweep.
+            ui.skeleton({40.f, 80.f, 860.f, 80.f}, 8.f);
+            ui.skeleton({140.f, 260.f, 680.f, 80.f}, 8.f);
+            ui.end();
+            const auto bw = static_cast<uint32_t>(std::lround((1000.f + ox * 2.f) * scale));
+            const auto bh = static_cast<uint32_t>(std::lround((500.f + oy * 2.f) * scale));
+            return g.renderer.render_offscreen(bw, bh, painter.prims(), clear);
+        };
+
+        const auto f0 = render(0.55, 1.f, 0.f, 0.f);
+        REQUIRE(f0.data);
+        const double bg = avg_r(f0, 12, 12);
+        const auto [px_a0, peak_a0, base_a0] = band_profile(f0, 60, 880, 120);
+        const auto [px_b0, peak_b0, base_b0] = band_profile(f0, 150, 810, 300);
+
+        // Both dark and light themes sweep a brighter highlight across a distinct skeleton base.
+        if (dark) {
+            CHECK(base_a0 > bg + 4.0);
+        } else {
+            CHECK(base_a0 < bg - 6.0);
+        }
+        CHECK(peak_a0 > base_a0 + 8.0);
+        CHECK(peak_b0 > base_b0 + 8.0);
+        CHECK(std::abs(peak_a0 - peak_b0) <= 2.0);
+        CHECK(px_a0 > 120.0);
+        CHECK(px_a0 < 820.0);
+
+        // Advancing time moves the highlight across both rects at the exact same window-space velocity,
+        // regardless of each rect's different width or left offset.
+        const auto f1 = render(0.70, 1.f, 0.f, 0.f);
+        const auto [px_a1, peak_a1, base_a1] = band_profile(f1, 60, 880, 120);
+        const auto [px_b1, peak_b1, base_b1] = band_profile(f1, 150, 810, 300);
+        CHECK(peak_a1 > base_a1 + 8.0);
+        CHECK(peak_b1 > base_b1 + 8.0);
+        const double dx_a = px_a1 - px_a0;
+        const double dx_b = px_b1 - px_b0;
+        CHECK(dx_a > 60.0);
+        CHECK(std::abs(dx_a - dx_b) <= 3.0);
+
+        // Non-zero CSD origin and fractional DPI scale keep the highlight locked to the same logical x.
+        const auto scaled = render(0.55, 1.5f, 20.f, 16.f);
+        const auto [px_s, peak_s, base_s] = band_profile(scaled, 120, 1320, static_cast<int>(std::lround((120.f + 16.f) * 1.5f)));
+        CHECK(peak_s > base_s + 8.0);
+        const double logical_peak_s = px_s / 1.5 - 20.0;
+        CHECK(std::abs(logical_peak_s - px_a0) <= 3.0);
+    }
+}

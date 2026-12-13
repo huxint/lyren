@@ -407,12 +407,25 @@ namespace lyren::ui {
             return;
         }
         const Theme &t = *theme_;
-        constexpr float tau = 2 * std::numbers::pi_v<float>;
-        const float wave = t.motion > 0 ? 0.5f + 0.5f * std::sin(tau * (static_cast<float>(std::fmod(now * 0.7, 1.0)) - (r.x + r.y) / 1200)) : 0.5f;
-        p_->rect(r, t.text.with_alpha(0.05f + 0.045f * wave), radius);
-        if (t.motion > 0) {
-            animating_ = true;
+        if (t.motion <= 0.f) {
+            p_->rect(r, t.text.with_alpha(t.dark ? 0.075f : 0.06f), radius);
+            return;
         }
+        constexpr float dx = 0.9396926f, dy = 0.3420201f; // ~20° sheen sweeping across the window
+        constexpr double cycle = 1.6;
+        constexpr float sweep = 0.78f;
+        const float span = std::max(1.f, width * dx + height * dy);
+        const float half_w = std::clamp(span * 0.18f, 120.f, 280.f);
+        const double period = cycle * static_cast<double>(t.motion);
+        double phase = std::fmod(now, period) / period;
+        if (phase < 0.0) {
+            phase += 1.0;
+        }
+        const float at = -half_w + (span + 2.f * half_w) * std::min(1.f, static_cast<float>(phase) / sweep);
+        const Color base = t.text.with_alpha(t.dark ? 0.055f : 0.07f);
+        const Color peak = t.text.with_alpha(t.dark ? 0.115f : 0.02f);
+        p_->shimmer(r, base, peak, radius, {dx, dy, at, half_w});
+        animating_ = true;
     }
 
     void Ui::label(Rect r, std::string_view s, const TextStyle &style, Align align) {

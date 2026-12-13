@@ -22,7 +22,8 @@ namespace lyren::gfx {
     enum Flag : uint32_t {
         flag_gradient = 1,
         flag_cutout = 2,
-        flag_hgradient = 4
+        flag_hgradient = 4,
+        flag_shimmer = 8
     };
 
     // One instanced quad; layout matches shaders/prim.glsl. Coordinates are buffer pixels, colours premultiplied.
@@ -33,7 +34,8 @@ namespace lyren::gfx {
         std::array<float, 4> color;
         std::array<float, 4> color2;
         std::array<float, 4> radii; // wave: the pluck, as its position from the left, its height and its width
-        // rect: border width; shadow: _, sigma; arc: thickness, start, sweep (radians, clockwise from 12 o'clock);
+        // rect: border width (or with flag_shimmer: xy axis / half-width, z centre / half-width); shadow: _, sigma;
+        // arc: thickness, start, sweep (radians, clockwise from 12 o'clock);
         // wave: thickness, amplitude, wavelength, phase; glyph with flag_gradient: wipe x, half its width
         std::array<float, 4> params;
         std::array<uint32_t, 4> info; // kind, texture, flags

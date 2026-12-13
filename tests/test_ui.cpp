@@ -693,3 +693,54 @@ TEST_CASE("same-frame button click keeps focus granted to a newly opened modal e
     CHECK(ui.modal_open());
     CHECK(ui.focus == 0);
 }
+
+TEST_CASE("skeletons share one window-space shimmer band invariant to origin and scale") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    Painter painter(shaper, fonts);
+    std::string theme_errors;
+    Theme theme = Theme::from(Config{}, theme_errors);
+    Ui ui;
+    FrameInput input;
+
+    auto draw_pair = [&](float scale, float ox, float oy, double now) {
+        painter.begin(scale, ox, oy);
+        ui.begin(painter, theme, 1000.f, 600.f, now, input);
+        ui.skeleton({40.f, 60.f, 160.f, 160.f}, 10.f);
+        ui.skeleton({420.f, 300.f, 320.f, 12.f}, 6.f);
+        ui.end();
+        return std::vector<gfx::Prim>(painter.prims().begin(), painter.prims().end());
+    };
+
+    const auto at_t0 = draw_pair(1.f, 0.f, 0.f, 0.4);
+    REQUIRE(at_t0.size() == 2);
+    CHECK(ui.animating());
+    CHECK(at_t0[0].info[0] == static_cast<uint32_t>(gfx::Kind::rect));
+    CHECK((at_t0[0].info[2] & gfx::flag_shimmer) != 0u);
+    CHECK(at_t0[0].info[2] == at_t0[1].info[2]);
+    // Both skeletons emit identical band parameters despite different positions and sizes.
+    CHECK(at_t0[0].params == at_t0[1].params);
+
+    // Advancing time moves the shared band across the window.
+    const auto at_t1 = draw_pair(1.f, 0.f, 0.f, 0.7);
+    REQUIRE(at_t1.size() == 2);
+    CHECK(at_t1[0].params == at_t1[1].params);
+    CHECK(at_t1[0].params[2] > at_t0[0].params[2]);
+
+    // Evaluating the shader coordinate at the same logical point stays invariant under CSD origin offset and DPI scale.
+    const auto scaled = draw_pair(1.5f, 24.f, 18.f, 0.4);
+    REQUIRE(scaled.size() == 2);
+    auto band_coord = [](const gfx::Prim &p, float lx, float ly, float scale, float ox, float oy) {
+        const float vx = (lx + ox) * scale, vy = (ly + oy) * scale;
+        return vx * p.params[0] + vy * p.params[1] - p.params[2];
+    };
+    CHECK(band_coord(scaled[0], 500.f, 310.f, 1.5f, 24.f, 18.f) == doctest::Approx(band_coord(at_t0[0], 500.f, 310.f, 1.f, 0.f, 0.f)));
+
+    // Reduced motion draws static rects without requesting continuous frames.
+    theme.motion = 0.f;
+    const auto still = draw_pair(1.f, 0.f, 0.f, 0.4);
+    REQUIRE(still.size() == 2);
+    CHECK_FALSE(ui.animating());
+    CHECK((still[0].info[2] & gfx::flag_shimmer) == 0u);
+    CHECK(still[0].color == still[1].color);
+}
