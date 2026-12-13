@@ -118,12 +118,10 @@ sudo pacman -U lyren-<version>-1-x86_64.pkg.tar.zst
 
 ### 从源码构建
 
-其他 Linux 发行版需准备支持 C++26 的 GCC 16、CMake 4.0+、Conan 2、Ninja、`glslc`、`wayland-scanner` 及宿主桌面开发库 (`wayland-client`、`vulkan`、`xkbcommon`、`fontconfig`、`libpipewire-0.3`、`libsystemd`)，完整依赖与构建选项见 [构建、配置与开发](docs/development.md):
+需准备 Arch Linux 下的 C++26 工具链 (GCC 16、CMake 4.0+、Ninja、`shaderc`、`vulkan-headers`、`wayland-protocols`) 及系统依赖库，完整依赖清单与构建选项见 [构建、配置与开发](docs/development.md):
 
 ```sh
 git clone https://github.com/huxint/lyren.git && cd lyren
-conan profile detect --exist-ok
-conan install . --build=missing
 cmake --preset release -DBUILD_TESTING=OFF
 cmake --build --preset release
 sudo cmake --install build-release --prefix /usr/local

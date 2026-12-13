@@ -4,21 +4,27 @@
 
 ## 环境与依赖
 
-运行环境需提供 Wayland 会话、Vulkan 驱动与 PipeWire 服务。Linux 桌面系统库由宿主 `pkg-config` 检测，跨平台三方库由 [conanfile.py](../conanfile.py) 通过 Conan 2 管理并静态链接，构建期纯头文件与协议依赖版本固定于 [cmake/Deps.cmake](../cmake/Deps.cmake)。
+本项目面向 Arch Linux 桌面环境，运行需提供 Wayland 会话、Vulkan 驱动与 PipeWire 服务。所有运行时库、Vulkan 头文件、Wayland 协议定义与测试框架均直接使用宿主系统包；仅少数版本敏感的纯头文件库 (`glaze`、`nanosvg`、`nexus`) 固定于 [cmake/Deps.cmake](../cmake/Deps.cmake) 并缓存到 `.cache/deps`。
 
 | 分类 | 依赖项 |
 |---|---|
-| **构建工具链** | 支持 C++26 的 GCC 16、CMake 4.0+、Conan 2、Ninja、`glslc`、`wayland-scanner` |
-| **宿主系统库 (`pkg-config`)** | `wayland-client`、`vulkan`、`xkbcommon`、`fontconfig`、`libpipewire-0.3`、`libsystemd` |
-| **Conan 跨平台库 ([conanfile.py](../conanfile.py))** | `libcurl`、`openssl`、`zlib`、`mpg123`、`flac`、`libfdk_aac`、`ogg`、`opus`、`vorbis`、`freetype`、`harfbuzz`、`libpng`、`libjpeg-turbo`、`libwebp`、`giflib`、`libqrencode`、`sqlite3`、`taglib` |
+| **构建工具与协议 / 头文件** | 支持 C++26 的 GCC 16、CMake 4.0+、Ninja、`shaderc` (`glslc`)、`vulkan-headers`、`wayland-protocols`、`doctest` (测试用) |
+| **系统运行时库** | `curl`、`flac`、`fontconfig`、`freetype2`、`giflib`、`harfbuzz`、`libfdk-aac`、`libjpeg-turbo`、`libogg`、`libpipewire`、`libpng`、`libvorbis`、`libwebp`、`libxkbcommon`、`mpg123`、`openssl`、`opus`、`qrencode`、`sqlite`、`systemd-libs`、`taglib`、`vulkan-icd-loader`、`wayland`、`zlib` |
+
+在 Arch Linux 上可一次性安装所需构建与运行时依赖:
+
+```sh
+sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-headers wayland-protocols doctest \
+  curl flac fontconfig freetype2 giflib harfbuzz libfdk-aac libjpeg-turbo libogg libpipewire \
+  libpng libvorbis libwebp libxkbcommon mpg123 openssl opus qrencode sqlite systemd-libs \
+  taglib vulkan-icd-loader wayland zlib
+```
 
 ## 构建与测试
 
-首次构建前初始化 Conan profile 并安装依赖 (生成文件写入 `.cache/conan`，与 `.cache/deps` 一同被所有预设共享):
+使用预设直接配置并编译 (`FetchContent` 头文件缓存写入 `.cache/deps`，供所有预设共享):
 
 ```sh
-conan profile detect --exist-ok
-conan install . --build=missing
 cmake --preset default
 cmake --build --preset default
 ./build/lyren
@@ -30,7 +36,7 @@ cmake --build --preset default
 ctest --preset default
 ```
 
-[CMakePresets.json](../CMakePresets.json) 内置了 `default` (`RelWithDebInfo`)、`release`、`asan` (AddressSanitizer / UBSan) 与 `tsan` (ThreadSanitizer) 预设，全部共享 `.cache/conan` 与 `.cache/deps`:
+[CMakePresets.json](../CMakePresets.json) 内置了 `default` (`RelWithDebInfo`)、`release`、`asan` (AddressSanitizer / UBSan) 与 `tsan` (ThreadSanitizer) 预设，全部共享 `.cache/deps`:
 
 ```sh
 cmake --preset release && cmake --build --preset release && ctest --preset release

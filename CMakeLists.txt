@@ -100,7 +100,7 @@ add_library(
     src/media/provider.cpp
     src/media/lyrics.cpp)
 target_include_directories(lyren_base PUBLIC src)
-target_link_libraries(lyren_base PUBLIC lyren_deps_media PkgConfig::PIPEWIRE PRIVATE glaze Threads::Threads PkgConfig::SDBUS)
+target_link_libraries(lyren_base PUBLIC PkgConfig::MEDIA PRIVATE glaze Threads::Threads PkgConfig::SDBUS)
 target_compile_options(
     lyren_base
     PUBLIC -Wall
@@ -141,7 +141,7 @@ add_library(
     src/ui/text_box.cpp
     src/ui/frames.cpp
     src/ui/shortcuts.cpp)
-target_link_libraries(lyren_ui PUBLIC lyren_base PkgConfig::LINUX_UI lyren_deps_text vulkan_headers PRIVATE glaze lyren_deps_image nanosvg)
+target_link_libraries(lyren_ui PUBLIC lyren_base PkgConfig::UI Vulkan::Headers PRIVATE glaze PkgConfig::IMAGE GIF::GIF nanosvg)
 
 # Headless application models (no Wayland, Vulkan, image or UI dependencies).
 add_library(
@@ -166,7 +166,7 @@ add_library(
     src/app/model/accounts.cpp
     src/app/model/updates.cpp)
 set_source_files_properties(src/app/model/updates.cpp PROPERTIES COMPILE_DEFINITIONS "LYREN_VERSION=\"${PROJECT_VERSION}\"")
-target_link_libraries(lyren_model PUBLIC lyren_base PkgConfig::SDBUS glaze PRIVATE lyren_deps_model)
+target_link_libraries(lyren_model PUBLIC lyren_base PkgConfig::SDBUS glaze PRIVATE PkgConfig::QRENCODE PkgConfig::SQLITE3 PkgConfig::TAGLIB)
 
 add_library(
     lyren_lib STATIC
@@ -223,7 +223,7 @@ install(CODE "
 install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/lyren)
 
 add_executable(lyren-probe tools/lyren-probe.cpp)
-target_link_libraries(lyren-probe PRIVATE lyren_base lyren_deps_qrencode glaze)
+target_link_libraries(lyren-probe PRIVATE lyren_base PkgConfig::QRENCODE glaze)
 
 if(BUILD_TESTING)
     add_executable(
@@ -251,7 +251,7 @@ if(BUILD_TESTING)
         tests/test_image.cpp
         tests/test_model.cpp
         tests/test_properties.cpp)
-    target_link_libraries(lyren_tests PRIVATE lyren_model lyren_ui lyren_deps_image lyren_deps_model doctest glaze)
+    target_link_libraries(lyren_tests PRIVATE lyren_model lyren_ui PkgConfig::IMAGE PkgConfig::TAGLIB doctest::doctest glaze)
     target_compile_definitions(lyren_tests PRIVATE LYREN_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
     add_test(NAME unit COMMAND lyren_tests)
     set_tests_properties(unit PROPERTIES ENVIRONMENT "XDG_CACHE_HOME=${CMAKE_BINARY_DIR}/test-cache;NO_PROXY=127.0.0.1;no_proxy=127.0.0.1")
@@ -260,14 +260,14 @@ if(BUILD_TESTING)
     find_program(LYREN_DBUS_RUN_SESSION dbus-run-session)
     if(LYREN_DBUS_RUN_SESSION)
         add_executable(lyren_dbus_tests tests/main.cpp tests/test_dbus.cpp)
-        target_link_libraries(lyren_dbus_tests PRIVATE lyren_model doctest)
+        target_link_libraries(lyren_dbus_tests PRIVATE lyren_model doctest::doctest)
         add_test(NAME dbus COMMAND ${LYREN_DBUS_RUN_SESSION} -- $<TARGET_FILE:lyren_dbus_tests>)
         set_tests_properties(dbus PROPERTIES TIMEOUT 15)
     endif()
 
     if(LYREN_TEST_GRAPHICS)
         add_executable(lyren_gfx_tests tests/main.cpp tests/test_gfx.cpp tests/test_view.cpp)
-        target_link_libraries(lyren_gfx_tests PRIVATE lyren_lib doctest)
+        target_link_libraries(lyren_gfx_tests PRIVATE lyren_lib doctest::doctest)
         find_program(LYREN_KWIN_WAYLAND kwin_wayland REQUIRED)
         add_test(NAME graphics COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_gfx.sh $<TARGET_FILE:lyren_gfx_tests> ${LYREN_KWIN_WAYLAND})
         set_tests_properties(graphics PROPERTIES TIMEOUT 30)

@@ -1,5 +1,7 @@
 find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
-set(WP_DIR ${wayland_protocols_SOURCE_DIR})
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
+pkg_get_variable(WP_DIR wayland-protocols pkgdatadir)
 set(PROTOCOL_OUT ${CMAKE_BINARY_DIR}/protocols)
 file(MAKE_DIRECTORY ${PROTOCOL_OUT})
 

@@ -5,7 +5,6 @@
       "name": "base",
       "hidden": true,
       "generator": "Ninja",
-      "toolchainFile": "${sourceDir}/.cache/conan/conan_toolchain.cmake",
       "cacheVariables": {
         "FETCHCONTENT_BASE_DIR": "${sourceDir}/.cache/deps"
       }
