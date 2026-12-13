@@ -54,12 +54,16 @@ sha256sums=(
 )
 
 prepare() {
+  export CFLAGS="$CFLAGS -ffile-prefix-map=$srcdir="
+  export CXXFLAGS="$CXXFLAGS -ffile-prefix-map=$srcdir="
   cmake -S fdk-aac-2.0.3 -B fdk -DCMAKE_INSTALL_PREFIX="$srcdir/fdk" -DBUILD_SHARED_LIBS=OFF -Wno-dev
   cmake --build fdk
   cmake --install fdk
 }
 
 build() {
+  export CFLAGS="$CFLAGS -ffile-prefix-map=$srcdir="
+  export CXXFLAGS="$CXXFLAGS -ffile-prefix-map=$srcdir="
   PKG_CONFIG_PATH="$srcdir/fdk/lib/pkgconfig" cmake -S "${pkgname}-${pkgver}" -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
