@@ -331,7 +331,8 @@ namespace {
             }
             Track track = co_await ok(co_await resolve(args[0]));
             auto r = co_await ok(co_await p.stream(std::move(track), parse_quality(arg(1))));
-            std::println("{}\nlevel {}, gain {:+.2f} dB, peak {:.3f}{}", r.url, r.level, r.gain, r.peak,
+            std::println("{}\nlevel {}, gain {:+.2f} dB, peak {:.3f}{}{}", r.url, r.level, r.gain, r.peak,
+                         r.highlight_to > r.highlight_from ? std::format(", chorus {:.1f}-{:.1f} s", r.highlight_from, r.highlight_to) : "",
                          r.trial ? std::format(", trial clip only (from {} s)", r.trial_start) : "");
             co_return Result<void>{};
         }
@@ -401,10 +402,15 @@ namespace {
             print_cards(co_await ok(std::move(r)));
             co_return Result<void>{};
         }
-        if (cmd == "guess" || cmd == "daily-songs") {
+        if (cmd == "guess" || cmd == "daily-songs" || cmd == "radar") {
             Result<std::vector<Track>> r;
             if (cmd == "guess") {
                 r = co_await p.fm();
+            } else if (cmd == "radar") {
+                if (!p.features.radar) {
+                    co_return std::unexpected("Not supported by this service");
+                }
+                r = co_await p.features.radar();
             } else if (p.features.daily.songs) {
                 r = co_await p.features.daily.songs();
             } else {
