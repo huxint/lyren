@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <inplace_vector>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -51,6 +52,10 @@ namespace lyren::audio {
             double a1 = 0.0, a2 = 0.0;
             bool enabled = false;
         };
+        struct ActiveBand {
+            double b0, b1, b2, a1, a2;
+            size_t band;
+        };
 
         void clear_band_state(size_t band);
         void clear_all_filters();
@@ -66,6 +71,7 @@ namespace lyren::audio {
         double wet_target_ = 0.0;
         double wet_step_ = 1.0;
         std::array<Biquad, eq_band_count> filters_{};
+        std::inplace_vector<ActiveBand, eq_band_count> active_bands_;
         std::vector<double> z1_; // [band * channels + ch]
         std::vector<double> z2_;
     };

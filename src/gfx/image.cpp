@@ -116,7 +116,7 @@ namespace lyren::gfx {
                 float left, right;
             };
             uint32_t out_w = 0, out_h = 0, cur_j = 0;
-            double sy = 1;
+            double sy = 1, inv_sy = 1;
             float inv_area = 1;
             std::vector<Columns> columns;
             std::vector<float> row0, row1;
@@ -126,12 +126,14 @@ namespace lyren::gfx {
                 out_h = oh;
                 cur_j = 0;
                 sy = static_cast<double>(ch) / oh;
+                inv_sy = 1.0 / sy;
                 inv_area = static_cast<float>(static_cast<double>(ow) * oh / (static_cast<double>(cw) * ch));
                 columns.resize(ow);
+                const float inv_ow = 1.f / static_cast<float>(ow);
                 for (uint32_t x = 0; x < ow; ++x) {
                     const uint64_t left = static_cast<uint64_t>(x) * cw, right = left + cw - 1;
                     const auto first = static_cast<uint32_t>(left / ow), last = static_cast<uint32_t>(right / ow);
-                    columns[x] = {first, last, static_cast<float>(ow - left % ow) / ow, first == last ? 0.f : static_cast<float>(1 + right % ow) / ow};
+                    columns[x] = {first, last, static_cast<float>(ow - left % ow) * inv_ow, first == last ? 0.f : static_cast<float>(1 + right % ow) * inv_ow};
                 }
                 row0.assign(static_cast<size_t>(ow) * 4, 0.f);
                 row1.assign(static_cast<size_t>(ow) * 4, 0.f);
@@ -142,16 +144,54 @@ namespace lyren::gfx {
                 reset(cw_in, ch_in, ow, oh);
             }
 
-            using RowAt = std::function_ref<uint8_t *(uint32_t)>;
-
-            void flush_row(RowAt dst, uint32_t j) {
-                uint8_t *out = dst(j);
-                for (size_t i = 0; i < row0.size(); ++i) {
-                    out[i] = static_cast<uint8_t>(std::clamp(row0[i] * inv_area, 0.f, 255.f) + 0.5f);
+            template <bool TwoRows>
+#if defined(__x86_64__) && !defined(__AVX2__)
+            [[gnu::target_clones("default", "arch=x86-64-v3")]]
+#endif
+            static void accum_row(float *__restrict r0, float *__restrict r1, const Columns *__restrict cols, uint32_t out_w, const uint8_t *__restrict src, float wy0, float wy1) {
+                for (uint32_t x = 0; x < out_w; ++x) {
+                    const auto [first, last, left, right] = cols[x];
+                    uint32_t s0 = 0, s1 = 0, s2 = 0, s3 = 0;
+                    for (uint32_t sx = first + 1; sx < last; ++sx) {
+                        const uint8_t *p = src + static_cast<size_t>(sx) * 4;
+                        s0 += p[0];
+                        s1 += p[1];
+                        s2 += p[2];
+                        s3 += p[3];
+                    }
+                    const uint8_t *pf = src + static_cast<size_t>(first) * 4;
+                    const uint8_t *pl = src + static_cast<size_t>(last) * 4;
+                    const float v0 = static_cast<float>(s0) + left * pf[0] + right * pl[0];
+                    const float v1 = static_cast<float>(s1) + left * pf[1] + right * pl[1];
+                    const float v2 = static_cast<float>(s2) + left * pf[2] + right * pl[2];
+                    const float v3 = static_cast<float>(s3) + left * pf[3] + right * pl[3];
+                    const size_t o = static_cast<size_t>(x) * 4;
+                    r0[o + 0] += v0 * wy0;
+                    r0[o + 1] += v1 * wy0;
+                    r0[o + 2] += v2 * wy0;
+                    r0[o + 3] += v3 * wy0;
+                    if constexpr (TwoRows) {
+                        r1[o + 0] += v0 * wy1;
+                        r1[o + 1] += v1 * wy1;
+                        r1[o + 2] += v2 * wy1;
+                        r1[o + 3] += v3 * wy1;
+                    }
                 }
             }
 
-            void advance_to(RowAt dst, uint32_t target_j) {
+            template <class RowFn>
+            void flush_row(RowFn &&dst, uint32_t j) {
+                uint8_t *__restrict out = dst(j);
+                const float *__restrict src = row0.data();
+                const size_t n = row0.size();
+                const float scale = inv_area;
+                for (size_t i = 0; i < n; ++i) {
+                    out[i] = static_cast<uint8_t>(std::clamp(src[i] * scale, 0.f, 255.f) + 0.5f);
+                }
+            }
+
+            template <class RowFn>
+            void advance_to(RowFn &&dst, uint32_t target_j) {
                 while (cur_j < target_j) {
                     flush_row(dst, cur_j);
                     row0.swap(row1);
@@ -160,8 +200,9 @@ namespace lyren::gfx {
                 }
             }
 
-            void add_row(RowAt dst, uint32_t cy, const uint8_t *src_rgba) {
-                const uint32_t j0 = std::min(out_h - 1, static_cast<uint32_t>(cy / sy));
+            template <class RowFn>
+            void add_row(RowFn &&dst, uint32_t cy, const uint8_t *src_rgba) {
+                const uint32_t j0 = std::min(out_h - 1, static_cast<uint32_t>(cy * inv_sy));
                 advance_to(dst, j0);
                 const double ysplit = static_cast<double>(j0 + 1) * sy;
                 float wy0 = 1.f, wy1 = 0.f;
@@ -169,25 +210,15 @@ namespace lyren::gfx {
                     wy0 = static_cast<float>(ysplit - cy);
                     wy1 = static_cast<float>(cy + 1.0 - ysplit);
                 }
-                for (uint32_t x = 0; x < out_w; ++x) {
-                    const auto [first, last, left, right] = columns[x];
-                    std::array<uint32_t, 4> sum{};
-                    for (uint32_t sx = first + 1; sx < last; ++sx) {
-                        for (size_t c = 0; c < 4; ++c) {
-                            sum[c] += src_rgba[static_cast<size_t>(sx) * 4 + c];
-                        }
-                    }
-                    for (size_t c = 0; c < 4; ++c) {
-                        const float v = sum[c] + left * src_rgba[static_cast<size_t>(first) * 4 + c] + right * src_rgba[static_cast<size_t>(last) * 4 + c];
-                        row0[x * 4 + c] += v * wy0;
-                        if (wy1 > 0) {
-                            row1[x * 4 + c] += v * wy1;
-                        }
-                    }
+                if (wy1 > 0.f) {
+                    accum_row<true>(row0.data(), row1.data(), columns.data(), out_w, src_rgba, wy0, wy1);
+                } else {
+                    accum_row<false>(row0.data(), nullptr, columns.data(), out_w, src_rgba, wy0, 0.f);
                 }
             }
 
-            void finish(RowAt dst) {
+            template <class RowFn>
+            void finish(RowFn &&dst) {
                 advance_to(dst, out_h - 1);
                 flush_row(dst, out_h - 1);
             }
@@ -351,12 +382,15 @@ namespace lyren::gfx {
             RollingBoxScaler scaler;
         };
 
-        void premultiply_rgba(uint8_t *px, size_t count) {
+        void premultiply_rgba(uint8_t *__restrict px, size_t count) {
             for (size_t i = 0; i < count; i += 4) {
                 const uint32_t a = px[i + 3];
-                px[i + 0] = static_cast<uint8_t>((px[i + 0] * a + 127) / 255);
-                px[i + 1] = static_cast<uint8_t>((px[i + 1] * a + 127) / 255);
-                px[i + 2] = static_cast<uint8_t>((px[i + 2] * a + 127) / 255);
+                const uint32_t t0 = px[i + 0] * a + 128u;
+                const uint32_t t1 = px[i + 1] * a + 128u;
+                const uint32_t t2 = px[i + 2] * a + 128u;
+                px[i + 0] = static_cast<uint8_t>((t0 + (t0 >> 8)) >> 8);
+                px[i + 1] = static_cast<uint8_t>((t1 + (t1 >> 8)) >> 8);
+                px[i + 2] = static_cast<uint8_t>((t2 + (t2 >> 8)) >> 8);
             }
         }
 
@@ -375,6 +409,7 @@ namespace lyren::gfx {
             if (!valid_dimensions(static_cast<int>(w), static_cast<int>(h))) {
                 png_error(png, "Image dimensions are too large");
             }
+            const bool has_alpha = (png_get_color_type(png, info) & PNG_COLOR_MASK_ALPHA) != 0 || png_get_valid(png, info, PNG_INFO_tRNS) != 0;
             png_set_expand(png);
             png_set_strip_16(png);
             png_set_gray_to_rgb(png);
@@ -414,7 +449,9 @@ namespace lyren::gfx {
                             uint8_t *dst_row = st.img.px.data() + static_cast<size_t>(cy) * tb.out_w * 4;
                             for (; x < tb.x0 + tb.cw; x += dx) {
                                 uint8_t *p = st.row.data() + static_cast<size_t>(x) * 4;
-                                premultiply_rgba(p, 4);
+                                if (has_alpha) {
+                                    premultiply_rgba(p, 4);
+                                }
                                 std::copy_n(p, 4, dst_row + static_cast<size_t>(x - tb.x0) * 4);
                             }
                         } else {
@@ -423,7 +460,9 @@ namespace lyren::gfx {
                             float *r1 = st.acc.data() + static_cast<size_t>(ys.i1) * tb.out_w * 4;
                             for (; x < tb.x0 + tb.cw; x += dx) {
                                 uint8_t *p = st.row.data() + static_cast<size_t>(x) * 4;
-                                premultiply_rgba(p, 4);
+                                if (has_alpha) {
+                                    premultiply_rgba(p, 4);
+                                }
                                 add_weighted_pixel(r0, r1, st.xspans[x - tb.x0], ys.w0, ys.w1, p);
                             }
                         }
@@ -432,7 +471,7 @@ namespace lyren::gfx {
                 if (!direct) {
                     const float inv_area = static_cast<float>(static_cast<double>(tb.out_w) * tb.out_h / (static_cast<double>(tb.cw) * tb.ch));
                     for (size_t i = 0; i < st.acc.size(); ++i) {
-                        st.img.px[i] = static_cast<uint8_t>(std::clamp(std::lround(st.acc[i] * inv_area), 0l, 255l));
+                        st.img.px[i] = static_cast<uint8_t>(std::clamp(st.acc[i] * inv_area, 0.f, 255.f) + 0.5f);
                     }
                 }
                 return;
@@ -446,23 +485,28 @@ namespace lyren::gfx {
                         continue;
                     }
                     uint8_t *src = st.row.data() + static_cast<size_t>(tb.x0) * 4;
-                    premultiply_rgba(src, static_cast<size_t>(tb.cw) * 4);
+                    if (has_alpha) {
+                        premultiply_rgba(src, static_cast<size_t>(tb.cw) * 4);
+                    }
                     std::copy_n(src, static_cast<size_t>(tb.cw) * 4, st.img.px.data() + static_cast<size_t>(y - tb.y0) * tb.out_w * 4);
                 }
                 return;
             }
 
             st.scaler.reset(tb.cw, tb.ch, tb.out_w, tb.out_h);
+            auto rows = image_rows(st.img);
             for (uint32_t y = 0; y < tb.y0 + tb.ch; ++y) {
                 png_read_row(png, st.row.data(), nullptr);
                 if (y < tb.y0) {
                     continue;
                 }
                 uint8_t *src = st.row.data() + static_cast<size_t>(tb.x0) * 4;
-                premultiply_rgba(src, static_cast<size_t>(tb.cw) * 4);
-                st.scaler.add_row(image_rows(st.img), y - tb.y0, src);
+                if (has_alpha) {
+                    premultiply_rgba(src, static_cast<size_t>(tb.cw) * 4);
+                }
+                st.scaler.add_row(rows, y - tb.y0, src);
             }
-            st.scaler.finish(image_rows(st.img));
+            st.scaler.finish(rows);
         }
 
         bool run_png(png_structp png, png_infop info, PngState *st) {
@@ -832,10 +876,11 @@ namespace lyren::gfx {
         Image out{w, h, std::vector<uint8_t>(static_cast<size_t>(w) * h * 4)};
         if (w <= src.w && h <= src.h) {
             RollingBoxScaler scaler(src.w, src.h, w, h);
+            auto rows = image_rows(out);
             for (uint32_t y = 0; y < src.h; ++y) {
-                scaler.add_row(image_rows(out), y, src.px.data() + static_cast<size_t>(y) * src.w * 4);
+                scaler.add_row(rows, y, src.px.data() + static_cast<size_t>(y) * src.w * 4);
             }
-            scaler.finish(image_rows(out));
+            scaler.finish(rows);
             return out;
         }
         const double sx = static_cast<double>(src.w) / w, sy = static_cast<double>(src.h) / h;
@@ -865,45 +910,85 @@ namespace lyren::gfx {
         return out;
     }
 
+    namespace {
+        // Horizontal sliding box pass reading src and writing dst with zero per-row copy.
+#if defined(__x86_64__) && !defined(__AVX2__)
+        [[gnu::target_clones("default", "arch=x86-64-v3")]]
+#endif
+        void blur_horizontal(const float *__restrict src, float *__restrict dst, int w, int h, int radius, float inv) {
+            const size_t row_floats = static_cast<size_t>(w) * 4;
+            for (int y = 0; y < h; ++y) {
+                const float *__restrict s = src + static_cast<size_t>(y) * row_floats;
+                float *__restrict d = dst + static_cast<size_t>(y) * row_floats;
+                float a0 = 0.f, a1 = 0.f, a2 = 0.f, a3 = 0.f;
+                for (int k = -radius; k <= radius; ++k) {
+                    const size_t idx = static_cast<size_t>(std::clamp(k, 0, w - 1)) * 4;
+                    a0 += s[idx + 0];
+                    a1 += s[idx + 1];
+                    a2 += s[idx + 2];
+                    a3 += s[idx + 3];
+                }
+                for (int x = 0; x < w; ++x) {
+                    const size_t o = static_cast<size_t>(x) * 4;
+                    const size_t lv = static_cast<size_t>(std::max(0, x - radius)) * 4;
+                    const size_t en = static_cast<size_t>(std::min(w - 1, x + radius + 1)) * 4;
+                    d[o + 0] = a0 * inv;
+                    d[o + 1] = a1 * inv;
+                    d[o + 2] = a2 * inv;
+                    d[o + 3] = a3 * inv;
+                    a0 += s[en + 0] - s[lv + 0];
+                    a1 += s[en + 1] - s[lv + 1];
+                    a2 += s[en + 2] - s[lv + 2];
+                    a3 += s[en + 3] - s[lv + 3];
+                }
+            }
+        }
+
+        // Row-major vertical sliding box pass: 100% unit-stride sequential reads/writes with zero power-of-2 cache conflicts.
+#if defined(__x86_64__) && !defined(__AVX2__)
+        [[gnu::target_clones("default", "arch=x86-64-v3")]]
+#endif
+        void blur_vertical(const float *__restrict src, float *__restrict dst, float *__restrict acc, int w, int h, int radius, float inv) {
+            const size_t row_floats = static_cast<size_t>(w) * 4;
+            std::fill_n(acc, row_floats, 0.f);
+            for (int k = -radius; k <= radius; ++k) {
+                const float *__restrict row = src + static_cast<size_t>(std::clamp(k, 0, h - 1)) * row_floats;
+                for (size_t x = 0; x < row_floats; ++x) {
+                    acc[x] += row[x];
+                }
+            }
+            for (int y = 0; y < h; ++y) {
+                float *__restrict out = dst + static_cast<size_t>(y) * row_floats;
+                const float *__restrict lv = src + static_cast<size_t>(std::clamp(y - radius, 0, h - 1)) * row_floats;
+                const float *__restrict en = src + static_cast<size_t>(std::clamp(y + radius + 1, 0, h - 1)) * row_floats;
+                for (size_t x = 0; x < row_floats; ++x) {
+                    out[x] = acc[x] * inv;
+                    acc[x] += en[x] - lv[x];
+                }
+            }
+        }
+    } // namespace
+
     void blur(Image &img, int radius) {
         if (!img.w || !img.h || radius <= 0 || img.px.size() < static_cast<size_t>(img.w) * img.h * 4) {
             return;
         }
-        std::vector<float> a(img.px.begin(), img.px.end());
-        int w = static_cast<int>(img.w), h = static_cast<int>(img.h);
-        std::vector<float> line(static_cast<size_t>(std::max(w, h)) * 4);
-        float inv = 1.f / static_cast<float>(2 * radius + 1);
-        auto pass = [&](bool horizontal) {
-            int n = horizontal ? w : h, lines = horizontal ? h : w;
-            size_t stride = horizontal ? 4 : static_cast<size_t>(w) * 4;
-            for (int l = 0; l < lines; ++l) {
-                size_t start = horizontal ? static_cast<size_t>(l) * w * 4 : static_cast<size_t>(l) * 4;
-                for (int i = 0; i < n; ++i) {
-                    std::copy_n(a.data() + start + static_cast<size_t>(i) * stride, 4, line.data() + static_cast<size_t>(i) * 4);
-                }
-                std::array<float, 4> acc{};
-                for (int k = -radius; k <= radius; ++k) {
-                    for (int c = 0; c < 4; ++c) {
-                        acc[c] += line[static_cast<size_t>(std::clamp(k, 0, n - 1)) * 4 + c];
-                    }
-                }
-                for (int i = 0; i < n; ++i) {
-                    size_t at = start + static_cast<size_t>(i) * stride;
-                    size_t leave = static_cast<size_t>(std::clamp(i - radius, 0, n - 1)) * 4;
-                    size_t enter = static_cast<size_t>(std::clamp(i + radius + 1, 0, n - 1)) * 4;
-                    for (int c = 0; c < 4; ++c) {
-                        a[at + c] = acc[c] * inv;
-                        acc[c] += line[enter + c] - line[leave + c];
-                    }
-                }
-            }
-        };
-        for (int k = 0; k < 3; ++k) {
-            pass(true);
-            pass(false);
+        const int w = static_cast<int>(img.w), h = static_cast<int>(img.h);
+        const size_t n = static_cast<size_t>(w) * h * 4;
+        std::vector<float> a(n), b(n), row_acc(static_cast<size_t>(w) * 4);
+        const uint8_t *__restrict px = img.px.data();
+        float *__restrict ap = a.data();
+        for (size_t i = 0; i < n; ++i) {
+            ap[i] = static_cast<float>(px[i]);
         }
-        for (size_t i = 0; i < a.size(); ++i) {
-            img.px[i] = static_cast<uint8_t>(a[i] + 0.5f);
+        const float inv = 1.f / static_cast<float>(2 * radius + 1);
+        for (int k = 0; k < 3; ++k) {
+            blur_horizontal(a.data(), b.data(), w, h, radius, inv);
+            blur_vertical(b.data(), a.data(), row_acc.data(), w, h, radius, inv);
+        }
+        uint8_t *__restrict dst = img.px.data();
+        for (size_t i = 0; i < n; ++i) {
+            dst[i] = static_cast<uint8_t>(ap[i] + 0.5f);
         }
     }
 
@@ -1113,6 +1198,7 @@ namespace lyren::gfx {
             return {};
         }
         std::string out;
+        out.reserve(static_cast<size_t>(w) * h);
         png_set_write_fn(
             png, &out,
             [](png_structp p, png_bytep data, png_size_t len) {

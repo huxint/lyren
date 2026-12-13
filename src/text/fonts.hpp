@@ -43,6 +43,7 @@ namespace lyren::text {
         hb_font_t *hb = nullptr;
         float upem = 1000;
         float ascender = 0.8f, descender = 0.2f; // in em
+        uint32_t last_q = 0;                     // last FreeType quarter-pixel size set via FT_Set_Char_Size
         bool color = false;                      // colour bitmaps (emoji), which have their own atlas
         bool preview = false;                    // on-demand picker preview; closed on LRU pressure and trim()
         uint64_t last_used = 0;

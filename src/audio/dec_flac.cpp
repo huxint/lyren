@@ -124,9 +124,12 @@ namespace lyren::audio {
                     o = d->buf_.data();
                 }
                 if (ch == 2) {
+                    const FLAC__int32 *__restrict l = in[0];
+                    const FLAC__int32 *__restrict r = in[1];
+                    float *__restrict dst = o;
                     for (size_t i = 0; i < n; ++i) {
-                        o[2 * i] = static_cast<float>(in[0][i]) * scale;
-                        o[2 * i + 1] = static_cast<float>(in[1][i]) * scale;
+                        dst[2 * i] = static_cast<float>(l[i]) * scale;
+                        dst[2 * i + 1] = static_cast<float>(r[i]) * scale;
                     }
                 } else {
                     for (unsigned i = 0; i < n; ++i) {

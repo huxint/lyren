@@ -9,6 +9,7 @@ layout(set = 0, binding = 0) uniform sampler2D textures[];
 layout(location = 0) in vec2 v_pos;
 layout(location = 1) in vec2 v_uv;
 layout(location = 2) flat in uint v_index;
+layout(location = 3) flat in vec4 v_extra;
 layout(location = 0) out vec4 o;
 
 // Signed distance to a continuous-curvature rounded rectangle centred at the origin (y down).
@@ -139,16 +140,18 @@ void main() {
         } else if (cov >= 1.0) {
             o = c;
         } else {
-            vec3 fg = clamp(c.rgb / max(c.a, 1e-4), 0.0, 1.0);
-            float gamma = mix(0.96, 1.22, dot(fg, vec3(0.2126, 0.7152, 0.0722)));
+            float gamma = v_extra.x;
+            if ((p.info.z & FLAG_GRADIENT) != 0u) {
+                vec3 fg = clamp(c.rgb / max(c.a, 1e-4), 0.0, 1.0);
+                gamma = mix(0.96, 1.22, dot(fg, vec3(0.2126, 0.7152, 0.0722)));
+            }
             o = c * pow(cov, gamma);
         }
     } else if (kind == KIND_ARC) {
         // Rotate so the middle of the arc points up (+y with y flipped to point up).
-        float mid = p.params.y + p.params.z * 0.5, half_sweep = min(p.params.z * 0.5, 3.14159265);
         vec2 q = vec2(local.x, -local.y);
-        q = vec2(cos(mid) * q.x - sin(mid) * q.y, sin(mid) * q.x + cos(mid) * q.y);
-        float d = sd_arc(q, vec2(sin(half_sweep), cos(half_sweep)), min(half_size.x, half_size.y) - p.params.x * 0.5, p.params.x * 0.5);
+        q = vec2(v_extra.x * q.x - v_extra.y * q.y, v_extra.y * q.x + v_extra.x * q.y);
+        float d = sd_arc(q, v_extra.zw, min(half_size.x, half_size.y) - p.params.x * 0.5, p.params.x * 0.5);
         o = p.color * clamp(0.5 - d, 0.0, 1.0);
     } else if (kind == KIND_WAVE) {
         // A single stroke joins the played wave to the flat tail, including when paused.

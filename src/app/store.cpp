@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <ctime>
 #include <format>
 #include <inplace_vector>
 #include <ranges>
@@ -260,6 +259,7 @@ namespace lyren {
         exec("PRAGMA synchronous=NORMAL;");
         exec("PRAGMA foreign_keys=ON;");
         exec("PRAGMA temp_store=MEMORY;");
+        exec("PRAGMA mmap_size=67108864;");
         migrate();
     }
 
@@ -291,7 +291,7 @@ namespace lyren {
                 query TEXT PRIMARY KEY,
                 count INTEGER NOT NULL DEFAULT 1,
                 last_used INTEGER NOT NULL
-            );
+            ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS idx_search_history_recent ON search_history(last_used DESC);
 
             CREATE TABLE IF NOT EXISTS listen_tracks (
@@ -330,7 +330,7 @@ namespace lyren {
                 title TEXT NOT NULL,
                 pinned_at INTEGER NOT NULL,
                 PRIMARY KEY (source_id, kind, list_id)
-            );
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS pinned_list_tracks (
                 list_source_id TEXT NOT NULL,
                 list_kind INTEGER NOT NULL,
@@ -340,7 +340,7 @@ namespace lyren {
                 PRIMARY KEY (list_source_id, list_kind, list_id, track_source_id, track_id),
                 FOREIGN KEY (list_source_id, list_kind, list_id)
                     REFERENCES pinned_lists(source_id, kind, list_id) ON DELETE CASCADE
-            );
+            ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS idx_pinned_list_tracks_track ON pinned_list_tracks(track_source_id, track_id);
 
             CREATE TABLE IF NOT EXISTS local_playlists (

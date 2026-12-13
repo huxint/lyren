@@ -211,7 +211,9 @@ namespace lyren::audio {
                 }
                 const size_t want = static_cast<size_t>(std::min<uint64_t>(frames, length - frame_pos_));
                 const size_t want_bytes = want * block_align_;
-                raw_.resize(want_bytes);
+                if (raw_.size() < want_bytes) {
+                    raw_.resize(want_bytes);
+                }
 
                 size_t got_bytes = 0;
                 while (got_bytes < want_bytes) {
@@ -224,19 +226,22 @@ namespace lyren::audio {
                 const size_t got_frames = got_bytes / block_align_;
                 const size_t ch = format.channels;
                 auto convert = [&](size_t width, auto sample) {
-                    const auto *data = raw_.data();
+                    const uint8_t *__restrict data = raw_.data();
+                    float *__restrict dst = out;
                     if (block_align_ == ch * width) {
                         const size_t samples = got_frames * ch;
                         for (size_t i = 0; i < samples; ++i) {
-                            out[i] = sample(data + i * width);
+                            dst[i] = sample(data + i * width);
                         }
                         out += samples;
                     } else {
-                        for (size_t i = 0; i < got_frames; ++i, data += block_align_) {
+                        const size_t stride = block_align_;
+                        for (size_t i = 0; i < got_frames; ++i, data += stride) {
                             for (size_t c = 0; c < ch; ++c) {
-                                *out++ = sample(data + c * width);
+                                *dst++ = sample(data + c * width);
                             }
                         }
+                        out = dst;
                     }
                 };
                 if (is_float_ && bits_ == 64) {

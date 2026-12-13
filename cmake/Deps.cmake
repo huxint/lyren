@@ -52,8 +52,8 @@ pkg_check_modules(
   fdk-aac
   ogg
   opus
-  vorbisfile
-  libpipewire-0.3)
+  vorbisfile)
+pkg_check_modules(PIPEWIRE REQUIRED libpipewire-0.3)
 pkg_check_modules(
   UI
   REQUIRED

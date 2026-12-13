@@ -15,7 +15,7 @@ namespace lyren::ui {
         Frames(const Frames &) = delete;
         Frames &operator=(const Frames &) = delete;
 
-        void request();
+        void request(bool pace_unpaced = false);
         void frame_done();
         void reset();
         // At the start of render: false when there is nothing to draw or the last frame is still on its way.
@@ -31,6 +31,8 @@ namespace lyren::ui {
         std::move_only_function<void()> render_;
         bool dirty_ = true, scheduled_ = false;
         Loop::TimerId pace_timer_ = 0, wake_timer_ = 0;
+        Clock::time_point last_render_{};
+        Clock::duration unpaced_period_{std::chrono::nanoseconds(1'000'000'000 / 120)};
     };
 
 } // namespace lyren::ui

@@ -330,7 +330,7 @@ namespace lyren::text {
                 munmap(const_cast<uint8_t *>(f.data), f.size);
             }
         }
-        f.hb = nullptr, f.ft = nullptr, f.data = nullptr, f.size = 0;
+        f.hb = nullptr, f.ft = nullptr, f.data = nullptr, f.size = 0, f.last_q = 0;
     }
 
     size_t Fonts::open_preview_count() const {

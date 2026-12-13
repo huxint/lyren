@@ -44,8 +44,16 @@ namespace lyren {
 
     void Loop::watch(int fd, uint32_t events, FdHandler fn) {
         epoll_event ev{.events = events, .data = {.fd = fd}};
-        epoll_ctl(epoll_, watches_.contains(fd) ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, fd, &ev);
-        watches_.insert_or_assign(fd, std::make_shared<FdHandler>(std::move(fn)));
+        auto it = watches_.find(fd);
+        epoll_ctl(epoll_, it != watches_.end() ? EPOLL_CTL_MOD : EPOLL_CTL_ADD, fd, &ev);
+        if (it != watches_.end()) {
+            if (dispatching_ > 0) {
+                dead_watches_.push_back(std::move(it->second));
+            }
+            it->second = std::make_unique<FdHandler>(std::move(fn));
+        } else {
+            watches_.emplace(fd, std::make_unique<FdHandler>(std::move(fn)));
+        }
     }
 
     void Loop::modify_watch(int fd, uint32_t events) {
@@ -58,7 +66,12 @@ namespace lyren {
 
     void Loop::unwatch(int fd) {
         epoll_ctl(epoll_, EPOLL_CTL_DEL, fd, nullptr);
-        watches_.erase(fd);
+        if (auto it = watches_.find(fd); it != watches_.end()) {
+            if (dispatching_ > 0) {
+                dead_watches_.push_back(std::move(it->second));
+            }
+            watches_.erase(it);
+        }
         for (auto &e : events_) {
             if (e.events && e.data.fd == fd) {
                 e.events = 0;
@@ -205,15 +218,18 @@ namespace lyren {
                 }
                 hook_.after(readable);
             }
+            ++dispatching_;
             for (int i = 0; i < n; ++i) {
                 if (!events_[i].events) {
                     continue;
                 }
                 if (auto it = watches_.find(events_[i].data.fd); it != watches_.end()) {
-                    // Keep the handler alive across dispatch in case it replaces or removes its own watch.
-                    auto fn = it->second;
-                    (*fn)(events_[i].events);
+                    // Keep replaced/removed handlers alive in dead_watches_ until dispatch finishes.
+                    (*it->second)(events_[i].events);
                 }
+            }
+            if (--dispatching_ == 0 && !dead_watches_.empty()) {
+                dead_watches_.clear();
             }
         }
     }

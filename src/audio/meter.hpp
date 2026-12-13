@@ -20,8 +20,10 @@ namespace lyren::audio {
     public:
         void reset(uint32_t rate) {
             constexpr float tau = 6.2831853f;
-            split_low_ = 1 - std::exp(-tau * 180 / static_cast<float>(rate));
-            split_high_ = 1 - std::exp(-tau * 2200 / static_cast<float>(rate));
+            keep_low_ = std::exp(-tau * 180.f / static_cast<float>(rate));
+            keep_high_ = std::exp(-tau * 2200.f / static_cast<float>(rate));
+            split_low_ = 1.f - keep_low_;
+            split_high_ = 1.f - keep_high_;
             low_ = high_ = {};
         }
 
@@ -35,16 +37,21 @@ namespace lyren::audio {
 
     private:
         template <size_t Front>
-        Levels measure_front(const float *frames, size_t n, size_t channels) {
+        Levels measure_front(const float *__restrict frames, size_t n, size_t channels) {
             auto low = low_, high = high_;
+            const float kl = keep_low_, sl = split_low_;
+            const float kh = keep_high_, sh = split_high_;
             std::array<std::array<float, Front>, 4> energy{};
             for (size_t i = 0; i < n; ++i) {
+                const float *f = frames + i * channels;
                 for (size_t c = 0; c < Front; ++c) {
-                    const float x = frames[i * channels + c];
-                    low[c] += split_low_ * (x - low[c]);
-                    high[c] += split_high_ * (x - high[c]);
-                    const float mid = high[c] - low[c], treble = x - high[c];
-                    energy[0][c] += x * x, energy[1][c] += low[c] * low[c], energy[2][c] += mid * mid, energy[3][c] += treble * treble;
+                    const float x = f[c];
+                    const float l = kl * low[c] + sl * x;
+                    const float h = kh * high[c] + sh * x;
+                    low[c] = l;
+                    high[c] = h;
+                    const float mid = h - l, treble = x - h;
+                    energy[0][c] += x * x, energy[1][c] += l * l, energy[2][c] += mid * mid, energy[3][c] += treble * treble;
                 }
             }
             // Digital silence would leave the filters decaying through denormals.
@@ -52,13 +59,15 @@ namespace lyren::audio {
                 low_[c] = std::abs(low[c]) < 1e-15f ? 0.f : low[c];
                 high_[c] = std::abs(high[c]) < 1e-15f ? 0.f : high[c];
             }
-            auto rms = [count = static_cast<float>(n * Front)](const auto &band) {
-                return std::sqrt(std::accumulate(band.begin(), band.end(), 0.f) / count);
+            const float inv_count = 1.f / static_cast<float>(n * Front);
+            auto rms = [inv_count](const auto &band) {
+                return std::sqrt(std::accumulate(band.begin(), band.end(), 0.f) * inv_count);
             };
             return {rms(energy[0]), rms(energy[1]), rms(energy[2]), rms(energy[3])};
         }
 
         float split_low_ = 0, split_high_ = 0;
+        float keep_low_ = 1, keep_high_ = 1;
         std::array<float, 2> low_{}, high_{};
     };
 

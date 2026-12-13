@@ -10,7 +10,10 @@ namespace lyren::audio {
 
     namespace {
         // 8-lane unrolled dot product allows auto-vectorization (SSE/AVX FMA) without -ffast-math.
-        float dot_unit(const float *a, const float *b, size_t n) {
+#if defined(__x86_64__) && !defined(__AVX2__)
+        [[gnu::target_clones("default", "arch=x86-64-v3")]]
+#endif
+        float dot_unit(const float *__restrict a, const float *__restrict b, size_t n) {
             std::array<float, 8> acc{};
             size_t i = 0;
             for (; i + 8 <= n; i += 8) {
@@ -25,7 +28,7 @@ namespace lyren::audio {
             return sum;
         }
 
-        float dot_stride2(const float *a, const float *b, size_t n) {
+        float dot_stride2(const float *__restrict a, const float *__restrict b, size_t n) {
             std::array<float, 4> acc{};
             size_t i = 0;
             for (; i + 8 <= n; i += 8) {
@@ -39,6 +42,35 @@ namespace lyren::audio {
                 sum += a[i] * b[i];
             }
             return sum;
+        }
+
+        float dot_stride(const float *__restrict a, const float *__restrict b, size_t n, size_t stride) {
+            std::array<float, 4> acc{};
+            const size_t step4 = stride * 4;
+            size_t i = 0;
+            for (; i + step4 <= n; i += step4) {
+                acc[0] += a[i] * b[i];
+                acc[1] += a[i + stride] * b[i + stride];
+                acc[2] += a[i + stride * 2] * b[i + stride * 2];
+                acc[3] += a[i + stride * 3] * b[i + stride * 3];
+            }
+            float sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+            for (; i < n; i += stride) {
+                sum += a[i] * b[i];
+            }
+            return sum;
+        }
+
+#if defined(__x86_64__) && !defined(__AVX2__)
+        [[gnu::target_clones("default", "arch=x86-64-v3")]]
+#endif
+        void overlap_add_stereo(float *__restrict dst, const float *__restrict prev, const float *__restrict grain, const float *__restrict w_in, size_t half) {
+            for (size_t i = 0; i < half; ++i) {
+                const float w = w_in[i];
+                const float p0 = prev[i * 2], p1 = prev[i * 2 + 1];
+                dst[i * 2] = p0 + (grain[i * 2] - p0) * w;
+                dst[i * 2 + 1] = p1 + (grain[i * 2 + 1] - p1) * w;
+            }
         }
     } // namespace
 
@@ -81,10 +113,11 @@ namespace lyren::audio {
 
     void Tempo::set_window(size_t half) {
         half_ = half;
-        if (window_.size() != 2 * half) {
-            window_.resize(2 * half);
-            for (size_t i = 0; i < window_.size(); ++i) {
-                window_[i] = static_cast<float>(0.5 * (1.0 - std::cos(std::numbers::pi * i / half)));
+        if (window_.size() != half) {
+            window_.resize(half);
+            const double inv = std::numbers::pi / static_cast<double>(half);
+            for (size_t i = 0; i < half; ++i) {
+                window_[i] = static_cast<float>(0.5 * (1.0 - std::cos(inv * static_cast<double>(i))));
             }
         }
         prev_tail_.resize(half * channels_);
@@ -140,29 +173,39 @@ namespace lyren::audio {
             return std::min(center, max_start);
         }
         const size_t ch = channels_;
+        const size_t half = half_;
         const float *in_base = in_.data() + in_head_;
         // Fold the front channels once per hop. Opposite-phase stereo needs a single channel for correlation.
-        const size_t search_len = half_ + hi - lo;
-        analysis_.resize(half_ + search_len);
-        auto ref = std::span(analysis_).first(half_);
-        auto search = std::span(analysis_).subspan(half_);
-        auto project = [ch](std::span<float> dst, const float *src, bool stereo) {
-            for (size_t i = 0; i < dst.size(); ++i) {
-                dst[i] = stereo ? src[i * ch] + src[i * ch + 1] : src[i * ch];
+        const size_t search_len = half + hi - lo;
+        const size_t need_analysis = half + search_len;
+        if (analysis_.size() < need_analysis) {
+            analysis_.resize(need_analysis);
+        }
+        auto ref = std::span(analysis_).first(half);
+        auto search = std::span(analysis_).subspan(half, search_len);
+        auto project = [ch](float *__restrict dst, size_t n, const float *__restrict src, bool stereo) {
+            if (stereo) {
+                for (size_t i = 0; i < n; ++i) {
+                    dst[i] = src[i * ch] + src[i * ch + 1];
+                }
+            } else {
+                for (size_t i = 0; i < n; ++i) {
+                    dst[i] = src[i * ch];
+                }
             }
         };
         bool stereo = ch >= 2;
-        project(ref, prev_tail_.data(), stereo);
+        project(ref.data(), half, prev_tail_.data(), stereo);
         if (stereo && std::ranges::all_of(ref, [](float v) {
                 return v == 0.f;
             })) {
             stereo = false;
-            project(ref, prev_tail_.data(), false);
+            project(ref.data(), half, prev_tail_.data(), false);
         }
-        project(search, in_base + lo * ch, stereo);
+        project(search.data(), search_len, in_base + lo * ch, stereo);
 
         // Scale coarse stride with sample rate so high-rate streams stay O(rate) (~240 coarse taps / hop).
-        const size_t coarse = std::max<size_t>(4, half_ / 240);
+        const size_t coarse = std::max<size_t>(4, half / 240);
         const size_t fine = std::max<size_t>(2, coarse / 2);
 
         // Decimate ref and search onto contiguous unit-stride buffers aligned with center so the coarse
@@ -170,12 +213,16 @@ namespace lyren::audio {
         const size_t clamped_center = std::clamp(center, lo, hi);
         const size_t phase = (clamped_center - lo) % coarse;
         const size_t coarse_lo = lo + phase;
-        const size_t taps = (half_ + coarse - 1) / coarse;
-        ref_dec_.resize(taps);
+        const size_t taps = (half + coarse - 1) / coarse;
+        if (ref_dec_.size() < taps) {
+            ref_dec_.resize(taps);
+        }
+        float *__restrict ref_d = ref_dec_.data();
+        const float *__restrict ref_p = ref.data();
         double ref_energy = 0.0;
         for (size_t j = 0; j < taps; ++j) {
-            const float v = ref[j * coarse];
-            ref_dec_[j] = v;
+            const float v = ref_p[j * coarse];
+            ref_d[j] = v;
             ref_energy += static_cast<double>(v) * v;
         }
         size_t best = clamped_center;
@@ -184,31 +231,40 @@ namespace lyren::audio {
         }
         const size_t steps = (hi - coarse_lo) / coarse + 1;
         const size_t dec_len = steps + taps - 1;
-        search_dec_.resize(dec_len);
-        prefix_.resize(dec_len + 1);
-        prefix_[0] = 0.0;
-        for (size_t j = 0; j < dec_len; ++j) {
-            const float v = search[phase + j * coarse];
-            search_dec_[j] = v;
-            prefix_[j + 1] = prefix_[j] + static_cast<double>(v) * v;
+        if (search_dec_.size() < dec_len) {
+            search_dec_.resize(dec_len);
         }
-        const float *ref_d = ref_dec_.data();
-        const float *search_d = search_dec_.data();
-        double best_score = -1e30;
+        if (prefix_.size() < dec_len + 1) {
+            prefix_.resize(dec_len + 1);
+        }
+        float *__restrict search_d = search_dec_.data();
+        const float *__restrict search_p = search.data();
+        double *__restrict pref = prefix_.data();
+        double acc = 0.0;
+        pref[0] = 0.0;
+        for (size_t j = 0; j < dec_len; ++j) {
+            const float v = search_p[phase + j * coarse];
+            search_d[j] = v;
+            acc += static_cast<double>(v) * v;
+            pref[j + 1] = acc;
+        }
+        bool has_best = false;
+        double best_num = 0.0, best_den = 1.0;
         for (size_t k = 0; k < steps; ++k) {
-            const double power = prefix_[k + taps] - prefix_[k];
+            const double power = pref[k + taps] - pref[k];
             if (power <= 1e-12) {
                 continue;
             }
-            const float *s_d = search_d + k;
-            const float dot = dot_unit(ref_d, s_d, taps);
-            const double score = (static_cast<double>(dot) * std::abs(static_cast<double>(dot))) / power;
-            if (score > best_score) {
-                best_score = score;
+            const double dot = static_cast<double>(dot_unit(ref_d, search_d + k, taps));
+            const double num = dot * std::abs(dot);
+            if (!has_best || num * best_den > best_num * power) {
+                has_best = true;
+                best_num = num;
+                best_den = power;
                 best = coarse_lo + k * coarse;
             }
         }
-        if (best_score <= -1e29) {
+        if (!has_best) {
             return clamped_center;
         }
 
@@ -217,40 +273,41 @@ namespace lyren::audio {
         const size_t fine_lo = best > lo + fine_span ? best - fine_span : lo;
         const size_t fine_hi = std::min(hi, best + fine_span);
         const size_t sub_begin = fine_lo - lo;
-        const size_t sub_end = (fine_hi - lo) + half_;
-        prefix_.resize(sub_end - sub_begin + 1);
-        prefix_[0] = 0.0;
-        for (size_t i = sub_begin; i < sub_end; ++i) {
-            const double v = static_cast<double>(search[i]);
-            prefix_[i - sub_begin + 1] = prefix_[i - sub_begin] + v * v;
+        const size_t sub_end = (fine_hi - lo) + half;
+        const size_t need_pref = sub_end - sub_begin + 1;
+        if (prefix_.size() < need_pref) {
+            prefix_.resize(need_pref);
         }
-        auto fine_score = [&](size_t start) {
+        pref = prefix_.data();
+        acc = 0.0;
+        pref[0] = 0.0;
+        for (size_t i = sub_begin; i < sub_end; ++i) {
+            const double v = static_cast<double>(search_p[i]);
+            acc += v * v;
+            pref[i - sub_begin + 1] = acc;
+        }
+        has_best = false;
+        auto eval_fine = [&](size_t start) {
             const size_t off = start - fine_lo;
-            const double power = prefix_[off + half_] - prefix_[off];
+            const double power = pref[off + half] - pref[off];
             if (power <= 1e-12) {
-                return -1e30;
+                return;
             }
-            const float *samples = search.data() + (start - lo);
-            float dot = 0.f;
-            if (fine == 2) {
-                dot = dot_stride2(ref.data(), samples, half_);
-            } else {
-                for (size_t i = 0; i < half_; i += fine) {
-                    dot += ref[i] * samples[i];
-                }
+            const float *samples = search_p + (start - lo);
+            const double dot = static_cast<double>(fine == 2 ? dot_stride2(ref_p, samples, half) : dot_stride(ref_p, samples, half, fine));
+            const double num = dot * std::abs(dot);
+            if (!has_best || num * best_den > best_num * power) {
+                has_best = true;
+                best_num = num;
+                best_den = power;
+                best = start;
             }
-            return (static_cast<double>(dot) * std::abs(static_cast<double>(dot))) / power;
         };
         const size_t coarse_best = best;
-        best_score = fine_score(best);
+        eval_fine(coarse_best);
         for (size_t pos = fine_lo; pos <= fine_hi; ++pos) {
-            if (pos == coarse_best) {
-                continue;
-            }
-            const double s = fine_score(pos);
-            if (s > best_score) {
-                best_score = s;
-                best = pos;
+            if (pos != coarse_best) {
+                eval_fine(pos);
             }
         }
         return best;
@@ -264,16 +321,17 @@ namespace lyren::audio {
             if (frames == 0) {
                 return;
             }
-            if (!has_prev_ && frames < window_.size()) {
+            if (!has_prev_ && frames < 2 * half_) {
                 set_window(std::max<size_t>(1, frames / 4));
                 search_ = std::min(search_, half_ / 2);
             }
-            in_.resize(in_head_ + (frames + window_.size()) * ch, 0.f);
+            in_.resize(in_head_ + (frames + 2 * half_) * ch, 0.f);
         }
+        const size_t win_size = 2 * half_;
         const float *in_base = in_.data() + in_head_;
         const double hop = static_cast<double>(half_) * speed_;
         if (!has_prev_) {
-            if (!final && frames < window_.size()) {
+            if (!final && frames < win_size) {
                 return;
             }
             // Emit the first half unwindowed to preserve the attack.
@@ -286,35 +344,31 @@ namespace lyren::audio {
 
         for (;;) {
             const auto center = static_cast<size_t>(std::llround(in_pos_));
-            if (final ? out_produced_ >= target : center + search_ + window_.size() > frames) {
+            if (final ? out_produced_ >= target : center + search_ + win_size > frames) {
                 break;
             }
-            const size_t max_start = final ? frames - 1 : frames - window_.size();
+            const size_t max_start = final ? frames - 1 : frames - win_size;
             const size_t best = find_best_offset(std::min(center, max_start), max_start);
-            const float *grain = in_base + best * ch;
+            const float *__restrict grain = in_base + best * ch;
             const size_t base = out_.size();
-            out_.resize(base + half_ * ch);
-            float *dst = out_.data() + base;
-            const float *prev = prev_tail_.data();
-            const float *w_in_p = window_.data();
-            const float *w_out_p = window_.data() + half_;
+            const size_t half = half_;
+            out_.resize(base + half * ch);
+            float *__restrict dst = out_.data() + base;
+            const float *__restrict prev = prev_tail_.data();
+            const float *__restrict w_in_p = window_.data();
             if (ch == 2) {
-                for (size_t i = 0; i < half_; ++i) {
-                    const float w_out = w_out_p[i], w_in = w_in_p[i];
-                    dst[i * 2] = prev[i * 2] * w_out + grain[i * 2] * w_in;
-                    dst[i * 2 + 1] = prev[i * 2 + 1] * w_out + grain[i * 2 + 1] * w_in;
-                }
+                overlap_add_stereo(dst, prev, grain, w_in_p, half);
             } else {
-                for (size_t i = 0; i < half_; ++i) {
-                    const float w_out = w_out_p[i], w_in = w_in_p[i];
+                for (size_t i = 0; i < half; ++i) {
+                    const float w = w_in_p[i];
                     for (size_t c = 0; c < ch; ++c) {
                         const size_t k = i * ch + c;
-                        dst[k] = prev[k] * w_out + grain[k] * w_in;
+                        dst[k] = prev[k] + (grain[k] - prev[k]) * w;
                     }
                 }
             }
-            std::copy_n(grain + half_ * ch, half_ * ch, prev_tail_.data());
-            out_produced_ += half_;
+            std::copy_n(grain + half * ch, half * ch, prev_tail_.data());
+            out_produced_ += half;
             in_pos_ += hop;
         }
         if (final) {
@@ -322,7 +376,7 @@ namespace lyren::audio {
             out_produced_ = target;
             in_.clear();
             in_head_ = 0;
-        } else if (in_pos_ > search_ + window_.size()) {
+        } else if (in_pos_ > search_ + win_size) {
             const size_t drop = static_cast<size_t>(in_pos_) - search_;
             in_head_ += drop * ch;
             in_pos_ -= static_cast<double>(drop);

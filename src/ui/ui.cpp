@@ -33,11 +33,7 @@ namespace lyren::ui {
     }
 
     Id Ui::id(uint64_t n) const {
-        Id h = ids_.back() ^ 0x9e3779b97f4a7c15ull;
-        for (int i = 0; i < 8; ++i) {
-            h = (h ^ ((n >> (i * 8)) & 0xff)) * fnv_prime;
-        }
-        return h;
+        return sub_id(ids_.back(), n);
     }
 
     void Ui::begin(Painter &painter, const Theme &theme, float w, float h, double now_s, FrameInput &input) {

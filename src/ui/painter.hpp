@@ -201,19 +201,19 @@ namespace lyren::ui {
         text::Atlas *atlas_ = nullptr;
         text::Shaper &shaper_;
         text::Fonts &fonts_;
-        std::vector<gfx::Prim> prims_, deferred_;
-        bool deferring_ = false;
         std::array<float, 4> clip_{};
-        std::vector<std::array<float, 4>> clips_;
         float scale_ = 1, ox_ = 0, oy_ = 0, alpha_ = 1;
         float zoom_ = 1, zx_ = 0, zy_ = 0; // zx_, zy_ in buffer pixels
+        bool deferring_ = false;
+        bool recording_ = false;
+        std::vector<gfx::Prim> prims_, deferred_;
+        std::vector<std::array<float, 4>> clips_;
         struct Wipe {
             float at, soft;
             Color rest;
         };
         std::optional<Wipe> wipe_;
         std::span<const Lift> lifts_;
-        bool recording_ = false;
         std::vector<Run> runs_;
     };
 

@@ -27,10 +27,12 @@ namespace lyren::gfx {
     };
 
     // One instanced quad; layout matches shaders/prim.glsl. Coordinates are buffer pixels, colours premultiplied.
+    // Vertex-stage fields (rect, clip, uv, info) sit in the first 64-byte cache line.
     struct alignas(16) Prim {
         std::array<float, 4> rect;
         std::array<float, 4> clip;
-        std::array<float, 4> uv; // texture coordinates; wave: x played width
+        std::array<float, 4> uv;      // texture coordinates; wave: x played width
+        std::array<uint32_t, 4> info; // kind, texture, flags
         std::array<float, 4> color;
         std::array<float, 4> color2;
         std::array<float, 4> radii; // wave: the pluck, as its position from the left, its height and its width
@@ -38,7 +40,6 @@ namespace lyren::gfx {
         // arc: thickness, start, sweep (radians, clockwise from 12 o'clock);
         // wave: thickness, amplitude, wavelength, phase; glyph with flag_gradient: wipe x, half its width
         std::array<float, 4> params;
-        std::array<uint32_t, 4> info; // kind, texture, flags
     };
     static_assert(sizeof(Prim) == 128);
     static_assert(alignof(Prim) == 16);
@@ -148,9 +149,10 @@ namespace lyren::gfx {
             DeviceAlloc alloc;
             VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
             VkFormat format = VK_FORMAT_UNDEFINED;
-            uint32_t width = 0, height = 0;
-            uint32_t texel = 1;
+            uint16_t width = 0, height = 0;
+            uint8_t texel = 1;
         };
+        static_assert(sizeof(Texture) == 64);
         struct Render {
             TextureId tex;
             std::vector<Prim> prims;
@@ -171,9 +173,14 @@ namespace lyren::gfx {
             device_host_write,
             host_read
         };
-        struct Retired {
+        struct RetiredStaging {
             uint64_t serial;
-            std::move_only_function<void()> release;
+            Staging staging;
+        };
+        struct RetiredTexture {
+            uint64_t serial;
+            Texture texture;
+            TextureId id;
         };
 
         void recreate(Target &t);
@@ -201,7 +208,6 @@ namespace lyren::gfx {
         void release_staging_chunks();
         void mark_all_completed();
         void poll_completed();
-        void retire(std::move_only_function<void()> release);
         VkPipeline pipeline_for(VkFormat format);
 
         Context &ctx_;
@@ -224,7 +230,8 @@ namespace lyren::gfx {
         std::vector<VkImageMemoryBarrier2> upload_barriers_;
         std::vector<Staging> staging_chunks_;
         std::vector<Staging> staging_pool_;
-        std::vector<Retired> retired_;
+        std::vector<RetiredStaging> retired_staging_;
+        std::vector<RetiredTexture> retired_textures_;
         uint64_t submitted_ = 0, completed_ = 0;
         std::move_only_function<void(uint8_t *, uint32_t, uint32_t)> capture_;
         const Target *capture_target_ = nullptr;

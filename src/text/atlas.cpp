@@ -44,21 +44,48 @@ namespace lyren::text {
         return true;
     }
 
+    const AtlasEntry &Atlas::GlyphTable::insert(uint64_t key, const AtlasEntry &entry) {
+        if ((count + 1) * 10 >= slots.size() * 7) {
+            const size_t cap = slots.empty() ? 512 : slots.size() * 2;
+            std::vector<Slot> next(cap);
+            const size_t next_mask = cap - 1;
+            for (const Slot &s : slots) {
+                if (s.key != 0) {
+                    size_t idx = hash(s.key) & next_mask;
+                    while (next[idx].key != 0) {
+                        idx = (idx + 1) & next_mask;
+                    }
+                    next[idx] = s;
+                }
+            }
+            slots = std::move(next);
+            mask = next_mask;
+        }
+        const uint64_t stored = key + 1;
+        size_t idx = hash(stored) & mask;
+        while (slots[idx].key != 0 && slots[idx].key != stored) {
+            idx = (idx + 1) & mask;
+        }
+        if (slots[idx].key == 0) {
+            ++count;
+        }
+        slots[idx] = {stored, entry};
+        return slots[idx].entry;
+    }
+
     void Atlas::clear(Sheet &full) {
         if (full.size < full.max) {
             renderer_.destroy_texture(full.texture);
             full.size = full.max;
+            full.inv_size = 1.f / static_cast<float>(full.size);
             full.texture = renderer_.create_texture(full.size, full.size, full.format, true);
         } else {
             renderer_.discard_uploads(full.texture);
         }
         full.shelves.clear();
         full.next_y = 0;
-        const bool is_color = &full == &color_;
-        std::erase_if(glyphs_, [is_color](const auto &kv) {
-            return kv.second.color == is_color;
-        });
-        if (!is_color) {
+        full.glyphs.clear();
+        if (&full != &color_) {
             icons_.clear();
         }
         reset_ = true;
@@ -107,6 +134,7 @@ namespace lyren::text {
         }
         if (!color_.size) {
             color_.size = 512;
+            color_.inv_size = 1.f / 512.f;
             color_.texture = renderer_.create_texture(color_.size, color_.size, color_.format, true);
         }
         const FT_GlyphSlot slot = f.ft->glyph;
@@ -126,23 +154,16 @@ namespace lyren::text {
         return add(color_, w, h, left, top, dst.px.data(), w * 4);
     }
 
-    const AtlasEntry &Atlas::glyph(uint16_t face, uint32_t gid, float size, int subpixel) {
-        const bool color = fonts_.is_color(face);
-        if (color) {
-            subpixel = 0; // bitmaps do not shift by a fraction of a pixel
-        }
-        uint32_t q = static_cast<uint32_t>(std::lround(size * 4));
-        uint64_t key = static_cast<uint64_t>(face) << 50 | static_cast<uint64_t>(gid) << 24 | static_cast<uint64_t>(q) << 2 | static_cast<uint64_t>(subpixel);
-        if (auto it = glyphs_.find(key); it != glyphs_.end()) {
-            return it->second;
-        }
-
+    const AtlasEntry &Atlas::rasterize_glyph(uint16_t face, uint32_t gid, uint32_t q, int subpixel, bool color, uint64_t key) {
         Face &f = fonts_.face(face);
         AtlasEntry e;
         if (color) {
-            e = color_glyph(f, gid, static_cast<float>(q) / 4);
+            e = color_glyph(f, gid, static_cast<float>(q) * 0.25f);
         } else if (f.ft) {
-            FT_Set_Char_Size(f.ft, 0, FT_F26Dot6(q * 16), 0, 0);
+            if (f.last_q != q) {
+                FT_Set_Char_Size(f.ft, 0, FT_F26Dot6(q * 16), 0, 0);
+                f.last_q = q;
+            }
             if (!FT_Load_Glyph(f.ft, gid, FT_LOAD_TARGET_LIGHT | FT_LOAD_NO_BITMAP)) {
                 FT_GlyphSlot slot = f.ft->glyph;
                 if (slot->format == FT_GLYPH_FORMAT_OUTLINE) {
@@ -154,7 +175,7 @@ namespace lyren::text {
                 }
             }
         }
-        return glyphs_.emplace(key, e).first->second;
+        return (color ? color_ : mono_).glyphs.insert(key, e);
     }
 
     const AtlasEntry &Atlas::icon(std::string_view name, int size) {

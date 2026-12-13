@@ -837,7 +837,7 @@ namespace lyren {
             end = bin.x - C::small_gap;
         }
         if (caps.comment_replies && c.replies > 0) {
-            const std::string label = lyren::trf("{} replies", c.replies);
+            const auto label = small_trf<32>("{} replies", c.replies);
             const float start_x = caps.comment_post ? reply_button.right() + 10 : tx - C::gap;
             const float cw = std::min(replies_link_width(ui, label), end - start_x);
             if (cw > C::small_icon * 2 + C::gap && replies_link(ui, ui.id("comment-replies"), {start_x, action_y + (action_h - 24) / 2, cw, 24}, label)) {

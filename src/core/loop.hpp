@@ -75,7 +75,9 @@ namespace lyren {
         int timerfd_;
         int eventfd_;
         bool running_ = false;
-        std::flat_map<int, std::shared_ptr<FdHandler>> watches_;
+        uint32_t dispatching_ = 0;
+        std::flat_map<int, std::unique_ptr<FdHandler>> watches_;
+        std::vector<std::unique_ptr<FdHandler>> dead_watches_;
         std::vector<TimerEntry> timer_heap_;
         std::unordered_map<TimerId, std::move_only_function<void() &>> timers_;
         Clock::time_point armed_deadline_ = Clock::time_point::max();

@@ -100,7 +100,10 @@ add_library(
     src/media/provider.cpp
     src/media/lyrics.cpp)
 target_include_directories(lyren_base PUBLIC src)
-target_link_libraries(lyren_base PUBLIC PkgConfig::MEDIA PRIVATE glaze Threads::Threads PkgConfig::SDBUS)
+target_include_directories(lyren_base SYSTEM PUBLIC ${PIPEWIRE_INCLUDE_DIRS})
+target_link_libraries(lyren_base PUBLIC PkgConfig::MEDIA ${PIPEWIRE_LINK_LIBRARIES} PRIVATE glaze Threads::Threads PkgConfig::SDBUS)
+# PipeWire's pkg-config emits -fno-strict-aliasing -fno-strict-overflow for spa/pod macros; scope them to output.cpp only.
+set_source_files_properties(src/audio/output.cpp PROPERTIES COMPILE_OPTIONS "${PIPEWIRE_CFLAGS_OTHER}")
 target_compile_options(
     lyren_base
     PUBLIC -Wall
@@ -108,9 +111,11 @@ target_compile_options(
            -Wno-missing-field-initializers
            $<$<BOOL:${LYREN_WERROR}>:-Werror>
            --embed-dir=${CMAKE_SOURCE_DIR}/assets
+           $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>
            $<$<COMPILE_LANGUAGE:CXX>:-fcontracts>
-           $<$<COMPILE_LANGUAGE:CXX>:$<IF:$<CONFIG:Debug>,-fcontract-evaluation-semantic=enforce,-fcontract-evaluation-semantic=ignore>>)
-target_link_options(lyren_base PUBLIC -fcontracts)
+           $<$<COMPILE_LANGUAGE:CXX>:$<IF:$<CONFIG:Debug>,-fcontract-evaluation-semantic=enforce,-fcontract-evaluation-semantic=ignore>>
+           $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-fno-trapping-math;-fno-math-errno;-fno-signed-zeros;-ffunction-sections;-fdata-sections>)
+target_link_options(lyren_base PUBLIC -fcontracts $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-Wl,--gc-sections>)
 if(LYREN_NATIVE)
     target_compile_options(lyren_base PUBLIC $<$<OR:$<CONFIG:Release>,$<CONFIG:RelWithDebInfo>>:-march=native>)
 endif()

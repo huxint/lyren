@@ -85,6 +85,7 @@ namespace lyren::audio {
         void on_data(uint64_t req, uint64_t offset, std::span<const std::byte> d);
         void on_done(uint64_t req, long status, std::string error);
         void finish_cached_download(std::unique_lock<std::mutex> lock);
+        size_t pread_at(uint64_t off, void *buf, size_t n);
 
         int fd_ = -1;
         net::Http *http_ = nullptr;
@@ -94,7 +95,10 @@ namespace lyren::audio {
         std::condition_variable cv_;
         Ranges have_;
         uint64_t size_ = unknown;
-        bool closed_ = false, no_ranges_ = false, progressed_ = false, cache_hit_ = false;
+        std::atomic<uint64_t> known_size_{unknown};
+        std::atomic<bool> complete_{false};
+        std::atomic<bool> closed_{false};
+        bool no_ranges_ = false, progressed_ = false, cache_hit_ = false;
         std::atomic<bool> waiting_{false};
         std::string error_;
         net::Http::Id http_id_ = 0; // running request, numbered req_

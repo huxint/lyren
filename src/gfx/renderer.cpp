@@ -97,10 +97,15 @@ namespace lyren::gfx {
             destroy_target(targets_.back().get());
         }
         completed_ = submitted_;
-        for (auto &r : retired_) {
-            r.release();
+        for (const auto &r : retired_staging_) {
+            recycle_staging(r.staging);
         }
-        retired_.clear();
+        retired_staging_.clear();
+        for (const auto &r : retired_textures_) {
+            release_image(r.texture);
+            free_slots_.push_back(r.id);
+        }
+        retired_textures_.clear();
         for (const auto &t : textures_) {
             release_image(t);
         }
@@ -511,12 +516,14 @@ namespace lyren::gfx {
         s.serial = ++submitted_;
         if (uploaded) {
             // The staging chunks now belong to this submission; recycle moderately sized chunks once the GPU finishes.
-            retire([this, chunks = std::move(staging_chunks_)]() mutable {
-                for (auto &st : chunks) {
-                    recycle_staging(st);
+            if (submitted_ == completed_) {
+                release_staging_chunks();
+            } else {
+                for (const auto &st : staging_chunks_) {
+                    retired_staging_.push_back({submitted_, st});
                 }
-            });
-            staging_chunks_.clear();
+                staging_chunks_.clear();
+            }
         } else if (!staging_chunks_.empty()) {
             // Every staged texture was destroyed or discarded before draw(); reclaim the unused host buffers now.
             release_staging_chunks();
@@ -720,7 +727,7 @@ namespace lyren::gfx {
 
     Renderer::Texture Renderer::create_image(uint32_t width, uint32_t height, VkFormat format, VkImageUsageFlags usage) {
         VkDevice dev = ctx_.device;
-        Texture t{.format = format, .width = width, .height = height, .texel = texel_size(format)};
+        Texture t{.format = format, .width = static_cast<uint16_t>(width), .height = static_cast<uint16_t>(height), .texel = static_cast<uint8_t>(texel_size(format))};
         VkImageCreateInfo ici{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
                               .imageType = VK_IMAGE_TYPE_2D,
                               .format = format,
@@ -975,17 +982,11 @@ namespace lyren::gfx {
             return r.tex == id;
         });
         textures_[id] = {};
-        retire([this, t, id] {
+        if (submitted_ == completed_) {
             release_image(t);
             free_slots_.push_back(id);
-        });
-    }
-
-    void Renderer::retire(std::move_only_function<void()> release) {
-        if (submitted_ == completed_) {
-            release();
         } else {
-            retired_.push_back({submitted_, std::move(release)});
+            retired_textures_.push_back({submitted_, t, id});
         }
     }
 
@@ -1004,11 +1005,19 @@ namespace lyren::gfx {
             }
         }
         completed_ = min_pending == UINT64_MAX ? submitted_ : std::max(completed_, min_pending - 1);
-        std::erase_if(retired_, [this](Retired &r) {
+        std::erase_if(retired_staging_, [this](const RetiredStaging &r) {
             if (r.serial > completed_) {
                 return false;
             }
-            r.release();
+            recycle_staging(r.staging);
+            return true;
+        });
+        std::erase_if(retired_textures_, [this](const RetiredTexture &r) {
+            if (r.serial > completed_) {
+                return false;
+            }
+            release_image(r.texture);
+            free_slots_.push_back(r.id);
             return true;
         });
     }

@@ -17,11 +17,21 @@ namespace lyren::gfx {
 
     // Convert complete premultiplied pixels to straight RGBA8 in place for external consumers.
     inline void unpremultiply_rgba(std::span<uint8_t> rgba) {
-        for (size_t i = 0; i + 3 < rgba.size(); i += 4) {
-            if (const uint32_t a = rgba[i + 3]; a > 0 && a < 255) {
-                for (int c = 0; c < 3; ++c) {
-                    rgba[i + c] = static_cast<uint8_t>(std::min<uint32_t>(255, (rgba[i + c] * 255 + a / 2) / a));
-                }
+        static constexpr auto recip = [] {
+            std::array<uint32_t, 256> t{};
+            for (uint32_t a = 1; a < 255; ++a) {
+                t[a] = ((255u << 16) + a - 1) / a;
+            }
+            return t;
+        }();
+        uint8_t *__restrict p = rgba.data();
+        const size_t n = rgba.size() & ~size_t{3};
+        for (size_t i = 0; i < n; i += 4) {
+            if (const uint32_t a = p[i + 3]; a > 0 && a < 255) {
+                const uint32_t k = recip[a];
+                p[i + 0] = static_cast<uint8_t>(std::min<uint32_t>(255u, (p[i + 0] * k + 0x8000u) >> 16));
+                p[i + 1] = static_cast<uint8_t>(std::min<uint32_t>(255u, (p[i + 1] * k + 0x8000u) >> 16));
+                p[i + 2] = static_cast<uint8_t>(std::min<uint32_t>(255u, (p[i + 2] * k + 0x8000u) >> 16));
             }
         }
     }

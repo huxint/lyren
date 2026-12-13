@@ -3,6 +3,9 @@
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/props.h>
+#if defined(__x86_64__)
+#include <xmmintrin.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -25,11 +28,27 @@ namespace lyren::audio {
             SPA_AUDIO_CHANNEL_TFL, SPA_AUDIO_CHANNEL_TFC, SPA_AUDIO_CHANNEL_TFR, SPA_AUDIO_CHANNEL_TRL, SPA_AUDIO_CHANNEL_TRC, SPA_AUDIO_CHANNEL_TRR,
         };
 
-        void clamp_pcm(float *samples, size_t count) {
+        void clamp_pcm(float *__restrict samples, size_t count) {
             for (size_t i = 0; i < count; ++i) {
                 samples[i] = std::clamp(samples[i], -1.f, 1.f);
             }
         }
+
+        // Enables hardware Flush-To-Zero and Denormals-Are-Zero for the realtime DSP callback so decaying
+        // filter tails in EQ and Meter never hit subnormal microcode assists mid-block.
+        struct ScopedFtzDaz {
+#if defined(__x86_64__)
+            unsigned int saved = _mm_getcsr();
+            ScopedFtzDaz() noexcept {
+                _mm_setcsr(saved | 0x8040u);
+            }
+            ~ScopedFtzDaz() noexcept {
+                _mm_setcsr(saved);
+            }
+#endif
+            ScopedFtzDaz(const ScopedFtzDaz &) = delete;
+            ScopedFtzDaz &operator=(const ScopedFtzDaz &) = delete;
+        };
 
         struct PwLock {
             pw_thread_loop *loop;
@@ -583,8 +602,10 @@ namespace lyren::audio {
         const uint64_t w = w_.load(std::memory_order_relaxed);
         const size_t at = w % cap_;
         const size_t first = std::min(frames, cap_ - at) * fmt_.channels;
-        std::copy_n(samples, first, ring_.get() + at * fmt_.channels);
-        std::copy_n(samples + first, frames * fmt_.channels - first, ring_.get());
+        std::memcpy(ring_.get() + at * fmt_.channels, samples, first * sizeof(float));
+        if (const size_t rest = frames * fmt_.channels - first; rest > 0) {
+            std::memcpy(ring_.get(), samples + first, rest * sizeof(float));
+        }
         w_.store(w + frames, std::memory_order_release);
     }
 
@@ -634,6 +655,7 @@ namespace lyren::audio {
     }
 
     void Output::process() {
+        const ScopedFtzDaz no_denormals;
         pw_buffer *b = pw_stream_dequeue_buffer(stream_);
         if (!b) {
             return;
@@ -661,31 +683,34 @@ namespace lyren::audio {
         }
 
         auto advance_played = [&](uint64_t frames) {
-            const double spd = static_cast<double>(speed_.load(std::memory_order_relaxed));
-            const uint64_t delta_fp = static_cast<uint64_t>(std::llround(static_cast<double>(frames) * spd * static_cast<double>(played_scale)));
+            const float spd = speed_.load(std::memory_order_relaxed);
+            const uint64_t delta_fp = spd == 1.f ? frames * played_scale
+                                                 : static_cast<uint64_t>(std::llround(static_cast<double>(frames) * static_cast<double>(spd) * static_cast<double>(played_scale)));
             played_fp_.store(played_fp_.load(std::memory_order_relaxed) + delta_fp, std::memory_order_release);
-            played_ns_.fetch_add(frames * 1000000000 / fmt_.rate, std::memory_order_relaxed);
+            played_ns_.store(played_ns_.load(std::memory_order_relaxed) + frames * 1000000000 / fmt_.rate, std::memory_order_relaxed);
         };
 
         sync_eq();
 
         auto copy_ring = [&](uint64_t r, uint64_t count, float *out, float g) {
+            const float *ring = ring_.get();
             for (uint64_t done = 0; done < count;) {
                 const size_t at = static_cast<size_t>((r + done) % cap_);
                 const size_t run = std::min<size_t>(static_cast<size_t>(count - done), cap_ - at);
-                const float *src = ring_.get() + at * ch;
-                float *dst = out + done * ch;
+                const float *__restrict src = ring + at * ch;
+                float *__restrict dst_p = out + done * ch;
+                const size_t samples = run * ch;
                 if (g == 1.f) {
-                    std::copy_n(src, run * ch, dst);
+                    std::memcpy(dst_p, src, samples * sizeof(float));
                 } else {
-                    std::transform(src, src + run * ch, dst, [g](float sample) {
-                        return sample * g;
-                    });
+                    for (size_t i = 0; i < samples; ++i) {
+                        dst_p[i] = src[i] * g;
+                    }
                 }
                 done += run;
             }
             if (count > 0) {
-                std::copy_n(out + (count - 1) * ch, ch, last_frame_.data());
+                std::memcpy(last_frame_.data(), out + (count - 1) * ch, ch * sizeof(float));
             }
         };
 

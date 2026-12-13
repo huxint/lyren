@@ -134,7 +134,7 @@ namespace lyren::ui {
         float lyric_opacity = 1;
 
         float fs(float base14) const {
-            return base14 * font_size / 14;
+            return base14 * font_size * (1.f / 14.f);
         }
         float radius_s() const {
             return radius * 0.6f;

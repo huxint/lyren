@@ -612,19 +612,21 @@ namespace lyren {
                 Fade appear(p, std::clamp(present, 0.f, 1.f));
                 ui::Enabled there(ui, show_here && present >= 0.5f, 1);
                 const Rect at{x - btn, cy - btn * 0.5f, btn, btn};
-                std::string tip;
+                SmallText<64> tip_buf;
+                std::string_view tip;
                 if (smode == Playback::SleepMode::after_track) {
-                    tip = std::string(lyren::tr("Sleep timer: after current song"));
+                    tip = lyren::tr("Sleep timer: after current song");
                 } else if (smode == Playback::SleepMode::timed) {
                     const double rem_exact = playback_.sleep_remaining();
                     const int rem = rem_exact > 0.0 ? static_cast<int>(std::ceil(rem_exact)) : 0;
-                    tip = lyren::trf("Sleep timer: {}", std::string_view(mmss(rem)));
+                    tip_buf = small_trf<64>("Sleep timer: {}", std::string_view(mmss(rem)));
+                    tip = tip_buf;
                     if (ui.hovering(at) && rem > 0) {
                         const double until_next = rem_exact - static_cast<double>(rem - 1);
                         ui.wake(ui.now + std::clamp(until_next, 0.02, 1.0) + 0.008);
                     }
                 } else {
-                    tip = std::string(lyren::tr("Sleep timer"));
+                    tip = lyren::tr("Sleep timer");
                 }
                 if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 16, active, tip)) {
                     open_sleep_menu(ui, at);

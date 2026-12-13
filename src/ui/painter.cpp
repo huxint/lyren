@@ -222,11 +222,14 @@ namespace lyren::ui {
         if (size <= 0) {
             return;
         }
-        const float raw_x0 = zoom_ == 1 ? snap(r.x + ox_ + (r.w - size / scale_) / 2) : (r.x + ox_ + (r.w - size / scale_) / 2) * scale_;
-        const float raw_y0 = zoom_ == 1 ? snap(r.y + oy_ + (r.h - size / scale_) / 2) : (r.y + oy_ + (r.h - size / scale_) / 2) * scale_;
+        const float fsize = static_cast<float>(size);
+        const float px_x0 = (r.x + ox_) * scale_ + (r.w * scale_ - fsize) * 0.5f;
+        const float px_y0 = (r.y + oy_) * scale_ + (r.h * scale_ - fsize) * 0.5f;
+        const float raw_x0 = zoom_ == 1 ? std::round(px_x0) : px_x0;
+        const float raw_y0 = zoom_ == 1 ? std::round(px_y0) : px_y0;
         const float zx0 = zoom_ == 1 ? raw_x0 : zx_ + (raw_x0 - zx_) * zoom_;
         const float zy0 = zoom_ == 1 ? raw_y0 : zy_ + (raw_y0 - zy_) * zoom_;
-        const float zsz = static_cast<float>(size) * zoom_;
+        const float zsz = fsize * zoom_;
         if (!recording_ && clipped_out(zx0, zy0, zx0 + zsz, zy0 + zsz, 0.f)) {
             return;
         }
@@ -238,7 +241,7 @@ namespace lyren::ui {
             if (!clipped_out(zx0, zy0, zx0 + e.w * zoom_, zy0 + e.h * zoom_, 0.f)) {
                 auto &p = emit_zoomed(gfx::Kind::glyph, raw_x0, raw_y0, e.w, e.h);
                 premul(p.color, color);
-                float inv = 1.f / static_cast<float>(atlas_->size());
+                const float inv = atlas_->inv_size();
                 p.uv[0] = e.x * inv, p.uv[1] = e.y * inv, p.uv[2] = (e.x + e.w) * inv, p.uv[3] = (e.y + e.h) * inv;
                 p.info[1] = atlas_->texture();
             }
@@ -305,6 +308,22 @@ namespace lyren::ui {
             return;
         }
         const bool subpixel = zoom_ == 1.f && px < 24.f;
+        const uint32_t q = text::Atlas::quantize_size(px);
+        std::array<float, 4> fg_premul{};
+        premul(fg_premul, color);
+        std::array<float, 4> wipe_premul{};
+        float wipe_x = 0.f, wipe_half = 0.f;
+        const bool has_wipe = wipe_.has_value();
+        if (has_wipe) {
+            premul(wipe_premul, wipe_->rest);
+            wipe_x = zx_ + ((wipe_->at + ox_) * scale_ - zx_) * zoom_;
+            wipe_half = std::max(0.5f, wipe_->soft * scale_ * zoom_ * 0.5f);
+        }
+        auto &dest = deferring_ ? deferred_ : prims_;
+        dest.reserve(dest.size() + count);
+        const bool has_lifts = !lifts_.empty();
+        size_t lift_idx = 0;
+        uint32_t prev_cluster = 0;
         for (size_t i = 0; i < count; ++i) {
             const auto &g = shaped.glyphs[i];
             const float pen = bx + g.x * px;
@@ -312,17 +331,27 @@ namespace lyren::ui {
                 continue;
             }
             const float whole = std::floor(pen);
-            const int sub = subpixel ? std::min(3, static_cast<int>((pen - whole) * 4)) : 0;
-            const auto &e = atlas_->glyph(g.face, g.gid, px, sub);
+            const int sub = subpixel ? std::min(3, static_cast<int>((pen - whole) * 4.f)) : 0;
+            const auto &e = atlas_->glyph_q(g.face, g.gid, q, sub);
             if (!e.w) {
                 continue;
             }
-            float x0 = whole + e.left, y0 = by - std::round(g.y * px) - e.top, gw = e.w, gh = e.h;
-            if (!lifts_.empty()) {
-                auto l = std::ranges::upper_bound(lifts_, g.cluster, {}, &Lift::from);
-                if (l != lifts_.begin()) {
-                    y0 -= l[-1].dy * scale_;
-                    if (float swell = l[-1].scale; swell != 1) {
+            float x0 = whole + e.left;
+            float y0 = (g.y == 0.f ? by : by - std::round(g.y * px)) - e.top;
+            float gw = e.w, gh = e.h;
+            if (has_lifts) {
+                if (g.cluster < prev_cluster) {
+                    lift_idx = static_cast<size_t>(std::ranges::upper_bound(lifts_, g.cluster, {}, &Lift::from) - lifts_.begin());
+                } else {
+                    while (lift_idx < lifts_.size() && lifts_[lift_idx].from <= g.cluster) {
+                        ++lift_idx;
+                    }
+                }
+                prev_cluster = g.cluster;
+                if (lift_idx > 0) {
+                    const auto &l = lifts_[lift_idx - 1];
+                    y0 -= l.dy * scale_;
+                    if (float swell = l.scale; swell != 1.f) {
                         // The glyph keeps its raster and swells about its centre and the baseline.
                         gw *= swell, gh *= swell;
                         x0 += (e.w - gw) * 0.5f, y0 = by + (y0 - by) * swell;
@@ -331,27 +360,34 @@ namespace lyren::ui {
             }
             const float zx0 = zoom_ == 1.f ? x0 : zx_ + (x0 - zx_) * zoom_;
             const float zy0 = zoom_ == 1.f ? y0 : zy_ + (y0 - zy_) * zoom_;
-            if (clipped_out(zx0, zy0, zx0 + gw * zoom_, zy0 + gh * zoom_, e.color ? 1.f : 0.f)) {
+            const float zw = gw * zoom_, zh = gh * zoom_;
+            if (clipped_out(zx0, zy0, zx0 + zw, zy0 + zh, e.color ? 1.f : 0.f)) {
                 continue;
             }
             if (e.color) {
                 // Emoji keep their own colours and take only the text's alpha, unless they are a silhouette.
-                auto &p = emit_zoomed(gfx::Kind::image, x0, y0, gw, gh);
+                auto &p = dest.emplace_back();
+                p.rect = {zx0, zy0, zw, zh};
+                p.clip = clip_;
                 premul(p.color, style.silhouette ? color : Color{1, 1, 1, color.a});
-                const float cinv = 1.f / static_cast<float>(atlas_->color_size());
-                p.uv[0] = e.x * cinv, p.uv[1] = e.y * cinv, p.uv[2] = (e.x + e.w) * cinv, p.uv[3] = (e.y + e.h) * cinv;
+                const float cinv = atlas_->color_inv_size();
+                p.uv = {e.x * cinv, e.y * cinv, (e.x + e.w) * cinv, (e.y + e.h) * cinv};
+                p.info[0] = static_cast<uint32_t>(gfx::Kind::image);
                 p.info[1] = atlas_->color_texture();
                 continue;
             }
-            const float inv = 1.f / static_cast<float>(atlas_->size());
-            auto &p = emit_zoomed(gfx::Kind::glyph, x0, y0, gw, gh);
-            premul(p.color, color);
-            p.uv[0] = e.x * inv, p.uv[1] = e.y * inv, p.uv[2] = (e.x + e.w) * inv, p.uv[3] = (e.y + e.h) * inv;
+            const float inv = atlas_->inv_size();
+            auto &p = dest.emplace_back();
+            p.rect = {zx0, zy0, zw, zh};
+            p.clip = clip_;
+            p.uv = {e.x * inv, e.y * inv, (e.x + e.w) * inv, (e.y + e.h) * inv};
+            p.color = fg_premul;
+            p.info[0] = static_cast<uint32_t>(gfx::Kind::glyph);
             p.info[1] = atlas_->texture();
-            if (wipe_) {
-                premul(p.color2, wipe_->rest);
-                p.params[0] = zx_ + ((wipe_->at + ox_) * scale_ - zx_) * zoom_;
-                p.params[1] = std::max(0.5f, wipe_->soft * scale_ * zoom_ / 2);
+            if (has_wipe) {
+                p.color2 = wipe_premul;
+                p.params[0] = wipe_x;
+                p.params[1] = wipe_half;
                 p.info[2] = gfx::flag_gradient;
             }
         }
@@ -493,10 +529,16 @@ namespace lyren::ui {
             return utf8::decode(s, i);
         };
         auto is_opening = [](char32_t cp) {
-            return std::u32string_view(U"（([｛{〈《\u300c\u300e【〔〖〘〚“‘").contains(cp);
+            if (cp < 0x80) {
+                return cp == '(' || cp == '[' || cp == '{';
+            }
+            return std::u32string_view(U"（｛〈《\u300c\u300e【〔〖〘〚“‘").contains(cp);
         };
         auto is_closing = [](char32_t cp) {
-            return std::u32string_view(U"，。、；：？！）)]}｝\u300d\u300f》〉】〕〗〙〛”’…").contains(cp);
+            if (cp < 0x80) {
+                return cp == ')' || cp == ']' || cp == '}';
+            }
+            return std::u32string_view(U"，。、；：？！）｝\u300d\u300f》〉】〕〗〙〛”’…").contains(cp);
         };
         auto emit = [&](size_t from, size_t to) {
             if (to <= from || from >= s.size()) {

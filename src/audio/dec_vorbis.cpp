@@ -1,6 +1,7 @@
 #include <vorbis/vorbisfile.h>
 
 #include <algorithm>
+#include <array>
 #include <limits>
 
 #include "audio/decoder.hpp"
@@ -70,15 +71,21 @@ namespace lyren::audio {
                     const size_t src = static_cast<size_t>(vi->channels);
                     float *dst = out + done * ch;
                     if (ch == 2 && src == 2) {
-                        const float *l = pcm[0], *r = pcm[1];
+                        const float *__restrict l = pcm[0], *__restrict r = pcm[1];
+                        float *__restrict out_p = dst;
                         for (long i = 0; i < n; ++i) {
-                            dst[2 * static_cast<size_t>(i)] = l[i];
-                            dst[2 * static_cast<size_t>(i) + 1] = r[i];
+                            out_p[2 * static_cast<size_t>(i)] = l[i];
+                            out_p[2 * static_cast<size_t>(i) + 1] = r[i];
                         }
                     } else {
+                        std::array<const float *, 8> ch_ptr{};
+                        const size_t mapped = std::min(ch, ch_ptr.size());
+                        for (size_t c = 0; c < mapped; ++c) {
+                            ch_ptr[c] = pcm[vorbis_channel(src, std::min(c, src - 1))];
+                        }
                         for (long i = 0; i < n; ++i) {
                             for (size_t c = 0; c < ch; ++c) {
-                                *dst++ = pcm[vorbis_channel(src, std::min(c, src - 1))][i];
+                                *dst++ = (c < mapped ? ch_ptr[c] : pcm[vorbis_channel(src, std::min(c, src - 1))])[i];
                             }
                         }
                     }

@@ -141,11 +141,12 @@ namespace lyren::ui {
         const float neon = band(0.28f, 0.24f), cool = band(0.66f, 0.16f);
         const Lab seed = oklab(hsl(h, 0.7f, 0.5f));
         const float angle = std::atan2(seed.b, seed.a);
+        const float ca = std::cos(angle), sa = std::sin(angle);
         const float lightness = dark ? (0.72f - 0.03f * neon + 0.03f * cool) : (0.50f - 0.04f * neon);
         const float max_chroma = dark ? (0.108f - 0.024f * neon) : (0.142f - 0.028f * neon);
         std::array<float, 3> rgb_lin{};
         for (float chroma = max_chroma; chroma >= 0; chroma -= 0.004f) {
-            rgb_lin = linear_rgb({lightness, chroma * std::cos(angle), chroma * std::sin(angle)});
+            rgb_lin = linear_rgb({lightness, chroma * ca, chroma * sa});
             if (std::ranges::all_of(rgb_lin, [](float v) {
                     return v >= 0 && v <= 1;
                 })) {
@@ -163,11 +164,12 @@ namespace lyren::ui {
             const auto rgb_lin = linear_rgb({lightness, 0.f, 0.f});
             return {gamma(std::clamp(rgb_lin[0], 0.f, 1.f)), gamma(std::clamp(rgb_lin[1], 0.f, 1.f)), gamma(std::clamp(rgb_lin[2], 0.f, 1.f)), 1.f};
         }
-        const float angle = std::atan2(src.b, src.a);
+        const float inv_c = 1.f / src_c;
+        const float dir_a = src.a * inv_c, dir_b = src.b * inv_c;
         const float want_c = std::min(max_c, src_c * 1.35f);
         std::array<float, 3> rgb_lin{};
         for (float chroma = want_c; chroma >= 0; chroma -= 0.004f) {
-            rgb_lin = linear_rgb({lightness, chroma * std::cos(angle), chroma * std::sin(angle)});
+            rgb_lin = linear_rgb({lightness, chroma * dir_a, chroma * dir_b});
             if (std::ranges::all_of(rgb_lin, [](float v) {
                     return v >= 0 && v <= 1;
                 })) {
@@ -257,6 +259,12 @@ namespace lyren::ui {
     }
 
     Theme Theme::mix(const Theme &o, float k) const {
+        if (k <= 0.f) {
+            return *this;
+        }
+        if (k >= 1.f) {
+            return o;
+        }
         Theme t = *this;
         for (auto member : {&Theme::bg, &Theme::surface, &Theme::elevated, &Theme::border, &Theme::text, &Theme::text_dim, &Theme::accent, &Theme::stage_accent, &Theme::danger}) {
             t.*member = (this->*member).mix_oklab(o.*member, k);

@@ -81,13 +81,20 @@ namespace lyren::local {
             return out;
         }
 
+        bool equals_ci(std::string_view a, std::string_view b) {
+            return a.size() == b.size() && std::ranges::equal(a, b, [](unsigned char x, unsigned char y) {
+                       return ascii_fold(x) == ascii_fold(y);
+                   });
+        }
+
         constexpr std::array<std::string_view, 9> sidecar_cover_names{
             "cover.jpg", "cover.jpeg", "cover.png", "cover.webp", "folder.jpg", "folder.png", "front.jpg", "front.png", "album.jpg",
         };
 
         bool is_sidecar_cover_name(std::string_view filename) {
-            const std::string lower = ascii_lower(filename);
-            return std::ranges::contains(sidecar_cover_names, std::string_view{lower});
+            return std::ranges::any_of(sidecar_cover_names, [&](std::string_view name) {
+                return equals_ci(filename, name);
+            });
         }
 
         std::string find_sidecar_cover(const std::filesystem::path &dir) {
@@ -99,7 +106,10 @@ namespace lyren::local {
                 if (ec || !entry.is_regular_file(ec)) {
                     continue;
                 }
-                if (is_sidecar_cover_name(entry.path().filename().string())) {
+                const std::string_view native = entry.path().native();
+                const size_t slash = native.rfind('/');
+                const std::string_view fname = slash == std::string_view::npos ? native : native.substr(slash + 1);
+                if (is_sidecar_cover_name(fname)) {
                     return paths::file_uri(normalize_path(entry.path()));
                 }
             }
@@ -234,8 +244,17 @@ namespace lyren::local {
 
     bool is_supported_audio_file(const std::filesystem::path &path) {
         static constexpr std::array<std::string_view, 9> exts{".flac", ".mp3", ".ogg", ".oga", ".opus", ".m4a", ".mp4", ".aac", ".wav"};
-        const std::string ext = ascii_lower(path.extension().string());
-        return std::ranges::contains(exts, std::string_view{ext});
+        const std::string_view native = path.native();
+        const size_t slash = native.rfind('/');
+        const std::string_view fname = slash == std::string_view::npos ? native : native.substr(slash + 1);
+        const size_t dot = fname.rfind('.');
+        if (dot == std::string_view::npos || dot == 0) {
+            return false;
+        }
+        const std::string_view ext = fname.substr(dot);
+        return std::ranges::any_of(exts, [&](std::string_view candidate) {
+            return equals_ci(ext, candidate);
+        });
     }
 
     static std::optional<Track> read_tags(const std::filesystem::path &path, CoverLookup &covers) {
@@ -833,11 +852,23 @@ namespace lyren::local {
             std::vector<std::string> removed;
             CoverLookup covers{job.cover_dir};
             StringHashSet live_covers;
+            StringHashMap<bool> verified_covers;
             const std::string cover_prefix = job.cover_dir.empty() ? std::string{} : paths::file_uri(job.cover_dir / "");
             auto note_cover = [&](std::string_view cover) {
                 if (job.full && !cover_prefix.empty() && cover.starts_with(cover_prefix)) {
                     live_covers.emplace(paths::expand_user_path(cover).filename().string());
                 }
+            };
+            auto cover_exists = [&](std::string_view cover) -> bool {
+                if (!cover.starts_with("file://")) {
+                    return true;
+                }
+                if (auto it = verified_covers.find(cover); it != verified_covers.end()) {
+                    return it->second;
+                }
+                const bool ok = ::access(paths::expand_user_path(cover).c_str(), F_OK) == 0;
+                verified_covers.emplace(std::string(cover), ok);
+                return ok;
             };
             for (const auto &file : files) {
                 if (aborted()) {
@@ -853,7 +884,7 @@ namespace lyren::local {
                 auto saved = job.known.extract(path);
                 if (saved && saved.mapped().stamp == stamp) {
                     const auto &cover = saved.mapped().cover;
-                    if (cover.empty() ? covers.sidecar(file.parent_path()).empty() : !cover.starts_with("file://") || ::access(paths::expand_user_path(cover).c_str(), F_OK) == 0) {
+                    if (cover.empty() ? covers.sidecar(file.parent_path()).empty() : cover_exists(cover)) {
                         note_cover(cover);
                         continue;
                     }

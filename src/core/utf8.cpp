@@ -3,7 +3,7 @@
 
 namespace lyren::utf8 {
 
-    char32_t decode(std::string_view s, std::size_t &i) {
+    char32_t decode_multibyte(std::string_view s, std::size_t &i) {
         auto b = [&](std::size_t k) {
             return static_cast<unsigned char>(s[k]);
         };

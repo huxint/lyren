@@ -229,7 +229,6 @@ namespace lyren::audio {
         spa_hook registry_listener_{};
         Format fmt_;
         std::atomic<bool> active_{false}, stream_active_{false}, pause_ramp_{false}, drained_state_{false}, drain_delivered_{false}, volume_ready_{false}, stream_error_{false};
-        std::atomic<size_t> waiting_space_{0}; // 0 = not waiting; SIZE_MAX = boundary slot; else minimum ring space
         float volume_ = 1;
         std::atomic<float> gain_{1};
         std::atomic<float> speed_{1.f};
@@ -254,6 +253,7 @@ namespace lyren::audio {
         // Fixed across translation units and compiler tuning; the supported x86-64 targets use 64-byte lines.
         static constexpr size_t cache_line_bytes = 64;
         alignas(cache_line_bytes) std::atomic<uint64_t> w_{0};
+        std::atomic<size_t> waiting_space_{0}; // 0 = not waiting; SIZE_MAX = boundary slot; else minimum ring space
         // A flush is published as (drop_to, flush_base) then a new flush_seq_; the reader applies it before its next read.
         std::atomic<uint64_t> drop_to_{0}, flush_base_{0}, eos_{UINT64_MAX};
         // The completion belongs to the segment that triggered a drain, even after a seek.

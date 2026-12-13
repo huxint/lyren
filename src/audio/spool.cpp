@@ -475,7 +475,12 @@ namespace lyren::audio {
         for (; last != r_.end() && last->first <= e; ++last) {
             b = std::min(b, last->first), e = std::max(e, last->second);
         }
-        r_.insert(r_.erase(it, last), {b, e});
+        if (it != last) {
+            *it = {b, e};
+            r_.erase(it + 1, last);
+        } else {
+            r_.insert(it, {b, e});
+        }
     }
 
     uint64_t Ranges::available(uint64_t off) const {
@@ -522,6 +527,8 @@ namespace lyren::audio {
         }
         s->size_ = static_cast<uint64_t>(st.st_size);
         s->have_.add(0, s->size_);
+        s->known_size_.store(s->size_, std::memory_order_release);
+        s->complete_.store(true, std::memory_order_release);
         return s;
     }
 
@@ -554,6 +561,8 @@ namespace lyren::audio {
         s->fd_ = cfd;
         s->size_ = size;
         s->have_.add(0, size);
+        s->known_size_.store(size, std::memory_order_release);
+        s->complete_.store(true, std::memory_order_release);
         s->cache_hit_ = true;
         return s;
     }
@@ -573,6 +582,8 @@ namespace lyren::audio {
                 s->fd_ = cfd;
                 s->size_ = size;
                 s->have_.add(0, size);
+                s->known_size_.store(size, std::memory_order_release);
+                s->complete_.store(true, std::memory_order_release);
                 s->cache_hit_ = true;
                 log::debug("audio cache hit: {} ({} bytes)", cache_key, s->size_);
                 if (s->on_complete_) {
@@ -648,6 +659,7 @@ namespace lyren::audio {
         std::lock_guard lk(m_);
         if (total && size_ == unknown) {
             size_ = total;
+            known_size_.store(total, std::memory_order_release);
         }
         if (req == req_ && offset != start_) {
             // The server ignored the Range header and sends the whole file; take it as it comes.
@@ -687,6 +699,9 @@ namespace lyren::audio {
         std::unique_lock lk(m_);
         const bool new_bytes = have_.available(offset) < d.size();
         have_.add(offset, offset + d.size());
+        if (size_ != unknown && have_.available(0) == size_) {
+            complete_.store(true, std::memory_order_release);
+        }
         if (req == req_) {
             progressed_ |= new_bytes;
             pos_ = offset + d.size();
@@ -792,6 +807,10 @@ namespace lyren::audio {
         retries_ = 0;
         if (size_ == unknown && status != 206 && start_ == 0 && end_ == unknown) {
             size_ = pos_; // a full non-range response without Content-Length ran to the end
+            known_size_.store(size_, std::memory_order_release);
+            if (have_.available(0) == size_) {
+                complete_.store(true, std::memory_order_release);
+            }
         }
         auto g = have_.gap(read_pos_, size_);
         if (g.first >= g.second) {
@@ -815,28 +834,39 @@ namespace lyren::audio {
         cv_.notify_all();
     }
 
+    size_t Spool::pread_at(uint64_t off, void *buf, size_t n) {
+        ssize_t r;
+        do {
+            r = ::pread(fd_, buf, n, static_cast<off_t>(off));
+        } while (r < 0 && errno == EINTR);
+        if (r < 0) {
+            std::lock_guard err_lk(m_);
+            if (error_.empty()) {
+                error_ = std::format("cache read: {}", std::strerror(errno));
+            }
+            cv_.notify_all();
+            return 0;
+        }
+        return static_cast<size_t>(r);
+    }
+
     size_t Spool::read(uint64_t off, void *buf, size_t n) {
+        if (closed_.load(std::memory_order_acquire)) {
+            return 0;
+        }
+        if (complete_.load(std::memory_order_acquire)) {
+            const uint64_t sz = known_size_.load(std::memory_order_relaxed);
+            return off >= sz ? 0 : pread_at(off, buf, std::min<uint64_t>(n, sz - off));
+        }
         constexpr uint64_t near = 256 << 10;
         std::unique_lock lk(m_);
         for (;;) {
-            if (closed_ || off >= size_) {
+            if (closed_.load(std::memory_order_relaxed) || off >= size_) {
                 return 0;
             }
             if (uint64_t a = have_.available(off)) {
                 lk.unlock();
-                ssize_t r;
-                do {
-                    r = ::pread(fd_, buf, std::min<uint64_t>(n, a), static_cast<off_t>(off));
-                } while (r < 0 && errno == EINTR);
-                if (r < 0) {
-                    std::lock_guard err_lk(m_);
-                    if (error_.empty()) {
-                        error_ = std::format("cache read: {}", std::strerror(errno));
-                    }
-                    cv_.notify_all();
-                    return 0;
-                }
-                return static_cast<size_t>(r);
+                return pread_at(off, buf, std::min<uint64_t>(n, a));
             }
             if (!error_.empty()) {
                 return 0;
@@ -865,16 +895,22 @@ namespace lyren::audio {
     }
 
     uint64_t Spool::size() {
+        if (closed_.load(std::memory_order_acquire)) {
+            return 0;
+        }
+        if (const uint64_t sz = known_size_.load(std::memory_order_acquire); sz != unknown) {
+            return sz;
+        }
         std::unique_lock lk(m_);
         cv_.wait(lk, [&] {
-            return size_ != unknown || closed_ || !error_.empty();
+            return size_ != unknown || closed_.load(std::memory_order_relaxed) || !error_.empty();
         });
-        return size_ == unknown || closed_ ? 0 : size_;
+        return size_ == unknown || closed_.load(std::memory_order_relaxed) ? 0 : size_;
     }
 
     void Spool::close() {
         std::lock_guard lk(m_);
-        closed_ = true;
+        closed_.store(true, std::memory_order_release);
         if (http_id_) {
             http_->cancel(http_id_);
         }
@@ -883,8 +919,7 @@ namespace lyren::audio {
     }
 
     bool Spool::closed() const {
-        std::lock_guard lk(m_);
-        return closed_;
+        return closed_.load(std::memory_order_acquire);
     }
 
     std::string Spool::error() const {

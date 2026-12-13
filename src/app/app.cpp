@@ -1404,7 +1404,7 @@ namespace lyren {
                 break;
         }
         note_input();
-        main_.frames.request();
+        main_.frames.request(e.type == wl::PointerEvent::motion);
     }
 
     void App::on_key(const wl::KeyEvent &e) {

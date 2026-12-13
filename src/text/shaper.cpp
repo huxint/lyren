@@ -54,9 +54,10 @@ namespace lyren::text {
                 size_t k = j;
                 char32_t cp = utf8::decode(text, k);
                 if (!joins_run(cp)) {
-                    // Shown as an emoji: anything from the emoji blocks of plane 1, or a character followed by VS16.
-                    size_t after = k;
-                    bool emoji = (cp >= 0x1f000 && cp < 0x20000) || (after < text.size() && utf8::decode(text, after) == 0xfe0f);
+                    // Shown as an emoji: anything from the emoji blocks of plane 1, or a character followed by VS16 (UTF-8: EF B8 8F).
+                    const bool vs16 = k + 2 < text.size() && static_cast<unsigned char>(text[k]) == 0xef && static_cast<unsigned char>(text[k + 1]) == 0xb8 &&
+                                      static_cast<unsigned char>(text[k + 2]) == 0x8f;
+                    bool emoji = (cp >= 0x1f000 && cp < 0x20000) || vs16;
                     hb_codepoint_t gid = 0;
                     const uint16_t f = !emoji && override_hb && hb_font_get_nominal_glyph(override_hb, cp, &gid) ? override_face : fonts_.face_for(cp, features, emoji);
                     if (chosen && f != face) {
@@ -105,19 +106,20 @@ namespace lyren::text {
             if (start == 0) {
                 out.glyphs.reserve(n + utf8::count(text.substr(j)));
             }
+            const float inv_upem = 1.f / fc.upem;
             for (unsigned g = 0; g < n; ++g) {
-                float y = pos[g].y_offset / fc.upem;
+                float y = static_cast<float>(pos[g].y_offset) * inv_upem;
                 if (has_digit_colon && pos[g].y_offset == 0 && is_digit_colon(info[g].cluster)) {
                     hb_glyph_extents_t c_ext{};
                     if (have_digit_mid && hb_font_get_glyph_extents(fc.hb, info[g].codepoint, &c_ext) && c_ext.height != 0) {
                         const float c_mid = static_cast<float>(c_ext.y_bearing) + 0.5f * static_cast<float>(c_ext.height);
-                        y += std::clamp((digit_mid - c_mid) / fc.upem, 0.f, 0.2f);
+                        y += std::clamp((digit_mid - c_mid) * inv_upem, 0.f, 0.2f);
                     } else {
                         y += 0.07f;
                     }
                 }
-                out.glyphs.push_back({pen + pos[g].x_offset / fc.upem, y, info[g].cluster, static_cast<uint16_t>(info[g].codepoint), face});
-                pen += pos[g].x_advance / fc.upem;
+                out.glyphs.push_back({pen + static_cast<float>(pos[g].x_offset) * inv_upem, y, info[g].cluster, static_cast<uint16_t>(info[g].codepoint), face});
+                pen += static_cast<float>(pos[g].x_advance) * inv_upem;
             }
             i = j;
         }

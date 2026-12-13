@@ -408,17 +408,19 @@ namespace lyren::audio {
                         continue;
                     }
                     const size_t n = std::min(frames - done, frame_size_ - head_);
-                    const INT_PCM *pcm = pcm_.data() + head_ * src_channels_;
-                    auto *dst = out + done * ch;
-                    auto sample = [](INT_PCM x) {
-                        return static_cast<float>(x) / 32768.f;
-                    };
-                    if (src_channels_ == ch) {
-                        std::transform(pcm, pcm + n * ch, dst, sample);
+                    const size_t src_ch = src_channels_;
+                    const INT_PCM *__restrict pcm = pcm_.data() + head_ * src_ch;
+                    float *__restrict dst = out + done * ch;
+                    constexpr float scale = 1.f / 32768.f;
+                    if (src_ch == ch) {
+                        const size_t total = n * ch;
+                        for (size_t i = 0; i < total; ++i) {
+                            dst[i] = static_cast<float>(pcm[i]) * scale;
+                        }
                     } else {
                         for (size_t i = 0; i < n; ++i) {
                             for (size_t c = 0; c < ch; ++c) {
-                                dst[i * ch + c] = sample(pcm[i * src_channels_ + std::min(c, src_channels_ - 1)]);
+                                dst[i * ch + c] = static_cast<float>(pcm[i * src_ch + std::min(c, src_ch - 1)]) * scale;
                             }
                         }
                     }

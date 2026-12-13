@@ -771,8 +771,8 @@ TEST_CASE("Vulkan staging allocates from empty, compacts evicted textures while 
         .rect = {0, 0, 64, 64},
         .clip = {0, 0, 320, 240},
         .uv = {0, 0, 1, 1},
-        .color = {1, 1, 1, 1},
         .info = {static_cast<uint32_t>(gfx::Kind::image), kept, 0, 0},
+        .color = {1, 1, 1, 1},
     };
     bool captured = false;
     g.renderer.capture_next(*target, [&](const uint8_t *bgra, uint32_t width, uint32_t) {
@@ -906,8 +906,8 @@ TEST_CASE("clearing image cache mid-frame defers Vulkan texture destruction unti
         .rect = {0, 0, 64, 64},
         .clip = {0, 0, 320, 240},
         .uv = {0, 0, 1, 1},
-        .color = {1, 1, 1, 1},
         .info = {static_cast<uint32_t>(gfx::Kind::image), entry.tex, 0, 0},
+        .color = {1, 1, 1, 1},
     };
     images.clear();
 
