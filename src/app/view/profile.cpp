@@ -213,32 +213,57 @@ namespace lyren {
         // the rounded page sheet.
         const Rect clip = ui.clip();
         const float corner = t.radius_sheet();
-        if (const float scroll_fade = 1 - smooth01(off / 200); scroll_fade > 0.01f) {
+        Rect bg_band{};
+        float bg_aspect = 16.f / 9.f;
+        bool has_bg = false;
+        const float bg_fade = 1 - smooth01(off / 200);
+        if (bg_fade > 0.01f) {
             const float shift = std::min(off * 0.22f, 44.f);
             const float full_h = header_h_ > 0 ? header_h_ + tabs_h : 228.f;
             const float wash_h = std::max(0.f, full_h - shift);
             const Rect band{clip.x, clip.y, clip.w, wash_h};
             const float rad = std::min(corner, wash_h / 2);
-            const auto *image = who.background.empty() ? nullptr : &images_.get(who.background, 128, true);
+            const auto *image = who.background.empty() ? nullptr : &images_.picture(who.background, static_cast<uint32_t>(std::max(1.f, band.w * p.scale())));
             if (image && image->ready && wash_h > 0) {
+                const float aspect = static_cast<float>(image->w) / static_cast<float>(std::max(image->h, 1u));
+                bg_band = band;
+                bg_aspect = aspect;
+                has_bg = true;
                 {
-                    Fade wash(p, ui.progress(image->ready_at, 480, ease::standard) * (t.dark ? 0.30f : 0.17f) * scroll_fade);
-                    const float aspect = static_cast<float>(image->w) / static_cast<float>(std::max(image->h, 1u));
+                    Fade wash(p, ui.progress(image->ready_at, 480, ease::standard) * (t.dark ? 0.42f : 0.24f) * bg_fade);
                     Rect uv = cover_uv(aspect, band.w / full_h);
                     uv.y += uv.h * (shift / full_h);
                     uv.h *= wash_h / full_h;
                     p.image(band, image->tex, rad, white, uv);
                 }
-                p.gradient(band, t.surface.with_alpha(0.06f), t.surface, rad);
+                p.gradient(band, t.surface.with_alpha(0.14f), t.surface, rad);
             } else if (!image && wash_h > 0) {
                 const float hue = who.avatar.empty() ? -1 : cover_hue(who.avatar, (compact_ ? face_compact : face_wide) * p.scale());
                 const ui::Color tint = hue >= 0 ? ui::hsl(hue, 0.5f, 0.5f) : t.accent;
-                p.gradient(band, tint.with_alpha((t.dark ? 0.10f : 0.055f) * scroll_fade), tint.with_alpha(0), rad);
+                p.gradient(band, tint.with_alpha((t.dark ? 0.10f : 0.055f) * bg_fade), tint.with_alpha(0), rad);
             }
         }
         // What the head and tabs remember belongs to this visit: a press, a count mid-roll or the tab mark does not
         // carry over to whoever's page comes next.
         ui.push_id(ui.id(visit_));
+        auto interact_bg = [&](float limit_bottom) {
+            if (!has_bg || bg_fade <= 0.25f) {
+                return;
+            }
+            const Rect area{bg_band.x, bg_band.y, bg_band.w, std::min(bg_band.bottom(), limit_bottom) - bg_band.y};
+            if (area.h <= 0) {
+                return;
+            }
+            const auto it = ui.interact(ui.id("profile-bg"), area);
+            if (it.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+            if (it.right_clicked) {
+                shell_.dialogs.picture_menu(ui, it.px, it.py, who.background);
+            } else if (it.clicked) {
+                shell_.dialogs.show_picture(ui, who.background, bg_aspect);
+            }
+        };
         {
             const float prev_latch = header_h_ > 0 ? std::max(0.f, header_h_ - (sticky_h - tabs_h)) : 0.f;
             const float head_a = header_h_ > 0 ? 1 - smooth01((off - (prev_latch - 48.f)) / 42.f) : 1.f;
@@ -255,6 +280,7 @@ namespace lyren {
             return ui.end_scroll();
         }
         if (social_.sections(card).empty()) {
+            interact_bg(bg_band.bottom());
             // A platform that tells nothing more about its listeners.
             const Rect rest{body.x, r.y + header_h_ - off, body.w, std::max(r.h - header_h_, 240.f)};
             if (!page_status(ui, rest, page->loading, page->error, false)) {
@@ -280,6 +306,7 @@ namespace lyren {
         p.rect({x0, strip_bottom - 1, std::max(0.f, x1 - x0), 1}, t.line(0.8f + 0.2f * pinned));
         const float tab_h = std::lerp(tabs_h, 46.f, pinned);
         tabs(ui, {body.x, strip_bottom - tab_h, body.w, tab_h}, page);
+        interact_bg(strip_bottom - tab_h);
         ui.pop_id();
         ui.push_clip({clip.x, strip_bottom, clip.w, std::max(0.f, clip.bottom() - strip_bottom)});
         float height = 0;
@@ -365,6 +392,13 @@ namespace lyren {
                     items.push_back({"link", std::string(lyren::tr("Copy link")), [&ui, link = std::move(link)] {
                                          ui.copy = link;
                                          ui.toast(std::string(lyren::tr("Link copied")), "copy");
+                                     }});
+                }
+                if (!who.background.empty()) {
+                    items.push_back({"image", std::string(lyren::tr("View background")), [this, &ui, url = who.background] {
+                                         const auto &e = images_.picture(url, 1024);
+                                         const float ratio = e.ready && e.h > 0 ? static_cast<float>(e.w) / static_cast<float>(e.h) : 16.f / 9.f;
+                                         shell_.dialogs.show_picture(ui, url, ratio);
                                      }});
                 }
                 // The menu outlives a turn of the page: it refreshes the visit it was opened on, or nothing.
