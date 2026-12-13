@@ -53,16 +53,25 @@ namespace lyren::kugou {
         Task<Result<std::vector<std::pair<std::string, std::string>>>> artist_intro(std::string id) override;
         Task<Result<CommentPage>> comments(Subject subject, std::string id, bool hot, int page, std::string cursor) override;
         Task<Result<CommentPage>> comment_replies(Subject subject, std::string id, std::string root, int page, std::string cursor) override;
+        Task<Result<std::string>> post_comment(Subject subject, std::string id, std::string content, std::string reply = {}, std::string root = {}) override;
+        Task<Result<void>> delete_comment(Subject subject, std::string id, std::string comment) override;
+        Task<Result<std::vector<Track>>> similar(std::string id) override;
+        Task<Result<std::vector<Track>>> fm() override;
+        Task<Result<void>> fm_trash(Track track) override;
         Task<Result<std::pair<Card, std::vector<Card>>>> user_playlists(std::string uid) override;
         Task<Result<std::vector<std::string>>> liked_ids(std::string uid) override;
         Task<Result<void>> like(Track track, bool on) override;
         Task<Result<std::vector<Card>>> collected_playlists() override;
+        Task<Result<void>> collect_playlist(std::string id, bool on) override;
+        Task<Result<void>> reorder_playlist(std::string id, std::vector<Track> tracks) override;
         Task<Result<Card>> create_playlist(std::string name, bool hidden) override;
         Task<Result<void>> rename_playlist(std::string id, std::string name) override;
         Task<Result<void>> delete_playlist(std::string id) override;
         using Provider::edit_playlist;
         Task<Result<void>> edit_playlist(std::string id, std::vector<Track> tracks, bool add) override;
         Task<Result<std::vector<Track>>> daily_songs();
+        Task<Result<std::vector<Dislike>>> dislikes(DislikeKind kind);
+        Task<Result<void>> set_dislike(Dislike item, bool on);
 
     private:
         Task<Result<Track>> song_detail(std::string hash, uint64_t album_id = 0);
@@ -70,11 +79,23 @@ namespace lyren::kugou {
             std::string hash;
             uint64_t fileid = 0;
         };
+        struct PlaylistSnapshot {
+            int list_ver = 0;
+            std::vector<PlaylistEntry> entries;
+        };
+        struct CommentTarget {
+            std::string code, childrenid, mixsongid, schash;
+        };
         Task<Result<std::string>> resolve_liked_list_id();
         Task<Result<std::string>> resolve_album_id(std::string_view id);
+        Task<Result<std::string>> resolve_playlist_gid(std::string_view id);
+        Task<Result<CommentTarget>> resolve_comment_target(Subject subject, std::string_view id, bool need_song_ids);
+        Task<Result<std::string>> resolve_song_mixsongid(std::string hash);
+        Task<Result<PlaylistSnapshot>> account_playlist_snapshot(std::string_view listid);
         Task<Result<std::vector<PlaylistEntry>>> account_playlist_entries(std::string_view listid);
         Task<Result<std::vector<Track>>> metadata(std::span<const std::string> hashes, uint64_t album_id = 0);
         Task<Result<Batch>> song_page(std::string url, Params query, int offset, int limit, std::string album_id = {});
+        StringHashMap<std::string> playlist_gids_;
         std::string liked_list_id_;
         uint64_t liked_session_gen_ = 0;
         std::string square_category_;

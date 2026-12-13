@@ -13,6 +13,8 @@ namespace lyren::kugou {
     inline constexpr std::string_view login_salt = "NVPh5oo715z5DIWAeQlhMDsWXXQV4hwt";
 
     std::string sign(const Params &query, std::string_view body, std::string_view salt);
+    std::string params_key(const Params &common, std::string_view data);
+    Result<std::string> rsa_encrypt(std::string_view plain, bool upper = false, bool raw = false);
     net::Request request(std::string url, const Params &query = {}, std::optional<std::string> body = {}, std::string_view salt = {}, std::vector<std::string> headers = {},
                          std::string_view content_type = "application/json");
     Result<std::string> decrypt_cloud_response(std::string_view body, std::string_view secret);

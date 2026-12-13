@@ -26,7 +26,9 @@ namespace lyren::kugou {
         using json::Value;
 
         constexpr std::string_view square_url = "http://www2.kugou.kugou.com/yueku/v9/special/getSpecial";
-        constexpr std::string_view comment_code = "fc4be23b4e972707f36b8a828a93ba8a";
+        constexpr std::string_view song_comment_code = "fc4be23b4e972707f36b8a828a93ba8a";
+        constexpr std::string_view album_comment_code = "94f1792ced1df89aa68a7939eaf2efca";
+        constexpr std::string_view playlist_comment_code = "ca53b96fe5a1d9c22d71c8f522ef7c4f";
 
         std::string hash_id(std::string value) {
             if (value.size() != 32 || !std::ranges::all_of(value, [](unsigned char c) {
@@ -55,6 +57,36 @@ namespace lyren::kugou {
             uint64_t out = 0;
             const auto [end, ec] = std::from_chars(value.data(), value.data() + value.size(), out);
             return ec == std::errc{} && end == value.data() + value.size() ? out : 0;
+        }
+
+        double ms_number(const Value &v) {
+            if (auto p = v.get_if<double>()) {
+                return *p;
+            }
+            if (auto p = v.get_if<int64_t>()) {
+                return static_cast<double>(*p);
+            }
+            if (auto s = v.get_if<std::string>()) {
+                return static_cast<double>(parse_uint64(*s));
+            }
+            return 0.0;
+        }
+
+        void apply_climax(Stream &stream, std::string_view reply) {
+            auto parsed = parse_json(reply);
+            if (!parsed) {
+                return;
+            }
+            const auto rows = array(field(*parsed, "data"));
+            if (rows.empty()) {
+                return;
+            }
+            const double from = ms_number(field(rows.front(), "start_time")) / 1000.0;
+            const double to = ms_number(field(rows.front(), "end_time")) / 1000.0;
+            if (from >= 0 && to > from) {
+                stream.highlight_from = from;
+                stream.highlight_to = to;
+            }
         }
 
         Result<std::string_view> account_list_id(std::string_view id) {
@@ -116,6 +148,7 @@ namespace lyren::kugou {
             track.source = Source::kugou;
             track.id = hash_id(text(audio, "hash"));
             track.mid = text(audio, "audio_id");
+            track.media = text(field(row, "base"), "album_audio_id");
             track.title = text(row, "songname");
             track.artist = text(row, "author_name");
             track.album_id = text(album, "album_id");
@@ -193,7 +226,7 @@ namespace lyren::kugou {
                     .cover = text(row, "imgurl"),
                     .count = count(field(row, "songcount")),
                     .count_kind = Card::Count::songs,
-                    .commentable = false};
+                    .commentable = true};
         }
 
         Card artist_card(const Value &row) {
@@ -217,7 +250,7 @@ namespace lyren::kugou {
                     .cover = text(first(row, {"img", "imgurl"})),
                     .count = count(field(row, "songcount")),
                     .count_kind = field(row, "songcount").is_null() ? Card::Count::none : Card::Count::songs,
-                    .commentable = false};
+                    .commentable = true};
         }
 
         Result<void> continue_page(Batch &batch, int offset, int limit, size_t raw_rows) {
@@ -245,12 +278,16 @@ namespace lyren::kugou {
             return hashes;
         }
 
-        Result<CommentPage> parse_comments(std::string_view body, int page, int page_size, bool replies) {
+        Result<CommentPage> parse_comments(std::string_view body, int page, int page_size, bool replies, std::string_view self_uid = {}) {
             auto parsed = parse_response(body);
             if (!parsed) {
                 return std::unexpected(parsed.error());
             }
             const auto &rows = field(*parsed, "list");
+            const int total_count = count(field(*parsed, "count"), -1);
+            if (rows.is_null() && (replies || total_count == 0)) {
+                return CommentPage{.total = 0, .more = false};
+            }
             if (!rows.is_array()) {
                 return std::unexpected("KuGou Music returned an incomplete comment list");
             }
@@ -258,7 +295,9 @@ namespace lyren::kugou {
             result.comments.reserve(rows.size());
             for (const auto &row : array(rows)) {
                 Comment comment;
-                comment.id = text(row, "id");
+                const auto raw_id = text(row, "id");
+                const auto tid = text(row, "tid");
+                comment.id = replies && !tid.empty() && tid != raw_id ? tid + ':' + raw_id : raw_id;
                 comment.user = text(row, "user_name");
                 comment.avatar = text(row, "user_pic");
                 comment.text = text(row, "content");
@@ -267,6 +306,7 @@ namespace lyren::kugou {
                 comment.reply_user = text(row, "puser");
                 comment.likes = count(field(field(row, "like"), "likenum"));
                 comment.replies = count(field(row, "reply_num"));
+                comment.owned = !self_uid.empty() && text(row, "user_id") == self_uid;
                 if (auto images = array(field(row, "images")); !images.empty()) {
                     comment.image = text(images.front(), "url");
                 }
@@ -277,7 +317,7 @@ namespace lyren::kugou {
                         comment.text.replace(at, tag.size(), name);
                     }
                 }
-                if (comment.id.empty()) {
+                if (raw_id.empty()) {
                     return std::unexpected("KuGou Music returned an incomplete comment");
                 }
                 result.comments.push_back(std::move(comment));
@@ -402,20 +442,33 @@ namespace lyren::kugou {
         capabilities.search = {true, true, true, true};
         capabilities.toplists = true;
         capabilities.square = true;
+        capabilities.radio = true;
+        capabilities.radio_dislike = true;
+        capabilities.similar = true;
         capabilities.artist_intro = true;
         capabilities.library = true;
         capabilities.likes = true;
         capabilities.playlist_edit = true;
+        capabilities.playlist_order = true;
         capabilities.private_playlists = true;
-        capabilities.comments = {true, false, false};
+        capabilities.collect_playlists = true;
+        capabilities.comments = {true, true, true};
         capabilities.comment_sort = true;
         capabilities.comment_replies = true;
+        capabilities.comment_post = true;
+        capabilities.comment_delete = true;
         capabilities.qr_login = true;
         reload_after_edit = true;
         release_categories[0] = {{"1", "Chinese"}, {"2", "Western"}, {"4", "Korea"}, {"5", "Japan"}};
         release_categories[1] = {{"1", "Chinese"}, {"2", "Western"}, {"4", "Korea"}, {"5", "Japan"}};
         features.daily.songs = [this] {
             return daily_songs();
+        };
+        features.exclusions.list = [this](DislikeKind kind) {
+            return dislikes(kind);
+        };
+        features.exclusions.set = [this](Dislike item, bool on) {
+            return set_dislike(std::move(item), on);
         };
     }
 
@@ -436,6 +489,42 @@ namespace lyren::kugou {
                                  true);
     }
 
+    // Returning true from visit stops after the requested row. Both reads use the same pagination checks.
+    static Task<Result<bool>> visit_playlists(Client &client, auto visit) {
+        co_await ok(co_await client.ensure_account());
+        StringHashSet ids;
+        int total = -1, version = 0;
+        for (int page = 1; page <= 100; ++page) {
+            auto parsed = co_await ok(co_await playlist_page(client, page, 100));
+            const auto &data = field(parsed, "data"), &rows = first(data, {"info", "list"});
+            const int current_total = count(first(data, {"total", "count"}), -1);
+            if (page == 1) {
+                total = current_total;
+                version = count(field(data, "total_ver"));
+            }
+            if (total != current_total) {
+                co_return std::unexpected("KuGou Music library changed while loading; refresh it");
+            }
+            const size_t received = ids.size() + rows.size();
+            if (!rows.is_array() || (total >= 0 && (received > static_cast<size_t>(total) || (rows.empty() && received < static_cast<size_t>(total))))) {
+                co_return std::unexpected("KuGou Music returned an incomplete account library");
+            }
+            for (const auto &row : array(rows)) {
+                auto id = text(first(row, {"listid", "list_id"}));
+                if (id.empty() || !ids.insert(id).second) {
+                    co_return std::unexpected("KuGou Music returned an incomplete account library");
+                }
+                if (visit(row, id, version)) {
+                    co_return true;
+                }
+            }
+            if (total >= 0 ? received == static_cast<size_t>(total) : rows.size() < 100) {
+                co_return false;
+            }
+        }
+        co_return false;
+    }
+
     Task<Result<Account>> Kugou::account() {
         co_await ok(co_await client.ensure_account());
         (void)co_await ok(co_await playlist_page(client, 1, 1));
@@ -447,6 +536,7 @@ namespace lyren::kugou {
         ++client.session_gen;
         liked_list_id_.clear();
         liked_session_gen_ = 0;
+        playlist_gids_.clear();
         for (auto name : {"userid", "token", "nickname", "avatar"}) {
             client.session.erase(name);
         }
@@ -746,10 +836,23 @@ namespace lyren::kugou {
             url = "https://gateway.kugou.com/tracker/v5/url";
             router = {};
         }
-        auto reply = co_await ok(co_await client.send(request(std::move(url), query, {}, android_salt, client.headers(query, router))));
+        std::vector<Task<Result<std::string>>> stream_tasks;
+        stream_tasks.reserve(2);
+        stream_tasks.push_back(client.send(request(std::move(url), query, {}, android_salt, client.headers(query, router))));
+        const std::string canonical_hash = hash_id(track.id);
+        stream_tasks.push_back(
+            client.send(request(std::format("https://expendablekmrcdn.kugou.com/v1/audio_climax/audio?data={}",
+                                            encoding::url_encode(json::write(Value::array_t{Value{{"hash", canonical_hash.empty() ? track.id : canonical_hash}}})))),
+                        net::Retry::never));
+        auto stream_replies = co_await when_all(std::move(stream_tasks));
+        auto reply = co_await ok(std::move(stream_replies[0]));
         auto full = co_await ok(parse_json(reply));
         if (json::number(field(full, "status")) != 2) {
-            co_return parse_stream_value(std::move(full), false, granted);
+            auto stream = co_await ok(parse_stream_value(std::move(full), false, granted));
+            if (stream_replies[1]) {
+                apply_climax(stream, *stream_replies[1]);
+            }
+            co_return stream;
         }
         // The service uses status=2 for a denied full track. Only request a preview
         // when the service actually supplies its playable interval; this does not grant full playback.
@@ -766,7 +869,11 @@ namespace lyren::kugou {
         query["IsFreePart"] = "1";
         query["key"] = crypto::md5_hex(query.at("hash") + "57ae12eb6890223e355ccfcb74edf70d" + query.at("appid") + query.at("mid") + (logged_in() ? client.get("userid") : "0"));
         auto preview = co_await ok(co_await client.send(request("https://gateway.kugou.com/v5/url", query, {}, android_salt, client.headers(query, "trackercdn.kugou.com"))));
-        co_return parse_stream(preview, true, "128");
+        auto stream = co_await ok(parse_stream(preview, true, "128"));
+        if (stream_replies[1]) {
+            apply_climax(stream, *stream_replies[1]);
+        }
+        co_return stream;
     }
 
     Task<Result<std::vector<LyricLine>>> Kugou::lyrics(Track track) {
@@ -822,9 +929,9 @@ namespace lyren::kugou {
         co_return batch;
     }
 
-    Task<Result<std::vector<Kugou::PlaylistEntry>>> Kugou::account_playlist_entries(std::string_view listid) {
+    Task<Result<Kugou::PlaylistSnapshot>> Kugou::account_playlist_snapshot(std::string_view listid) {
         co_await ok(co_await client.ensure_account());
-        std::vector<PlaylistEntry> entries;
+        PlaylistSnapshot snapshot;
         std::unordered_set<std::string> seen_pages;
         int received = 0, total = -1;
         for (int page = 1; page <= 100; ++page) {
@@ -847,6 +954,7 @@ namespace lyren::kugou {
             const int current_total = count(first(data, {"count", "total"}), -1);
             if (page == 1) {
                 total = current_total;
+                snapshot.list_ver = count(first(data, {"list_ver", "ver"}));
             }
             if (total != current_total) {
                 co_return std::unexpected("KuGou Music playlist changed while loading; refresh it");
@@ -864,13 +972,19 @@ namespace lyren::kugou {
             }
             const auto row_list = array(rows);
             for (size_t i = 0; i < batch.size(); ++i) {
-                entries.push_back({std::move(batch[i]), parse_uint64(text(first(row_list[i], {"fileid", "file_id"})))});
+                snapshot.entries.push_back({std::move(batch[i]), parse_uint64(text(first(row_list[i], {"fileid", "file_id"})))});
             }
             if ((total >= 0 && received == total) || (total < 0 && rows.size() < 300)) {
                 break;
             }
         }
-        co_return entries;
+        co_return snapshot;
+    }
+
+    Task<Result<std::vector<Kugou::PlaylistEntry>>> Kugou::account_playlist_entries(std::string_view listid) {
+        co_return (co_await account_playlist_snapshot(listid)).transform([](PlaylistSnapshot snapshot) {
+            return std::move(snapshot.entries);
+        });
     }
 
     Task<Result<std::string>> Kugou::resolve_album_id(std::string_view id) {
@@ -1145,6 +1259,7 @@ namespace lyren::kugou {
             result.artist = songs.front().artist;
             result.artist_id = songs.front().artist_id;
         }
+        result.thread = album_id;
         result.tracks = std::move(songs);
         co_return result;
     }
@@ -1190,44 +1305,208 @@ namespace lyren::kugou {
     }
 
     Task<Result<std::vector<std::pair<std::string, std::string>>>> Kugou::artist_intro(std::string id) {
+        if (!numeric_id(id)) {
+            co_return std::unexpected("Invalid KuGou Music artist ID");
+        }
+        client.ensure_mid();
+        auto query = client.common();
+        auto hdrs = client.headers(query, "openapi.kugou.com");
+        hdrs.emplace_back("kg-tid: 36");
+        if (auto reply = co_await client.send(request("https://gateway.kugou.com/kmr/v3/author", query, json::write(Value{{"author_id", id}}), android_salt, std::move(hdrs)))) {
+            if (auto parsed = parse_response(*reply)) {
+                const auto &data = response_data(*parsed);
+                std::vector<std::pair<std::string, std::string>> out;
+                for (const auto &sec : array(field(data, "long_intro"))) {
+                    if (auto content = trimmed(text(sec, "content")); !content.empty()) {
+                        out.emplace_back(trimmed(text(sec, "title")), std::move(content));
+                    }
+                }
+                if (!out.empty()) {
+                    co_return out;
+                }
+                if (auto raw = trimmed(text(data, "intro")); !raw.empty()) {
+                    co_return std::vector<std::pair<std::string, std::string>>{{"", std::move(raw)}};
+                }
+            }
+        }
         auto parsed = co_await ok(parse_response(co_await ok(co_await client.send(request("http://mobiles.kugou.com/api/v5/singer/info", {{"singerid", std::move(id)}})))));
-        const auto raw = text(first(response_data(parsed), {"profile", "intro"}));
-        co_return std::vector<std::pair<std::string, std::string>>{{"", std::string(trim(raw))}};
+        co_return std::vector<std::pair<std::string, std::string>>{{"", trimmed(text(first(response_data(parsed), {"profile", "intro"})))}};
+    }
+
+    Task<Result<std::string>> Kugou::resolve_song_mixsongid(std::string hash) {
+        hash = hash_id(std::move(hash));
+        if (hash.empty()) {
+            co_return std::unexpected("Invalid KuGou Music song hash");
+        }
+        auto track = co_await ok(co_await song_detail(hash));
+        if (parse_uint64(track.media)) {
+            co_return std::move(track.media);
+        }
+        client.ensure_mid();
+        auto query = client.common();
+        Value body{{"appid", 1005},
+                   {"area_code", "1"},
+                   {"behavior", "play"},
+                   {"clientver", 20489},
+                   {"need_hash_offset", 1},
+                   {"relate", 1},
+                   {"support_verify", 1},
+                   {"resource", Value::array_t{Value{{"type", "audio"}, {"page_id", 0}, {"hash", lower_hash(hash)}, {"album_id", parse_uint64(track.album_id)}}}},
+                   {"qualities", Value::array_t{"128", "320", "flac", "high"}}};
+        auto parsed = co_await ok(parse_response(co_await ok(co_await client.send(
+            request("https://gateway.kugou.com/v2/get_res_privilege/lite", query, json::write(body), android_salt, client.headers(query, "media.store.kugou.com"))))));
+        const auto rows = array(field(parsed, "data"));
+        auto mixsongid = rows.empty() ? std::string{} : text(rows.front(), "album_audio_id");
+        if (!parse_uint64(mixsongid)) {
+            co_return std::unexpected("KuGou Music returned no audio ID for this song");
+        }
+        co_return mixsongid;
+    }
+
+    Task<Result<std::string>> Kugou::resolve_playlist_gid(std::string_view id) {
+        if (id.starts_with("top:")) {
+            co_return std::unexpected("KuGou Music comments are not available for charts");
+        }
+        if (id.starts_with("collection_")) {
+            co_return std::string(id);
+        }
+        if (auto it = playlist_gids_.find(id); it != playlist_gids_.end()) {
+            co_return it->second;
+        }
+        std::string gid;
+        if (id.starts_with("account:")) {
+            const auto listid = co_await ok(account_list_id(id));
+            const bool found = co_await ok(co_await visit_playlists(client, [&](const Value &row, std::string_view row_id, int) {
+                if (row_id != listid) {
+                    return false;
+                }
+                if (count(field(row, "is_pri")) != 0 || count(field(row, "is_def")) == 2) {
+                    return true;
+                }
+                gid = text(row, "list_create_gid");
+                if (gid.empty()) {
+                    const auto suid = text(row, "list_create_userid"), slid = text(row, "list_create_listid");
+                    if (parse_uint64(suid) && parse_uint64(slid)) {
+                        gid = std::format("collection_3_{}_{}_0", suid, slid);
+                    }
+                }
+                return true;
+            }));
+            if (!found || gid.empty()) {
+                co_return std::unexpected("KuGou Music comments are unavailable for this playlist");
+            }
+        } else {
+            if (!numeric_id(id)) {
+                co_return std::unexpected("Invalid KuGou Music playlist ID");
+            }
+            auto parsed =
+                co_await ok(parse_response(co_await ok(co_await client.send(request("http://mobilecdnbj.kugou.com/api/v3/special/info", {{"specialid", std::string(id)}})))));
+            const auto &data = response_data(parsed);
+            gid = text(data, "global_collection_id");
+            if (gid.empty()) {
+                const auto suid = text(data, "suid"), slid = text(data, "slid");
+                if (parse_uint64(suid) && parse_uint64(slid)) {
+                    gid = std::format("collection_3_{}_{}_0", suid, slid);
+                }
+            }
+            if (gid.empty()) {
+                co_return std::unexpected("KuGou Music comments are unavailable for this playlist");
+            }
+        }
+        if (playlist_gids_.size() >= 256) {
+            playlist_gids_.clear();
+        }
+        playlist_gids_[std::string(id)] = gid;
+        co_return gid;
+    }
+
+    Task<Result<Kugou::CommentTarget>> Kugou::resolve_comment_target(Subject subject, std::string_view id, bool for_write) {
+        if (subject == Subject::album) {
+            auto album_id = co_await ok(co_await resolve_album_id(id));
+            co_return CommentTarget{std::string(album_comment_code), album_id, {}, {}};
+        }
+        if (subject == Subject::playlist) {
+            auto gid = co_await ok(co_await resolve_playlist_gid(id));
+            co_return CommentTarget{std::string(playlist_comment_code), gid, {}, {}};
+        }
+        if (subject != Subject::song) {
+            co_return std::unexpected("KuGou Music comments are not supported here");
+        }
+        std::string hash = hash_id(std::string(id));
+        if (hash.empty()) {
+            co_return std::unexpected("Invalid KuGou Music song hash");
+        }
+        if (!for_write) {
+            co_return CommentTarget{std::string(song_comment_code), {}, {}, hash};
+        }
+        auto mixsongid = co_await ok(co_await resolve_song_mixsongid(hash));
+        Params query{{"dfid", client.get("dfid").empty() ? "0" : client.get("dfid")},
+                     {"mid", client.get("mid")},
+                     {"clienttime", std::to_string(unix_timestamp())},
+                     {"uuid", "-"},
+                     {"appid", "1005"},
+                     {"clientver", "20489"},
+                     {"mixsongid", mixsongid},
+                     {"need_show_image", "1"},
+                     {"p", "1"},
+                     {"pagesize", "1"},
+                     {"show_classify", "0"},
+                     {"show_hotword_list", "0"},
+                     {"extdata", "0"},
+                     {"code", std::string(song_comment_code)}};
+        auto parsed = co_await ok(parse_response(co_await ok(co_await client.send(request("https://gateway.kugou.com/mcomment/v1/cmtlist", query, std::string{}, android_salt)))));
+        std::string special_id;
+        if (const auto rows = array(field(parsed, "list")); !rows.empty()) {
+            special_id = text(rows.front(), "special_child_id");
+        }
+        if (special_id.empty()) {
+            special_id = text(parsed, "childrenid");
+        }
+        if (special_id.empty()) {
+            co_return std::unexpected("KuGou Music returned no comment thread ID for this song");
+        }
+        co_return CommentTarget{std::string(song_comment_code), std::move(special_id), std::move(mixsongid), std::move(hash)};
     }
 
     Task<Result<CommentPage>> Kugou::comments(Subject subject, std::string id, bool hot, int page, std::string) {
-        if (subject != Subject::song) {
-            co_return std::unexpected("KuGou Music comments are available for songs only");
-        }
+        auto target = co_await ok(co_await resolve_comment_target(subject, id, false));
         Params query{{"dfid", "0"},
                      {"mid", client.get("mid")},
                      {"clienttime", std::to_string(unix_timestamp<std::chrono::milliseconds>())},
                      {"uuid", "0"},
-                     {"extdata", id},
+                     {"extdata", target.childrenid.empty() ? target.schash : target.childrenid},
                      {"appid", "1005"},
-                     {"code", std::string(comment_code)},
-                     {"schash", id},
+                     {"code", target.code},
                      {"clientver", "11409"},
                      {"p", std::to_string(page)},
                      {"clienttoken", ""},
                      {"pagesize", "20"},
                      {"ver", "10"},
                      {"kugouid", "0"}};
+        if (!target.childrenid.empty()) {
+            query["childrenid"] = target.childrenid;
+        }
+        if (!target.schash.empty()) {
+            query["schash"] = target.schash;
+        }
         auto reply = co_await ok(
             co_await client.send(request(std::string("http://m.comment.service.kugou.com/r/v1/rank/") + (hot ? "topliked" : "newest"), std::move(query), {}, android_salt)));
-        co_return parse_comments(reply, page, 20, false);
+        co_return parse_comments(reply, page, 20, false, client.get("userid"));
     }
 
     Task<Result<CommentPage>> Kugou::comment_replies(Subject subject, std::string id, std::string root, int page, std::string) {
-        if (subject != Subject::song) {
-            co_return std::unexpected("KuGou Music comments are available for songs only");
-        }
-        auto track = co_await ok(co_await song_detail(std::move(id)));
-        if (track.mid.empty()) {
-            co_return std::unexpected("KuGou Music returned no audio ID for this comment thread");
+        CommentTarget target;
+        if (subject == Subject::song) {
+            auto track = co_await ok(co_await song_detail(std::move(id)));
+            if (track.mid.empty()) {
+                co_return std::unexpected("KuGou Music returned no audio ID for this comment thread");
+            }
+            target = {std::string(song_comment_code), std::move(track.mid), {}, {}};
+        } else {
+            target = co_await ok(co_await resolve_comment_target(subject, id, false));
         }
         Params query{{"r", "commentsv2/getReplyWithLike"},
-                     {"code", std::string(comment_code)},
+                     {"code", std::move(target.code)},
                      {"p", std::to_string(page)},
                      {"pagesize", "100"},
                      {"ver", "1.01"},
@@ -1235,47 +1514,108 @@ namespace lyren::kugou {
                      {"kugouid", "0"},
                      {"need_show_image", "1"},
                      {"appid", "1001"},
-                     {"childrenid", track.mid},
+                     {"childrenid", std::move(target.childrenid)},
                      {"tid", std::move(root)}};
         auto reply = co_await ok(
             co_await client.send(request("http://comment.service.kugou.com/index.php", std::move(query), {}, {}, {"User-Agent: Android712-AndroidPhone-8983-18-0-COMMENT-wifi"})));
-        co_return parse_comments(reply, page, 100, true);
+        co_return parse_comments(reply, page, 100, true, client.get("userid"));
     }
 
-    // Returning true from visit stops after the requested row. Both reads use the same pagination checks.
-    static Task<Result<bool>> visit_playlists(Client &client, auto visit) {
+    Task<Result<std::string>> Kugou::post_comment(Subject subject, std::string id, std::string content, std::string reply, std::string root) {
         co_await ok(co_await client.ensure_account());
-        StringHashSet ids;
-        int total = -1, version = 0;
-        for (int page = 1; page <= 100; ++page) {
-            auto parsed = co_await ok(co_await playlist_page(client, page, 100));
-            const auto &data = field(parsed, "data"), &rows = first(data, {"info", "list"});
-            const int current_total = count(first(data, {"total", "count"}), -1);
-            if (page == 1) {
-                total = current_total;
-                version = count(field(data, "total_ver"));
+        co_await ok(co_await client.ensure_device());
+        auto target = co_await ok(co_await resolve_comment_target(subject, id, true));
+        const std::string now = std::to_string(unix_timestamp());
+        const auto &mid = client.get("mid");
+        Params query{{"code", std::move(target.code)},
+                     {"childrenid", std::move(target.childrenid)},
+                     {"kugouid", client.get("userid")},
+                     {"ver", "6"},
+                     {"clienttoken", client.get("token")},
+                     {"appid", "1005"},
+                     {"clientver", "20489"},
+                     {"mid", mid},
+                     {"clienttime", now},
+                     {"uuid", "-"},
+                     {"dfid", client.get("dfid")}};
+        std::vector<std::string> hdrs{"x-router: m.comment.service.kugou.com"};
+        std::string body_str;
+        if (reply.empty() && root.empty()) {
+            Value content_data{{"content", std::move(content)}, {"images", Value::array_t{}}};
+            if (!target.mixsongid.empty()) {
+                content_data["album_audio_id"] = target.mixsongid;
             }
-            if (total != current_total) {
-                co_return std::unexpected("KuGou Music library changed while loading; refresh it");
+            body_str = json::write(Value{{"data", std::move(content_data)}});
+            query["r"] = "commentsv3/add";
+            query["key"] = params_key(query, now + mid + body_str);
+            hdrs.emplace_back("Content-Type: application/json; charset=UTF-8");
+            auto resp = co_await ok(parse_response(
+                co_await ok(co_await client.send(request("https://gateway.kugou.com/index.php", query, std::move(body_str), {}, std::move(hdrs)), net::Retry::never)), true));
+            auto new_id = text(first(resp, {"id", "comment_id"}));
+            if (new_id.empty()) {
+                new_id = text(field(resp, "data"), "id");
             }
-            const size_t received = ids.size() + rows.size();
-            if (!rows.is_array() || (total >= 0 && (received > static_cast<size_t>(total) || (rows.empty() && received < static_cast<size_t>(total))))) {
-                co_return std::unexpected("KuGou Music returned an incomplete account library");
-            }
-            for (const auto &row : array(rows)) {
-                auto id = text(first(row, {"listid", "list_id"}));
-                if (id.empty() || !ids.insert(id).second) {
-                    co_return std::unexpected("KuGou Music returned an incomplete account library");
-                }
-                if (visit(row, id, version)) {
-                    co_return true;
-                }
-            }
-            if (total >= 0 ? received == static_cast<size_t>(total) : rows.size() < 100) {
-                co_return false;
-            }
+            co_return new_id;
         }
-        co_return false;
+        const bool has_root = !root.empty();
+        std::string tid = has_root ? std::move(root) : reply;
+        if (const size_t colon = tid.find(':'); colon != tid.npos) {
+            tid = tid.substr(0, colon);
+        }
+        std::string pid = "0";
+        int is_t = 1;
+        if (has_root && !reply.empty() && reply != tid) {
+            if (const size_t colon = reply.find(':'); colon != reply.npos) {
+                pid = reply.substr(colon + 1);
+            } else {
+                pid = std::move(reply);
+            }
+            is_t = 0;
+        }
+        query["r"] = "commentsv2/reply";
+        query["key"] = params_key(query, now + mid);
+        query["content"] = std::move(content);
+        query["tid"] = std::move(tid);
+        query["is_t"] = std::to_string(is_t);
+        query["pid"] = std::move(pid);
+        auto resp = co_await ok(
+            parse_response(co_await ok(co_await client.send(request("https://gateway.kugou.com/index.php", query, std::string{}, {}, std::move(hdrs)), net::Retry::never)), true));
+        co_return text(first(resp, {"id", "comment_id"}));
+    }
+
+    Task<Result<void>> Kugou::delete_comment(Subject subject, std::string id, std::string comment) {
+        co_await ok(co_await client.ensure_account());
+        co_await ok(co_await client.ensure_device());
+        auto target = co_await ok(co_await resolve_comment_target(subject, id, true));
+        std::string tid, cid = std::move(comment);
+        if (const size_t colon = cid.find(':'); colon != cid.npos) {
+            tid = cid.substr(0, colon);
+            cid = cid.substr(colon + 1);
+        } else {
+            tid = cid;
+        }
+        const std::string now = std::to_string(unix_timestamp());
+        const auto &mid = client.get("mid");
+        Params query{{"r", "commentsv2/delcomment"},
+                     {"code", std::move(target.code)},
+                     {"childrenid", std::move(target.childrenid)},
+                     {"cid", std::move(cid)},
+                     {"tid", std::move(tid)},
+                     {"kugouid", client.get("userid")},
+                     {"ver", "6"},
+                     {"clienttoken", client.get("token")},
+                     {"appid", "1005"},
+                     {"clientver", "20489"},
+                     {"mid", mid},
+                     {"clienttime", now},
+                     {"key", params_key(query, now + mid)},
+                     {"uuid", "-"},
+                     {"dfid", client.get("dfid")}};
+        (void)co_await ok(
+            parse_response(co_await ok(co_await client.send(request("https://gateway.kugou.com/index.php", std::move(query), {}, {}, {"x-router: m.comment.service.kugou.com"}),
+                                                            net::Retry::never)),
+                           true));
+        co_return Result<void>{};
     }
 
     Task<Result<std::pair<Card, std::vector<Card>>>> Kugou::user_playlists(std::string) {
@@ -1283,14 +1623,24 @@ namespace lyren::kugou {
         std::vector<Card> playlists;
         co_await ok(co_await visit_playlists(client, [&](const Value &row, const std::string &id, int) {
             const auto owner = text(row, "list_create_userid");
+            const bool owned = count(field(row, "is_collect")) != 1 && (owner.empty() || owner == client.get("userid"));
+            const bool is_pri = count(field(row, "is_pri")) != 0;
+            const auto gid = text(row, "list_create_gid");
+            if (!gid.empty() && !is_pri) {
+                if (playlist_gids_.size() >= 256) {
+                    playlist_gids_.clear();
+                }
+                playlist_gids_["account:" + id] = gid;
+            }
             Card card{.source = Source::kugou,
                       .id = "account:" + id,
                       .title = text(first(row, {"name", "listname"})),
                       .cover = text(first(row, {"pic", "img", "picurl"})),
                       .count = count(first(row, {"count", "songcount", "filecount"})),
                       .count_kind = Card::Count::songs,
-                      .owned = count(field(row, "is_collect")) != 1 && (owner.empty() || owner == client.get("userid")),
-                      .commentable = false};
+                      .owned = owned,
+                      .commentable = !is_pri && count(field(row, "is_def")) != 2 && !gid.empty(),
+                      .collectable = !owned};
             if (card.owned && count(field(row, "is_def")) == 2 && liked.id.empty()) {
                 liked = std::move(card);
             } else {
@@ -1333,15 +1683,28 @@ namespace lyren::kugou {
         if (card.id.starts_with("account:")) {
             const auto listid = co_await ok(account_list_id(card.id));
             auto songs = co_await ok(co_await tracks(card));
+            bool commentable = false;
+            bool owned = card.owned;
             if (auto found = co_await visit_playlists(client,
                                                       [&](const Value &row, std::string_view row_id, int) {
                                                           if (row_id != listid) {
                                                               return false;
                                                           }
+                                                          const auto owner = text(row, "list_create_userid");
+                                                          owned = count(field(row, "is_collect")) != 1 && (owner.empty() || owner == client.get("userid"));
+                                                          const bool is_pri = count(field(row, "is_pri")) != 0;
+                                                          const auto gid = text(row, "list_create_gid");
+                                                          if (!gid.empty() && !is_pri) {
+                                                              if (playlist_gids_.size() >= 256) {
+                                                                  playlist_gids_.clear();
+                                                              }
+                                                              playlist_gids_[card.id] = gid;
+                                                              commentable = count(field(row, "is_def")) != 2;
+                                                          }
                                                           info.title = text(first(row, {"name", "listname"}));
                                                           info.cover = text(first(row, {"pic", "img", "picurl"}));
                                                           info.creator = text(first(row, {"list_create_username", "nickname"}));
-                                                          info.creator_id = text(row, "list_create_userid");
+                                                          info.creator_id = std::move(owner);
                                                           info.about = std::string(trim(text(row, "intro")));
                                                           const auto &raw_tags = field(row, "tags");
                                                           if (raw_tags.is_array()) {
@@ -1370,8 +1733,11 @@ namespace lyren::kugou {
                 !found) {
                 log::debug("kugou account playlist metadata skipped: {}", found.error());
             }
-            info.commentable = false;
-            info.collectable = false;
+            info.commentable = commentable;
+            info.collectable = !owned;
+            if (!owned) {
+                info.collected = true;
+            }
             info.tracks = std::move(songs);
             info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
             co_return info;
@@ -1400,11 +1766,24 @@ namespace lyren::kugou {
                 if (const auto &saves = field(data, "collectcount"); !saves.is_null()) {
                     info.subscribed_count = std::max<int64_t>(0, static_cast<int64_t>(json::number(saves)));
                 }
+                auto gid = text(data, "global_collection_id");
+                if (gid.empty()) {
+                    const auto slid = text(data, "slid");
+                    if (parse_uint64(info.creator_id) && parse_uint64(slid)) {
+                        gid = std::format("collection_3_{}_{}_0", info.creator_id, slid);
+                    }
+                }
+                if (!gid.empty()) {
+                    if (playlist_gids_.size() >= 256) {
+                        playlist_gids_.clear();
+                    }
+                    playlist_gids_[card.id] = std::move(gid);
+                }
                 info.count = count(field(data, "songcount"), -1);
             }
         }
-        info.commentable = false;
-        info.collectable = false;
+        info.commentable = true;
+        info.collectable = !card.owned;
         info.tracks = std::move(songs);
         info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
         co_return info;
@@ -1598,6 +1977,269 @@ namespace lyren::kugou {
                                                  true));
         auto hashes = co_await ok(hashes_in(field(field(parsed, "data"), "song_list")));
         co_return co_await metadata(hashes);
+    }
+
+    Task<Result<void>> Kugou::collect_playlist(std::string id, bool on) {
+        co_await ok(co_await client.ensure_account());
+        co_await ok(co_await client.ensure_device());
+        if (!on) {
+            std::string listid;
+            if (id.starts_with("account:")) {
+                listid = co_await ok(account_list_id(id));
+            } else {
+                if (!numeric_id(id)) {
+                    co_return std::unexpected("Invalid KuGou Music playlist ID");
+                }
+                auto info = co_await ok(parse_response(co_await ok(co_await client.send(request("http://mobilecdnbj.kugou.com/api/v3/special/info", {{"specialid", id}})))));
+                const auto &data = response_data(info);
+                const auto suid = text(data, "suid"), slid = text(data, "slid");
+                if (!parse_uint64(slid)) {
+                    co_return std::unexpected("KuGou Music returned incomplete playlist details");
+                }
+                const bool found = co_await ok(co_await visit_playlists(client, [&](const Value &row, std::string_view row_id, int) {
+                    const auto row_suid = text(row, "list_create_userid"), row_slid = text(row, "list_create_listid");
+                    const bool collected = count(field(row, "is_collect")) == 1 || (!row_suid.empty() && row_suid != client.get("userid"));
+                    if (!collected || row_slid != slid || (!suid.empty() && !row_suid.empty() && row_suid != suid)) {
+                        return false;
+                    }
+                    listid = std::string(row_id);
+                    return true;
+                }));
+                if (!found || listid.empty()) {
+                    co_return std::unexpected("Collected playlist not found in KuGou Music library");
+                }
+            }
+            Value body{{"listid", parse_uint64(listid)}, {"total_ver", 0}, {"type", 1}};
+            co_return co_await client.write_cloud("https://gateway.kugou.com/v2/delete_list", json::write(body), true);
+        }
+        if (!numeric_id(id)) {
+            co_return std::unexpected("Invalid KuGou Music playlist ID");
+        }
+        auto info = co_await ok(parse_response(co_await ok(co_await client.send(request("http://mobilecdnbj.kugou.com/api/v3/special/info", {{"specialid", std::move(id)}})))));
+        const auto &data = response_data(info);
+        const auto name = text(data, "specialname"), suid = text(data, "suid"), slid = text(data, "slid");
+        auto gid = text(data, "global_collection_id");
+        if (gid.empty() && parse_uint64(suid) && parse_uint64(slid)) {
+            gid = std::format("collection_3_{}_{}_0", suid, slid);
+        }
+        if (name.empty() || !parse_uint64(suid) || !parse_uint64(slid) || gid.empty()) {
+            co_return std::unexpected("KuGou Music returned incomplete playlist details");
+        }
+        auto query = client.common();
+        query.insert({{"userid", client.get("userid")}, {"token", client.get("token")}});
+        Value body{{"userid", client.get("userid")},
+                   {"token", client.get("token")},
+                   {"total_ver", 0},
+                   {"name", std::move(name)},
+                   {"type", 1},
+                   {"source", 1},
+                   {"is_pri", 0},
+                   {"list_create_userid", parse_uint64(suid)},
+                   {"list_create_listid", parse_uint64(slid)},
+                   {"list_create_gid", std::move(gid)},
+                   {"from_shupinmv", 0}};
+        (void)co_await ok(parse_response(
+            co_await ok(co_await client.send(request("https://gateway.kugou.com/cloudlist.service/v5/add_list", query, json::write(body), android_salt, client.headers(query)),
+                                             net::Retry::never)),
+            true));
+        co_return Result<void>{};
+    }
+
+    Task<Result<void>> Kugou::reorder_playlist(std::string id, std::vector<Track> tracks) {
+        const auto listid = co_await ok(account_list_id(id));
+        co_await ok(co_await client.ensure_account());
+        co_await ok(co_await client.ensure_device());
+        auto snapshot = co_await ok(co_await account_playlist_snapshot(listid));
+        int list_ver = snapshot.list_ver;
+        if (list_ver == 0) {
+            (void)co_await visit_playlists(client, [&](const Value &row, std::string_view row_id, int) {
+                if (row_id != listid) {
+                    return false;
+                }
+                list_ver = count(field(row, "list_ver"));
+                return true;
+            });
+        }
+        std::vector<bool> used(snapshot.entries.size(), false);
+        Value::array_t data;
+        data.reserve(tracks.size());
+        for (size_t sort = 0; sort < tracks.size(); ++sort) {
+            const std::string target = hash_id(tracks[sort].id);
+            if (target.empty()) {
+                continue;
+            }
+            for (size_t i = 0; i < snapshot.entries.size(); ++i) {
+                if (!used[i] && snapshot.entries[i].hash == target) {
+                    used[i] = true;
+                    if (!snapshot.entries[i].fileid) {
+                        co_return std::unexpected("KuGou Music returned no playlist entry ID for this song");
+                    }
+                    data.emplace_back(Value{{"fileid", snapshot.entries[i].fileid}, {"sort", sort + 1}});
+                    break;
+                }
+            }
+        }
+        if (data.empty()) {
+            co_return Result<void>{};
+        }
+        Value body{{"listid", parse_uint64(listid)}, {"list_ver", list_ver}, {"type", 0}, {"data", std::move(data)}};
+        co_return co_await client.write_cloud("https://gateway.kugou.com/v1/modify_song_sort", json::write(body), false);
+    }
+
+    Task<Result<std::vector<Track>>> Kugou::similar(std::string id) {
+        const auto mixsongid = co_await ok(co_await resolve_song_mixsongid(std::move(id)));
+        client.ensure_mid();
+        auto query = client.common();
+        const auto now_ms = unix_timestamp<std::chrono::milliseconds>();
+        Value body{{"platform", "ios"},
+                   {"clientver", 20489},
+                   {"clienttime", now_ms},
+                   {"userid", logged_in() ? parse_uint64(client.get("userid")) : 0},
+                   {"client_playlist", Value::array_t{}},
+                   {"source_type", 2},
+                   {"playlist_ver", 2},
+                   {"area_code", 1},
+                   {"appid", 1005},
+                   {"key", params_key(query, std::to_string(now_ms))},
+                   {"mid", client.get("mid")},
+                   {"recommend_source", Value::array_t{Value{{"ID", parse_uint64(mixsongid)}}}}};
+        auto parsed = co_await ok(parse_response(co_await ok(co_await client.send(request("https://gateway.kugou.com/recommend", query, json::write(body), android_salt,
+                                                                                          client.headers(query, "songlistairec.kugou.com")))),
+                                                 true));
+        auto hashes = co_await ok(hashes_in(field(field(parsed, "data"), "song_list")));
+        co_return co_await metadata(hashes);
+    }
+
+    static Task<Result<Value>> personal_fm_call(Client &client, std::string_view action, std::string_view hash, uint64_t songid) {
+        client.ensure_mid();
+        auto query = client.common();
+        const auto now_ms = unix_timestamp<std::chrono::milliseconds>();
+        Value body{{"appid", 1005},
+                   {"clienttime", now_ms},
+                   {"mid", client.get("mid")},
+                   {"action", std::string(action)},
+                   {"recommend_source_locked", 0},
+                   {"song_pool_id", 0},
+                   {"callerid", 0},
+                   {"m_type", 1},
+                   {"platform", "ios"},
+                   {"area_code", 1},
+                   {"remain_songcnt", 0},
+                   {"clientver", 20489},
+                   {"is_overplay", 0},
+                   {"mode", "normal"},
+                   {"key", params_key(query, std::to_string(now_ms))}};
+        if (!hash.empty()) {
+            body["hash"] = lower_hash(std::string(hash));
+        }
+        if (songid > 0) {
+            body["songid"] = songid;
+        }
+        if (client.logged_in()) {
+            body["userid"] = client.get("userid");
+            body["kguid"] = client.get("userid");
+            body["token"] = client.get("token");
+        }
+        co_return parse_response(co_await ok(co_await client.send(request("https://gateway.kugou.com/v2/personal_recommend", query, json::write(body), android_salt,
+                                                                          client.headers(query, "persnfm.service.kugou.com")),
+                                                                  action == "play" ? net::Retry::network : net::Retry::never)),
+                                 true);
+    }
+
+    Task<Result<std::vector<Track>>> Kugou::fm() {
+        auto parsed = co_await ok(co_await personal_fm_call(client, "play", {}, 0));
+        auto hashes = co_await ok(hashes_in(field(field(parsed, "data"), "song_list")));
+        co_return co_await metadata(hashes);
+    }
+
+    Task<Result<void>> Kugou::fm_trash(Track track) {
+        const auto hash = hash_id(track.id);
+        if (hash.empty()) {
+            co_return std::unexpected("Invalid KuGou Music song hash");
+        }
+        co_return (co_await personal_fm_call(client, "garbage", hash, parse_uint64(track.mid))).transform([](const auto &) {});
+    }
+
+    Task<Result<std::vector<Dislike>>> Kugou::dislikes(DislikeKind kind) {
+        if (kind == DislikeKind::style) {
+            co_return std::vector<Dislike>{};
+        }
+        co_await ok(co_await client.ensure_account());
+        co_await ok(co_await client.ensure_device());
+        std::vector<Dislike> out;
+        const bool singer = kind == DislikeKind::artist;
+        const std::string_view label = singer ? "singer" : "song";
+        const int source = singer ? 4 : 3;
+        for (int page = 1; page <= 50; ++page) {
+            auto p = co_await ok(rsa_encrypt(json::write(Value{{"clienttime", unix_timestamp()}, {"token", client.get("token")}}), false, true));
+            auto query = client.common();
+            query.insert({{"userid", client.get("userid")}, {"token", client.get("token")}});
+            Value body{{"userid", parse_uint64(client.get("userid"))}, {"source", source}, {"label", std::string(label)}, {"p", std::move(p)}, {"page", page}, {"pagesize", 100}};
+            auto hdrs = client.headers(query);
+            hdrs.emplace_back("KG-TID: 473");
+            auto parsed = co_await ok(parse_response(
+                co_await ok(co_await client.send(request("https://relationuser.kugou.com/v2/get_list_items", query, json::write(body), android_salt, std::move(hdrs)))), true));
+            const auto &data = field(parsed, "data");
+            const auto total = count(field(data, "total"));
+            const auto rows = array(field(data, "items"));
+            if (rows.empty()) {
+                break;
+            }
+            for (const auto &row : rows) {
+                auto id = text(row, singer ? "singer_k" : "song_k");
+                if (!singer) {
+                    id = hash_id(std::move(id));
+                }
+                if (id.empty()) {
+                    continue;
+                }
+                std::string name;
+                if (auto meta = parse_json(text(row, singer ? "singer_v" : "song_v"))) {
+                    name = text(*meta, "n");
+                }
+                out.push_back({.id = std::move(id), .name = std::move(name), .id_type = source, .source = Source::kugou, .kind = kind});
+            }
+            if (static_cast<int>(out.size()) >= total || rows.size() < 100) {
+                break;
+            }
+        }
+        co_return out;
+    }
+
+    Task<Result<void>> Kugou::set_dislike(Dislike item, bool on) {
+        if (item.kind == DislikeKind::style) {
+            co_return std::unexpected("KuGou Music supports song and artist exclusions only");
+        }
+        co_await ok(co_await client.ensure_account());
+        co_await ok(co_await client.ensure_device());
+        const bool singer = item.kind == DislikeKind::artist;
+        const std::string_view label = singer ? "singer" : "song";
+        const int source = singer ? 4 : 3;
+        std::string key = singer ? std::move(item.id) : lower_hash(hash_id(std::move(item.id)));
+        if (key.empty()) {
+            co_return std::unexpected("Invalid KuGou Music exclusion item");
+        }
+        const std::string ts = std::to_string(unix_timestamp());
+        Value v_json{{"n", std::move(item.name)}, {"t", ts}};
+        if (!singer) {
+            v_json["m"] = "";
+        }
+        auto p = co_await ok(rsa_encrypt(json::write(Value{{"clienttime", unix_timestamp()}, {"token", client.get("token")}}), false, true));
+        auto query = client.common();
+        query.insert({{"userid", client.get("userid")}, {"token", client.get("token")}});
+        Value body{{"userid", parse_uint64(client.get("userid"))},
+                   {"source", source},
+                   {"label", std::string(label)},
+                   {"items", Value::array_t{Value{{"k", std::move(key)}, {"v", json::write(v_json)}}}},
+                   {"action", on ? "add" : "delete"},
+                   {"p", std::move(p)}};
+        auto hdrs = client.headers(query);
+        hdrs.emplace_back("KG-TID: 473");
+        (void)co_await ok(
+            parse_response(co_await ok(co_await client.send(request("https://relationuser.kugou.com/v1/edit_list_items", query, json::write(body), android_salt, std::move(hdrs)),
+                                                            net::Retry::never)),
+                           true));
+        co_return Result<void>{};
     }
 
 } // namespace lyren::kugou

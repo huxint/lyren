@@ -23,23 +23,7 @@ namespace lyren::kugou {
                                                        "Oqp94TJtQ1EPnWGWXngpeIW5GxoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WL"
                                                        "FxwAtRQIDAQAB\n-----END PUBLIC KEY-----\n";
         Result<std::string> rsa_portrait(std::string_view secret, json::Value uid, std::string_view token, bool upper) {
-            const auto portrait = json::write(json::Value{{"aes", std::string(secret)}, {"uid", std::move(uid)}, {"token", std::string(token)}});
-            static const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key = [] {
-                std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(device_public_key.data(), static_cast<int>(device_public_key.size())), BIO_free);
-                return std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>(bio ? PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr) : nullptr, EVP_PKEY_free);
-            }();
-            std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> rsa(key ? EVP_PKEY_CTX_new(key.get(), nullptr) : nullptr, EVP_PKEY_CTX_free);
-            if (!rsa || EVP_PKEY_encrypt_init(rsa.get()) <= 0 || EVP_PKEY_CTX_set_rsa_padding(rsa.get(), RSA_PKCS1_PADDING) <= 0) {
-                return std::unexpected(std::string(tr("Could not prepare KuGou Music encrypted request")));
-            }
-            size_t size = static_cast<size_t>(EVP_PKEY_get_size(key.get()));
-            std::string encrypted(size, '\0');
-            if (EVP_PKEY_encrypt(rsa.get(), reinterpret_cast<unsigned char *>(encrypted.data()), &size, reinterpret_cast<const unsigned char *>(portrait.data()),
-                                 portrait.size()) != 1) {
-                return std::unexpected(std::string(tr("Could not prepare KuGou Music encrypted request")));
-            }
-            encrypted.resize(size);
-            return encoding::hex(encrypted, upper);
+            return rsa_encrypt(json::write(json::Value{{"aes", std::string(secret)}, {"uid", std::move(uid)}, {"token", std::string(token)}}), upper, false);
         }
 
         std::string aes_encrypt(std::string_view secret, std::string_view plain) {
@@ -69,6 +53,44 @@ namespace lyren::kugou {
             return *dfid;
         }
     } // namespace
+
+    std::string params_key(const Params &common, std::string_view data) {
+        const auto appid = lyren::get(common, "appid");
+        const auto clientver = lyren::get(common, "clientver");
+        return crypto::md5_hex(std::string(appid.empty() ? std::string_view("1005") : appid) + std::string(android_salt) +
+                               std::string(clientver.empty() ? std::string_view("20489") : clientver) + std::string(data));
+    }
+
+    Result<std::string> rsa_encrypt(std::string_view plain, bool upper, bool raw) {
+        static const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key = [] {
+            std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(device_public_key.data(), static_cast<int>(device_public_key.size())), BIO_free);
+            return std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>(bio ? PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr) : nullptr, EVP_PKEY_free);
+        }();
+        std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> rsa(key ? EVP_PKEY_CTX_new(key.get(), nullptr) : nullptr, EVP_PKEY_CTX_free);
+        if (!rsa || EVP_PKEY_encrypt_init(rsa.get()) <= 0 || EVP_PKEY_CTX_set_rsa_padding(rsa.get(), raw ? RSA_NO_PADDING : RSA_PKCS1_PADDING) <= 0) {
+            return std::unexpected(std::string(tr("Could not prepare KuGou Music encrypted request")));
+        }
+        const size_t key_size = static_cast<size_t>(EVP_PKEY_get_size(key.get()));
+        std::string padded;
+        const unsigned char *in_ptr = reinterpret_cast<const unsigned char *>(plain.data());
+        size_t in_len = plain.size();
+        if (raw) {
+            if (plain.size() > key_size) {
+                return std::unexpected(std::string(tr("Could not prepare KuGou Music encrypted request")));
+            }
+            padded.assign(key_size, '\0');
+            std::ranges::copy(plain, padded.begin());
+            in_ptr = reinterpret_cast<const unsigned char *>(padded.data());
+            in_len = key_size;
+        }
+        size_t size = key_size;
+        std::string encrypted(size, '\0');
+        if (EVP_PKEY_encrypt(rsa.get(), reinterpret_cast<unsigned char *>(encrypted.data()), &size, in_ptr, in_len) != 1) {
+            return std::unexpected(std::string(tr("Could not prepare KuGou Music encrypted request")));
+        }
+        encrypted.resize(size);
+        return encoding::hex(encrypted, upper);
+    }
 
     std::string sign(const Params &query, std::string_view body, std::string_view salt) {
         size_t size = salt.size() * 2 + body.size();
@@ -151,7 +173,7 @@ namespace lyren::kugou {
             return std::unexpected(p.error());
         }
         const auto &clienttime = query.at("clienttime");
-        query["key"] = crypto::md5_hex(query.at("appid") + std::string(android_salt) + query.at("clientver") + clienttime);
+        query["key"] = params_key(query, clienttime);
         query["p"] = std::move(*p);
         const auto encrypted = aes_encrypt(secret, plain_body);
         if (signed_base64) {

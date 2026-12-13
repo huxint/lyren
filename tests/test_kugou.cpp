@@ -667,3 +667,194 @@ TEST_CASE("KuGou artist search, chart playlist metadata, and artist profile/alia
     REQUIRE(intro->size() == 1);
     CHECK((*intro)[0].second == "完整简介");
 }
+
+TEST_CASE("KuGou handles stream chorus, FM/similar/author bio, comments write, playlist collect/order, and exclusions") {
+    constexpr std::string_view hash_a = "FB6C0A7EC637ECFA8438A4B4475F0170";
+    constexpr std::string_view hash_b = "8909E1809908CD8E3BF6CF85D98B93F0";
+    CHECK(kugou::params_key({{"appid", "1005"}, {"clientver", "20489"}}, "123456").size() == 32);
+    auto raw_rsa = kugou::rsa_encrypt(R"({"clienttime":1700000000,"token":"t"})", false, true);
+    REQUIRE(raw_rsa);
+    CHECK(raw_rsa->size() == 256);
+    CHECK_FALSE(kugou::rsa_encrypt(std::string(200, 'x'), false, true));
+
+    std::string fm_action, rec_body, collect_body, comment_add_req, comment_reply_req, comment_del_req, sort_body, edit_excl_body;
+    std::string cmt_req_url;
+    test::Server server([&](std::string_view req) {
+        const auto line = req.substr(0, req.find("\r\n"));
+        const auto body = req.substr(req.find("\r\n\r\n") + 4);
+        if (req.starts_with("POST /v2/get_res_privilege/lite?")) {
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":[{{"album_id":"964332","album_audio_id":"32042828",
+                "relate_goods":[{{"quality":"128","hash":"{}"}}]}}]}})",
+                                        hash_a));
+        }
+        if (req.starts_with("GET /v1/audio_climax/audio?")) {
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":[{{"hash":"{}","start_time":"53440","end_time":"77640"}}]}})", hash_a));
+        }
+        if (req.starts_with("GET /v5/url?") || req.starts_with("GET /tracker/v5/url?")) {
+            return test::ok(R"({"status":1,"url":["http://audio.example/track.mp3"],"bitRate":128,"extName":"mp3","timeLength":200})");
+        }
+        if (req.starts_with("GET /v1/user_verify?")) {
+            return test::ok(R"({"status":1,"error_code":0,"data":{"auth":"u:auth"}})");
+        }
+        if (req.starts_with("GET /v1/authorization?")) {
+            return test::ok(R"({"status":1,"error_code":0,"data":{"auth":"t:auth","open_time":"1700000000"}})");
+        }
+        if (req.starts_with("POST /v2/personal_recommend?")) {
+            if (auto j = kugou::parse_json(body)) {
+                fm_action = json::text(*j, "action");
+            }
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"song_list":[{{"hash":"{}"}}]}}}})", hash_b));
+        }
+        if (req.starts_with("POST /recommend?")) {
+            rec_body = std::string(body);
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"song_list":[{{"hash":"{}"}}]}}}})", hash_a));
+        }
+        if (req.starts_with("POST /v3/album_audio/audio")) {
+            return test::ok(std::format(
+                R"({{"error_code":0,"data":[[{{"songname":"A","author_name":"Jay","audio_info":{{"hash":"{}","audio_id":"11","timelength":180000}},
+                "base":{{"album_audio_id":32042828}}}}],[{{"songname":"B","author_name":"Lin","audio_info":{{"hash":"{}","audio_id":"22","timelength":210000}}}}]]}})",
+                hash_a, hash_b));
+        }
+        if (req.starts_with("POST /kmr/v3/author?")) {
+            return test::ok(
+                R"({"status":1,"error_code":0,"data":{"long_intro":[{"title":"荣誉与主要成就介绍标题","content":"  第一段长期稳定的艺人简介内容，用于验证堆字符串裁剪生命周期  "},{"title":"空白","content":"  "}]}})");
+        }
+        if (req.starts_with("GET /api/v3/special/info?")) {
+            return test::ok(R"({"status":1,"errcode":0,"data":{"specialname":"精选","suid":671372005,"slid":130,"songcount":1}})");
+        }
+        if (req.starts_with("GET /r/v1/rank/topliked?")) {
+            cmt_req_url = std::string(line);
+            if (cmt_req_url.contains("childrenid=970096")) {
+                return test::ok(R"({"status":1,"err_code":0,"count":0})");
+            }
+            return test::ok(R"({"status":1,"err_code":0,"count":2,"list":[{"id":88,"user_id":42,"user_name":"Me","content":"Good","like":{"likenum":5},"reply_num":1}]})");
+        }
+        if (req.contains("commentsv2%2FgetReplyWithLike") || req.contains("commentsv2/getReplyWithLike")) {
+            return test::ok(R"({"status":1,"err_code":0,"list":[{"id":99,"tid":88,"user_id":42,"user_name":"Me","content":"Reply","like":{"likenum":1}}]})");
+        }
+        if (req.contains("r=commentsv3") || req.contains("r=commentsv3%2Fadd")) {
+            comment_add_req = std::string(line) + "|" + std::string(body);
+            return test::ok(R"({"status":1,"error_code":0,"data":{"id":777}})");
+        }
+        if (req.contains("r=commentsv2%2Freply") || req.contains("r=commentsv2/reply")) {
+            comment_reply_req = std::string(line);
+            return test::ok(R"({"status":1,"error_code":0,"id":778})");
+        }
+        if (req.contains("r=commentsv2%2Fdelcomment") || req.contains("r=commentsv2/delcomment")) {
+            comment_del_req = std::string(line);
+            return test::ok(R"({"status":1,"error_code":0})");
+        }
+        if (req.starts_with("POST /cloudlist.service/v5/add_list?")) {
+            collect_body = std::string(body);
+            return test::ok(R"({"status":1,"error_code":0,"data":{}})");
+        }
+        if (req.starts_with("POST /v7/get_all_list?")) {
+            return test::ok(
+                R"({"status":1,"data":{"total":1,"total_ver":1,"info":[{"listid":555,"name":"精选","is_collect":1,"list_ver":9,"list_create_userid":"671372005","list_create_listid":"130"}]}})");
+        }
+        if (req.starts_with("POST /v2/delete_list?")) {
+            return test::ok(R"({"status":1,"error_code":0})");
+        }
+        if (req.starts_with("POST /v4/get_list_all_file_v3?")) {
+            return test::ok(std::format(R"({{"status":1,"data":{{"count":2,"list_ver":15,"info":[{{"hash":"{}","fileid":101}},{{"hash":"{}","fileid":102}}]}}}})", hash_a, hash_b));
+        }
+        if (req.starts_with("POST /v1/modify_song_sort?")) {
+            sort_body = "seen";
+            return test::ok(R"({"status":1,"error_code":0})");
+        }
+        if (req.starts_with("POST /v2/get_list_items?")) {
+            return test::ok(
+                std::format(R"json({{"status":1,"error_code":0,"data":{{"total":1,"items":[{{"song_k":"{}","song_v":"{{\"n\":\"Lin - B\",\"m\":\"\"}}"}}]}}}})json", hash_b));
+        }
+        if (req.starts_with("POST /v1/edit_list_items?")) {
+            edit_excl_body = std::string(body);
+            return test::ok(R"({"status":1,"error_code":0})");
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.session() = {{"userid", "42"}, {"token", "unit-token"}, {"mid", "device"}, {"dfid", "registered"}};
+
+    auto s = test::run(loop, provider.stream({.id = std::string(hash_a), .source = Source::kugou}, Quality::standard));
+    REQUIRE_MESSAGE(s.has_value(), (s ? std::string{} : s.error()));
+    CHECK(s->highlight_from == doctest::Approx(53.44));
+    CHECK(s->highlight_to == doctest::Approx(77.64));
+
+    auto fm_tracks = test::run(loop, provider.fm());
+    REQUIRE(fm_tracks);
+    CHECK(fm_action == "play");
+    REQUIRE(fm_tracks->size() == 1);
+    CHECK(fm_tracks->front().id == hash_b);
+
+    REQUIRE(test::run(loop, provider.fm_trash({.id = std::string(hash_b), .mid = "22", .source = Source::kugou})));
+    CHECK(fm_action == "garbage");
+
+    auto sim = test::run(loop, provider.similar(std::string(hash_a)));
+    REQUIRE(sim);
+    CHECK(rec_body.contains(R"("ID":32042828)"));
+    REQUIRE(sim->size() == 1);
+
+    auto bio = test::run(loop, provider.artist_intro("3520"));
+    REQUIRE(bio);
+    REQUIRE(bio->size() == 1);
+    CHECK((*bio)[0] == std::pair<std::string, std::string>{"荣誉与主要成就介绍标题", "第一段长期稳定的艺人简介内容，用于验证堆字符串裁剪生命周期"});
+
+    auto pcmts = test::run(loop, provider.comments(Subject::playlist, "6025092", true, 1, ""));
+    REQUIRE(pcmts);
+    CHECK(cmt_req_url.contains("childrenid=collection_3_671372005_130_0"));
+    REQUIRE(pcmts->comments.size() == 1);
+    CHECK(pcmts->comments.front().owned);
+
+    auto scmts = test::run(loop, provider.comments(Subject::song, std::string(hash_a), true, 1, ""));
+    REQUIRE(scmts);
+    CHECK_FALSE(cmt_req_url.contains("childrenid="));
+    CHECK(cmt_req_url.contains(std::format("schash={}", hash_a)));
+
+    auto empty_album_cmts = test::run(loop, provider.comments(Subject::album, "970096", true, 1, ""));
+    REQUIRE(empty_album_cmts);
+    CHECK(empty_album_cmts->comments.empty());
+
+    auto preplies = test::run(loop, provider.comment_replies(Subject::playlist, "6025092", "88", 1, ""));
+    REQUIRE(preplies);
+    REQUIRE(preplies->comments.size() == 1);
+    CHECK(preplies->comments.front().id == "88:99");
+    CHECK(preplies->comments.front().owned);
+
+    REQUIRE(test::run(loop, provider.post_comment(Subject::album, "964332", "Hello")));
+    CHECK(comment_add_req.contains("childrenid=964332"));
+    CHECK(comment_add_req.contains(R"("content":"Hello")"));
+
+    REQUIRE(test::run(loop, provider.post_comment(Subject::album, "964332", "Hi", "88:99", "88")));
+    CHECK(comment_reply_req.contains("tid=88"));
+    CHECK(comment_reply_req.contains("pid=99"));
+    CHECK(comment_reply_req.contains("is_t=0"));
+
+    REQUIRE(test::run(loop, provider.delete_comment(Subject::album, "964332", "88:99")));
+    CHECK(comment_del_req.contains("cid=99"));
+    CHECK(comment_del_req.contains("tid=88"));
+
+    REQUIRE(test::run(loop, provider.collect_playlist("6025092", true)));
+    CHECK(collect_body.contains(R"("list_create_gid":"collection_3_671372005_130_0")"));
+    CHECK(collect_body.contains(R"("type":1)"));
+    REQUIRE(test::run(loop, provider.collect_playlist("6025092", false)));
+
+    REQUIRE(test::run(loop, provider.reorder_playlist("account:555", {{.id = std::string(hash_b)}, {.id = std::string(hash_a)}})));
+    CHECK(sort_body == "seen");
+
+    REQUIRE(provider.features.exclusions.list);
+    auto blocked = test::run(loop, provider.features.exclusions.list(DislikeKind::song));
+    REQUIRE(blocked);
+    REQUIRE(blocked->size() == 1);
+    CHECK(blocked->front().id == hash_b);
+    CHECK(blocked->front().name == "Lin - B");
+
+    auto style_empty = test::run(loop, provider.features.exclusions.list(DislikeKind::style));
+    REQUIRE(style_empty);
+    CHECK(style_empty->empty());
+
+    REQUIRE(test::run(loop, provider.features.exclusions.set({.id = std::string(hash_b), .name = "Lin - B", .source = Source::kugou, .kind = DislikeKind::song}, false)));
+    CHECK(edit_excl_body.contains(R"("action":"delete")"));
+}
