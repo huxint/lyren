@@ -663,7 +663,7 @@ namespace lyren::bodian {
         capabilities.qr_login = true;
         capabilities.profiles = capabilities.profile_playlists = true;
         radio_title = "For You";
-        release_categories[0] = {{"17", "All"}};
+        release_categories[0] = {{"17", "All"}, {"104", "Chinese"}, {"22", "Western"}, {"184", "Korea"}};
         reload_after_edit = true;
     }
 
