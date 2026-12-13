@@ -1,6 +1,6 @@
 # Build-time-only dependencies (headers, protocol XML) are fetched and pinned
-# here. Cross-platform libraries come from Conan (conanfile.py), while Linux
-# desktop system libraries come from the host (pkg-config).
+# here. All third-party and Linux desktop libraries come from the host
+# (pkg-config / CMake config), so no Conan packages are built.
 include(FetchContent)
 
 FetchContent_Declare(
@@ -59,7 +59,8 @@ add_library(nexus INTERFACE)
 target_include_directories(nexus SYSTEM INTERFACE ${nexus_SOURCE_DIR}/include)
 target_link_libraries(nexus INTERFACE Threads::Threads)
 
-# Linux desktop/system libraries come from the host via pkg-config.
+# Host system libraries, provided by the distribution and located through
+# pkg-config or their own CMake config modules.
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDBUS REQUIRED IMPORTED_TARGET libsystemd)
 pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
@@ -71,39 +72,40 @@ pkg_check_modules(
   wayland-client
   xkbcommon
   fontconfig)
-pkg_check_modules(FDK_AAC REQUIRED IMPORTED_TARGET fdk-aac)
 
-# Cross-platform third-party libraries come from Conan (CMakeDeps).
-find_package(CURL REQUIRED)
+pkg_check_modules(CURL REQUIRED IMPORTED_TARGET libcurl)
+pkg_check_modules(MPG123 REQUIRED IMPORTED_TARGET libmpg123)
+pkg_check_modules(FLAC REQUIRED IMPORTED_TARGET flac)
+pkg_check_modules(FDK_AAC REQUIRED IMPORTED_TARGET fdk-aac)
+pkg_check_modules(OGG REQUIRED IMPORTED_TARGET ogg)
+pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
+pkg_check_modules(VORBIS REQUIRED IMPORTED_TARGET vorbisfile)
+pkg_check_modules(WEBP REQUIRED IMPORTED_TARGET libwebp)
+pkg_check_modules(WEBPDEMUX REQUIRED IMPORTED_TARGET libwebpdemux)
+pkg_check_modules(QRENCODE REQUIRED IMPORTED_TARGET libqrencode)
+
 find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
-find_package(mpg123 REQUIRED)
-find_package(flac REQUIRED)
-find_package(Ogg REQUIRED)
-find_package(Opus REQUIRED)
-find_package(Vorbis REQUIRED)
-find_package(freetype REQUIRED)
+find_package(Freetype REQUIRED)
 find_package(harfbuzz REQUIRED)
 find_package(PNG REQUIRED)
 find_package(libjpeg-turbo REQUIRED)
-find_package(WebP REQUIRED)
 find_package(GIF REQUIRED)
-find_package(libqrencode REQUIRED)
 find_package(SQLite3 REQUIRED)
 find_package(taglib REQUIRED)
 
 add_library(lyren_deps_media INTERFACE)
 target_link_libraries(
   lyren_deps_media
-  INTERFACE CURL::libcurl
+  INTERFACE PkgConfig::CURL
             OpenSSL::Crypto
             ZLIB::ZLIB
-            MPG123::libmpg123
-            FLAC::FLAC
+            PkgConfig::MPG123
+            PkgConfig::FLAC
             PkgConfig::FDK_AAC
-            Ogg::ogg
-            Opus::opus
-            Vorbis::vorbisfile)
+            PkgConfig::OGG
+            PkgConfig::OPUS
+            PkgConfig::VORBIS)
 
 add_library(lyren_deps_text INTERFACE)
 target_link_libraries(lyren_deps_text INTERFACE Freetype::Freetype
@@ -112,11 +114,11 @@ target_link_libraries(lyren_deps_text INTERFACE Freetype::Freetype
 add_library(lyren_deps_image INTERFACE)
 target_link_libraries(
   lyren_deps_image
-  INTERFACE libjpeg-turbo::libjpeg-turbo WebP::webp WebP::webpdemux GIF::GIF)
+  INTERFACE libjpeg-turbo::jpeg PkgConfig::WEBP PkgConfig::WEBPDEMUX GIF::GIF)
 
 add_library(lyren_deps_qrencode INTERFACE)
-target_link_libraries(lyren_deps_qrencode INTERFACE libqrencode::libqrencode)
+target_link_libraries(lyren_deps_qrencode INTERFACE PkgConfig::QRENCODE)
 
 add_library(lyren_deps_model INTERFACE)
 target_link_libraries(
-  lyren_deps_model INTERFACE lyren_deps_qrencode SQLite::SQLite3 taglib::tag)
+  lyren_deps_model INTERFACE lyren_deps_qrencode SQLite::SQLite3 TagLib::tag)
