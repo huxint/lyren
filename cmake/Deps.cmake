@@ -71,6 +71,7 @@ pkg_check_modules(
   wayland-client
   xkbcommon
   fontconfig)
+pkg_check_modules(FDK_AAC REQUIRED IMPORTED_TARGET fdk-aac)
 
 # Cross-platform third-party libraries come from Conan (CMakeDeps).
 find_package(CURL REQUIRED)
@@ -78,7 +79,6 @@ find_package(OpenSSL REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(mpg123 REQUIRED)
 find_package(flac REQUIRED)
-find_package(fdk-aac REQUIRED)
 find_package(Ogg REQUIRED)
 find_package(Opus REQUIRED)
 find_package(Vorbis REQUIRED)
@@ -100,7 +100,7 @@ target_link_libraries(
             ZLIB::ZLIB
             MPG123::libmpg123
             FLAC::FLAC
-            FDK-AAC::fdk-aac
+            PkgConfig::FDK_AAC
             Ogg::ogg
             Opus::opus
             Vorbis::vorbisfile)

@@ -25,7 +25,6 @@ class LyrenConan(ConanFile):
         self.requires("zlib/1.4")
         self.requires("mpg123/1.33.0")
         self.requires("flac/1.5.0")
-        self.requires("libfdk_aac/2.0.3")
         self.requires("ogg/1.3.5")
         self.requires("opus/1.6.1")
         self.requires("vorbis/1.3.7")
