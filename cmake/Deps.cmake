@@ -1,20 +1,8 @@
 # Build-time-only dependencies (headers, protocol XML) are fetched and pinned
-# here. All third-party and Linux desktop libraries come from the host
-# (pkg-config / CMake config), so no Conan packages are built.
+# here only where the host does not provide them. Vulkan headers, Wayland
+# protocols and all third-party libraries come from the host system.
 include(FetchContent)
 
-FetchContent_Declare(
-  vulkan_headers
-  URL https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz
-  URL_HASH
-    SHA256=4a078be12bef21cfebc09d878b77a63cff9d68f899254a0b00d0e37ef73e7f7e
-  SOURCE_SUBDIR none)
-FetchContent_Declare(
-  wayland_protocols
-  URL https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.49/downloads/wayland-protocols-1.49.tar.xz
-  URL_HASH
-    SHA256=ec4c8f74942d6dff7ace8b4ce4764f0ef9ff618a935d974ea77edee2ad240b14
-  SOURCE_SUBDIR none)
 FetchContent_Declare(
   glaze
   URL https://github.com/stephenberry/glaze/archive/refs/tags/v9.0.0.tar.gz
@@ -39,11 +27,9 @@ FetchContent_Declare(
   URL_HASH
     SHA256=0919892f04425507f0d53caa929a9421584c2eedbc8b4e1d9b8170305c034b6a
   SOURCE_SUBDIR none)
-FetchContent_MakeAvailable(vulkan_headers wayland_protocols glaze nanosvg nexus)
+FetchContent_MakeAvailable(glaze nanosvg nexus)
 
 add_library(vulkan_headers INTERFACE)
-target_include_directories(vulkan_headers SYSTEM
-                           INTERFACE ${vulkan_headers_SOURCE_DIR}/include)
 add_library(glaze INTERFACE)
 target_include_directories(glaze SYSTEM INTERFACE ${glaze_SOURCE_DIR}/include)
 add_library(nanosvg INTERFACE)
