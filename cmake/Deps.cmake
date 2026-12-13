@@ -1,48 +1,23 @@
-# Build-time-only dependencies (headers, protocol XML) are fetched and pinned
-# here only where the host does not provide them. Vulkan headers, Wayland
-# protocols and all third-party libraries come from the host system.
-include(FetchContent)
-
-FetchContent_Declare(
-  glaze
-  URL https://github.com/stephenberry/glaze/archive/refs/tags/v9.0.0.tar.gz
-  URL_HASH
-    SHA256=dd7b033c5bf6e4308615bb7834c541291d5b20f64121d9a68222a39414635517
-  SOURCE_SUBDIR none)
-FetchContent_Declare(
-  nanosvg
-  URL https://github.com/memononen/nanosvg/archive/239e102ec2c691f2902e20ace2ed36ee4a35cfe6.tar.gz
-  URL_HASH
-    SHA256=2bc68bdb518d7800252042e5cad50a0ab321596f0cbf49ef2a752926329063d2
-  SOURCE_SUBDIR none)
-FetchContent_Declare(
-  doctest
-  URL https://github.com/doctest/doctest/archive/refs/tags/v2.5.3.tar.gz
-  URL_HASH
-    SHA256=174ebc4e769928959614789c5b4e9c3d0a0f81a62bb608756b127bfebfb21331
-  SOURCE_SUBDIR none)
-FetchContent_Declare(
-  nexus
-  URL https://github.com/huxint/nexus/archive/97ce2588df71cb4f7274d820c7db6da213e0fa1b.tar.gz
-  URL_HASH
-    SHA256=0919892f04425507f0d53caa929a9421584c2eedbc8b4e1d9b8170305c034b6a
-  SOURCE_SUBDIR none)
-FetchContent_MakeAvailable(glaze nanosvg nexus)
+# Third-party headers are vendored under third_party/, so the build never
+# fetches sources. Every other library comes from the host system.
+set(THIRD_PARTY ${CMAKE_SOURCE_DIR}/third_party)
 
 add_library(vulkan_headers INTERFACE)
+
 add_library(glaze INTERFACE)
-target_include_directories(glaze SYSTEM INTERFACE ${glaze_SOURCE_DIR}/include)
+target_include_directories(glaze SYSTEM INTERFACE ${THIRD_PARTY}/glaze/include)
+
 add_library(nanosvg INTERFACE)
-target_include_directories(nanosvg SYSTEM INTERFACE ${nanosvg_SOURCE_DIR}/src)
+target_include_directories(nanosvg SYSTEM INTERFACE ${THIRD_PARTY}/nanosvg/src)
+
 if(BUILD_TESTING)
-  FetchContent_MakeAvailable(doctest)
   add_library(doctest INTERFACE)
-  target_include_directories(doctest SYSTEM INTERFACE ${doctest_SOURCE_DIR})
+  target_include_directories(doctest SYSTEM INTERFACE ${THIRD_PARTY})
 endif()
 
 find_package(Threads REQUIRED)
 add_library(nexus INTERFACE)
-target_include_directories(nexus SYSTEM INTERFACE ${nexus_SOURCE_DIR}/include)
+target_include_directories(nexus SYSTEM INTERFACE ${THIRD_PARTY}/nexus/include)
 target_link_libraries(nexus INTERFACE Threads::Threads)
 
 # Host system libraries, provided by the distribution and located through
@@ -100,7 +75,7 @@ target_link_libraries(lyren_deps_text INTERFACE Freetype::Freetype
 add_library(lyren_deps_image INTERFACE)
 target_link_libraries(
   lyren_deps_image
-  INTERFACE libjpeg-turbo::jpeg PkgConfig::WEBP PkgConfig::WEBPDEMUX GIF::GIF)
+  INTERFACE libjpeg-turbo::jpeg libjpeg-turbo::turbojpeg PkgConfig::WEBP PkgConfig::WEBPDEMUX GIF::GIF)
 
 add_library(lyren_deps_qrencode INTERFACE)
 target_link_libraries(lyren_deps_qrencode INTERFACE PkgConfig::QRENCODE)

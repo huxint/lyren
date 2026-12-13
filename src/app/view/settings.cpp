@@ -312,7 +312,7 @@ namespace lyren {
         Kind kind;
         std::string_view row_id, title, hint, key, fallback, sample;
         std::string text::FontSpec::*member;
-        std::inplace_vector<std::string_view, 4> filters;
+        std::array<std::string_view, 4> filters;
     };
 
     void SettingsPage::open_font_picker(ui::Ui &ui, const FontSlot &spec) {
@@ -426,6 +426,9 @@ namespace lyren {
                 float ideal_seg = 0;
                 const auto seg_st = t.style(type::label, {}, text::medium);
                 for (std::string_view f : spec.filters) {
+                    if (f.empty()) {
+                        continue;
+                    }
                     const std::string_view lbl = lyren::tr(f);
                     labels.push_back(lbl);
                     ideal_seg += std::ceil(p.measure(lbl, seg_st)) + 24.f;

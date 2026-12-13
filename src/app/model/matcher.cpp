@@ -214,10 +214,14 @@ namespace lyren {
             return shorter.size() * 5 >= longer.size() * 2;
         }
 
+        struct ArtistSpan {
+            uint32_t off, len;
+        };
+
         // Packed normalized artist list in a single contiguous buffer + span offsets (1 alloc max, zero per-artist allocs).
         struct ArtistBag {
             std::string buf;
-            std::inplace_vector<std::pair<uint32_t, uint32_t>, 12> spans;
+            std::inplace_vector<ArtistSpan, 12> spans;
 
             bool empty() const {
                 return spans.empty();
@@ -226,7 +230,7 @@ namespace lyren {
                 return spans.size();
             }
             std::string_view at(size_t i) const {
-                return std::string_view(buf).substr(spans[i].first, spans[i].second);
+                return std::string_view(buf).substr(spans[i].off, spans[i].len);
             }
         };
 

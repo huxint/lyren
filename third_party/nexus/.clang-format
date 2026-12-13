@@ -1,0 +1,36 @@
+# ThreadPool 统一风格
+# 核心约束:
+# - 控制语句无论主体多短都带花括号(InsertBraces 自动补全, 防止单行语句被误改后语义漂移)
+# - 行尾注释对齐, 变量与赋值不对齐
+# - 4 空格缩进, 100 列限宽, 命名空间内容缩进
+Language: Cpp
+BasedOnStyle: LLVM
+
+Standard: Latest
+
+ColumnLimit: 100
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+AccessModifierOffset: -4
+NamespaceIndentation: All
+
+BreakBeforeBraces: Attach
+InsertBraces: true
+RemoveBracesLLVM: false
+AllowShortIfStatementsOnASingleLine: Never
+AllowShortLoopsOnASingleLine: false
+
+BreakTemplateDeclarations: Yes
+BreakAfterAttributes: Always
+
+AlignTrailingComments: true
+AlignConsecutiveAssignments: None
+AlignConsecutiveDeclarations: None
+
+PointerAlignment: Left
+DerivePointerAlignment: false
+
+AllowShortFunctionsOnASingleLine: Inline
+BinPackArguments: true
+BinPackParameters: true
