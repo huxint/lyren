@@ -117,8 +117,96 @@ TEST_CASE("KuGou search preserves large IDs and advances a short service page") 
     CHECK(page->tracks[0].artist_id == "3520");
     CHECK(page->tracks[0].duration == 269);
     CHECK(page->tracks[0].paid);
+    auto ugc = kugou::parse_search(R"({"error_code":0,"data":{"total":2,"lists":[
+        {"FileHash":"abcdefabcdefabcdefabcdefabcdefab","SongName":"翻唱","Singers":[{"id":0,"name":"路人"}],"Duration":180},
+        {"FileHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","SongName":"无歌手数组","SingerName":"独立音乐人","Singers":[],"Duration":200}
+    ]}})",
+                                   SearchKind::tracks, 0, 30);
+    REQUIRE(ugc);
+    REQUIRE(ugc->tracks.size() == 2);
+    CHECK(ugc->tracks[0].artist == "路人");
+    CHECK(ugc->tracks[0].artist_id.empty());
+    CHECK(ugc->tracks[1].artist == "独立音乐人");
+    CHECK(ugc->tracks[1].artist_id.empty());
     CHECK_FALSE(kugou::parse_search(R"({"error_code":20028,"data":{"total":0,"lists":[]}})", SearchKind::tracks, 0, 30));
     CHECK_FALSE(kugou::parse_search(R"({"error_code":0,"data":{"total":70,"lists":[]}})", SearchKind::tracks, 30, 30));
+}
+
+TEST_CASE("KuGou track and artist search sign gateway complexsearch requests") {
+    constexpr std::string_view hash_a = "CBFA7DDE592B23322E21E4BDAA9BE9F9";
+    auto verify_signed_query = [](std::string_view line) {
+        const auto q = line.find('?');
+        const auto sp = line.find(' ', q);
+        REQUIRE(q != std::string_view::npos);
+        REQUIRE(sp != std::string_view::npos);
+        kugou::Params params;
+        std::string signature;
+        std::string_view qs = line.substr(q + 1, sp - q - 1);
+        while (!qs.empty()) {
+            const auto amp = qs.find('&');
+            const auto pair = qs.substr(0, amp);
+            const auto eq = pair.find('=');
+            REQUIRE(eq != std::string_view::npos);
+            auto key = encoding::url_decode(pair.substr(0, eq));
+            auto val = encoding::url_decode(pair.substr(eq + 1));
+            if (key == "signature") {
+                signature = std::move(val);
+            } else {
+                params.emplace(std::move(key), std::move(val));
+            }
+            if (amp == std::string_view::npos) {
+                break;
+            }
+            qs.remove_prefix(amp + 1);
+        }
+        CHECK_FALSE(signature.empty());
+        CHECK(signature == kugou::sign(params, {}, kugou::android_salt));
+        return params;
+    };
+
+    bool saw_song = false, saw_author = false;
+    test::Server server([&](std::string_view req) {
+        const auto line = req.substr(0, req.find("\r\n"));
+        if (req.starts_with("GET /v2/search/song?")) {
+            saw_song = true;
+            CHECK(req.contains("x-router: complexsearch.kugou.com"));
+            auto params = verify_signed_query(line);
+            CHECK(params["keyword"] == "陈奕迅");
+            CHECK(params["platform"] == "AndroidFilter");
+            CHECK(params["appid"] == "1005");
+            CHECK(params["dfid"] == "-");
+            CHECK(params["mid"] == "00000000000000000000000000000001");
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"total":1,"lists":[{{"FileHash":"{}","Audioid":301369737,"MixSongID":"32078343",
+                "SongName":"最佳损友","Singers":[{{"id":420,"name":"陈奕迅"}}],"AlbumID":"964332","AlbumName":"Life Continues","Duration":233}}]}}}})",
+                                        hash_a));
+        }
+        if (req.starts_with("GET /v1/search/author?")) {
+            saw_author = true;
+            CHECK(req.contains("x-router: complexsearch.kugou.com"));
+            auto params = verify_signed_query(line);
+            CHECK(params["keyword"] == "周杰伦");
+            CHECK(params["appid"] == "1005");
+            return test::ok(R"({"status":1,"error_code":0,"data":{"total":1,"lists":[{"AuthorId":3520,"AuthorName":"周杰伦","Avatar":"http://img/jay.jpg","AudioCount":1904}]}})");
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.session() = {{"mid", "00000000000000000000000000000001"}};
+
+    auto tracks = test::run(loop, provider.search("陈奕迅", SearchKind::tracks, 0, 10));
+    REQUIRE(tracks);
+    CHECK(saw_song);
+    REQUIRE(tracks->tracks.size() == 1);
+    CHECK(tracks->tracks[0].id == hash_a);
+    CHECK(tracks->tracks[0].artist_id == "420");
+
+    auto artists = test::run(loop, provider.search("周杰伦", SearchKind::artists, 0, 20));
+    REQUIRE(artists);
+    CHECK(saw_author);
+    REQUIRE(artists->cards.size() == 1);
+    CHECK(artists->cards[0].id == "3520");
 }
 
 TEST_CASE("KuGou verification challenges are distinguished from request failures") {
@@ -460,7 +548,9 @@ TEST_CASE("KuGou initializes cleanly when risk registration returns empty data, 
             return test::ok(R"({"status":1,"error_code":0,"data":[]})");
         }
         if (req.starts_with("GET /v2/get_other_list_file?")) {
-            return test::ok(std::format(R"({{"status":1,"errcode":0,"data":{{"count":1,"info":[{{"hash":"{}"}}]}}}})", hash_a));
+            return test::ok(std::format(R"({{"status":1,"errcode":0,"data":{{"count":1,"info":[{{"hash":"{}","mixsongid":32086078,
+                "singerinfo":[{{"id":26964,"name":"Josh Turner"}},{{"id":114157,"name":"Ricky Skaggs"}}]}}]}}}})",
+                                        hash_a));
         }
         if (req.starts_with("GET /api/v3/special/info?")) {
             return test::ok(R"({"status":1,"errcode":0,"data":{"specialname":"乡村之旅","imgurl":"http://c1.kgimg.com/{size}/a.jpg",
@@ -504,6 +594,13 @@ TEST_CASE("KuGou initializes cleanly when risk registration returns empty data, 
     CHECK(pl->play_count == 17234);
     CHECK(pl->subscribed_count == 216);
     REQUIRE(pl->tracks.size() == 1);
+    CHECK(pl->tracks[0].media == "32086078");
+    CHECK(pl->tracks[0].artist == "Josh Turner / Ricky Skaggs");
+    CHECK(pl->tracks[0].artist_id == "26964");
+    REQUIRE(pl->tracks[0].artists.size() == 2);
+    CHECK(pl->tracks[0].artists[0].id == "26964");
+    CHECK(pl->tracks[0].artists[1].id == "114157");
+    CHECK(pl->tracks[0].artists[1].name == "Ricky Skaggs");
 
     auto alb = test::run(loop, provider.album("964332"));
     REQUIRE(alb);

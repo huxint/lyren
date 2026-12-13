@@ -67,18 +67,26 @@ namespace lyren::kugou {
             return std::unexpected("Invalid KuGou Music playlist ID");
         }
 
-        std::string joined_names(const Value &people, std::string_view field) {
-            std::string result;
-            for (const auto &person : array(people)) {
-                auto name = text(person, field);
-                if (!name.empty()) {
-                    if (!result.empty()) {
-                        result += " / ";
-                    }
-                    result += name;
-                }
+        void apply_artists(Track &track, const Value &people, std::string_view id_field, std::string_view name_field) {
+            const auto items = array(people);
+            if (items.empty()) {
+                return;
             }
-            return result;
+            std::string prev = std::move(track.artist);
+            track.artist.clear();
+            track.artists.clear();
+            set_track_artists(
+                track, items,
+                [id_field](const Value &person) {
+                    auto id = text(person, id_field);
+                    return id == "0" ? std::string{} : id;
+                },
+                [name_field](const Value &person) {
+                    return json::text_view(field(person, name_field));
+                });
+            if (track.artist.empty()) {
+                track.artist = std::move(prev);
+            }
         }
 
         Track search_track(const Value &row) {
@@ -89,20 +97,9 @@ namespace lyren::kugou {
             track.media = text(row, "MixSongID");
             track.title = text(row, "SongName");
             track.alias = text(row, "OtherName");
-            track.artist = joined_names(field(row, "Singers"), "name");
-            if (auto singers = array(field(row, "Singers")); !singers.empty()) {
-                track.artist_id = text(singers.front(), "id");
-                const bool keep_list = singers.size() > 1 || (singers.size() == 1 && text(singers.front(), "name").contains(" / "));
-                if (keep_list) {
-                    track.artists.reserve(singers.size());
-                    for (const auto &singer : singers) {
-                        auto sid = text(singer, "id");
-                        auto sname = text(singer, "name");
-                        if (!sid.empty() || !sname.empty()) {
-                            track.artists.push_back({std::move(sid), std::move(sname)});
-                        }
-                    }
-                }
+            apply_artists(track, field(row, "Singers"), "id", "name");
+            if (track.artist.empty()) {
+                track.artist = text(row, "SingerName");
             }
             track.album = text(row, "AlbumName");
             track.album_id = text(row, "AlbumID");
@@ -562,19 +559,20 @@ namespace lyren::kugou {
             co_return std::unexpected("Unsupported search category");
         }
         Params params{{"keyword", std::move(query)}, {"page", std::to_string(offset / limit + 1)}, {"pagesize", std::to_string(limit)}};
-        if (kind == SearchKind::artists) {
+        if (kind == SearchKind::tracks || kind == SearchKind::artists) {
             client.ensure_mid();
             auto signed_params = client.common();
             signed_params.insert(params.begin(), params.end());
+            std::string url = kind == SearchKind::tracks ? "https://gateway.kugou.com/v2/search/song" : "https://gateway.kugou.com/v1/search/author";
+            if (kind == SearchKind::tracks) {
+                signed_params.insert({{"platform", "AndroidFilter"}, {"iscorrection", "1"}, {"privilegefilter", "0"}, {"area_code", "1"}});
+            }
             co_return parse_search(
-                co_await ok(co_await client.send(request("https://complexsearch.kugou.com/v1/search/author", signed_params, {}, android_salt, client.headers(signed_params)))),
-                kind, offset, limit);
+                co_await ok(co_await client.send(request(std::move(url), signed_params, {}, android_salt, client.headers(signed_params, "complexsearch.kugou.com")))), kind, offset,
+                limit);
         }
         std::string url;
-        if (kind == SearchKind::tracks) {
-            url = "https://songsearch.kugou.com/song_search_v2";
-            params.insert({{"userid", "0"}, {"clientver", ""}, {"platform", "WebFilter"}, {"filter", "2"}, {"iscorrection", "1"}, {"privilege_filter", "0"}, {"area_code", "1"}});
-        } else if (kind == SearchKind::albums) {
+        if (kind == SearchKind::albums) {
             url = "http://mobilecdn.kugou.com/api/v3/search/album";
         } else {
             url = "http://msearchretry.kugou.com/api/v3/search/special";
@@ -819,22 +817,7 @@ namespace lyren::kugou {
             if (!album_id.empty()) {
                 track.album_id = album_id;
             }
-            const auto authors = array(field(row, "authors"));
-            if (!authors.empty()) {
-                track.artist_id = text(authors.front(), "author_id");
-                track.artists.clear();
-                const bool keep_list = authors.size() > 1 || (authors.size() == 1 && text(authors.front(), "author_name").contains(" / "));
-                if (keep_list) {
-                    track.artists.reserve(authors.size());
-                    for (const auto &author : authors) {
-                        auto aid = text(author, "author_id");
-                        auto aname = text(author, "author_name");
-                        if (!aid.empty() || !aname.empty()) {
-                            track.artists.push_back({std::move(aid), std::move(aname)});
-                        }
-                    }
-                }
-            }
+            apply_artists(track, field(row, "authors"), "author_id", "author_name");
         }
         co_return batch;
     }
@@ -961,7 +944,12 @@ namespace lyren::kugou {
         if (!numeric_id(card.id)) {
             co_return std::unexpected("Invalid KuGou Music playlist ID");
         }
+        struct PublicRow {
+            std::string media, artist, artist_id;
+            std::vector<ArtistRef> artists;
+        };
         std::vector<std::string> hashes;
+        std::vector<PublicRow> extras;
         std::unordered_set<std::string> seen_pages;
         int total = -1;
         for (int page = 1; page <= 100; ++page) {
@@ -981,6 +969,12 @@ namespace lyren::kugou {
                 co_return std::unexpected("KuGou Music returned inconsistent playlist pagination");
             }
             hashes.insert(hashes.end(), std::make_move_iterator(batch.begin()), std::make_move_iterator(batch.end()));
+            extras.reserve(hashes.size());
+            for (const auto &row : array(rows)) {
+                Track artists;
+                apply_artists(artists, field(row, "singerinfo"), "id", "name");
+                extras.push_back({text(row, "mixsongid"), std::move(artists.artist), std::move(artists.artist_id), std::move(artists.artists)});
+            }
             if (hashes.size() > static_cast<size_t>(total) || (rows.empty() && hashes.size() < static_cast<size_t>(total))) {
                 co_return std::unexpected("KuGou Music returned an incomplete public playlist");
             }
@@ -988,7 +982,22 @@ namespace lyren::kugou {
                 break;
             }
         }
-        co_return co_await metadata(hashes);
+        auto songs = co_await ok(co_await metadata(hashes));
+        for (size_t i = 0; i < songs.size(); ++i) {
+            if (!extras[i].media.empty()) {
+                songs[i].media = std::move(extras[i].media);
+            }
+            if (!extras[i].artist.empty()) {
+                songs[i].artist = std::move(extras[i].artist);
+            }
+            if (!extras[i].artist_id.empty()) {
+                songs[i].artist_id = std::move(extras[i].artist_id);
+            }
+            if (!extras[i].artists.empty()) {
+                songs[i].artists = std::move(extras[i].artists);
+            }
+        }
+        co_return songs;
     }
 
     Task<Result<std::vector<Card>>> Kugou::recommended_playlists() {

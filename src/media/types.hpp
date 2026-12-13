@@ -132,10 +132,12 @@ namespace lyren {
                 }
                 track.artist_id = std::string(get_id(item));
             }
-            if (!track.artist.empty()) {
-                track.artist += " / ";
+            if (!name.empty()) {
+                if (!track.artist.empty()) {
+                    track.artist += " / ";
+                }
+                track.artist += name;
             }
-            track.artist += name;
             if (keep_list) {
                 auto id = get_id(item);
                 if (!name.empty() || !std::string_view(id).empty()) {
