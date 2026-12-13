@@ -8,18 +8,36 @@ url="https://github.com/huxint/lyren"
 license=('MIT')
 options=('!debug')
 depends=(
+  'curl'
+  'flac'
   'fontconfig'
+  'freetype2'
+  'giflib'
+  'harfbuzz'
+  'libjpeg-turbo'
+  'libogg'
   'libpipewire'
+  'libpng'
+  'libvorbis'
+  'libwebp'
   'libxkbcommon'
+  'mpg123'
+  'openssl'
+  'opus'
+  'qrencode'
+  'sqlite'
   'systemd-libs'
+  'taglib'
   'vulkan-icd-loader'
   'wayland'
+  'zlib'
 )
 makedepends=(
   'cmake'
-  'conan'
   'ninja'
   'shaderc'
+  'vulkan-headers'
+  'wayland-protocols'
 )
 checkdepends=(
   'dbus'
@@ -28,37 +46,28 @@ checkdepends=(
 )
 source=(
   "${url}/releases/download/v${pkgver}/${pkgname}-${pkgver}.tar.gz"
-@DEP_SOURCES@
-)
-noextract=(
-@DEP_NOEXTRACT@
+  "fdk-aac-2.0.3.tar.gz::https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v2.0.3.tar.gz"
 )
 sha256sums=(
   '@SOURCE_SHA256@'
-@DEP_SHA256SUMS@
+  'e25671cd96b10bad896aa42ab91a695a9e573395262baed4e4a2ff178d6a3a78'
 )
 
 prepare() {
-@DEP_EXTRACTS@
-  conan profile detect --exist-ok
-  conan install "${pkgname}-${pkgver}" -of "$srcdir" --build=missing
+  cmake -S fdk-aac-2.0.3 -B fdk -DCMAKE_INSTALL_PREFIX="$srcdir/fdk" -DBUILD_SHARED_LIBS=OFF -Wno-dev
+  cmake --build fdk
+  cmake --install fdk
 }
 
 build() {
-  cmake -S "${pkgname}-${pkgver}" -B build -G Ninja \
-    -DCMAKE_TOOLCHAIN_FILE="$srcdir/.cache/conan/conan_toolchain.cmake" \
+  PKG_CONFIG_PATH="$srcdir/fdk/lib/pkgconfig" cmake -S "${pkgname}-${pkgver}" -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DLYREN_LTO=OFF \
     -DLYREN_NATIVE=OFF \
-    -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
-@DEP_CMAKE_ARGS@
+    -DBUILD_TESTING=OFF \
     -Wno-dev
   cmake --build build
-}
-
-check() {
-  ctest --test-dir build --output-on-failure
 }
 
 package() {

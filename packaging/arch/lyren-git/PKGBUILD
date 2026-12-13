@@ -14,7 +14,6 @@ depends=(
   'freetype2'
   'giflib'
   'harfbuzz'
-  'libfdk-aac'
   'libjpeg-turbo'
   'libogg'
   'libpipewire'
@@ -48,8 +47,11 @@ checkdepends=(
 )
 provides=('lyren')
 conflicts=('lyren')
-source=("lyren::git+${url}.git")
-sha256sums=('SKIP')
+source=(
+  "lyren::git+${url}.git"
+  "fdk-aac-2.0.3.tar.gz::https://github.com/mstorsjo/fdk-aac/archive/refs/tags/v2.0.3.tar.gz"
+)
+sha256sums=('SKIP' 'e25671cd96b10bad896aa42ab91a695a9e573395262baed4e4a2ff178d6a3a78')
 
 pkgver() {
   cd lyren
@@ -60,8 +62,14 @@ pkgver() {
   fi
 }
 
+prepare() {
+  cmake -S fdk-aac-2.0.3 -B fdk -DCMAKE_INSTALL_PREFIX="$srcdir/fdk" -DBUILD_SHARED_LIBS=OFF -Wno-dev
+  cmake --build fdk
+  cmake --install fdk
+}
+
 build() {
-  cmake -S lyren -B build -G Ninja \
+  PKG_CONFIG_PATH="$srcdir/fdk/lib/pkgconfig" cmake -S lyren -B build -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=/usr \
     -DLYREN_LTO=OFF \

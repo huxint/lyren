@@ -2,28 +2,40 @@ FROM archlinux:latest
 
 RUN pacman -Syu --noconfirm --needed \
       base-devel \
-      ccache \
-      clang \
       cmake \
+      curl \
       dbus \
+      flac \
       fontconfig \
+      freetype2 \
+      giflib \
       git \
       github-cli \
+      harfbuzz \
+      libjpeg-turbo \
+      libogg \
       libpipewire \
+      libpng \
+      libvorbis \
+      libwebp \
       libxkbcommon \
+      mpg123 \
       ninja \
       noto-fonts \
       noto-fonts-cjk \
       openssh \
-      python \
-      python-pip \
+      openssl \
+      opus \
+      qrencode \
       shaderc \
+      sqlite \
       systemd-libs \
+      taglib \
+      vulkan-headers \
       vulkan-icd-loader \
-      wayland && \
-    python -m venv /opt/conan && \
-    /opt/conan/bin/pip install --no-cache-dir conan && \
-    ln -s /opt/conan/bin/conan /usr/local/bin/conan && \
+      wayland \
+      wayland-protocols \
+      zlib && \
     pacman -Scc --noconfirm && \
     fc-cache -f && \
     useradd -m builder && \
