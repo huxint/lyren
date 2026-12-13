@@ -38,6 +38,8 @@ makedepends=(
   'git'
   'ninja'
   'shaderc'
+  'vulkan-headers'
+  'wayland-protocols'
 )
 checkdepends=(
   'dbus'
