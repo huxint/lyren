@@ -226,9 +226,16 @@ TEST_CASE("subsonic search, streaming quality, replay gain, and lyrics") {
     CHECK(t.instance == "studio");
     CHECK(t.artist == "Alpha / Beta");
     CHECK(t.artists.size() == 2);
-    CHECK(t.cover.contains("/rest/getCoverArt.view?"));
-    CHECK(t.cover.contains("&size={size}"));
-    // Cover URL stays deterministic across calls for image cache hits
+    CHECK(t.cover == "subsonic://studio/cov1");
+    CHECK_FALSE(t.cover.contains("u="));
+    CHECK_FALSE(t.cover.contains("t="));
+    const auto parsed_cov = subsonic::parse_cover_uri(t.cover);
+    REQUIRE(parsed_cov.has_value());
+    CHECK(parsed_cov->first == "studio");
+    CHECK(parsed_cov->second == "cov1");
+    const std::string resolved_cov = provider.resolve_cover_url(parsed_cov->second, 240);
+    CHECK(resolved_cov.starts_with(server.url() + "/rest/getCoverArt.view?"));
+    CHECK(resolved_cov.contains("size=240"));
     auto again = test::run(loop, provider.track_detail("s1"));
     REQUIRE(again);
     CHECK(again->cover == t.cover);

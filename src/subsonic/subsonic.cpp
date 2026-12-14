@@ -194,6 +194,19 @@ namespace lyren::subsonic {
         return std::string(raw);
     }
 
+    std::optional<std::pair<std::string_view, std::string_view>> parse_cover_uri(std::string_view uri) {
+        constexpr std::string_view scheme = "subsonic://";
+        if (!uri.starts_with(scheme)) {
+            return std::nullopt;
+        }
+        uri.remove_prefix(scheme.size());
+        const size_t slash = uri.find('/');
+        if (slash == uri.npos || slash + 1 >= uri.size()) {
+            return std::nullopt;
+        }
+        return std::pair{uri.substr(0, slash), uri.substr(slash + 1)};
+    }
+
     Subsonic::Subsonic(Loop &loop, net::Http &http, std::string instance)
     : loop_(loop),
       http_(http),
@@ -203,11 +216,14 @@ namespace lyren::subsonic {
         capabilities.radio = true;
         capabilities.similar = true;
         capabilities.artist_intro = true;
+        capabilities.song_credits = true;
         capabilities.library = true;
         capabilities.likes = true;
         capabilities.playlist_edit = true;
         capabilities.playlist_order = true;
         capabilities.private_playlists = true;
+        capabilities.playlist_about = true;
+        capabilities.playlist_privacy_edit = true;
         capabilities.collect_albums = true;
         capabilities.follow_artists = true;
         capabilities.accounts = true;
@@ -256,7 +272,7 @@ namespace lyren::subsonic {
         return c;
     }
 
-    std::string Subsonic::build_url(const Creds &creds, std::string_view endpoint, const Query &extra, std::string_view fixed_salt) {
+    std::string Subsonic::build_query(const Creds &creds, const Query &extra, std::string_view fixed_salt) {
         std::vector<std::pair<std::string_view, std::string>> owned;
         owned.reserve(extra.size() + 6);
         for (const auto &[k, v] : extra) {
@@ -281,20 +297,30 @@ namespace lyren::subsonic {
         for (const auto &[k, v] : owned) {
             pairs.emplace_back(k, v);
         }
-        return std::format("{}/rest/{}.view?{}", creds.url, endpoint, encoding::query_string(pairs));
+        return encoding::query_string(pairs);
+    }
+
+    std::string Subsonic::build_url(const Creds &creds, std::string_view endpoint, const Query &extra, std::string_view fixed_salt) {
+        return std::format("{}/rest/{}.view?{}", creds.url, endpoint, build_query(creds, extra, fixed_salt));
     }
 
     std::string Subsonic::cover_url_for(std::string_view cover_id) const {
         if (cover_id.empty()) {
             return {};
         }
-        const auto c = current_creds();
-        if (c.url.empty()) {
+        return std::format("subsonic://{}/{}", instance_, cover_id);
+    }
+
+    std::string Subsonic::resolve_cover_url(std::string_view cover_id, int px) const {
+        if (cover_id.empty()) {
             return {};
         }
-        // Deterministic per-account salt keeps cover URLs stable across refreshes so image caching hits.
-        const std::string stable_salt = crypto::md5_hex(std::format("{}|{}|lyren-cover", c.url, c.username)).substr(0, 12);
-        return build_url(c, "getCoverArt", {{"id", std::string(cover_id)}}, stable_salt) + "&size={size}";
+        const auto c = current_creds();
+        if (c.url.empty() || (c.api_key.empty() && (c.username.empty() || c.password.empty()))) {
+            return {};
+        }
+        const std::string size = px <= 150 ? "150" : px <= 240 ? "240" : "480";
+        return build_url(c, "getCoverArt", {{"id", std::string(cover_id)}, {"size", size}});
     }
 
     Task<Result<json::Value>> Subsonic::call_with(const Creds &creds, std::string_view endpoint, Query params, net::Retry retry) {
@@ -302,8 +328,16 @@ namespace lyren::subsonic {
             co_return std::unexpected("Connect your Subsonic server first");
         }
         const uint64_t gen = session_gen_;
-        const std::string url = build_url(creds, endpoint, params);
-        auto res = co_await net::fetch_retry(loop_, http_, {.url = url}, retry);
+        std::string qs = build_query(creds, params);
+        net::Request req;
+        if (qs.size() > 1500) {
+            req.url = std::format("{}/rest/{}.view", creds.url, endpoint);
+            req.body = std::move(qs);
+            req.headers = {"Content-Type: application/x-www-form-urlencoded"};
+        } else {
+            req.url = std::format("{}/rest/{}.view?{}", creds.url, endpoint, qs);
+        }
+        auto res = co_await net::fetch_retry(loop_, http_, std::move(req), retry);
         if (gen != session_gen_) {
             co_return std::unexpected("Subsonic session changed; retry the action");
         }
@@ -478,7 +512,11 @@ namespace lyren::subsonic {
     Card Subsonic::parse_playlist_card(const json::Value &row) const {
         const auto owner = json::text(row, "owner");
         const auto self_user = lyren::get(session_data, "username");
-        const bool owned = owner.empty() || self_user.empty() || owner == self_user;
+        const bool owned = owner.empty() || self_user.empty() || std::ranges::equal(owner, self_user, {}, ascii_fold, ascii_fold);
+        std::optional<bool> hidden;
+        if (row.contains("public")) {
+            hidden = !json::boolean(json::field(row, "public"));
+        }
         return {.kind = CardKind::playlist,
                 .source = Source::subsonic,
                 .instance = instance_,
@@ -490,7 +528,8 @@ namespace lyren::subsonic {
                 .count_kind = Card::Count::songs,
                 .owned = owned,
                 .commentable = false,
-                .collectable = false};
+                .collectable = false,
+                .hidden = hidden};
     }
 
     Card Subsonic::starred_card(int count) const {
@@ -567,6 +606,34 @@ namespace lyren::subsonic {
         co_return t;
     }
 
+    Task<Result<SongCredits>> Subsonic::song_credits(Track track) {
+        auto resp = co_await ok(co_await call("getSong", {{"id", std::move(track.id)}}));
+        const auto &song = json::field(resp, "song");
+        SongCredits out;
+        auto push = [&](std::string_view role, std::string value) {
+            if (!value.empty()) {
+                out.entries.emplace_back(std::string(role), std::move(value));
+            }
+        };
+        for (const auto &c : json::array(json::field(song, "contributors"))) {
+            const auto raw_role = json::text(c, "role");
+            const auto role = normalize_credit_role(raw_role);
+            const auto name = json::text(json::field(c, "artist"), "name");
+            if (!role.empty() && !name.empty()) {
+                push(role, name);
+            }
+        }
+        push("Genre", json::text(song, "genre"));
+        if (const int y = json::count(json::field(song, "year")); y > 0) {
+            push("Year", std::to_string(y));
+        }
+        push("Label", json::text(song, "recordLabels"));
+        if (const int bpm = json::count(json::field(song, "bpm")); bpm > 0) {
+            push("BPM", std::to_string(bpm));
+        }
+        co_return out;
+    }
+
     Task<Result<Stream>> Subsonic::stream(Track track, Quality quality) {
         const auto creds = current_creds();
         if (creds.url.empty()) {
@@ -582,7 +649,7 @@ namespace lyren::subsonic {
         } else if (quality == Quality::exhigh) {
             max_kbps = 320;
         }
-        std::string granted_level = quality == Quality::hires      ? "hires"
+        std::string granted_level = quality >= Quality::hires      ? "hires"
                                     : quality == Quality::lossless ? "lossless"
                                     : quality == Quality::exhigh   ? "exhigh"
                                     : quality == Quality::higher   ? "higher"
@@ -597,11 +664,17 @@ namespace lyren::subsonic {
             if (!transcode || (native != "lossless" && native != "hires" && src_br > 0 && src_br <= max_kbps)) {
                 transcode = false;
                 granted_level = std::string(native);
+                out.format = ascii_lower(json::text(song, "suffix"));
+                out.bitrate = src_br;
+                out.sample_rate = json::count(json::field(song, "samplingRate"));
+                out.bit_depth = json::count(json::field(song, "bitDepth"));
             }
         }
         if (transcode) {
             q.emplace_back("maxBitRate", std::to_string(max_kbps));
             q.emplace_back("format", "mp3");
+            out.format = "mp3";
+            out.bitrate = max_kbps;
         }
         out.url = build_url(creds, "stream", q);
         out.level = std::move(granted_level);
@@ -687,7 +760,8 @@ namespace lyren::subsonic {
                           .about = json::text(pl, "comment"),
                           .count = json::count(json::field(pl, "songCount"), -1),
                           .commentable = false,
-                          .collectable = false};
+                          .collectable = false,
+                          .hidden = pl.contains("public") ? std::optional<bool>(!json::boolean(json::field(pl, "public"))) : std::nullopt};
         const auto rows = json::array(json::field(pl, "entry"));
         info.tracks.reserve(rows.size());
         for (const auto &row : rows) {
@@ -741,7 +815,7 @@ namespace lyren::subsonic {
         co_return out;
     }
 
-    Task<Result<std::vector<Track>>> Subsonic::fm() {
+    Task<Result<std::vector<Track>>> Subsonic::fm(std::string_view) {
         auto resp = co_await ok(co_await call("getRandomSongs", {{"size", "20"}}));
         const auto rows = json::array(json::field(json::field(resp, "randomSongs"), "song"));
         std::vector<Track> out;
@@ -806,7 +880,7 @@ namespace lyren::subsonic {
         co_return out;
     }
 
-    Task<Result<Batch>> Subsonic::square(std::string category, int offset) {
+    Task<Result<Batch>> Subsonic::square(std::string category, int offset, bool) {
         if (category.empty()) {
             co_return co_await new_albums("newest", offset);
         }
@@ -854,7 +928,13 @@ namespace lyren::subsonic {
         auto replies = co_await when_all(std::move(tasks));
         auto resp = co_await ok(std::move(replies[0]));
         const auto &a = json::field(resp, "album");
-        AlbumInfo info{.artist = json::text(a, "artist"), .artist_id = json::text(a, "artistId"), .date = json::text(a, "year"), .collected = !json::text(a, "starred").empty()};
+        AlbumInfo info{.id = json::text(a, "id"),
+                       .title = json::text(json::first(a, {"name", "title"})),
+                       .cover = cover_url_for(json::text(a, "coverArt")),
+                       .artist = json::text(a, "artist"),
+                       .artist_id = json::text(a, "artistId"),
+                       .date = json::text(a, "year"),
+                       .collected = !json::text(a, "starred").empty()};
         if (replies[1]) {
             info.about = strip_html(json::text(json::field(*replies[1], "albumInfo"), "notes"));
         }
@@ -891,7 +971,7 @@ namespace lyren::subsonic {
                              .followed = !json::text(a, "starred").empty()};
     }
 
-    Task<Result<Batch>> Subsonic::artist_songs(std::string id, int offset) {
+    Task<Result<Batch>> Subsonic::artist_songs(std::string id, int offset, bool) {
         if (offset > 0) {
             co_return Batch{.next_offset = -1};
         }
@@ -1068,8 +1148,15 @@ namespace lyren::subsonic {
         co_return card;
     }
 
-    Task<Result<void>> Subsonic::rename_playlist(std::string id, std::string name) {
-        co_return (co_await call("updatePlaylist", {{"playlistId", std::move(id)}, {"name", std::move(name)}}, net::Retry::never)).transform([](const auto &) {});
+    Task<Result<void>> Subsonic::update_playlist(std::string id, PlaylistUpdate update) {
+        Query q{{"playlistId", std::move(id)}, {"name", std::move(update.name)}};
+        if (update.about) {
+            q.emplace_back("comment", std::move(*update.about));
+        }
+        if (update.hidden) {
+            q.emplace_back("public", *update.hidden ? "false" : "true");
+        }
+        co_return (co_await call("updatePlaylist", std::move(q), net::Retry::never)).transform([](const auto &) {});
     }
 
     Task<Result<void>> Subsonic::delete_playlist(std::string id) {
