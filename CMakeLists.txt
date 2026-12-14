@@ -96,6 +96,7 @@ add_library(
     src/kugou/lyrics.cpp
     src/bodian/client.cpp
     src/bodian/bodian.cpp
+    src/subsonic/subsonic.cpp
     src/media/types.cpp
     src/media/provider.cpp
     src/media/lyrics.cpp)
@@ -252,6 +253,7 @@ if(BUILD_TESTING)
         tests/test_kugou.cpp
         tests/test_bodian.cpp
         tests/test_qishui.cpp
+        tests/test_subsonic.cpp
         tests/test_provider.cpp
         tests/test_timeline.cpp
         tests/test_lyrics.cpp
