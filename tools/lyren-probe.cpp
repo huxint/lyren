@@ -56,6 +56,7 @@
 #include "net/http.hpp"
 #include "qishui/qishui.hpp"
 #include "qq/qq.hpp"
+#include "subsonic/subsonic.hpp"
 #include "sys/creds.hpp"
 #include "sys/paths.hpp"
 
@@ -402,7 +403,7 @@ namespace {
             print_cards(co_await ok(std::move(r)));
             co_return Result<void>{};
         }
-        if (cmd == "guess" || cmd == "daily-songs" || cmd == "radar") {
+        if (cmd == "guess" || cmd == "daily-songs" || cmd == "radar" || cmd == "recent" || cmd == "cloud") {
             Result<std::vector<Track>> r;
             if (cmd == "guess") {
                 r = co_await p.fm();
@@ -411,12 +412,35 @@ namespace {
                     co_return std::unexpected("Not supported by this service");
                 }
                 r = co_await p.features.radar();
+            } else if (cmd == "recent") {
+                if (!p.features.recent_plays) {
+                    co_return std::unexpected("Not supported by this service");
+                }
+                r = co_await p.features.recent_plays();
+            } else if (cmd == "cloud") {
+                if (!p.features.cloud) {
+                    co_return std::unexpected("Not supported by this service");
+                }
+                r = co_await p.features.cloud();
             } else if (p.features.daily.songs) {
                 r = co_await p.features.daily.songs();
             } else {
                 co_return std::unexpected("Not supported by this service");
             }
             print_tracks(co_await ok(std::move(r)));
+            co_return Result<void>{};
+        }
+        if (cmd == "ranking") {
+            std::string uid = std::string(arg(0));
+            if (uid.empty()) {
+                uid = (co_await ok(co_await p.account())).id;
+            }
+            auto r = co_await ok(co_await p.ranking(std::move(uid), arg(1) == "all"));
+            if (r.hidden) {
+                std::println("Ranking is private");
+            } else {
+                print_tracks(r.tracks);
+            }
             co_return Result<void>{};
         }
         if (cmd == "new-songs" || cmd == "new-albums") {
@@ -609,17 +633,30 @@ namespace {
             co_return Result<void>{};
         }
         if (cmd == "collection") {
-            print_cards(co_await ok(co_await p.collected_albums()));
-            print_cards(co_await ok(co_await p.followed_artists()));
+            if (p.capabilities.collect_albums) {
+                print_cards(co_await ok(co_await p.collected_albums()));
+            }
+            if (p.capabilities.follow_artists) {
+                print_cards(co_await ok(co_await p.followed_artists()));
+            }
             co_return Result<void>{};
         }
         if (cmd == "login") {
-            auto code = co_await ok(co_await p.qr_start());
+            std::string_view method, scan_hint = plat.scan_hint;
+            size_t png_idx = 0;
+            if (!p.qr_methods.empty() && !args.empty()) {
+                if (auto it = std::ranges::find(p.qr_methods, args[0], &QrMethod::id); it != p.qr_methods.end()) {
+                    method = it->id;
+                    scan_hint = it->scan_hint;
+                    png_idx = 1;
+                }
+            }
+            auto code = co_await ok(co_await (method.empty() ? p.qr_start() : p.qr_start(method)));
             std::filesystem::path png_path;
             if (!code.text.empty()) {
                 print_qr(code.text);
             } else if (!code.image.empty()) {
-                png_path = arg(0).empty() ? paths::state_dir() / std::format("{}-qr.png", plat.id) : std::filesystem::path(arg(0));
+                png_path = arg(png_idx).empty() ? paths::state_dir() / std::format("{}-qr.png", plat.id) : std::filesystem::path(arg(png_idx));
                 std::ofstream out(png_path, std::ios::binary);
                 out.write(code.image.data(), static_cast<std::streamsize>(code.image.size()));
                 if (!out) {
@@ -627,7 +664,7 @@ namespace {
                 }
                 std::println("QR code: {}", png_path.string());
             }
-            std::println("{}", plat.scan_hint);
+            std::println("{}", scan_hint);
             for (QrState last = QrState::waiting;;) {
                 co_await lyren::sleep{loop, 2s};
                 auto s = co_await ok(co_await p.qr_poll());
@@ -994,7 +1031,8 @@ namespace {
         co_return Result<void>{};
     }
 
-    int provider_command(Source source, std::span<const std::string> args) {
+    int provider_command(SourceKey key, std::span<const std::string> args) {
+        const Source source = key.source;
         Loop loop;
         net::Http http;
         int rc = 0;
@@ -1010,6 +1048,7 @@ namespace {
             ncm::Netease *ncm_ptr = nullptr;
             qq::Qq *qq_ptr = nullptr;
             qishui::Qishui *qishui_ptr = nullptr;
+            subsonic::Subsonic *subsonic_ptr = nullptr;
 
             switch (source) {
                 case Source::netease: {
@@ -1036,6 +1075,12 @@ namespace {
                 case Source::bodian:
                     owned = std::make_unique<bodian::Bodian>(loop, http);
                     break;
+                case Source::subsonic: {
+                    auto p = std::make_unique<subsonic::Subsonic>(loop, http, key.instance);
+                    subsonic_ptr = p.get();
+                    owned = std::move(p);
+                    break;
+                }
                 default:
                     co_return fail("Unsupported source");
             }
@@ -1043,11 +1088,11 @@ namespace {
             const std::string_view cmd = args[0];
             const auto rest = args.subspan(1);
             creds::Credentials credentials;
-            const bool load_creds = cmd != "smoke" && !(qishui_ptr && cmd == "check" && !rest.empty());
+            const bool load_creds = cmd != "smoke" && !(qishui_ptr && cmd == "check" && !rest.empty()) && !(subsonic_ptr && cmd == "check" && !rest.empty());
             if (load_creds) {
                 auto saved = co_await creds::load(loop);
                 if (!saved) {
-                    if (source == Source::qq || cmd == "login" || cmd == "renew") {
+                    if (source == Source::qq || source == Source::subsonic || cmd == "login" || cmd == "renew") {
                         co_return fail(saved.error());
                     }
                     if (source == Source::netease) {
@@ -1055,12 +1100,36 @@ namespace {
                     }
                 } else {
                     credentials = std::move(*saved);
-                    owned->session() = credentials[std::string(platform(source).id)];
+                    owned->session() = credentials[key.id()];
                 }
             }
             if (qishui_ptr && cmd == "check") {
                 if (auto r = co_await run_qishui_check(*qishui_ptr, rest); !r) {
                     fail(r.error());
+                }
+                co_return;
+            }
+            if (subsonic_ptr && cmd == "check") {
+                StringMap<std::string> map = subsonic_ptr->session();
+                if (!rest.empty()) {
+                    map["url"] = rest[0];
+                    if (rest.size() >= 3) {
+                        map["username"] = rest[1];
+                        map["password"] = rest[2];
+                    } else if (rest.size() == 2) {
+                        map["api_key"] = rest[1];
+                    }
+                }
+                const auto check = co_await subsonic_ptr->check_session(json::write(map));
+                auto show = [](std::string_view label, const SessionCheck::Step &s) {
+                    const char *tag = s.state == SessionCheck::State::ok ? "OK" : s.state == SessionCheck::State::failed ? "FAIL" : "SKIP";
+                    std::println("[{:4}] {:<10} : {}", tag, label, s.detail);
+                };
+                show("server", check.signer);
+                show("protocol", check.identity);
+                show("account", check.account);
+                if (!check.ok()) {
+                    rc = 1;
                 }
                 co_return;
             }
@@ -1115,21 +1184,27 @@ namespace {
         return rc;
     }
 
-    std::optional<Source> parse_provider(std::string_view name) {
+    std::optional<SourceKey> parse_provider(std::string_view name) {
         if (name == "ncm" || name == "netease") {
-            return Source::netease;
+            return SourceKey{Source::netease};
         }
         if (name == "qq") {
-            return Source::qq;
+            return SourceKey{Source::qq};
         }
         if (name == "qishui") {
-            return Source::qishui;
+            return SourceKey{Source::qishui};
         }
         if (name == "kugou") {
-            return Source::kugou;
+            return SourceKey{Source::kugou};
         }
         if (name == "bodian") {
-            return Source::bodian;
+            return SourceKey{Source::bodian};
+        }
+        if (name == "subsonic") {
+            return SourceKey{Source::subsonic};
+        }
+        if (name.starts_with("subsonic:") && name.size() > 9) {
+            return SourceKey{Source::subsonic, std::string(name.substr(9))};
         }
         return std::nullopt;
     }
@@ -1164,11 +1239,12 @@ int main(int argc, char **argv) {
         }
     }
     std::println(stderr, "usage: lyren-probe [--debug] play <url|file> [wait:MS seek:S pause play vol:V open:SRC quit ...]\n"
-                         "       lyren-probe [ncm|qq|qishui|kugou|bodian] smoke|search|url|lyrics|album|artist|playlist|top|recommend|guess ...\n"
-                         "       lyren-probe [ncm|qq|qishui|kugou|bodian] new-songs|new-albums|saved-playlists|categories|square|similar|collect-playlist ...\n"
-                         "       lyren-probe [ncm|qq|qishui|kugou|bodian] comments|replies|post-comment|like-comment|login|account|library|collection ...\n"
+                         "       lyren-probe [ncm|qq|qishui|kugou|bodian|subsonic:<id>] smoke|search|url|lyrics|album|artist|playlist|top|recommend|guess ...\n"
+                         "       lyren-probe [ncm|qq|qishui|kugou|bodian|subsonic:<id>] new-songs|new-albums|saved-playlists|categories|square|similar|collect-playlist ...\n"
+                         "       lyren-probe [ncm|qq|qishui|kugou|bodian|subsonic:<id>] comments|replies|post-comment|like-comment|login|account|library|collection ...\n"
                          "       lyren-probe [ncm] call <uri> [fields] [weapi|clientlog]\n"
                          "       lyren-probe qq call <module> <method> [param] | radar | dislikes | dislike | reorder | renew\n"
-                         "       lyren-probe qishui check [signer_url|json] [cookie|cookie_file]");
+                         "       lyren-probe qishui check [signer_url|json] [cookie|cookie_file]\n"
+                         "       lyren-probe subsonic[:<id>] check [url [user password | api_key]]");
     return 2;
 }
