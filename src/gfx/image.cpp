@@ -145,7 +145,8 @@ namespace lyren::gfx {
             }
 
             template <bool TwoRows>
-#if defined(__x86_64__) && !defined(__AVX2__)
+            // GCC instruments target_clones IFUNC resolvers under TSan, crashing in ld.so before libtsan initializes.
+#if defined(__x86_64__) && !defined(__AVX2__) && !defined(__SANITIZE_THREAD__)
             [[gnu::target_clones("default", "arch=x86-64-v3")]]
 #endif
             static void accum_row(float *__restrict r0, float *__restrict r1, const Columns *__restrict cols, uint32_t out_w, const uint8_t *__restrict src, float wy0, float wy1) {
@@ -912,7 +913,7 @@ namespace lyren::gfx {
 
     namespace {
         // Horizontal sliding box pass reading src and writing dst with zero per-row copy.
-#if defined(__x86_64__) && !defined(__AVX2__)
+#if defined(__x86_64__) && !defined(__AVX2__) && !defined(__SANITIZE_THREAD__)
         [[gnu::target_clones("default", "arch=x86-64-v3")]]
 #endif
         void blur_horizontal(const float *__restrict src, float *__restrict dst, int w, int h, int radius, float inv) {
@@ -945,7 +946,7 @@ namespace lyren::gfx {
         }
 
         // Row-major vertical sliding box pass: 100% unit-stride sequential reads/writes with zero power-of-2 cache conflicts.
-#if defined(__x86_64__) && !defined(__AVX2__)
+#if defined(__x86_64__) && !defined(__AVX2__) && !defined(__SANITIZE_THREAD__)
         [[gnu::target_clones("default", "arch=x86-64-v3")]]
 #endif
         void blur_vertical(const float *__restrict src, float *__restrict dst, float *__restrict acc, int w, int h, int radius, float inv) {

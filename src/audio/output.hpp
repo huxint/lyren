@@ -131,10 +131,7 @@ namespace lyren::audio {
         // Cancels an unconsumed boundary for generation so playback drains cleanly at that track's end instead.
         void cancel_boundary(uint64_t generation, uint64_t drain_sequence);
         void set_waiting(size_t want_space) {
-            waiting_space_.store(want_space, std::memory_order_release);
-            if (want_space > 0) {
-                std::atomic_thread_fence(std::memory_order_seq_cst);
-            }
+            waiting_space_.store(want_space, want_space > 0 ? std::memory_order_seq_cst : std::memory_order_release);
         }
 
         // Main thread.

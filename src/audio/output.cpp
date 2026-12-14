@@ -398,17 +398,16 @@ namespace lyren::audio {
     void Output::publish_timing(const TimingSnapshot &snap) {
         const uint32_t v = timing_ver_.load(std::memory_order_relaxed);
         timing_ver_.store(v + 1, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
-        timing_.epoch.store(snap.epoch, std::memory_order_relaxed);
-        timing_.steady_origin_ns.store(snap.steady_origin_ns, std::memory_order_relaxed);
-        timing_.delay.store(snap.delay, std::memory_order_relaxed);
-        timing_.rate_num.store(snap.rate_num, std::memory_order_relaxed);
-        timing_.rate_denom.store(snap.rate_denom, std::memory_order_relaxed);
-        timing_.queued.store(snap.queued, std::memory_order_relaxed);
-        timing_.buffered.store(snap.buffered, std::memory_order_relaxed);
-        timing_.size.store(snap.size, std::memory_order_relaxed);
-        timing_.stream_rate.store(snap.stream_rate, std::memory_order_relaxed);
-        timing_.valid.store(snap.valid, std::memory_order_relaxed);
+        timing_.epoch.store(snap.epoch, std::memory_order_release);
+        timing_.steady_origin_ns.store(snap.steady_origin_ns, std::memory_order_release);
+        timing_.delay.store(snap.delay, std::memory_order_release);
+        timing_.rate_num.store(snap.rate_num, std::memory_order_release);
+        timing_.rate_denom.store(snap.rate_denom, std::memory_order_release);
+        timing_.queued.store(snap.queued, std::memory_order_release);
+        timing_.buffered.store(snap.buffered, std::memory_order_release);
+        timing_.size.store(snap.size, std::memory_order_release);
+        timing_.stream_rate.store(snap.stream_rate, std::memory_order_release);
+        timing_.valid.store(snap.valid, std::memory_order_release);
         timing_ver_.store(v + 2, std::memory_order_release);
     }
 
@@ -420,17 +419,16 @@ namespace lyren::audio {
                 continue;
             }
             TimingSnapshot snap;
-            snap.epoch = timing_.epoch.load(std::memory_order_relaxed);
-            snap.steady_origin_ns = timing_.steady_origin_ns.load(std::memory_order_relaxed);
-            snap.delay = timing_.delay.load(std::memory_order_relaxed);
-            snap.rate_num = timing_.rate_num.load(std::memory_order_relaxed);
-            snap.rate_denom = timing_.rate_denom.load(std::memory_order_relaxed);
-            snap.queued = timing_.queued.load(std::memory_order_relaxed);
-            snap.buffered = timing_.buffered.load(std::memory_order_relaxed);
-            snap.size = timing_.size.load(std::memory_order_relaxed);
-            snap.stream_rate = timing_.stream_rate.load(std::memory_order_relaxed);
-            snap.valid = timing_.valid.load(std::memory_order_relaxed);
-            std::atomic_thread_fence(std::memory_order_acquire);
+            snap.epoch = timing_.epoch.load(std::memory_order_acquire);
+            snap.steady_origin_ns = timing_.steady_origin_ns.load(std::memory_order_acquire);
+            snap.delay = timing_.delay.load(std::memory_order_acquire);
+            snap.rate_num = timing_.rate_num.load(std::memory_order_acquire);
+            snap.rate_denom = timing_.rate_denom.load(std::memory_order_acquire);
+            snap.queued = timing_.queued.load(std::memory_order_acquire);
+            snap.buffered = timing_.buffered.load(std::memory_order_acquire);
+            snap.size = timing_.size.load(std::memory_order_acquire);
+            snap.stream_rate = timing_.stream_rate.load(std::memory_order_acquire);
+            snap.valid = timing_.valid.load(std::memory_order_acquire);
             if (timing_ver_.load(std::memory_order_relaxed) == v1) {
                 if (snap.valid && snap.epoch == expected_epoch) {
                     return snap;
@@ -526,10 +524,10 @@ namespace lyren::audio {
     void Output::apply_flush_state(uint32_t s) {
         flush_seen_ = s;
         const uint64_t fb = flush_base_.load(std::memory_order_relaxed);
-        r_.store(drop_to_.load(std::memory_order_relaxed), std::memory_order_release);
+        r_.store(drop_to_.load(std::memory_order_relaxed), std::memory_order_seq_cst);
         floor_base_.store(fb, std::memory_order_relaxed);
         played_fp_.store(fb * played_scale, std::memory_order_release);
-        boundary_read_.store(boundary_write_.load(std::memory_order_acquire), std::memory_order_release);
+        boundary_read_.store(boundary_write_.load(std::memory_order_acquire), std::memory_order_seq_cst);
         cancel_boundary_gen_.store(0, std::memory_order_relaxed);
         draining_ = false;
         drained_state_.store(false, std::memory_order_release);
@@ -541,12 +539,11 @@ namespace lyren::audio {
         std::ranges::fill(last_frame_, 0.f);
         eq_.reset();
         meter_.reset(fmt_.rate);
-        flush_applied_.store(s, std::memory_order_release);
+        flush_applied_.store(s, std::memory_order_seq_cst);
     }
 
     void Output::wake_if_waiting() {
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-        const size_t want = waiting_space_.load(std::memory_order_relaxed);
+        const size_t want = waiting_space_.load(std::memory_order_seq_cst);
         if (want == 0) {
             return;
         }
@@ -584,15 +581,15 @@ namespace lyren::audio {
 
     size_t Output::space() const {
         // Never let the producer overwrite ring slots while a flush is still pending on the RT/state-transition side.
-        if (flush_applied_.load(std::memory_order_acquire) != flush_seq_.load(std::memory_order_acquire)) {
+        if (flush_applied_.load(std::memory_order_seq_cst) != flush_seq_.load(std::memory_order_acquire)) {
             return 0;
         }
-        const uint64_t used = w_.load(std::memory_order_relaxed) - r_.load(std::memory_order_acquire);
+        const uint64_t used = w_.load(std::memory_order_relaxed) - r_.load(std::memory_order_seq_cst);
         return used >= cap_ ? 0 : cap_ - static_cast<size_t>(used);
     }
 
     size_t Output::queued() const {
-        const uint64_t r = r_.load(std::memory_order_acquire);
+        const uint64_t r = r_.load(std::memory_order_seq_cst);
         const uint64_t w = w_.load(std::memory_order_acquire);
         return w > r ? static_cast<size_t>(w - r) : 0;
     }
@@ -615,12 +612,11 @@ namespace lyren::audio {
             return;
         }
         EqSettings snap;
-        snap.enabled = eq_enabled_.load(std::memory_order_relaxed);
-        snap.preamp = eq_preamp_.load(std::memory_order_relaxed);
+        snap.enabled = eq_enabled_.load(std::memory_order_acquire);
+        snap.preamp = eq_preamp_.load(std::memory_order_acquire);
         for (size_t i = 0; i < eq_band_count; ++i) {
-            snap.bands[i] = eq_bands_[i].load(std::memory_order_relaxed);
+            snap.bands[i] = eq_bands_[i].load(std::memory_order_acquire);
         }
-        std::atomic_thread_fence(std::memory_order_acquire);
         const uint32_t v2 = eq_ver_.load(std::memory_order_relaxed);
         if (v1 != v2) {
             // Writer updated mid-read; retry next cycle for a tear-free snapshot.
@@ -636,10 +632,10 @@ namespace lyren::audio {
     }
 
     bool Output::can_mark_boundary() const {
-        if (flush_applied_.load(std::memory_order_acquire) != flush_seq_.load(std::memory_order_acquire)) {
+        if (flush_applied_.load(std::memory_order_seq_cst) != flush_seq_.load(std::memory_order_acquire)) {
             return false;
         }
-        return boundary_write_.load(std::memory_order_relaxed) - boundary_read_.load(std::memory_order_acquire) < boundary_slots;
+        return boundary_write_.load(std::memory_order_relaxed) - boundary_read_.load(std::memory_order_seq_cst) < boundary_slots;
     }
 
     void Output::mark_boundary(uint64_t generation, float next_gain) {
@@ -740,7 +736,7 @@ namespace lyren::audio {
             clamp_pcm(out, faded * ch);
             offset += faded;
             const size_t consumed = std::min(faded, available);
-            r_.store(r + consumed, std::memory_order_release);
+            r_.store(r + consumed, std::memory_order_seq_cst);
             return consumed;
         };
 
@@ -781,7 +777,7 @@ namespace lyren::audio {
             if (br != bw) {
                 const Boundary bnd = boundaries_[br % boundary_slots];
                 if (bnd.pos <= r) {
-                    boundary_read_.store(br + 1, std::memory_order_release);
+                    boundary_read_.store(br + 1, std::memory_order_seq_cst);
                     if (cancel_boundary_gen_.load(std::memory_order_acquire) == bnd.generation) {
                         pending_boundary_drain_ = true;
                         pending_boundary_drain_seq_ = cancel_boundary_seq_.load(std::memory_order_relaxed);
@@ -804,7 +800,7 @@ namespace lyren::audio {
             eq_.process(out, static_cast<size_t>(want));
             ramp_.apply(out, static_cast<size_t>(want), ch, 1.f);
             clamp_pcm(out, static_cast<size_t>(want) * ch);
-            r_.store(r + want, std::memory_order_release);
+            r_.store(r + want, std::memory_order_seq_cst);
             advance_played(want);
             offset += want;
             audible_frames += want;
@@ -902,11 +898,10 @@ namespace lyren::audio {
 
     void Output::set_eq(const EqSettings &eq) {
         eq_ver_.fetch_add(1, std::memory_order_relaxed);
-        std::atomic_thread_fence(std::memory_order_release);
-        eq_enabled_.store(eq.enabled, std::memory_order_relaxed);
-        eq_preamp_.store(eq.preamp, std::memory_order_relaxed);
+        eq_enabled_.store(eq.enabled, std::memory_order_release);
+        eq_preamp_.store(eq.preamp, std::memory_order_release);
         for (size_t i = 0; i < eq_band_count; ++i) {
-            eq_bands_[i].store(eq.bands[i], std::memory_order_relaxed);
+            eq_bands_[i].store(eq.bands[i], std::memory_order_release);
         }
         eq_ver_.fetch_add(1, std::memory_order_release);
     }

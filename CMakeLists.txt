@@ -196,6 +196,8 @@ add_library(
     src/app/view/desktop.cpp
     src/app/view/tray_menu.cpp)
 target_link_libraries(lyren_lib PUBLIC lyren_model lyren_ui PRIVATE nexus)
+# nexus uses std::atomic_thread_fence internally; GCC emits -Wtsan even through -isystem headers.
+set_source_files_properties(src/app/images.cpp PROPERTIES COMPILE_OPTIONS "$<$<CXX_COMPILER_ID:GNU>:-Wno-tsan>")
 add_wayland_protocols(
     lyren_ui
     ${WP_DIR}/stable/xdg-shell/xdg-shell.xml

@@ -1608,9 +1608,9 @@ namespace lyren::kugou {
                      {"clientver", "20489"},
                      {"mid", mid},
                      {"clienttime", now},
-                     {"key", params_key(query, now + mid)},
                      {"uuid", "-"},
                      {"dfid", client.get("dfid")}};
+        query["key"] = params_key(query, now + mid);
         (void)co_await ok(
             parse_response(co_await ok(co_await client.send(request("https://gateway.kugou.com/index.php", std::move(query), {}, {}, {"x-router: m.comment.service.kugou.com"}),
                                                             net::Retry::never)),

@@ -10,7 +10,8 @@ namespace lyren::audio {
 
     namespace {
         // 8-lane unrolled dot product allows auto-vectorization (SSE/AVX FMA) without -ffast-math.
-#if defined(__x86_64__) && !defined(__AVX2__)
+        // GCC instruments target_clones IFUNC resolvers under TSan, crashing in ld.so before libtsan initializes.
+#if defined(__x86_64__) && !defined(__AVX2__) && !defined(__SANITIZE_THREAD__)
         [[gnu::target_clones("default", "arch=x86-64-v3")]]
 #endif
         float dot_unit(const float *__restrict a, const float *__restrict b, size_t n) {
@@ -61,7 +62,7 @@ namespace lyren::audio {
             return sum;
         }
 
-#if defined(__x86_64__) && !defined(__AVX2__)
+#if defined(__x86_64__) && !defined(__AVX2__) && !defined(__SANITIZE_THREAD__)
         [[gnu::target_clones("default", "arch=x86-64-v3")]]
 #endif
         void overlap_add_stereo(float *__restrict dst, const float *__restrict prev, const float *__restrict grain, const float *__restrict w_in, size_t half) {
