@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.1.8](https://github.com/huxint/lyren/compare/v0.1.7...v0.1.8) (2026-12-14)
+
+
+### Features
+
+* **bodian:** add clear Hi-Res FLAC streams, playlist privacy and description editing, and reply context ([ab99e28](https://github.com/huxint/lyren/commit/ab99e28cc7bc2d3edb6ede136580d52b319a9a59))
+* **bodian:** add daily recommendations, radar, artist follow status, and profile age ([579f58b](https://github.com/huxint/lyren/commit/579f58b871e9e209dcf1091f114df67b38605247))
+* **bodian:** expand new release language categories ([d962bbf](https://github.com/huxint/lyren/commit/d962bbfda429c877734b4beca0e013b4481d3d67))
+* **kugou:** add artist follows, own profile, ranking, cloud, recent plays, and radar ([fba6551](https://github.com/huxint/lyren/commit/fba6551c65e0fbefbfbc0ef3124eb11523c6cce7))
+* **kugou:** add chorus, personal FM, comments write, playlist actions, and exclusions ([62e20e3](https://github.com/huxint/lyren/commit/62e20e344e4fadf5d4eafe65e80a561f53ddd5b6))
+* **kugou:** add master and Ogg streams, album collection, comment likes, cloud deletion, and song credits ([4749f73](https://github.com/huxint/lyren/commit/4749f73d19619e788e1a3844e9af4e6aa5279b5d))
+* **media:** add master quality, track entitlements, song credits, radio modes, and cloud quota types ([d96147c](https://github.com/huxint/lyren/commit/d96147cf9826728358c240f6a706d783b467c717))
+* **model,store:** persist lyric preferences and wire Subsonic covers, lyric candidates, and stream specs ([5156285](https://github.com/huxint/lyren/commit/5156285475893b99cdc0307b7932501a81675493))
+* **ncm:** add chorus highlights and private radar playlist ([14d85d2](https://github.com/huxint/lyren/commit/14d85d26457719fc2a04fd91e7dc6a3f1f680a99))
+* **ncm:** add master quality, radio modes, FM exclusions, cloud deletion, and song credits ([d0faa83](https://github.com/huxint/lyren/commit/d0faa8369c5b7d620ee2586f0737d8f1b3e27b6f))
+* **probe:** add recent, cloud, ranking, QR method, and Subsonic commands ([f0e093a](https://github.com/huxint/lyren/commit/f0e093a6102e91f7dd48d35722959dccc5f6dcaa))
+* **probe:** support master quality, stream telemetry, radio modes, cloud quota, and default Subsonic instance ([8667438](https://github.com/huxint/lyren/commit/86674385b487368fcc786fa106e82afc9e1820c2))
+* **qishui:** add scene square categories, chorus highlights, and Western releases ([8f9eca1](https://github.com/huxint/lyren/commit/8f9eca17ee7b97fa156c5e5dcf9fee30875cb492))
+* **qishui:** add stream loudness gain and lyric translation merging ([42941ec](https://github.com/huxint/lyren/commit/42941ecebb7bcd53d242c65be041c7faa83852fc))
+* **qishui:** add user search, daily playlists and dislike, heartbeat, playlist privacy, and song credits ([b3d2def](https://github.com/huxint/lyren/commit/b3d2def5e9b89ee5fbb3db6241a7ead9c9aa18ab))
+* **qq:** add master and Ogg streams, radio modes, heartbeat, song credits, and WeChat renewal fix ([b9dc01e](https://github.com/huxint/lyren/commit/b9dc01ecbfc60ac5eff7f6b9685c6675ce75a934))
+* **qq:** add WeChat QR login, Hi-Res FLAC, daily dislike, and user follow ([352abbd](https://github.com/huxint/lyren/commit/352abbd8ed735312807c66e333697d542c21b382))
+* **subsonic:** add OpenSubsonic provider and protocol tests ([c6e125f](https://github.com/huxint/lyren/commit/c6e125ff49a22b5f68524514e6ef18809345783a))
+* **subsonic:** integrate multi-instance servers into config, models, and UI ([c18f852](https://github.com/huxint/lyren/commit/c18f852408e09415878d190143f28ef52d537953))
+* **subsonic:** resolve cover URIs dynamically, support POST queries, and parse song credits ([f0dcb58](https://github.com/huxint/lyren/commit/f0dcb58aefef2f5222a16fb62264d1134fe97e2f))
+* **ui:** add song info, playlist privacy editing, lyric timing and switching, chorus seek, and secret inputs ([ed8cb56](https://github.com/huxint/lyren/commit/ed8cb56813d87a7be0ad40c5f55bb7f6f01616b8))
+* **ui:** display sharp profile backgrounds with full-image viewer ([107a72f](https://github.com/huxint/lyren/commit/107a72fb74568ab358b3b883dc3a9651d55be70b))
+* **ui:** share one window-space shimmer sweep across all skeletons ([a7d3225](https://github.com/huxint/lyren/commit/a7d32253157e4c41874a1ae1c4e99f595afe1363))
+
+
+### Bug Fixes
+
+* **kugou,audio,gfx:** fix delete_comment UB and TSan build/startup failures ([1f441d4](https://github.com/huxint/lyren/commit/1f441d42f9b2ec9efc8ff1216f6bf1941a32a625))
+* **kugou:** sign gateway track search and preserve public playlist artist metadata ([7a324d8](https://github.com/huxint/lyren/commit/7a324d81386e60ad0aad02a810921081e4913b8a)), closes [#21](https://github.com/huxint/lyren/issues/21)
+
+
+### Performance
+
+* optimize build flags, audio DSP, rendering, text, and core I/O ([5dd9c41](https://github.com/huxint/lyren/commit/5dd9c41f6234585abdcb6600dcd489939054fff1))
+
 ## [0.1.7](https://github.com/huxint/lyren/compare/v0.1.6...v0.1.7) (2026-12-12)
 
 
