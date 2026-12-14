@@ -63,14 +63,10 @@ namespace lyren {
     void AccountDialog::list(ui::Ui &ui, Rect r) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
-        dialog_title(ui, r, lyren::tr("Accounts"), lyren::tr("Sign in to each platform to see its music"));
-        if (accounts_.on_upsert_subsonic) {
-            const auto add_lbl = lyren::tr("Add Subsonic");
-            const float aw = ui.button_width(add_lbl, true);
-            if (ui.button(ui.id("add-subsonic-btn"), {r.right() - aw, r.y + 4, aw, control::small}, add_lbl, ui::ButtonKind::secondary, "plus")) {
-                accounts_.begin_add_subsonic();
-                return;
-            }
+        if (dialog_title(ui, r, lyren::tr("Accounts"), lyren::tr("Sign in to each platform to see its music"), ui.id("add-subsonic-btn"),
+                         accounts_.on_upsert_subsonic ? lyren::tr("Add Subsonic") : std::string_view{}, ui::ButtonKind::secondary, "plus")) {
+            accounts_.begin_add_subsonic();
+            return;
         }
         std::vector<const SourceEntry *> entries;
         for (const auto &entry : env_.providers.entries()) {

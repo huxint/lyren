@@ -586,12 +586,20 @@ namespace lyren {
     }
 
     // A dialog's heading in r's top: its title and, under it, a quieter line.
-    inline void dialog_title(ui::Ui &ui, ui::Rect r, std::string_view title, std::string_view subtitle = {}) {
+    inline void dialog_title(ui::Ui &ui, ui::Rect r, std::string_view title, std::string_view subtitle = {}, float right_reserve = 0.f) {
         const auto &t = ui.theme();
-        ui.label({r.x, r.y, r.w - 40, 30}, title, t.style(ui::type::title, t.text, text::semibold));
+        ui.label({r.x, r.y, std::max(0.f, r.w - 40 - right_reserve), 30}, title, t.style(ui::type::title, t.text, text::semibold));
         if (!subtitle.empty()) {
-            ui.label({r.x, r.y + 31, r.w - 40, 20}, subtitle, t.style(ui::type::label, t.text_dim));
+            ui.label({r.x, r.y + 31, r.w, 20}, subtitle, t.style(ui::type::label, t.text_dim));
         }
+    }
+
+    // Same heading with an optional small action button tucked beside the modal's top-right close button.
+    inline bool dialog_title(ui::Ui &ui, ui::Rect r, std::string_view title, std::string_view subtitle, ui::Id action_id, std::string_view action,
+                             ui::ButtonKind kind = ui::ButtonKind::ghost, std::string_view icon = {}) {
+        const float w = action.empty() ? 0.f : ui.button_width(action, !icon.empty());
+        dialog_title(ui, r, title, subtitle, w > 0 ? w + 10.f : 0.f);
+        return w > 0 && ui.button(action_id, {r.right() - 38 - w, r.y + 1, w, ui::control::small}, action, kind, icon);
     }
 
     // The buttons across a dialog's foot: Cancel, which closes it, and the one that goes ahead, which answers only

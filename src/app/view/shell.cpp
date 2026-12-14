@@ -549,24 +549,19 @@ namespace lyren {
 
             static const Config::Shortcuts default_bindings;
             const bool modified = sc != default_bindings;
-            const auto reset_lbl = lyren::tr("Reset");
-            const float reset_w = modified ? u.button_width(reset_lbl, true) : 0.f;
-            if (modified) {
-                const Rect reset_r{r.right() - 36 - reset_w, r.y + 1, reset_w, 28};
-                if (u.button(u.id("sc-reset"), reset_r, reset_lbl, ui::ButtonKind::ghost, "rotate-ccw")) {
-                    st.recording.reset();
-                    std::inplace_vector<SettingChange, 20> defaults;
-                    defaults.push_back({"shortcuts", "single_key", "true"});
-                    std::array<std::string, std::to_underlying(ShortcutAction::count)> quoted;
-                    for (size_t i = 0; i < all_specs.size(); ++i) {
-                        quoted[i] = toml_quote(default_bindings.*all_specs[i].member);
-                        defaults.push_back({"shortcuts", all_specs[i].key, quoted[i]});
-                    }
-                    set_settings(defaults);
-                    u.toast(std::string(lyren::tr("Shortcuts reset")), "rotate-ccw");
+            if (dialog_title(u, r, lyren::tr("Keyboard shortcuts"), {}, u.id("sc-reset"), modified ? lyren::tr("Reset") : std::string_view{}, ui::ButtonKind::ghost,
+                             "rotate-ccw")) {
+                st.recording.reset();
+                std::inplace_vector<SettingChange, 20> defaults;
+                defaults.push_back({"shortcuts", "single_key", "true"});
+                std::array<std::string, std::to_underlying(ShortcutAction::count)> quoted;
+                for (size_t i = 0; i < all_specs.size(); ++i) {
+                    quoted[i] = toml_quote(default_bindings.*all_specs[i].member);
+                    defaults.push_back({"shortcuts", all_specs[i].key, quoted[i]});
                 }
+                set_settings(defaults);
+                u.toast(std::string(lyren::tr("Shortcuts reset")), "rotate-ccw");
             }
-            dialog_title(u, {r.x, r.y, r.w - (modified ? reset_w + 12 : 0.f), r.h}, lyren::tr("Keyboard shortcuts"));
             p.rect({r.x, r.y + 40, r.w, 1}, t.line(0.8f));
 
             // Single-key shortcut switch directly under the header.

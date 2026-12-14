@@ -1437,14 +1437,30 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     CHECK(drew(pinned_runs, "Offline songs"));
     CHECK(drew(pinned_runs, "Night Train"));
 
-    // 4. Accountless Local source does not appear in AccountDialog.
+    // 4. Accountless Local source does not appear in AccountDialog, and the header action clears the modal close button.
     test::Service local_srv;
     local_srv.capabilities.accounts = false;
     local_srv.signed_in = false;
     scene.shell.env.providers.add(Source::local, local_srv);
+    scene.shell.accounts.on_upsert_subsonic = [](Config::SubsonicServer) -> Result<std::string> {
+        return std::string("sub");
+    };
     scene.shell.account.open(scene.ui);
     const auto acct_runs = scene.draw();
     CHECK_FALSE(drew(acct_runs, "Local library"));
+    const auto *add_subsonic = scene.find("Add Subsonic");
+    const auto *acct_sub = scene.find("Sign in to each platform to see its music");
+    const auto close_it = std::ranges::find_if(std::views::reverse(acct_runs), [](const ui::Painter::Run &run) {
+        return run.icon && run.text == "x";
+    });
+    REQUIRE(add_subsonic != nullptr);
+    REQUIRE(acct_sub != nullptr);
+    REQUIRE(close_it != std::views::reverse(acct_runs).end());
+    CHECK_FALSE(acct_sub->cut);
+    CHECK(add_subsonic->box.right() < close_it->box.x);
+    const auto subsonic_form = scene.click(add_subsonic->box.right() - 2, add_subsonic->box.y + add_subsonic->box.h / 2);
+    CHECK(scene.ui.modal_open());
+    CHECK(drew(subsonic_form, "Add Subsonic server"));
     scene.ui.close_modal();
     scene.draw();
 }

@@ -134,7 +134,7 @@ namespace lyren {
         const auto &caps = local ? Capabilities{} : provider(state->source).capabilities;
         const std::string_view title = create ? lyren::tr(local ? "New local playlist" : "New playlist") : local ? lyren::tr("Rename playlist") : lyren::tr("Edit playlist");
         const std::string_view sub = local ? lyren::tr("Local playlists") : lyren::tr(env_.source_name(state->source));
-        dialog_title(ui, r, title, sub);
+        dialog_title(ui, r, title, sub, state->loading_meta ? 24.f : 0.f);
         if (state->loading_meta) {
             ui.spinner({r.right() - 56, r.y + 7, 16, 16}, t.text_dim, 2);
         }
@@ -1247,7 +1247,7 @@ namespace lyren {
         const auto &t = ui.theme();
         const Track &tr = state->track;
         const std::string sub = tr.title + (tr.artist.empty() ? "" : " · " + tr.artist);
-        dialog_title(ui, r, lyren::tr("Song info"), sub);
+        dialog_title(ui, r, lyren::tr("Song info"), sub, state->loading ? 24.f : 0.f);
         if (state->loading) {
             ui.spinner({r.right() - 56, r.y + 7, 16, 16}, t.text_dim, 2);
         }
@@ -1369,17 +1369,13 @@ namespace lyren {
         const auto &t = ui.theme();
         const std::string sub = state->target.title + (state->target.artist.empty() ? "" : " · " + state->target.artist);
         const bool can_reset = playback_.is_current(state->target) && playback_.has_custom_lyric_candidate();
-        const auto reset_lbl = lyren::tr("Reset");
-        const float reset_w = can_reset ? ui.button_width(reset_lbl, true) : 0.f;
-        if (can_reset) {
-            if (ui.button(ui.id("lyric-cand-reset"), {r.right() - 36 - reset_w, r.y + 1, reset_w, 28}, reset_lbl, ui::ButtonKind::ghost, "rotate-ccw")) {
-                playback_.reset_lyric_candidate();
-                ui.toast(std::string(lyren::tr("Lyrics reset")), "captions");
-                ui.close_modal();
-                return;
-            }
+        if (dialog_title(ui, r, lyren::tr("Switch lyrics"), sub, ui.id("lyric-cand-reset"), can_reset ? lyren::tr("Reset") : std::string_view{}, ui::ButtonKind::ghost,
+                         "rotate-ccw")) {
+            playback_.reset_lyric_candidate();
+            ui.toast(std::string(lyren::tr("Lyrics reset")), "captions");
+            ui.close_modal();
+            return;
         }
-        dialog_title(ui, {r.x, r.y, r.w - (can_reset ? reset_w + 12.f : 0.f), r.h}, lyren::tr("Switch lyrics"), sub);
         constexpr float top = 66.f, row_h = 68.f;
         p.rect({r.x, r.y + top - 6, r.w, 1}, t.line(0.8f));
 
