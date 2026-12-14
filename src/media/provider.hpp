@@ -24,10 +24,10 @@ namespace lyren {
             const auto i = std::to_underlying(kind);
             return i < search.size() && search[i];
         }
-        bool toplists = false, square = false, radio = false, radio_dislike = false;
-        bool similar = false, artist_intro = false;
+        bool toplists = false, square = false, square_sort = false, radio = false, radio_dislike = false;
+        bool similar = false, artist_intro = false, artist_song_sort = false, song_credits = false;
         bool library = false, likes = false;
-        bool playlist_edit = false, playlist_order = false, private_playlists = false;
+        bool playlist_edit = false, playlist_order = false, private_playlists = false, playlist_about = false, playlist_privacy_edit = false;
         bool collect_playlists = false, collect_albums = false, follow_artists = false;
         std::array<bool, 4> comments{}; // song, album, playlist, post
         bool comment_sort = false, comment_replies = false, comment_likes = false, comment_post = false, comment_delete = false;
@@ -56,11 +56,19 @@ namespace lyren {
             std::move_only_function<Task<void>(std::string, std::string)> start;
             std::move_only_function<Task<void>(std::string, std::string, int)> play;
         };
+        struct Cloud {
+            std::move_only_function<Task<Result<CloudPage>>()> list;
+            std::move_only_function<Task<Result<void>>(std::span<const Track>)> remove;
+            explicit operator bool() const {
+                return bool(list);
+            }
+        };
         Daily daily;
         Exclusions exclusions;
         Reporting reporting;
+        Cloud cloud;
         // Single sources.
-        std::move_only_function<Task<Result<std::vector<Track>>>()> cloud, recent_plays, radar;
+        std::move_only_function<Task<Result<std::vector<Track>>>()> recent_plays, radar;
         std::move_only_function<Task<Result<std::vector<Track>>>(std::string, std::string)> heartbeat;
     };
 
@@ -88,6 +96,16 @@ namespace lyren {
         std::string_view id, label, scan_hint;
     };
 
+    struct RadioMode {
+        std::string_view id, label;
+    };
+
+    struct PlaylistUpdate {
+        std::string name;
+        std::optional<std::string> about;
+        std::optional<bool> hidden;
+    };
+
     // The shared platform contract; adapters supply their optional features without changing the shell.
     class Provider {
     public:
@@ -97,6 +115,7 @@ namespace lyren {
         Capabilities capabilities;
         std::string_view radio_title = "Personal FM";
         std::vector<QrMethod> qr_methods;                        // non-empty when the platform supports multiple QR sign-in methods
+        std::vector<RadioMode> radio_modes;                      // non-empty when the platform offers selectable FM modes
         std::array<std::vector<Category>, 2> release_categories; // songs, albums
         bool reload_after_edit = false;                          // server-assigned playlist metadata and order need a readback
         virtual StringMap<std::string> &session();
@@ -114,17 +133,18 @@ namespace lyren {
 
         virtual Task<Result<std::vector<Card>>> recommended_playlists();
         virtual Task<Result<std::vector<Card>>> toplists();
-        virtual Task<Result<std::vector<Track>>> fm();
+        virtual Task<Result<std::vector<Track>>> fm(std::string_view mode = {});
         virtual Task<Result<void>> fm_trash(Track track);
         virtual Task<Result<std::vector<Track>>> new_songs(std::string area);
         virtual Task<Result<Batch>> new_albums(std::string area, int offset);
         virtual Task<Result<Categories>> categories();
-        virtual Task<Result<Batch>> square(std::string category, int offset);
+        virtual Task<Result<Batch>> square(std::string category, int offset, bool newest = false);
         virtual Task<Result<std::vector<Track>>> similar(std::string id);
         virtual Task<Result<Track>> track_detail(std::string id);
+        virtual Task<Result<SongCredits>> song_credits(Track track);
         virtual Task<Result<AlbumInfo>> album(std::string id);
         virtual Task<Result<ArtistInfo>> artist(std::string id);
-        virtual Task<Result<Batch>> artist_songs(std::string id, int offset);
+        virtual Task<Result<Batch>> artist_songs(std::string id, int offset, bool newest = false);
         virtual Task<Result<Batch>> artist_albums(std::string id, int offset);
         // Headings and their text; the summary comes first, without a heading.
         virtual Task<Result<std::vector<std::pair<std::string, std::string>>>> artist_intro(std::string id);
@@ -146,7 +166,7 @@ namespace lyren {
         virtual Task<Result<std::vector<Card>>> collected_albums();
         virtual Task<Result<std::vector<Card>>> followed_artists();
         virtual Task<Result<Card>> create_playlist(std::string name, bool hidden);
-        virtual Task<Result<void>> rename_playlist(std::string id, std::string name);
+        virtual Task<Result<void>> update_playlist(std::string id, PlaylistUpdate update);
         virtual Task<Result<void>> delete_playlist(std::string id);
         Task<Result<void>> edit_playlist(std::string id, Track track, bool add);
         // One request batch: up to 100 tracks from this platform.

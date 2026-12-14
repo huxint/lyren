@@ -1223,7 +1223,8 @@ namespace lyren::local {
         if (it == album_idx_.end()) {
             co_return std::unexpected("Album not found");
         }
-        AlbumInfo info;
+        const Card &card = albums_[it->second];
+        AlbumInfo info{.id = card.id, .title = card.title, .cover = card.cover};
         const auto &idxs = album_tracks_[it->second];
         info.tracks.reserve(idxs.size());
         for (size_t idx : idxs) {
@@ -1263,7 +1264,7 @@ namespace lyren::local {
         }
     } // namespace
 
-    Task<Result<Batch>> LocalProvider::artist_songs(std::string id, int offset) {
+    Task<Result<Batch>> LocalProvider::artist_songs(std::string id, int offset, bool) {
         Batch b;
         if (auto it = artist_idx_.find(id); it != artist_idx_.end()) {
             const auto &idxs = artist_tracks_[it->second];

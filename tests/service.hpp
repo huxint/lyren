@@ -178,7 +178,7 @@ namespace lyren::test {
             }
             co_return ArtistInfo{.name = "Artist " + id, .songs = 20, .albums = 4};
         }
-        Task<Result<Batch>> artist_songs(std::string id, int offset) override {
+        Task<Result<Batch>> artist_songs(std::string id, int offset, bool) override {
             if (on_artist_songs) {
                 co_return co_await on_artist_songs(std::move(id), offset);
             }
@@ -191,7 +191,7 @@ namespace lyren::test {
             }
             co_return out;
         }
-        Task<Result<std::vector<Track>>> fm() override {
+        Task<Result<std::vector<Track>>> fm(std::string_view) override {
             if (on_fm) {
                 co_return co_await on_fm();
             }

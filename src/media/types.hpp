@@ -96,6 +96,13 @@ namespace lyren {
         std::string name;
     };
 
+    enum class Entitlement : uint8_t {
+        free,
+        vip,        // full playback requires platform VIP (preview otherwise)
+        paid_album, // separate digital album/single purchase required
+        unplayable  // unavailable due to copyright or regional restriction
+    };
+
     struct Track {
         std::string id;           // QQ Music: the numeric song id
         std::string mid, media;   // QQ Music: the song's mid and its audio file's
@@ -107,8 +114,8 @@ namespace lyren {
         uint32_t duration = 0;           // whole seconds; zero when the service supplies no duration
         int type = 0;                    // QQ Music's song type, also used when editing a playlist
         Source source = Source::netease;
-        bool cloud = false;             // uploaded to the user's NetEase cloud drive
-        bool paid = false;              // the listing says more than a preview takes a membership or a purchase
+        bool cloud = false; // uploaded to the user's cloud drive
+        Entitlement entitlement = Entitlement::free;
         std::string instance;           // non-empty for multi-instance sources (e.g. Subsonic servers)
         std::vector<ArtistRef> artists; // full artist list when provided by the service
     };
@@ -232,6 +239,7 @@ namespace lyren {
         bool owned = false;       // a playlist the signed-in user created, so it can be edited
         bool commentable = true;  // private directories may not have a public comment thread
         bool collectable = false; // a public playlist that can be saved to the account
+        std::optional<bool> hidden;
     };
 
     std::string card_subtitle(const Card &card);
@@ -331,6 +339,8 @@ namespace lyren {
     };
 
     struct AlbumInfo {
+        std::string id; // canonical album id when opened via numeric/share alias
+        std::string title, cover;
         std::string artist, artist_id, date, company, about;
         std::string thread; // what its comments are filed under (QQ Music: the numeric id)
         std::optional<bool> collected;
@@ -342,8 +352,52 @@ namespace lyren {
         std::vector<std::string> tags;
         int64_t play_count = -1, subscribed_count = -1;
         int count = -1;
-        std::optional<bool> collected, commentable, collectable;
+        std::optional<bool> collected, commentable, collectable, hidden;
         std::vector<Track> tracks;
+    };
+
+    struct SongCredits {
+        std::vector<std::pair<std::string, std::string>> entries;
+        std::string about;
+    };
+
+    inline std::string_view normalize_credit_role(std::string_view role) {
+        if (role == "作词" || role == "词") {
+            return "Lyricist";
+        }
+        if (role == "作曲" || role == "曲") {
+            return "Composer";
+        }
+        if (role == "编曲") {
+            return "Arranger";
+        }
+        if (role == "制作人" || role == "监制") {
+            return "Producer";
+        }
+        if (role == "词曲") {
+            return "Lyrics & Music";
+        }
+        if (role == "混音" || role == "混音师") {
+            return "Mixing";
+        }
+        if (role == "母带" || role == "母带后期处理") {
+            return "Mastering";
+        }
+        if (role == "录音" || role == "录音师") {
+            return "Recording";
+        }
+        if (role == "流派") {
+            return "Genre";
+        }
+        if (role == "专辑") {
+            return "Album";
+        }
+        return role;
+    }
+
+    struct CloudPage {
+        std::vector<Track> tracks;
+        uint64_t used_bytes = 0, total_bytes = 0;
     };
 
     // What a comment thread is about.
@@ -377,6 +431,10 @@ namespace lyren {
     struct Stream {
         std::string url;
         std::string level;                            // the quality the server granted
+        std::string format;                           // container/codec reported by the service (e.g. "flac", "ogg", "mp3")
+        int bitrate = 0;                              // kbps, 0 when unknown
+        int sample_rate = 0;                          // Hz, 0 when unknown
+        int bit_depth = 0;                            // bits per sample, 0 when unknown / lossy
         double trial_start = 0;                       // nonnegative finite song seconds (QQ's RS02 file: always 0)
         double highlight_from = 0, highlight_to = 0;  // the service's chorus window in the song, s; empty when the end is not after the start
         float gain = 0;                               // finite loudness correction, dB
@@ -387,6 +445,7 @@ namespace lyren {
 
     struct Account {
         std::string id, name, avatar;
+        bool vip = false;
     };
 
     // A listener's page head. Counts are negative when the service does not tell them.

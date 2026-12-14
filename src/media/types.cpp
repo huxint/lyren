@@ -96,7 +96,13 @@ namespace lyren {
 
     std::string share_url(const Card &card) {
         if (card.kind == CardKind::user) {
-            return card.source == Source::netease ? "https://music.163.com/user/home?id=" + card.id : "";
+            if (card.source == Source::netease) {
+                return "https://music.163.com/user/home?id=" + card.id;
+            }
+            if (card.source == Source::qq && !card.id.empty()) {
+                return "https://y.qq.com/n/ryqq/profile?uin=" + card.id;
+            }
+            return {};
         }
         switch (card.source) {
             case Source::local:
@@ -371,6 +377,9 @@ namespace lyren {
                     return ShareLink{Source::qq, Kind::artist, std::string(mid)};
                 }
                 return make(Source::qq, Kind::artist, query_param(query, "id"));
+            }
+            if (lpath.starts_with("/n/ryqq/profile") || lpath.contains("/share/profile")) {
+                return make(Source::qq, Kind::user, query_param(query, "uin"));
             }
             return std::nullopt;
         }

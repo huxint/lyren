@@ -35,7 +35,7 @@ namespace lyren {
     Task<Result<std::vector<Card>>> Provider::toplists() {
         return unavailable<std::vector<Card>>();
     }
-    Task<Result<std::vector<Track>>> Provider::fm() {
+    Task<Result<std::vector<Track>>> Provider::fm(std::string_view) {
         return unavailable<std::vector<Track>>();
     }
     Task<Result<void>> Provider::fm_trash(Track) {
@@ -50,7 +50,7 @@ namespace lyren {
     Task<Result<Categories>> Provider::categories() {
         return unavailable<Categories>();
     }
-    Task<Result<Batch>> Provider::square(std::string, int) {
+    Task<Result<Batch>> Provider::square(std::string, int, bool) {
         return unavailable<Batch>();
     }
     Task<Result<std::vector<Track>>> Provider::similar(std::string) {
@@ -59,13 +59,16 @@ namespace lyren {
     Task<Result<Track>> Provider::track_detail(std::string) {
         return unavailable<Track>();
     }
+    Task<Result<SongCredits>> Provider::song_credits(Track) {
+        return unavailable<SongCredits>();
+    }
     Task<Result<AlbumInfo>> Provider::album(std::string) {
         return unavailable<AlbumInfo>();
     }
     Task<Result<ArtistInfo>> Provider::artist(std::string) {
         return unavailable<ArtistInfo>();
     }
-    Task<Result<Batch>> Provider::artist_songs(std::string, int) {
+    Task<Result<Batch>> Provider::artist_songs(std::string, int, bool) {
         return unavailable<Batch>();
     }
     Task<Result<Batch>> Provider::artist_albums(std::string, int) {
@@ -119,7 +122,7 @@ namespace lyren {
     Task<Result<Card>> Provider::create_playlist(std::string, bool) {
         return unavailable<Card>();
     }
-    Task<Result<void>> Provider::rename_playlist(std::string, std::string) {
+    Task<Result<void>> Provider::update_playlist(std::string, PlaylistUpdate) {
         return unavailable<void>();
     }
     Task<Result<void>> Provider::delete_playlist(std::string) {
@@ -263,24 +266,47 @@ namespace lyren {
         return e ? e->provider : nullptr;
     }
 
+    namespace {
+        class NullProvider final : public Provider {
+        public:
+            NullProvider() {
+                capabilities.accounts = true;
+            }
+            bool logged_in() const override {
+                return false;
+            }
+            Task<Result<Batch>> search(std::string, SearchKind, int, int) override {
+                return unavailable<Batch>();
+            }
+            Task<Result<Stream>> stream(Track, Quality) override {
+                return unavailable<Stream>();
+            }
+            Task<Result<std::vector<LyricLine>>> lyrics(Track) override {
+                return unavailable<std::vector<LyricLine>>();
+            }
+            Task<Result<std::vector<Track>>> tracks(Card) override {
+                return unavailable<std::vector<Track>>();
+            }
+        };
+
+        NullProvider &null_provider() {
+            static NullProvider instance;
+            return instance;
+        }
+    } // namespace
+
     Provider &ProviderRegistry::get(Source source, std::string_view instance) const {
         if (Provider *p = find(source, instance)) {
             return *p;
         }
-        if (!entries_.empty() && entries_.front().provider) {
-            return *entries_.front().provider;
-        }
-        throw std::out_of_range("No provider registered for source");
+        return null_provider();
     }
 
     Provider &ProviderRegistry::get(std::string_view id) const {
         if (Provider *p = find(id)) {
             return *p;
         }
-        if (!entries_.empty() && entries_.front().provider) {
-            return *entries_.front().provider;
-        }
-        throw std::out_of_range("No provider registered for source");
+        return null_provider();
     }
 
 } // namespace lyren
