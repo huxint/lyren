@@ -114,7 +114,7 @@ namespace lyren::qishui {
         uint64_t feed_count_ = 0;
         int64_t first_use_ = 0;
         Json::array_t played_media_;
-        std::string lyric_id_, lyric_text_, lyric_type_, liked_playlist_id_;
+        std::string lyric_id_, lyric_text_, lyric_type_, lyric_trans_, liked_playlist_id_;
     };
 
 } // namespace lyren::qishui

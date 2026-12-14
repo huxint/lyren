@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <limits>
 #include <tuple>
 
@@ -10,8 +11,16 @@
 
 namespace lyren::qishui {
 
-    std::vector<LyricLine> parse_lyrics(std::string_view text, std::string_view format) {
-        return format == "krc" ? lyren::parse_krc(text) : lyren::parse_timed_lrc(text);
+    std::vector<LyricLine> parse_lyrics(std::string_view text, std::string_view format, std::string_view translation) {
+        auto lines = format == "krc" ? lyren::parse_krc(text) : lyren::parse_timed_lrc(text);
+        if (!translation.empty() && !lines.empty() && !lyren::has_translation(lines)) {
+            auto trans = lyren::parse_lyrics(translation);
+            for (auto &line : trans) {
+                line.translation = std::move(line.text);
+            }
+            lyren::merge_lyric_aux(lines, trans);
+        }
+        return lines;
     }
 
     Result<crypto::Aes128Key> stream_key(std::string_view play_auth) {
@@ -140,6 +149,40 @@ namespace lyren::qishui {
                 candidates(child, select, auth, duration);
             }
         }
+        void apply_volume(Stream &stream, const Json &volume) {
+            if (!volume.is_object() || stream.trial) {
+                return;
+            }
+            double loudness = 0, peak = 0;
+            bool has_loudness = false;
+            if (volume.contains("loudness")) {
+                loudness = json::number(json::field(volume, "loudness"));
+                has_loudness = true;
+            } else if (volume.contains("Loudness")) {
+                loudness = json::number(json::field(volume, "Loudness"));
+                has_loudness = true;
+            }
+            if (volume.contains("peak")) {
+                peak = json::number(json::field(volume, "peak"));
+            } else if (volume.contains("Peak")) {
+                peak = json::number(json::field(volume, "Peak"));
+            }
+            if (!has_loudness) {
+                const auto raw = json::text_view(json::field(volume, "volume_info_json"));
+                Json parsed;
+                if (!raw.empty() && !glz::read_json(parsed, raw) && parsed.is_object()) {
+                    return apply_volume(stream, parsed);
+                }
+                return;
+            }
+            // Qishui reports ITU-R BS.1770 integrated loudness (LUFS); convert to ReplayGain 2.0 (-18 LUFS target).
+            if (std::isfinite(loudness) && loudness < 0.0 && loudness > -70.0) {
+                stream.gain = std::clamp(static_cast<float>(-18.0 - loudness), -30.f, 30.f);
+            }
+            if (std::isfinite(peak) && peak > 0.0 && peak <= 10.0) {
+                stream.peak = static_cast<float>(peak);
+            }
+        }
     } // namespace
 
     Result<Stream> parse_stream(const Json &response, Quality quality, uint32_t track_duration) {
@@ -159,13 +202,20 @@ namespace lyren::qishui {
         const auto &player = json::field(response, "track_player");
         const auto &raw_model = json::field(player, "video_model");
         Json model;
+        const Json *volume = nullptr;
         if (raw_model.is_string()) {
             if (glz::read_json(model, raw_model.get<std::string>())) {
                 return std::unexpected("Qishui Music returned invalid playback information");
             }
             candidates(model, select);
+            if (const auto &v = json::field(model, "volume"); v.is_object()) {
+                volume = &v;
+            }
         } else {
             candidates(raw_model, select);
+            if (const auto &v = json::field(raw_model, "volume"); v.is_object()) {
+                volume = &v;
+            }
         }
         candidates(json::field(json::field(json::field(response, "track"), "audio_info"), "play_info_list"), select);
         candidates(json::field(json::field(json::field(response, "Result"), "Data"), "PlayInfoList"), select);
@@ -174,6 +224,9 @@ namespace lyren::qishui {
         }
         Stream stream{.url = std::string(best->url), .level = std::string(normalize_quality(best->quality))};
         stream.trial = best->duration > 0 && track_duration > 0 && best->duration < track_duration - 2.0;
+        if (volume) {
+            apply_volume(stream, *volume);
+        }
         if (!best->auth.empty()) {
             auto key = stream_key(best->auth);
             if (!key) {

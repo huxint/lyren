@@ -767,3 +767,30 @@ TEST_CASE("Qishui lenient cookie parsing, signer error attribution, and connecti
         CHECK(stream->highlight_to == doctest::Approx(73.0));
     }
 }
+
+TEST_CASE("qishui parses ReplayGain loudness from video_model and merges lyric translations") {
+    Json payload;
+    REQUIRE_FALSE(glz::read_json(payload, R"({
+        "track_player":{
+            "video_model":"{\"volume\":{\"loudness\":-9.7,\"peak\":0.93},\"video_list\":[{\"main_url\":\"https://audio.example/s.flac\",\"quality\":\"lossless\",\"duration\":200}]}"
+        }
+    })"));
+    auto stream = qishui::parse_stream(payload, Quality::lossless, 200);
+    REQUIRE(stream);
+    CHECK(stream->gain == doctest::Approx(-8.3f).epsilon(0.01));
+    CHECK(stream->peak == doctest::Approx(0.93f).epsilon(0.001));
+    CHECK_FALSE(stream->trial);
+
+    auto trial_stream = qishui::parse_stream(payload, Quality::lossless, 300);
+    REQUIRE(trial_stream);
+    CHECK(trial_stream->trial);
+    CHECK(trial_stream->gain == 0.f);
+    CHECK(trial_stream->peak == 0.f);
+
+    auto lines = qishui::parse_lyrics("[1600,1080]<0,330,0>夢<330,270,0>な<600,170,0>ら<770,310,0>ば\n[2880,1000]<0,300,0>ど<300,300,0>れ", "krc",
+                                      "[00:01.60]若这一切\n[00:02.88]只是一场梦");
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0].text == "夢ならば");
+    CHECK(lines[0].translation == "若这一切");
+    CHECK(lines[1].translation == "只是一场梦");
+}

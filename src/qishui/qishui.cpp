@@ -641,6 +641,7 @@ namespace lyren::qishui {
         lyric_id_.clear();
         lyric_text_.clear();
         lyric_type_.clear();
+        lyric_trans_.clear();
     }
 
     Task<void> Qishui::logout() {
@@ -767,11 +768,31 @@ namespace lyren::qishui {
         co_return track(json::field(response, "track"));
     }
 
+    static std::string_view lyric_translation(const Json &lyric) {
+        const auto &translations = json::field(lyric, "translations");
+        if (!translations.is_object()) {
+            return {};
+        }
+        for (std::string_view key : {"cn", "zh", "zh-Hans", "zh-CN"}) {
+            if (auto text = json::text_view(json::field(translations, key)); !text.empty()) {
+                return text;
+            }
+        }
+        for (const auto &[_, value] : translations.get_object()) {
+            if (auto text = json::text_view(value); !text.empty()) {
+                return text;
+            }
+        }
+        return {};
+    }
+
     Task<Result<Stream>> Qishui::stream(Track track, Quality quality) {
         auto response = co_await ok(co_await track_data(track.id));
+        const auto &lyric = json::field(response, "lyric");
         lyric_id_ = track.id;
-        lyric_text_ = json::text(json::field(response, "lyric"), "content");
-        lyric_type_ = json::text(json::field(response, "lyric"), "type");
+        lyric_text_ = json::text(lyric, "content");
+        lyric_type_ = json::text(lyric, "type");
+        lyric_trans_ = std::string(lyric_translation(lyric));
         const auto &track_obj = json::first(response, {"track", "track_info"});
         uint32_t duration = track.duration;
         if (const auto milliseconds = json::number(json::field(track_obj, "duration")); milliseconds > 0) {
@@ -810,11 +831,11 @@ namespace lyren::qishui {
 
     Task<Result<std::vector<LyricLine>>> Qishui::lyrics(Track track) {
         if (lyric_id_ == track.id) {
-            co_return qishui::parse_lyrics(lyric_text_, lyric_type_);
+            co_return qishui::parse_lyrics(lyric_text_, lyric_type_, lyric_trans_);
         }
         auto response = co_await ok(co_await track_data(track.id));
         const auto &lyric = json::field(response, "lyric");
-        co_return qishui::parse_lyrics(json::text_view(json::field(lyric, "content")), json::text_view(json::field(lyric, "type")));
+        co_return qishui::parse_lyrics(json::text_view(json::field(lyric, "content")), json::text_view(json::field(lyric, "type")), lyric_translation(lyric));
     }
 
     Task<Result<PlaylistInfo>> Qishui::playlist(Card resource) {
