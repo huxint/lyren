@@ -77,6 +77,11 @@ namespace lyren {
         Source source = Source::netease;
         std::string instance; // empty for singleton sources; slug for multi-instance servers
 
+        SourceKey() = default;
+        SourceKey(Source s, std::string inst = {})
+        : source(s),
+          instance(std::move(inst)) {}
+
         std::string id() const {
             return source_id(source, instance);
         }

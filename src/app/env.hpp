@@ -61,9 +61,24 @@ namespace lyren {
         bool has_account(Source source, std::string_view instance = {}) const {
             return provider(source, instance).capabilities.accounts;
         }
+        bool has_account(const SourceKey &k) const {
+            return has_account(k.source, k.instance);
+        }
         bool signed_in(Source source, std::string_view instance = {}) const {
             const auto &p = provider(source, instance);
             return !p.capabilities.accounts || p.logged_in();
+        }
+        bool signed_in(const SourceKey &k) const {
+            return signed_in(k.source, k.instance);
+        }
+        std::string_view source_name(Source source, std::string_view instance = {}) const {
+            if (const auto *e = providers.entry(source, instance)) {
+                return e->name;
+            }
+            return platform(source).name;
+        }
+        std::string_view source_name(const SourceKey &k) const {
+            return source_name(k.source, k.instance);
         }
         void prefetch(std::string_view url, uint32_t px) {
             if (prefetch_image) {

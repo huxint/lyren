@@ -65,7 +65,8 @@ namespace lyren {
                     }
                 }
                 if (env_.signed_in(entry.source, entry.instance) && entry.provider->features.daily.playlists) {
-                    spawn(library_.load_daily_lists(entry.source, entry.source == active_.source));
+                    const SourceKey ek{entry.source, entry.instance};
+                    spawn(library_.load_daily_lists(ek, ek == active_));
                 }
             }
         }
@@ -237,15 +238,21 @@ namespace lyren {
     }
 
     bool Browser::open_own_profile() {
-        return open_own_profile(active_.source);
+        return open_own_profile(active_);
     }
 
-    bool Browser::open_own_profile(Source source) {
+    bool Browser::open_own_profile(SourceKey source) {
         const auto &account = library_.shelf(source).account;
         if (!account) {
             return false;
         }
-        open(Page::profile, {.kind = CardKind::user, .source = source, .id = account->id, .title = account->name, .cover = account->avatar, .owned = true});
+        open(Page::profile, {.kind = CardKind::user,
+                             .source = source.source,
+                             .instance = std::move(source.instance),
+                             .id = account->id,
+                             .title = account->name,
+                             .cover = account->avatar,
+                             .owned = true});
         return true;
     }
 
@@ -328,7 +335,46 @@ namespace lyren {
         }
         ensure();
         if (platform_changed) {
-            warm(active_.source);
+            warm(active_);
+        }
+        env_.redraw();
+    }
+
+    void Browser::on_source_removed(const SourceKey &removed) {
+        const std::string sid = removed.id();
+        warm_tasks_.erase(sid);
+        built_in_lists_.erase(sid);
+        list_cache_.erase_if([&](const CachedList &entry) {
+            return entry.source == sid;
+        });
+        artist_cache_.erase_if([&](const CachedArtist &entry) {
+            return entry.source == sid;
+        });
+        auto matches = [&](const Route &r) {
+            return r.card.source == removed.source && r.card.instance == removed.instance;
+        };
+        std::erase_if(history_, matches);
+        std::erase_if(forward_, matches);
+        each_route([&](Route &r) {
+            if (r.search) {
+                r.search->results.erase(sid);
+                if (r.search->source == removed && !env_.providers.empty()) {
+                    const auto &first = env_.providers.entries().front();
+                    r.search->source = {first.source, first.instance};
+                }
+            }
+        });
+        if (active_ == removed || matches(route_)) {
+            if (!env_.providers.empty()) {
+                const auto &first = env_.providers.entries().front();
+                const SourceKey fallback{first.source, first.instance};
+                active_ = fallback;
+                const Page page = supports(Page::recommend, fallback.source, fallback.instance) ? Page::recommend : Page::local;
+                enter({.page = page, .card = {.source = fallback.source, .instance = fallback.instance}}, -1, true);
+                if (on_change) {
+                    on_change();
+                }
+            }
         }
         env_.redraw();
     }
@@ -363,14 +409,14 @@ namespace lyren {
             tab_since = env_.now();
             ++navigations_;
             ensure();
-            warm(active_.source);
+            warm(active_);
             if (on_change) {
                 on_change();
             }
             return env_.redraw();
         }
         Page page = route_.page;
-        if (page == Page::profile && route_.card.owned && open_own_profile(target.source)) {
+        if (page == Page::profile && route_.card.owned && open_own_profile(target)) {
             return;
         }
         if (page == Page::playlist || page == Page::album || page == Page::artist || page == Page::similar || page == Page::profile ||
@@ -410,7 +456,7 @@ namespace lyren {
             }
         }
         if (page == Page::recent && lib.recent_tab == 1 && signed_in) {
-            library_.ensure_recent_plays(active_.source);
+            library_.ensure_recent_plays(active_);
         }
         const auto meta = page_meta(page);
         // The liked songs wait for the account's playlists, which name the list behind them.
@@ -429,7 +475,8 @@ namespace lyren {
                 const bool expired = swr_page && list->loaded && now - list->fetched_at >= 300.0;
                 const bool daily_rolled = page == Page::daily && list->loaded && list->daily_slot && list->daily_slot != daily_slot_;
                 const bool missing_details = (page == Page::playlist || (page == Page::liked && !lib.liked.id.empty())) && !list->playlist;
-                const bool busy_write = page == Page::playlist && (list->ordering || list->saving_order || library_.writing(route_.card.source, route_.card.id));
+                const bool busy_write =
+                    page == Page::playlist && (list->ordering || list->saving_order || library_.writing({route_.card.source, route_.card.instance}, route_.card.id));
                 if (!list->loaded || empty_error) {
                     spawn(load_list(list, page, route_.card, false));
                 } else if (!busy_write && (list->stale || expired || daily_rolled || missing_details) && now >= list->retry_at) {
@@ -437,12 +484,13 @@ namespace lyren {
                 }
             }
         }
-        if (page == Page::album && env_.signed_in(route_.card.source) && env_.provider(route_.card).capabilities.collect_albums) {
-            library_.ensure_collection(route_.card.source);
+        const SourceKey card_key{route_.card.source, route_.card.instance};
+        if (page == Page::album && env_.signed_in(card_key) && env_.provider(card_key).capabilities.collect_albums) {
+            library_.ensure_collection(card_key);
         }
         if (page == Page::artist) {
-            if (env_.signed_in(route_.card.source) && env_.provider(route_.card).capabilities.follow_artists) {
-                library_.ensure_collection(route_.card.source);
+            if (env_.signed_in(card_key) && env_.provider(card_key).capabilities.follow_artists) {
+                library_.ensure_collection(card_key);
             }
             if (!route_.artist) {
                 route_.artist = cached_artist(route_.card);
@@ -462,59 +510,59 @@ namespace lyren {
             if (!route_.profile || (!route_.profile->loading && !route_.profile->info && !route_.profile->error.empty())) {
                 route_.profile = social_.open(route_.card);
             } else if (route_.card.owned || library_.own(route_.card)) {
-                library_.ensure_recent_plays(route_.card.source);
+                library_.ensure_recent_plays(card_key);
                 if (route_.profile->section == Social::Section::collection) {
-                    library_.ensure_collection(route_.card.source);
+                    library_.ensure_collection(card_key);
                 }
             }
         }
-        if (page == Page::recommend && active_.source != Source::local && !lib.recommended.loaded && !lib.recommended.loading) {
-            spawn(library_.load_recommended(active_.source));
+        const bool catalog_ready = active_.source != Source::subsonic || signed_in;
+        if (page == Page::recommend && active_.source != Source::local && catalog_ready && !lib.recommended.loaded && !lib.recommended.loading) {
+            spawn(library_.load_recommended(active_));
         }
         if (page == Page::toplist && !lib.toplists.loaded && !lib.toplists.loading) {
-            spawn(library_.load_toplists(active_.source));
+            spawn(library_.load_toplists(active_));
         }
-        if (page == Page::square) {
+        if (page == Page::square && catalog_ready) {
             if (lib.categories.groups.empty() && !lib.categories_loading) {
-                spawn(library_.load_categories(active_.source));
+                spawn(library_.load_categories(active_));
             }
             if (!lib.square.loaded) {
-                library_.load_square(active_.source);
+                library_.load_square(active_);
             }
         }
         if (page == Page::fm && lib.radio.empty() && !lib.radio_loading && signed_in) {
-            spawn(library_.load_radio(active_.source));
+            spawn(library_.load_radio(active_));
         }
-        if (page == Page::releases && !lib.releases[static_cast<size_t>(lib.release_tab)].loaded) {
-            library_.load_releases(active_.source);
+        if (page == Page::releases && catalog_ready && !lib.releases[static_cast<size_t>(lib.release_tab)].loaded) {
+            library_.load_releases(active_);
         }
         if (page == Page::dislikes && signed_in) {
             const auto &list = lib.dislikes[static_cast<size_t>(lib.dislike_tab)];
             if (!list || (!list->loaded && !list->loading)) {
-                spawn(library_.load_dislikes(active_.source, static_cast<DislikeKind>(lib.dislike_tab)));
+                spawn(library_.load_dislikes(active_, static_cast<DislikeKind>(lib.dislike_tab)));
             }
         }
         if (page == Page::collection && signed_in) {
-            library_.ensure_collection(active_.source);
+            library_.ensure_collection(active_);
         }
     }
 
-    void Browser::warm(Source source) {
-        const auto index = static_cast<size_t>(source);
-        if (index >= warm_tasks_.size()) {
+    void Browser::warm(SourceKey source) {
+        if (source.source == Source::local || (source.source == Source::subsonic && !env_.signed_in(source))) {
             return;
         }
-        auto &task = warm_tasks_[index];
+        auto &task = warm_tasks_[source.id()];
         if (task.done()) {
-            task = warm_catalog(source);
+            task = warm_catalog(std::move(source));
             task.await_suspend({}).resume();
         }
     }
 
-    Task<void> Browser::warm_catalog(Source source) {
+    Task<void> Browser::warm_catalog(SourceKey source) {
         // Visible work starts first; unvisited platforms must not fill the image budget at startup.
         co_await lyren::sleep{env_.loop, 200ms};
-        if (source != active_.source) {
+        if (source != active_ || !env_.providers.contains(source.source, source.instance)) {
             co_return;
         }
         auto &lib = library_.shelf(source);
@@ -522,10 +570,10 @@ namespace lyren {
         if (!lib.recommended.loaded && !lib.recommended.loading) {
             co_await library_.load_recommended(source, false);
         }
-        if (source == active_.source && p.capabilities.toplists && !lib.toplists.loaded && !lib.toplists.loading) {
+        if (source == active_ && env_.providers.contains(source.source, source.instance) && p.capabilities.toplists && !lib.toplists.loaded && !lib.toplists.loading) {
             co_await library_.load_toplists(source, false);
         }
-        if (source == active_.source && p.capabilities.square) {
+        if (source == active_ && env_.providers.contains(source.source, source.instance) && p.capabilities.square) {
             if (!lib.square.loaded) {
                 library_.load_square(source, false);
             }
@@ -533,10 +581,11 @@ namespace lyren {
                 co_await library_.load_categories(source);
             }
         }
-        if (source == active_.source && supports(Page::releases, source) && !lib.releases[static_cast<size_t>(lib.release_tab)].loaded) {
+        if (source == active_ && env_.providers.contains(source.source, source.instance) && supports(Page::releases, source.source, source.instance) &&
+            !lib.releases[static_cast<size_t>(lib.release_tab)].loaded) {
             library_.load_releases(source, false);
         }
-        if (source == active_.source) {
+        if (source == active_ && env_.providers.contains(source.source, source.instance)) {
             library_.ensure_collection(source, false);
         }
     }
@@ -798,7 +847,7 @@ namespace lyren {
                 r = std::move(album->tracks);
                 list->album = std::move(*album);
                 if (list->album.collected) {
-                    list->album.collected = library_.reconcile(card.source, Library::Preference::album, card.id, *list->album.collected, revision);
+                    list->album.collected = library_.reconcile({card.source, card.instance}, Library::Preference::album, card.id, *list->album.collected, revision);
                 }
             } else {
                 r = std::unexpected(album.error());
@@ -812,7 +861,7 @@ namespace lyren {
                 if (info) {
                     r = std::move(info->tracks);
                     if (page == Page::playlist && info->collected) {
-                        info->collected = library_.reconcile(card.source, Library::Preference::playlist, card.id, *info->collected, revision);
+                        info->collected = library_.reconcile({card.source, card.instance}, Library::Preference::playlist, card.id, *info->collected, revision);
                     }
                     list->playlist = std::make_shared<PlaylistInfo>(std::move(*info));
                     if (page == Page::playlist) {
@@ -879,7 +928,7 @@ namespace lyren {
                 }
             }
             if (page == Page::liked) {
-                library_.set_liked(card.source, list->tracks, revision);
+                library_.set_liked({card.source, card.instance}, list->tracks, revision);
             }
             env_.prefetch(list->tracks);
         } else {
@@ -890,7 +939,7 @@ namespace lyren {
 
     void Browser::reload_list() {
         if (route_.page == Page::recent) {
-            spawn(library_.load_recent_plays(route_.card.source, true));
+            spawn(library_.load_recent_plays({route_.card.source, route_.card.instance}, true));
             return;
         }
         if (route_.list) {
@@ -1042,7 +1091,7 @@ namespace lyren {
             return env_.notify(std::string(lyren::tr("Refresh this playlist before reordering")), "refresh-cw");
         }
         if (!env_.provider(playlist).logged_in()) {
-            return env_.notify(lyren::trf("Sign in to {} to reorder this playlist", lyren::tr(platform(playlist.source).name)), "user");
+            return env_.notify(lyren::trf("Sign in to {} to reorder this playlist", lyren::tr(env_.source_name(playlist.source, playlist.instance))), "user");
         }
         if (!library_.begin_write(playlist)) {
             return;
@@ -1057,12 +1106,13 @@ namespace lyren {
         list->saving_order = true;
         env_.redraw();
         auto order = list->tracks;
-        spawn(reorder(std::move(list), std::move(playlist), std::move(order), to, library_.shelf(playlist.source).account_gen));
+        const uint64_t account_gen = library_.shelf(playlist.source, playlist.instance).account_gen;
+        spawn(reorder(std::move(list), std::move(playlist), std::move(order), to, account_gen));
     }
 
     Task<void> Browser::reorder(std::shared_ptr<TrackList> list, Card playlist, std::vector<Track> order, int selected, uint64_t account_gen) {
         Provider &provider = env_.provider(playlist);
-        const auto &lib = library_.shelf(playlist.source);
+        const auto &lib = library_.shelf(playlist.source, playlist.instance);
         auto r = co_await provider.reorder_playlist(playlist.id, order);
         if (account_gen != lib.account_gen) {
             list->saving_order = false;
@@ -1158,8 +1208,11 @@ namespace lyren {
 
     void Browser::on_library(const Library::Event &event) {
         using Kind = Library::Event::Kind;
-        const Source source = event.source;
-        const std::string sid = source_id(source);
+        const SourceKey sk = event.source_key();
+        const std::string sid = sk.id();
+        auto card_matches = [&](const Card &c) {
+            return c.source == sk.source && c.instance == sk.instance;
+        };
         switch (event.kind) {
             case Kind::liked: {
                 auto &list = built_in_lists_[sid][static_cast<size_t>(page_meta(Page::liked).built_in_slot)];
@@ -1191,13 +1244,13 @@ namespace lyren {
                 if (list) {
                     list->stale = true;
                 }
-                if (route_.page == Page::liked && route_.card.source == source && route_.list) {
-                    spawn(load_list(route_.list, Page::liked, {.source = source}, !route_.list->tracks.empty()));
+                if (route_.page == Page::liked && card_matches(route_.card) && route_.list) {
+                    spawn(load_list(route_.list, Page::liked, {.source = sk.source, .instance = sk.instance}, !route_.list->tracks.empty()));
                 }
                 break;
             }
             case Kind::playlists: {
-                const auto &playlists = library_.shelf(source).playlists;
+                const auto &playlists = library_.shelf(sk).playlists;
                 auto sync = [&](std::string_view id, const std::shared_ptr<TrackList> &list, Card *card = nullptr) {
                     auto it = std::ranges::find(playlists, id, &Card::id);
                     if (it == playlists.end()) {
@@ -1228,7 +1281,7 @@ namespace lyren {
                     }
                 }
                 each_route([&](Route &route) {
-                    if (route.page == Page::playlist && route.card.source == source && route.card.instance.empty()) {
+                    if (route.page == Page::playlist && card_matches(route.card)) {
                         sync(route.card.id, route.list, &route.card);
                     }
                 });
@@ -1247,7 +1300,7 @@ namespace lyren {
                 purge(history_);
                 if (route_.page == Page::playlist && same(route_.card, playlist)) {
                     if (!back()) {
-                        enter({.page = Page::recommend, .card = {.source = playlist.source}}, -1, true);
+                        enter({.page = Page::recommend, .card = {.source = playlist.source, .instance = playlist.instance}}, -1, true);
                     }
                 }
                 purge(forward_);
@@ -1259,9 +1312,9 @@ namespace lyren {
                     liked->stale = true;
                 }
                 // A page that waited for the account loads now; an already-cached liked list refreshes in place.
-                if (source == active_.source) {
+                if (sk == active_) {
                     if (route_.page == Page::liked && route_.list && !route_.list->busy()) {
-                        spawn(load_list(route_.list, Page::liked, {.source = source}, !route_.list->tracks.empty()));
+                        spawn(load_list(route_.list, Page::liked, {.source = sk.source, .instance = sk.instance}, !route_.list->tracks.empty()));
                     } else {
                         ensure();
                     }
@@ -1269,7 +1322,7 @@ namespace lyren {
                 break;
             }
             case Kind::left:
-                if (source == active_.source) {
+                if (sk == active_) {
                     reset_selection();
                 }
                 built_in_lists_.erase(sid);
@@ -1283,7 +1336,7 @@ namespace lyren {
                     if (route.search) {
                         route.search->results.erase(sid);
                     }
-                    if (route.card.source != source) {
+                    if (!card_matches(route.card)) {
                         return;
                     }
                     route.list.reset();
@@ -1291,12 +1344,12 @@ namespace lyren {
                     route.profile.reset();
                     // What was the account's own is nobody's now.
                     if (route.card.owned) {
-                        route = {.page = Page::recommend, .card = {.source = source}, .serial = ++serial_};
+                        route = {.page = Page::recommend, .card = {.source = sk.source, .instance = sk.instance}, .serial = ++serial_};
                     }
                 });
                 break;
             case Kind::signed_out:
-                if (source == active_.source) {
+                if (sk == active_) {
                     ensure();
                 }
                 break;

@@ -32,7 +32,7 @@ namespace lyren {
         }
     }
 
-    Task<void> Library::load(Source source, bool prefetch) {
+    Task<void> Library::load(SourceKey source, bool prefetch) {
         Provider &p = env_.provider(source);
         if (!env_.signed_in(source)) {
             co_return;
@@ -51,7 +51,7 @@ namespace lyren {
                 env_.notify(a.error(), "user", true);
                 if (!p.logged_in()) {
                     // The session turned out to be dead; whoever keeps the credentials hears of it.
-                    emit({.kind = Event::Kind::signed_out, .source = source});
+                    emit({.kind = Event::Kind::signed_out, .source = source.source, .instance = source.instance});
                 }
                 co_return;
             }
@@ -66,7 +66,7 @@ namespace lyren {
                 env_.prefetch(a->avatar, 64);
             }
             if (account_changed) {
-                emit({.kind = Event::Kind::account, .source = source});
+                emit({.kind = Event::Kind::account, .source = source.source, .instance = source.instance});
             }
             env_.redraw();
         }
@@ -102,11 +102,11 @@ namespace lyren {
             }
         }
         // Pages that waited for the account load now.
-        emit({.kind = Event::Kind::loaded, .source = source});
+        emit({.kind = Event::Kind::loaded, .source = source.source, .instance = source.instance});
         env_.redraw();
     }
 
-    void Library::reset(Source source) {
+    void Library::reset(SourceKey source) {
         Shelf &lib = shelf(source);
         Shelf fresh;
         // Requests under way belong to the account that left.
@@ -126,18 +126,18 @@ namespace lyren {
         fresh.release_tab = lib.release_tab, fresh.recent_tab = lib.recent_tab;
         fresh.collection_tab = lib.collection_tab, fresh.dislike_tab = lib.dislike_tab;
         lib = std::move(fresh);
-        emit({.kind = Event::Kind::left, .source = source});
+        emit({.kind = Event::Kind::left, .source = source.source, .instance = source.instance});
         env_.redraw();
     }
 
-    Task<void> Library::sign_out(Source source) {
+    Task<void> Library::sign_out(SourceKey source) {
         reset(source);
         co_await env_.provider(source).logout();
-        emit({.kind = Event::Kind::signed_out, .source = source});
-        env_.notify(lyren::trf("Signed out of {}", lyren::tr(platform(source).name)), "log-out");
+        emit({.kind = Event::Kind::signed_out, .source = source.source, .instance = source.instance});
+        env_.notify(lyren::trf("Signed out of {}", lyren::tr(env_.source_name(source))), "log-out");
     }
 
-    std::optional<bool> Library::kept(Source source, Preference kind, std::string_view id, std::optional<bool> reported) const {
+    std::optional<bool> Library::kept(const SourceKey &source, Preference kind, std::string_view id, std::optional<bool> reported) const {
         const Shelf &lib = shelf(source);
         const auto &edits = lib.preferences[static_cast<size_t>(kind)];
         if (auto it = edits.find(id); it != edits.end()) {
@@ -163,7 +163,7 @@ namespace lyren {
         return reported;
     }
 
-    void Library::apply(Source source, Preference kind, const Edit &edit) {
+    void Library::apply(const SourceKey &source, Preference kind, const Edit &edit) {
         Shelf &lib = shelf(source);
         const bool on = edit.value;
         if (kind == Preference::song) {
@@ -172,7 +172,7 @@ namespace lyren {
             } else {
                 lib.liked_ids.erase(edit.track.id);
             }
-            emit({.kind = Event::Kind::liked, .source = source, .track = &edit.track, .on = on});
+            emit({.kind = Event::Kind::liked, .source = source.source, .instance = source.instance, .track = &edit.track, .on = on});
         } else if (kind == Preference::playlist) {
             place(lib.playlists, edit.card, on);
         } else if (kind == Preference::user) {
@@ -186,7 +186,7 @@ namespace lyren {
         }
     }
 
-    void Library::set(Source source, Preference kind, Track track, Card card, bool on) {
+    void Library::set(SourceKey source, Preference kind, Track track, Card card, bool on) {
         Shelf &lib = shelf(source);
         auto &[id, edit] = *lib.preferences[static_cast<size_t>(kind)].try_emplace(kind == Preference::song ? track.id : card.id, Edit{.confirmed = !on}).first;
         edit.track = std::move(track);
@@ -196,12 +196,12 @@ namespace lyren {
         apply(source, kind, edit);
         if (!edit.pending) {
             edit.pending = true;
-            spawn(write(source, kind, id, lib.account_gen));
+            spawn(write(std::move(source), kind, id, lib.account_gen));
         }
         env_.redraw();
     }
 
-    Task<void> Library::write(Source source, Preference kind, std::string id, uint64_t account_gen) {
+    Task<void> Library::write(SourceKey source, Preference kind, std::string id, uint64_t account_gen) {
         Shelf &lib = shelf(source);
         Provider &provider = env_.provider(source);
         for (;;) {
@@ -259,13 +259,13 @@ namespace lyren {
                 });
                 lib.playlists.append_range(std::views::as_rvalue(*favorites));
                 reconcile_all(source, kind, revision);
-                emit({.kind = Event::Kind::playlists, .source = source});
+                emit({.kind = Event::Kind::playlists, .source = source.source, .instance = source.instance});
             } else {
                 env_.notify(favorites.error(), "list-music", true);
             }
             env_.redraw();
         } else if (kind == Preference::song && provider.reload_after_edit) {
-            emit({.kind = Event::Kind::liked_stale, .source = source});
+            emit({.kind = Event::Kind::liked_stale, .source = source.source, .instance = source.instance});
         }
     }
 
@@ -279,7 +279,7 @@ namespace lyren {
         }
     } // namespace
 
-    bool Library::reconcile_one(Source source, Preference kind, Edit &edit, bool value, uint64_t revision) {
+    bool Library::reconcile_one(const SourceKey &source, Preference kind, Edit &edit, bool value, uint64_t revision) {
         if (!edit.pending && edit.revision <= revision) {
             edit.value = edit.confirmed = value;
         }
@@ -288,7 +288,7 @@ namespace lyren {
         return edit.value;
     }
 
-    bool Library::reconcile(Source source, Preference kind, std::string_view id, bool value, uint64_t revision) {
+    bool Library::reconcile(const SourceKey &source, Preference kind, std::string_view id, bool value, uint64_t revision) {
         auto &edits = shelf(source).preferences[static_cast<size_t>(kind)];
         auto it = edits.find(id);
         if (it == edits.end()) {
@@ -299,7 +299,7 @@ namespace lyren {
         return out;
     }
 
-    void Library::reconcile_all(Source source, Preference kind, uint64_t revision) {
+    void Library::reconcile_all(const SourceKey &source, Preference kind, uint64_t revision) {
         Shelf &lib = shelf(source);
         auto &edits = lib.preferences[static_cast<size_t>(kind)];
         if (edits.empty()) {
@@ -332,7 +332,7 @@ namespace lyren {
         prune_edits(edits, revision);
     }
 
-    void Library::set_liked(Source source, const std::vector<Track> &tracks, uint64_t revision) {
+    void Library::set_liked(const SourceKey &source, const std::vector<Track> &tracks, uint64_t revision) {
         Shelf &lib = shelf(source);
         lib.liked_ids.clear();
         for (const auto &track : tracks) {
@@ -342,50 +342,51 @@ namespace lyren {
     }
 
     void Library::toggle_like(Track track) {
-        if (!env_.provider(track).logged_in()) {
-            return env_.notify(lyren::trf("Sign in to {} to like this song", lyren::tr(platform(track.source).name)), "heart");
+        SourceKey sk{track.source, track.instance};
+        if (!env_.provider(sk).logged_in()) {
+            return env_.notify(lyren::trf("Sign in to {} to like this song", lyren::tr(env_.source_name(sk))), "heart");
         }
         const bool on = !liked(track);
         if (on) {
-            pop_source_ = track.source;
+            pop_key_ = sk;
             pop_id_ = track.id;
             pop_time_ = env_.now();
         }
         env_.notify_keyed("like", std::string(lyren::tr(on ? "Added to liked songs" : "Removed from liked songs")), on ? "heart-fill" : "heart-off");
-        const Source source = track.source;
-        set(source, Preference::song, std::move(track), {}, on);
+        set(std::move(sk), Preference::song, std::move(track), {}, on);
     }
 
     void Library::set_followed(Card artist, bool on) {
-        if (!env_.provider(artist).logged_in()) {
+        SourceKey sk{artist.source, artist.instance};
+        if (!env_.provider(sk).logged_in()) {
             return env_.notify(std::string(lyren::tr("Sign in to this artist's platform to follow them")), "user-plus");
         }
         env_.notify(on ? lyren::trf("Following {}", artist.title) : std::string(lyren::tr("Unfollowed artist")), on ? "user-check" : "user");
-        const Source source = artist.source;
-        set(source, Preference::artist, {}, std::move(artist), on);
+        set(std::move(sk), Preference::artist, {}, std::move(artist), on);
     }
 
     void Library::set_collected(Card card, bool on) {
         const bool playlist = card.kind == CardKind::playlist;
-        if (!env_.provider(card).logged_in()) {
+        SourceKey sk{card.source, card.instance};
+        if (!env_.provider(sk).logged_in()) {
             return env_.notify(std::string(lyren::tr(playlist ? "Sign in to this playlist's platform to save it" : "Sign in to this album's platform to save it")), "star");
         }
         const auto message = playlist ? (on ? "Playlist saved" : "Playlist removed") : (on ? "Album saved" : "Album removed");
         env_.notify(std::string(lyren::tr(message)), on ? "star-fill" : "star");
-        const Source source = card.source;
-        set(source, playlist ? Preference::playlist : Preference::album, {}, std::move(card), on);
+        set(std::move(sk), playlist ? Preference::playlist : Preference::album, {}, std::move(card), on);
     }
 
-    void Library::toggle_follow_user(Source source, const Person &person) {
+    void Library::toggle_follow_user(SourceKey source, const Person &person) {
         if (!env_.provider(source).logged_in()) {
-            return env_.notify(lyren::trf("Sign in to {} to follow people", lyren::tr(platform(source).name)), "user-plus");
+            return env_.notify(lyren::trf("Sign in to {} to follow people", lyren::tr(env_.source_name(source))), "user-plus");
         }
         const bool on = !following(source, person);
         env_.notify(lyren::trf(on ? "Following {}" : "Unfollowed {}", person.name), on ? "user-check" : "user-minus");
-        set(source, Preference::user, {}, {.kind = CardKind::user, .source = source, .id = person.id, .title = person.name, .cover = person.avatar}, on);
+        Card card{.kind = CardKind::user, .source = source.source, .instance = source.instance, .id = person.id, .title = person.name, .cover = person.avatar};
+        set(std::move(source), Preference::user, {}, std::move(card), on);
     }
 
-    void Library::apply_playlists(Source source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision, bool prefetch) {
+    void Library::apply_playlists(const SourceKey &source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision, bool prefetch) {
         Shelf &lib = shelf(source);
         lib.liked = std::move(playlists.first);
         lib.playlists = std::move(playlists.second);
@@ -398,10 +399,10 @@ namespace lyren {
             }
             env_.prefetch(lib.playlists);
         }
-        emit({.kind = Event::Kind::playlists, .source = source});
+        emit({.kind = Event::Kind::playlists, .source = source.source, .instance = source.instance});
     }
 
-    Task<bool> Library::refresh_playlists(Source source, uint64_t account_gen) {
+    Task<bool> Library::refresh_playlists(SourceKey source, uint64_t account_gen) {
         Shelf &lib = shelf(source);
         if (!lib.account) {
             co_return false;
@@ -422,9 +423,9 @@ namespace lyren {
     }
 
     bool Library::begin_write(const Card &playlist) {
-        Shelf &lib = shelf(playlist.source);
+        Shelf &lib = shelf(playlist.source, playlist.instance);
         if (!env_.provider(playlist).logged_in() || !lib.account) {
-            env_.notify(lyren::trf("Sign in to {} to edit playlists", lyren::tr(platform(playlist.source).name)), "user");
+            env_.notify(lyren::trf("Sign in to {} to edit playlists", lyren::tr(env_.source_name(playlist.source, playlist.instance))), "user");
             return false;
         }
         if (!lib.playlist_writes.insert(playlist.id).second) {
@@ -436,12 +437,12 @@ namespace lyren {
     }
 
     void Library::finish_write(const Card &playlist) {
-        shelf(playlist.source).playlist_writes.erase(playlist.id);
+        shelf(playlist.source, playlist.instance).playlist_writes.erase(playlist.id);
         env_.redraw();
     }
 
-    Task<void> Library::create_playlist(Source source, std::string name, bool hidden, std::vector<Track> tracks) {
-        Card pending{.source = source};
+    Task<void> Library::create_playlist(SourceKey source, std::string name, bool hidden, std::vector<Track> tracks) {
+        Card pending{.source = source.source, .instance = source.instance};
         if (!begin_write(pending)) {
             co_return;
         }
@@ -461,7 +462,7 @@ namespace lyren {
             co_return env_.notify(lyren::trf("Could not confirm playlist creation: {}", lyren::tr(created.error())), "triangle-alert", true);
         }
         place(lib.playlists, *created, true);
-        emit({.kind = Event::Kind::playlists, .source = source});
+        emit({.kind = Event::Kind::playlists, .source = source.source, .instance = source.instance});
         env_.notify(lyren::trf("Created playlist {}", created->title), "circle-check");
         if (!tracks.empty()) {
             spawn(edit_playlist(std::move(*created), std::move(tracks), true));
@@ -472,13 +473,14 @@ namespace lyren {
         if (!begin_write(playlist)) {
             co_return;
         }
-        Shelf &lib = shelf(playlist.source);
+        const SourceKey sk{playlist.source, playlist.instance};
+        Shelf &lib = shelf(sk);
         const uint64_t account_gen = lib.account_gen;
-        auto result = co_await env_.provider(playlist).rename_playlist(playlist.id, name);
+        auto result = co_await env_.provider(sk).rename_playlist(playlist.id, name);
         if (account_gen != lib.account_gen) {
             co_return;
         }
-        const bool refreshed = co_await refresh_playlists(playlist.source, account_gen);
+        const bool refreshed = co_await refresh_playlists(sk, account_gen);
         if (account_gen != lib.account_gen) {
             co_return;
         }
@@ -500,13 +502,14 @@ namespace lyren {
         if (!begin_write(playlist)) {
             co_return;
         }
-        Shelf &lib = shelf(playlist.source);
+        const SourceKey sk{playlist.source, playlist.instance};
+        Shelf &lib = shelf(sk);
         const uint64_t account_gen = lib.account_gen;
-        auto result = co_await env_.provider(playlist).delete_playlist(playlist.id);
+        auto result = co_await env_.provider(sk).delete_playlist(playlist.id);
         if (account_gen != lib.account_gen) {
             co_return;
         }
-        const bool refreshed = co_await refresh_playlists(playlist.source, account_gen);
+        const bool refreshed = co_await refresh_playlists(sk, account_gen);
         if (account_gen != lib.account_gen) {
             co_return;
         }
@@ -517,7 +520,7 @@ namespace lyren {
         if (std::ranges::none_of(lib.playlists, [&](const Card &card) {
                 return same(card, playlist);
             })) {
-            emit({.kind = Event::Kind::playlist_deleted, .source = playlist.source, .playlist = &playlist});
+            emit({.kind = Event::Kind::playlist_deleted, .source = sk.source, .instance = sk.instance, .playlist = &playlist});
             env_.notify(lyren::trf("Deleted playlist {}", playlist.title), "trash");
         } else {
             env_.notify(result ? std::string(lyren::tr("Playlist was not deleted")) : lyren::trf("Could not delete playlist: {}", lyren::tr(result.error())), "triangle-alert",
@@ -529,8 +532,9 @@ namespace lyren {
         if (!begin_write(playlist)) {
             co_return;
         }
-        Shelf &lib = shelf(playlist.source);
-        Provider &provider = env_.provider(playlist);
+        const SourceKey sk{playlist.source, playlist.instance};
+        Shelf &lib = shelf(sk);
+        Provider &provider = env_.provider(sk);
         const uint64_t account_gen = lib.account_gen;
         Result<void> result;
         for (auto batch : std::span(tracks) | std::views::chunk(100)) {
@@ -549,7 +553,7 @@ namespace lyren {
         }
         if (!fresh) {
             finish_write(playlist);
-            emit({.kind = Event::Kind::tracks_failed, .source = playlist.source, .playlist = &playlist, .error = fresh.error()});
+            emit({.kind = Event::Kind::tracks_failed, .source = sk.source, .instance = sk.instance, .playlist = &playlist, .error = fresh.error()});
             co_return env_.notify(lyren::trf("Could not confirm playlist changes: {}", lyren::tr(fresh.error())), "triangle-alert", true);
         }
         size_t confirmed = 0;
@@ -569,8 +573,8 @@ namespace lyren {
                 card.count = static_cast<int>(fresh->size());
             }
         }
-        emit({.kind = Event::Kind::tracks, .source = playlist.source, .playlist = &playlist, .fresh = &*fresh, .requested = &tracks, .on = add, .tag = tag});
-        co_await refresh_playlists(playlist.source, account_gen);
+        emit({.kind = Event::Kind::tracks, .source = sk.source, .instance = sk.instance, .playlist = &playlist, .fresh = &*fresh, .requested = &tracks, .on = add, .tag = tag});
+        co_await refresh_playlists(sk, account_gen);
         if (account_gen != lib.account_gen) {
             co_return;
         }
@@ -583,7 +587,7 @@ namespace lyren {
         env_.notify(std::move(message), add ? "folder-plus" : "list-minus", !complete);
     }
 
-    Task<void> Library::load_dislikes(Source source, DislikeKind kind) {
+    Task<void> Library::load_dislikes(SourceKey source, DislikeKind kind) {
         auto &cached = shelf(source).dislikes[static_cast<size_t>(kind)];
         if (!cached) {
             cached = std::make_shared<DislikeList>();

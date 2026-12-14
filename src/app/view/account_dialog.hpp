@@ -15,6 +15,7 @@ namespace lyren {
         void body(ui::Ui &ui, ui::Rect r);
         void list(ui::Ui &ui, ui::Rect r);
         void import(ui::Ui &ui, ui::Rect r, Source source);
+        void import_subsonic(ui::Ui &ui, ui::Rect r);
         void scan(ui::Ui &ui, ui::Rect r, Source source);
         void clear_qr();
 

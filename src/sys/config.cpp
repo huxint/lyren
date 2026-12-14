@@ -203,6 +203,116 @@ namespace lyren {
         return out;
     }
 
+    static bool is_subsonic_array_header(std::string_view line) {
+        if (!line.starts_with("[[")) {
+            return false;
+        }
+        const size_t close = line.find("]]");
+        return close != std::string_view::npos && trim(line.substr(2, close - 2)) == "subsonic";
+    }
+
+    std::string set_subsonic_servers(std::string_view toml, std::span<const Config::SubsonicServer> servers) {
+        std::string out;
+        out.reserve(toml.size() + servers.size() * 96);
+        bool skipping = false;
+        for (size_t pos = 0; pos < toml.size();) {
+            size_t end = std::min(toml.find('\n', pos), toml.size());
+            const std::string_view raw_line = toml.substr(pos, end - pos);
+            const std::string_view l = trim(raw_line);
+            if (l.starts_with('[')) {
+                skipping = is_subsonic_array_header(l);
+                if (skipping) {
+                    // Trim a single blank line directly above the removed [[subsonic]] header.
+                    while (out.ends_with("\n\n")) {
+                        out.pop_back();
+                    }
+                    pos = end + 1;
+                    continue;
+                }
+            } else if (!l.empty() && !l.starts_with('#')) {
+                if (const size_t eq = l.find('='); eq != std::string_view::npos) {
+                    auto rhs = l.substr(eq + 1);
+                    rhs.remove_prefix(std::min(rhs.find_first_not_of(" \t"), rhs.size()));
+                    const size_t begin = static_cast<size_t>(rhs.data() - toml.data());
+                    const size_t span = value_size(toml.substr(begin));
+                    end = std::min(toml.find('\n', begin + span), toml.size());
+                }
+            }
+            if (!skipping) {
+                out.append(toml.substr(pos, std::min(end + 1, toml.size()) - pos));
+            }
+            pos = end + 1;
+        }
+        while (out.ends_with("\n\n")) {
+            out.pop_back();
+        }
+        for (const auto &s : servers) {
+            if (!out.empty() && out.back() != '\n') {
+                out.push_back('\n');
+            }
+            if (!out.empty()) {
+                out.push_back('\n');
+            }
+            std::format_to(std::back_inserter(out), "[[subsonic]]\nid = {}\nname = {}\nurl = {}\n", toml_quote(s.id), toml_quote(s.name), toml_quote(s.url));
+            if (!s.username.empty()) {
+                std::format_to(std::back_inserter(out), "username = {}\n", toml_quote(s.username));
+            }
+        }
+        return out;
+    }
+
+    std::string make_subsonic_id(std::string_view name, std::string_view url, std::span<const Config::SubsonicServer> existing) {
+        auto slugify = [](std::string_view text) {
+            std::string out;
+            bool dash = false;
+            for (unsigned char c : text) {
+                if (c >= 'A' && c <= 'Z') {
+                    out.push_back(static_cast<char>(c - 'A' + 'a'));
+                    dash = false;
+                } else if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+                    out.push_back(static_cast<char>(c));
+                    dash = false;
+                } else if (!out.empty() && !dash) {
+                    out.push_back('-');
+                    dash = true;
+                }
+                if (out.size() >= 32) {
+                    break;
+                }
+            }
+            while (out.ends_with('-')) {
+                out.pop_back();
+            }
+            return out;
+        };
+        std::string base = slugify(name);
+        if (base.empty()) {
+            std::string_view host = url;
+            if (const auto scheme = host.find("://"); scheme != host.npos) {
+                host.remove_prefix(scheme + 3);
+            }
+            host = host.substr(0, host.find_first_of("/:"));
+            base = slugify(host);
+        }
+        if (base.empty()) {
+            base = "server";
+        }
+        auto taken = [&](std::string_view candidate) {
+            return std::ranges::any_of(existing, [&](const Config::SubsonicServer &s) {
+                return s.id == candidate;
+            });
+        };
+        if (!taken(base)) {
+            return base;
+        }
+        for (int n = 2;; ++n) {
+            std::string cand = std::format("{}-{}", base, n);
+            if (!taken(cand)) {
+                return cand;
+            }
+        }
+    }
+
     audio::EqSettings Config::Playback::Eq::to_settings() const {
         audio::EqSettings out;
         out.enabled = enabled;
@@ -285,6 +395,27 @@ namespace lyren {
         for (const auto &change : changes) {
             text = set_config_value(text, change.section, change.key, change.value);
         }
+        auto c = parse_config(text);
+        if (!c) {
+            return std::unexpected(describe_config_error(c.error()));
+        }
+        if (const std::string err = paths::atomic_write_file(f.path, text); !err.empty()) {
+            return std::unexpected("Settings were not saved: " + err);
+        }
+        f.config = std::move(*c);
+        f.error.clear();
+        f.text = std::move(text);
+        return {};
+    }
+
+    Result<void> save_subsonic_servers(ConfigFile &f, std::span<const Config::SubsonicServer> servers) {
+        errno = 0;
+        std::ifstream in(f.path);
+        if (!in && errno != ENOENT) {
+            return std::unexpected(std::format("Settings were not saved: could not read {} ({})", f.path.string(), std::strerror(errno)));
+        }
+        std::string text = in ? std::string{std::istreambuf_iterator<char>(in), {}} : std::string(default_config_text());
+        text = set_subsonic_servers(text, servers);
         auto c = parse_config(text);
         if (!c) {
             return std::unexpected(describe_config_error(c.error()));

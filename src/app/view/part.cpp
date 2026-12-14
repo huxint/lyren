@@ -133,14 +133,17 @@ namespace lyren {
         const auto &t = ui.theme();
         if (needs_login) {
             const Rect c = ui::center(r, std::min(r.w, 360.f), 168);
-            empty(ui, {c.x, c.y, c.w, 116}, "user", lyren::tr("Sign in to use this page"), lyren::tr(platform(browser_.active()).name));
+            const auto &key = browser_.active_key();
+            const bool is_subsonic = key.source == Source::subsonic;
+            empty(ui, {c.x, c.y, c.w, 116}, is_subsonic ? "source-subsonic" : "user", lyren::tr(is_subsonic ? "Connect your Subsonic server" : "Sign in to use this page"),
+                  lyren::tr(env_.source_name(key)));
             const bool qr = provider().capabilities.qr_login;
-            const auto label = lyren::tr(qr ? "Scan to sign in" : "Connect account");
+            const auto label = lyren::tr(qr ? "Scan to sign in" : is_subsonic ? "Connect server" : "Connect account");
             const float bw = ui.button_width(label, true);
             if (ui.button(ui.id("page-login"), {c.x + (c.w - bw) / 2, c.bottom() - ui::control::large, bw, ui::control::large}, label, ui::ButtonKind::primary,
                           qr ? "qr-code" : "link")) {
                 shell_.account.open(ui);
-                accounts_.begin(browser_.active());
+                accounts_.begin(key);
             }
             return true;
         }

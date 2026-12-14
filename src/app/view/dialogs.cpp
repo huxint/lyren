@@ -55,7 +55,8 @@ namespace lyren {
         edit_name_ = card.title;
         edit_hidden_ = false;
         edit_focus_ = true;
-        edit_source_ = card.id.empty() ? tracks.empty() ? browser_.active() : tracks.front().source : card.source;
+        edit_source_ =
+            card.id.empty() ? (tracks.empty() ? browser_.active_key() : SourceKey{tracks.front().source, tracks.front().instance}) : SourceKey{card.source, card.instance};
         const bool with_privacy = card.id.empty() && provider(edit_source_).capabilities.private_playlists;
         ui.open_modal(400, with_privacy ? 290 : 226, [this, card = std::move(card), tracks = std::move(tracks)](ui::Ui &u, Rect r) mutable {
             editor(u, r, card, tracks, false);
@@ -74,7 +75,7 @@ namespace lyren {
         const auto &t = ui.theme();
         const bool create = card.id.empty();
         const std::string_view title = create ? lyren::tr(local ? "New local playlist" : "New playlist") : lyren::tr("Rename playlist");
-        const std::string_view sub = local ? lyren::tr("Local playlists") : lyren::tr(platform(edit_source_).name);
+        const std::string_view sub = local ? lyren::tr("Local playlists") : lyren::tr(env_.source_name(edit_source_));
         dialog_title(ui, r, title, sub);
         const ui::Id field = ui.id(local ? "local-playlist-name" : "playlist-name");
         if (std::exchange(edit_focus_, false)) {
@@ -131,20 +132,21 @@ namespace lyren {
         if (tracks.empty()) {
             return;
         }
-        std::optional<Source> online_source;
-        const Source first_src = tracks.front().source;
-        if (first_src != Source::local && provider(first_src).capabilities.playlist_edit && env_.signed_in(first_src) && std::ranges::all_of(tracks, [first_src](const Track &tr) {
-                return tr.source == first_src;
+        std::optional<SourceKey> online_source;
+        const SourceKey first_src{tracks.front().source, tracks.front().instance};
+        if (first_src.source != Source::local && provider(first_src).capabilities.playlist_edit && env_.signed_in(first_src) &&
+            std::ranges::all_of(tracks, [&first_src](const Track &tr) {
+                return tr.source == first_src.source && tr.instance == first_src.instance;
             })) {
             online_source = first_src;
         }
         std::string sub = tracks.size() == 1 ? tracks.front().title + " · " + tracks.front().artist : lyren::trf("{} songs", tracks.size());
-        ui.open_modal(420, 480, [this, online_source, selection_tag, sub = std::move(sub), tracks = std::move(tracks)](ui::Ui &u, Rect r) mutable {
+        ui.open_modal(420, 480, [this, online_source = std::move(online_source), selection_tag, sub = std::move(sub), tracks = std::move(tracks)](ui::Ui &u, Rect r) mutable {
             picker(u, r, online_source, sub, tracks, selection_tag);
         });
     }
 
-    void Dialogs::picker(ui::Ui &ui, Rect r, std::optional<Source> online_source, std::string_view sub, std::vector<Track> &tracks, uint64_t selection_tag) {
+    void Dialogs::picker(ui::Ui &ui, Rect r, std::optional<SourceKey> online_source, std::string_view sub, std::vector<Track> &tracks, uint64_t selection_tag) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         dialog_title(ui, r, lyren::tr("Add to playlist"), sub);
@@ -221,7 +223,7 @@ namespace lyren {
 
         if (online_source) {
             y += 10.f;
-            ui.label({r.x, y, r.w, head_h}, lyren::tr(platform(*online_source).name), t.style(type::micro, t.faint(), text::semibold));
+            ui.label({r.x, y, r.w, head_h}, lyren::tr(env_.source_name(*online_source)), t.style(type::micro, t.faint(), text::semibold));
             y += head_h;
             ui.push_id(ui.id("picker-online"));
             if (entry(0, y, lyren::tr("New playlist"), {}, nullptr, library_.writing(*online_source, ""))) {
@@ -654,7 +656,7 @@ namespace lyren {
                 co_return;
             }
             if (create_online && target) {
-                spawn(library_.create_playlist(target->source, name, false, std::move(resolved)));
+                spawn(library_.create_playlist(*target, name, false, std::move(resolved)));
             } else {
                 if (const std::string id = local_playlists_.create(name, resolved); !id.empty()) {
                     if (auto created = local_playlists_.card(id)) {

@@ -17,6 +17,7 @@
 #include "kugou/kugou.hpp"
 #include "bodian/bodian.hpp"
 #include "local/local.hpp"
+#include "subsonic/subsonic.hpp"
 #include "net/http.hpp"
 #include "core/loop.hpp"
 #include "sys/bus.hpp"
@@ -124,6 +125,10 @@ namespace lyren {
         void apply_config();
         void load_text();
         void preview_fonts(std::optional<text::FontSpec> fonts);
+        Providers init_providers();
+        Result<std::string> upsert_subsonic_server(Config::SubsonicServer server);
+        void remove_subsonic_server(std::string_view id);
+        void sync_subsonic_servers(bool init_new, bool erase_removed_creds);
         void toast(std::string message);
         // Replays synthetic input (development aid for visual checks); see main.cpp for the commands.
         void run_script(size_t line);
@@ -156,6 +161,8 @@ namespace lyren {
         kugou::Kugou kugou_;
         bodian::Bodian bodian_;
         local::LocalProvider local_;
+        std::vector<std::unique_ptr<subsonic::Subsonic>> subsonic_providers_;
+        std::vector<std::unique_ptr<subsonic::Subsonic>> retired_subsonic_;
         Images images_;
         Shell shell_;
         TrayMenu tray_view_;

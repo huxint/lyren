@@ -45,12 +45,15 @@ namespace lyren {
             return list(ui, r);
         }
         const Source source = *sign_in.source;
-        const bool imported = provider(source).capabilities.session_import;
+        const bool is_subsonic = source == Source::subsonic;
+        const bool imported = is_subsonic || provider(sign_in.source_key()).capabilities.session_import;
         ui.resize_modal(imported ? 540 : 400, std::min(imported ? 600.f : 540.f, ui.height - 40));
         if (ui.icon_button(ui.id("login-back"), {r.x - 8, r.y, 30, 30}, "arrow-left", 16, false, lyren::tr("Back"))) {
             return accounts_.cancel();
         }
-        if (imported) {
+        if (is_subsonic) {
+            import_subsonic(ui, r);
+        } else if (imported) {
             import(ui, r, source);
         } else {
             scan(ui, r, source);
@@ -61,6 +64,14 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         dialog_title(ui, r, lyren::tr("Accounts"), lyren::tr("Sign in to each platform to see its music"));
+        if (accounts_.on_upsert_subsonic) {
+            const auto add_lbl = lyren::tr("Add Subsonic");
+            const float aw = ui.button_width(add_lbl, true);
+            if (ui.button(ui.id("add-subsonic-btn"), {r.right() - aw, r.y + 4, aw, control::small}, add_lbl, ui::ButtonKind::secondary, "plus")) {
+                accounts_.begin_add_subsonic();
+                return;
+            }
+        }
         std::vector<const SourceEntry *> entries;
         for (const auto &entry : env_.providers.entries()) {
             if (entry.provider->capabilities.accounts) {
@@ -71,6 +82,8 @@ namespace lyren {
         const Rect view{r.x, r.y + 70, r.w, r.h - 100};
         const float content_h = entries.empty() ? 0.f : step * static_cast<float>(entries.size()) - (step - row_h);
         const float off = ui.begin_scroll(ui.id("accounts-list"), view, content_h);
+        std::optional<SourceKey> begin_key, sign_out_key;
+        std::optional<std::pair<std::string, std::string>> remove_subsonic;
         for (size_t i = 0; i < entries.size(); ++i) {
             const auto &entry = *entries[i];
             const Rect row{r.x, view.y + static_cast<float>(i) * step - off, r.w, row_h};
@@ -78,22 +91,30 @@ namespace lyren {
             const Rect face{row.x + 14, row.y + 12, 40, 40};
             const auto &account = library_.shelf(entry.source, entry.instance).account;
             const auto &caps = entry.provider->capabilities;
-            const bool in = env_.signed_in(entry.source, entry.instance), qr = caps.qr_login, signer_only = accounts_.signer_connected(entry.source);
+            const bool is_subsonic = entry.source == Source::subsonic;
+            const bool in = env_.signed_in(entry.source, entry.instance), qr = caps.qr_login, signer_only = accounts_.signer_connected(entry.source, entry.instance);
             source_face(ui, face, entry.source, account ? std::optional<std::string_view>(account->avatar) : std::nullopt);
             const ui::Id id = ui.id(entry.id);
             float right = row.right() - 14;
+            if (is_subsonic && accounts_.on_remove_subsonic) {
+                const Rect del_r{right - control::medium, row.y + (row.h - control::medium) / 2, control::medium, control::medium};
+                if (ui.icon_button(ui::sub_id(id, 4), del_r, "trash", 15, false, lyren::tr("Remove server"))) {
+                    remove_subsonic = {entry.instance, entry.name};
+                }
+                right = del_r.x - 6;
+            }
             if (in) {
                 const auto label = lyren::tr("Sign out");
                 const float bw = ui.button_width(label, true);
                 const Rect button{right - bw, row.y + (row.h - control::medium) / 2, bw, control::medium};
                 if (ui.button(id, button, label, ui::ButtonKind::ghost, "log-out")) {
-                    accounts_.sign_out(entry.source);
+                    sign_out_key = SourceKey{entry.source, entry.instance};
                 }
                 right = button.x - 8;
                 if (caps.session_import) {
                     const Rect edit_r{right - control::medium, row.y + (row.h - control::medium) / 2, control::medium, control::medium};
                     if (ui.icon_button(ui::sub_id(id, 2), edit_r, "pencil", 15, false, lyren::tr("Edit connection"))) {
-                        accounts_.begin(entry.source);
+                        begin_key = SourceKey{entry.source, entry.instance};
                     }
                     right = edit_r.x - 8;
                 }
@@ -101,15 +122,15 @@ namespace lyren {
                 if (signer_only) {
                     const Rect disc_r{right - control::medium, row.y + (row.h - control::medium) / 2, control::medium, control::medium};
                     if (ui.icon_button(ui::sub_id(id, 3), disc_r, "log-out", 15, false, lyren::tr("Disconnect signing service"))) {
-                        accounts_.sign_out(entry.source);
+                        sign_out_key = SourceKey{entry.source, entry.instance};
                     }
                     right = disc_r.x - 8;
                 }
-                const auto label = lyren::tr(qr ? "Scan to sign in" : "Connect account");
+                const auto label = lyren::tr(qr ? "Scan to sign in" : is_subsonic ? "Connect server" : "Connect account");
                 const float bw = ui.button_width(label, true);
                 const Rect button{right - bw, row.y + (row.h - control::medium) / 2, bw, control::medium};
                 if (ui.button(id, button, label, ui::ButtonKind::secondary, qr ? "qr-code" : "link")) {
-                    accounts_.begin(entry.source);
+                    begin_key = SourceKey{entry.source, entry.instance};
                 }
                 right = button.x - 8;
             }
@@ -118,6 +139,7 @@ namespace lyren {
             p.text(face.right() + 14, b1, lyren::tr(entry.name), t.style(type::lead, t.text, text::medium), text_w);
             const std::string_view status = account               ? std::string_view(account->name)
                                             : in                  ? lyren::tr("Loading account")
+                                            : is_subsonic         ? lyren::tr("Not connected")
                                             : signer_only         ? lyren::tr("Signing service connected, not signed in")
                                             : caps.session_import ? lyren::tr("Not signed in, anonymous playback ready")
                                                                   : lyren::tr("Not signed in");
@@ -126,6 +148,21 @@ namespace lyren {
         scroll_fade(p, view, t.elevated, off);
         scroll_fade(p, view, t.elevated, content_h - view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
+        if (remove_subsonic) {
+            auto [inst, name] = std::move(*remove_subsonic);
+            ui.confirm(std::string(lyren::tr("Remove Subsonic server")), lyren::trf("{} will be removed from Lyren.", name), std::string(lyren::tr("Remove")), "trash",
+                       [this, inst = std::move(inst)] {
+                           accounts_.remove_subsonic(inst);
+                       });
+            return;
+        }
+        if (begin_key) {
+            accounts_.begin(std::move(*begin_key));
+            return;
+        }
+        if (sign_out_key) {
+            accounts_.sign_out(std::move(*sign_out_key));
+        }
         if (accounts_.needs_store_recovery()) {
             if (ui.button(ui.id("recover-sign-ins"), {r.x, r.bottom() - control::small, r.w, control::small}, lyren::tr("Back up old file and save current sign-ins"),
                           ui::ButtonKind::secondary, "rotate-ccw")) {
@@ -355,6 +392,190 @@ namespace lyren {
                 accounts_.test_settings();
             }
             if (ui.button(ui.id("account-connect"), connect_btn, connect_lbl, ui::ButtonKind::primary, "link")) {
+                accounts_.import_settings();
+            }
+        }
+    }
+
+    void AccountDialog::import_subsonic(ui::Ui &ui, Rect r) {
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        auto &sign_in = accounts_.sign_in();
+        const std::string heading = sign_in.subsonic_creating
+                                        ? std::string(lyren::tr("Add Subsonic server"))
+                                        : lyren::trf("Connect {}", sign_in.subsonic_name.empty() ? std::string_view("Subsonic") : std::string_view(sign_in.subsonic_name));
+        ui.label({r.x + 32, r.y, r.w - 72, 30}, heading, t.style(type::title, t.text, text::semibold));
+
+        const Rect view{r.x, r.y + 42, r.w, std::max(0.f, r.h - 42 - control::large - 14)};
+        const ui::Id scroll_id = ui.id("subsonic-import-scroll");
+        float off = ui.begin_scroll(scroll_id, view, std::max(import_h_, view.h));
+        if (std::exchange(scroll_feedback_, false) && import_h_ > view.h) {
+            ui.scroll_to(scroll_id, import_h_ - view.h, true);
+            off = ui.scroll_offset(scroll_id);
+        }
+        const float x = view.x, w = std::max(120.f, view.w - 6);
+        float y = view.y - off;
+
+        {
+            const auto note_lines =
+                p.wrap_lines(lyren::tr("Connect any OpenSubsonic or Subsonic server (Navidrome, Gonic, Subsonic). Passwords and API keys stay encrypted on this device."),
+                             t.fs(type::caption), w - 42);
+            const float note_h = std::max(38.f, static_cast<float>(note_lines.size()) * 17 + 16);
+            const Rect banner{x, y, w, note_h};
+            p.rect(banner, t.fill(0.95f), t.radius_s());
+            p.icon("source-subsonic", {banner.x + 12, banner.y + 11, 15, 15}, t.text_dim);
+            float ly = banner.y + 8;
+            for (const auto &line : note_lines) {
+                ui.label({banner.x + 34, ly, banner.w - 42, 17}, line, t.style(type::caption, t.text_dim));
+                ly += 17;
+            }
+            y += note_h + 14;
+        }
+
+        const bool busy = sign_in.importing || sign_in.checking;
+        auto field_hashes = [&] {
+            const auto hash = std::hash<std::string_view>{};
+            return std::array{hash(sign_in.subsonic_name),     hash(sign_in.subsonic_url),     hash(sign_in.subsonic_username),
+                              hash(sign_in.subsonic_password), hash(sign_in.subsonic_api_key), static_cast<size_t>(sign_in.subsonic_legacy_auth)};
+        };
+        const auto snapshot = !busy && (sign_in.check || !sign_in.error.empty()) ? std::optional(field_hashes()) : std::nullopt;
+        {
+            ui::Enabled editable(ui, !busy, 0.6f);
+
+            ui.label({x, y, w, 18}, lyren::tr("Server name (optional)"), t.style(type::label, t.text, text::medium));
+            y += 22;
+            ui.text_box(ui.id("sub-name"), {x, y, w, control::medium}, sign_in.subsonic_name, "Navidrome");
+            y += control::medium + 12;
+
+            ui.label({x, y, w, 18}, lyren::tr("Server URL"), t.style(type::label, t.text, text::medium));
+            y += 22;
+            ui.text_box(ui.id("sub-url"), {x, y, w, control::medium}, sign_in.subsonic_url, "https://music.example.com", "link");
+            y += control::medium + 12;
+
+            const float half = std::floor((w - 10) / 2);
+            ui.label({x, y, half, 18}, lyren::tr("Username"), t.style(type::label, t.text, text::medium));
+            ui.label({x + half + 10, y, w - half - 10, 18}, lyren::tr("Password"), t.style(type::label, t.text, text::medium));
+            y += 22;
+            ui.text_box(ui.id("sub-user"), {x, y, half, control::medium}, sign_in.subsonic_username, "alice", "user");
+            ui.text_box(ui.id("sub-pass"), {x + half + 10, y, w - half - 10, control::medium}, sign_in.subsonic_password, lyren::tr("Password"), "lock");
+            y += control::medium + 12;
+        }
+
+        // Collapsible advanced authentication (API key / legacy auth).
+        {
+            const Rect bar{x, y, w, 28};
+            const ui::Id tid = ui.id("sub-adv-toggle");
+            const auto it = ui.interact(tid, bar);
+            if (it.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+            if (it.clicked) {
+                sign_in.show_advanced = !sign_in.show_advanced;
+            }
+            const float hot = ui.anim(tid, it.hovered ? 1.f : 0.f, pace::quick);
+            const ui::Color ink = t.text_dim.mix(t.text, hot);
+            p.icon(sign_in.show_advanced ? "chevron-down" : "chevron-right", {bar.x + 2, bar.y + 7, 14, 14}, ink);
+            ui.label({bar.x + 20, bar.y, bar.w - 20, bar.h}, lyren::tr("Advanced authentication (optional)"), t.style(type::caption, ink, text::medium));
+            y += 30;
+        }
+        if (const float adv_k = std::clamp(ui.spring(ui.id("sub-adv-open"), sign_in.show_advanced ? 1.f : 0.f, 220.f), 0.f, 1.f); adv_k > 0.01f) {
+            const float adv_full = 20.f + control::small + 14.f + 38.f;
+            const float adv_h = std::round(adv_full * adv_k);
+            ui.push_clip({x, y, w, adv_h});
+            Fade adv_fade(p, adv_k);
+            ui::Enabled adv_live(ui, sign_in.show_advanced && adv_k >= 0.5f, 1.f);
+            ui::Enabled editable(ui, !busy, 0.6f);
+            float ay = y;
+            ui.label({x + 20, ay, w - 20, 16}, lyren::tr("OpenSubsonic API key (replaces username and password when set)"), t.style(type::micro, t.faint()));
+            ay += 20;
+            ui.text_box(ui.id("sub-apikey"), {x + 20, ay, w - 20, control::small}, sign_in.subsonic_api_key, lyren::tr("API key (optional)"));
+            ay += control::small + 14;
+            ui.label({x + 20, ay, w - 80, 18}, lyren::tr("Legacy password auth"), t.style(type::caption, t.text, text::medium));
+            ui.label({x + 20, ay + 18, w - 80, 16}, lyren::tr("Send hex-encoded password instead of salted MD5 token"), t.style(type::micro, t.faint()));
+            ui.toggle(ui.id("sub-legacy"), {x + w - 44, ay + 6, 44, 24}, sign_in.subsonic_legacy_auth);
+            ui.pop_clip();
+            y += adv_h;
+        }
+        if (snapshot && field_hashes() != *snapshot) {
+            sign_in.error.clear();
+            sign_in.check.reset();
+        }
+
+        if (sign_in.checking || sign_in.check) {
+            y += 6;
+            static const SessionCheck pending;
+            const auto &check = sign_in.check ? *sign_in.check : pending;
+            const std::array<std::pair<std::string_view, const SessionCheck::Step *>, 3> rows{{
+                {lyren::tr("Server"), &check.signer},
+                {lyren::tr("Protocol"), &check.identity},
+                {lyren::tr("Account"), &check.account},
+            }};
+            const Rect card_r{x, y, w, 86};
+            p.rect(card_r, t.fill(0.95f), t.radius_s());
+            float ry = card_r.y + 8;
+            for (const auto &[name, step_ptr] : rows) {
+                const auto state = step_ptr->state;
+                const Rect ic{card_r.x + 12, ry + 3, 14, 14};
+                if (sign_in.checking && state == SessionCheck::State::pending) {
+                    ui.spinner(ic, t.accent, 1.8f);
+                } else {
+                    const char *glyph = state == SessionCheck::State::ok ? "circle-check" : state == SessionCheck::State::failed ? "circle-x" : "minus";
+                    const ui::Color col = state == SessionCheck::State::ok ? t.accent : state == SessionCheck::State::failed ? t.danger : t.faint();
+                    p.icon(glyph, ic, col);
+                }
+                const float label_w = 100;
+                ui.label({card_r.x + 32, ry, label_w, 20}, name, t.style(type::caption, t.text, text::medium));
+                const std::string_view detail = step_ptr->detail.empty() ? std::string_view{} : lyren::tr(step_ptr->detail);
+                ui.label({card_r.x + 32 + label_w + 6, ry, std::max(0.f, card_r.w - 44 - label_w), 20}, detail,
+                         t.style(type::caption, state == SessionCheck::State::failed ? t.danger : t.text_dim));
+                ry += 24;
+            }
+            y += card_r.h + 10;
+        }
+
+        if (!sign_in.error.empty()) {
+            y += 2;
+            for (const auto &line : p.wrap_lines(lyren::tr(sign_in.error), t.fs(type::caption), w)) {
+                ui.label({x, y, w, 18}, line, t.style(type::caption, t.danger));
+                y += 18;
+            }
+            y += 4;
+        }
+
+        const float total_h = (y - (view.y - off)) + 6;
+        const bool has_feedback = sign_in.checking || sign_in.check.has_value() || !sign_in.error.empty();
+        if (std::abs(import_h_ - total_h) > 0.5f) {
+            import_h_ = total_h;
+            ui.redraw();
+        }
+        if (has_feedback && !had_feedback_ && total_h > view.h) {
+            scroll_feedback_ = true;
+            ui.redraw();
+        }
+        had_feedback_ = has_feedback;
+        ui.end_scroll();
+
+        const bool has_auth = !trim(sign_in.subsonic_api_key).empty() || (!trim(sign_in.subsonic_username).empty() && !sign_in.subsonic_password.empty());
+        const bool has_input = !trim(sign_in.subsonic_url).empty() && has_auth;
+        const auto connect_lbl = lyren::tr("Connect");
+        const auto test_lbl = lyren::tr("Test connection");
+        const float connect_w = std::max(96.f, ui.button_width(connect_lbl, true));
+        const float test_w = ui.button_width(test_lbl, true);
+        const Rect connect_btn{r.right() - connect_w, r.bottom() - control::large, connect_w, control::large};
+        const Rect test_btn{connect_btn.x - 8 - test_w, connect_btn.y, test_w, control::large};
+        if (test_btn.x - r.x > 130) {
+            p.icon("lock", {r.x, connect_btn.y + (connect_btn.h - 13) / 2, 13, 13}, t.faint());
+            ui.label({r.x + 20, connect_btn.y, test_btn.x - r.x - 36, connect_btn.h}, lyren::tr("Sign-ins are encrypted on this device"), t.style(type::caption, t.faint()));
+        }
+        if (sign_in.importing || sign_in.checking) {
+            ui.spinner({test_btn.x - 26, connect_btn.y + (connect_btn.h - 16) / 2, 16, 16}, t.accent, 2);
+        }
+        {
+            ui::Enabled can_test(ui, !busy && has_input);
+            if (ui.button(ui.id("subsonic-test"), test_btn, test_lbl, ui::ButtonKind::secondary, "link")) {
+                accounts_.test_settings();
+            }
+            if (ui.button(ui.id("subsonic-connect"), connect_btn, connect_lbl, ui::ButtonKind::primary, "link")) {
                 accounts_.import_settings();
             }
         }

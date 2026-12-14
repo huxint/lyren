@@ -207,6 +207,10 @@ namespace lyren {
         std::string add(Source source, Provider &provider, std::string instance = {}, std::string name = {}, std::string short_name = {}) {
             return add(SourceEntry{.source = source, .instance = std::move(instance), .name = std::move(name), .short_name = std::move(short_name), .provider = &provider});
         }
+        bool remove(std::string_view id);
+        bool remove(Source source, std::string_view instance = {}) {
+            return remove(source_id(source, instance));
+        }
 
         std::span<const SourceEntry> entries() const {
             return entries_;

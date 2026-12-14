@@ -1635,17 +1635,18 @@ namespace lyren {
             rows.y += 28;
         }
 
-        std::optional<Source> open_profile_of, sign_in_of, sign_out_of;
-        std::optional<SourceKey> switch_to;
+        std::optional<SourceKey> open_profile_of, sign_in_of, sign_out_of, switch_to;
+        std::optional<std::pair<std::string, std::string>> remove_subsonic;
         for (size_t i = 0; i < entries.size(); ++i) {
             const auto &entry = entries[i];
             const auto &caps = entry.provider->capabilities;
             const auto &account = library_.shelf(entry.source, entry.instance).account;
             const bool has_acct = caps.accounts;
+            const bool is_subsonic = entry.source == Source::subsonic;
             const bool in = has_acct && env_.signed_in(entry.source, entry.instance);
             const bool active = entry.source == browser_.active() && entry.instance == browser_.active_key().instance;
             const bool qr = caps.qr_login;
-            const bool signer_only = has_acct && accounts_.signer_connected(entry.source);
+            const bool signer_only = has_acct && accounts_.signer_connected(entry.source, entry.instance);
             const Rect rr = rows.row(68, i == 0, i + 1 == entries.size());
             const ui::Id rid = ui::sub_id(ui.id("svc-row"), i);
 
@@ -1674,16 +1675,23 @@ namespace lyren {
                 }
                 right = fr.x - 10;
             } else if (has_acct) {
+                if (is_subsonic && accounts_.on_remove_subsonic) {
+                    const Rect del_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
+                    if (ui.icon_button(ui::sub_id(rid, 8), del_r, "trash", 15, false, lyren::tr("Remove server"))) {
+                        remove_subsonic = {entry.instance, entry.name};
+                    }
+                    right = del_r.x - 8;
+                }
                 if (in) {
                     const Rect out_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
                     if (ui.icon_button(ui::sub_id(rid, 3), out_r, "log-out", 16, false, lyren::tr("Sign out"))) {
-                        sign_out_of = entry.source;
+                        sign_out_of = SourceKey{entry.source, entry.instance};
                     }
                     right = out_r.x - 8;
                     if (caps.session_import) {
                         const Rect edit_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
                         if (ui.icon_button(ui::sub_id(rid, 4), edit_r, "pencil", 15, false, lyren::tr("Edit connection"))) {
-                            sign_in_of = entry.source;
+                            sign_in_of = SourceKey{entry.source, entry.instance};
                         }
                         right = edit_r.x - 8;
                     }
@@ -1693,7 +1701,7 @@ namespace lyren {
                         const Rect prof_r{right - pw, rr.y + (rr.h - control::medium) / 2, pw, control::medium};
                         if (ui.button(ui::sub_id(rid, 2), prof_r, prof_lbl, active ? ui::ButtonKind::tonal : ui::ButtonKind::secondary, "user",
                                       prof_lbl.empty() ? lyren::tr("My profile") : std::string_view{})) {
-                            open_profile_of = entry.source;
+                            open_profile_of = SourceKey{entry.source, entry.instance};
                         }
                         right = prof_r.x - 10;
                     }
@@ -1701,15 +1709,15 @@ namespace lyren {
                     if (signer_only) {
                         const Rect disc_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
                         if (ui.icon_button(ui::sub_id(rid, 5), disc_r, "log-out", 16, false, lyren::tr("Disconnect signing service"))) {
-                            sign_out_of = entry.source;
+                            sign_out_of = SourceKey{entry.source, entry.instance};
                         }
                         right = disc_r.x - 8;
                     }
-                    const auto label = lyren::tr(qr ? "Scan to sign in" : "Connect account");
+                    const auto label = lyren::tr(qr ? "Scan to sign in" : is_subsonic ? "Connect server" : "Connect account");
                     const float bw = ui.button_width(label, true);
                     const Rect btn{right - bw, rr.y + (rr.h - control::medium) / 2, bw, control::medium};
                     if (ui.button(ui::sub_id(rid, 1), btn, label, ui::ButtonKind::tonal, qr ? "qr-code" : "link")) {
-                        sign_in_of = entry.source;
+                        sign_in_of = SourceKey{entry.source, entry.instance};
                     }
                     right = btn.x - 10;
                 }
@@ -1743,6 +1751,7 @@ namespace lyren {
                                             : !has_acct           ? lyren::tr("No sign-in required")
                                             : account             ? std::string_view(account->name)
                                             : in                  ? lyren::tr("Loading account")
+                                            : is_subsonic         ? lyren::tr("Not connected")
                                             : signer_only         ? lyren::tr("Signing service connected, not signed in")
                                             : caps.session_import ? lyren::tr("Not signed in, anonymous playback ready")
                                                                   : lyren::tr("Not signed in");
@@ -1758,15 +1767,29 @@ namespace lyren {
                 }
             }
         }
-        if (open_profile_of) {
-            browser_.open_own_profile(*open_profile_of);
+        bool add_subsonic = false;
+        if (accounts_.on_upsert_subsonic) {
+            add_subsonic = rows.button("add-subsonic", lyren::tr("Self-hosted server"), lyren::tr("Connect Navidrome, Gonic, or another OpenSubsonic server"),
+                                       lyren::tr("Add server"), "plus", true, true);
+        }
+        if (remove_subsonic) {
+            auto [inst, name] = std::move(*remove_subsonic);
+            ui.confirm(std::string(lyren::tr("Remove Subsonic server")), lyren::trf("{} will be removed from Lyren.", name), std::string(lyren::tr("Remove")), "trash",
+                       [this, inst = std::move(inst)] {
+                           accounts_.remove_subsonic(inst);
+                       });
+        } else if (add_subsonic) {
+            shell_.account.open(ui);
+            accounts_.begin_add_subsonic();
+        } else if (open_profile_of) {
+            browser_.open_own_profile(std::move(*open_profile_of));
         } else if (switch_to) {
             browser_.switch_platform(switch_to->source, std::move(switch_to->instance));
         } else if (sign_in_of) {
             shell_.account.open(ui);
-            accounts_.begin(*sign_in_of);
+            accounts_.begin(std::move(*sign_in_of));
         } else if (sign_out_of) {
-            accounts_.sign_out(*sign_out_of);
+            accounts_.sign_out(std::move(*sign_out_of));
         }
     }
 

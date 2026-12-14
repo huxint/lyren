@@ -73,7 +73,7 @@ namespace lyren {
         float repeat_card(ui::Ui &ui, ui::Rect r, const Listener &page, size_t max_rows);
         void compact_track_row(ui::Ui &ui, ui::Rect row, const std::vector<Track> &tracks, size_t i, int rank, bool show_time);
         void person(ui::Ui &ui, ui::Rect r, Source source, const Person &person);
-        void ensure_own_playlists(Source source);
+        void ensure_own_playlists(const SourceKey &source);
         // Turns the page to a section, its top in sight.
         void show(ui::Ui &ui, const Listener &page, Section section);
 
@@ -86,7 +86,7 @@ namespace lyren {
         int rail_follow_rows_ = -1;                         // hysteresis state for studio rail "Following" (-1 unset, 0 avatars, 1..4 rows)
         SharedSlot repeat_slot_;                            // shared-element flight for "On repeat" (rail <-> inline)
         float content_h_ = 0, header_h_ = 0, header_w_ = 0; // as last laid out
-        Source playlists_source_ = Source::netease;
+        SourceKey playlists_source_{};
         bool playlists_dirty_ = true;
         std::vector<Card> own_made_, own_saved_, own_preview_;
     };

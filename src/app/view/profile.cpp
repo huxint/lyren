@@ -76,7 +76,7 @@ namespace lyren {
         });
     }
 
-    void ProfileView::ensure_own_playlists(Source source) {
+    void ProfileView::ensure_own_playlists(const SourceKey &source) {
         if (!playlists_dirty_ && playlists_source_ == source) {
             return;
         }
@@ -565,7 +565,7 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &caps = provider(page->who).capabilities;
-        const auto &lib = library_.shelf(page->who.source);
+        const auto &lib = library_.shelf(page->who.source, page->who.instance);
         // Social circle, posts, listening volume, then what of the library there is room left for.
         Stats all;
         if (caps.people || who.follows >= 0) {
@@ -815,7 +815,7 @@ namespace lyren {
         const Card &card = page->who;
         const auto &prov = provider(card);
         const auto &caps = prov.capabilities;
-        auto &lib = library_.shelf(card.source);
+        auto &lib = library_.shelf(card.source, card.instance);
         const ui::Color card_fill = studio_card_fill(t);
         const float radius = studio_card_radius(t);
 
@@ -844,7 +844,7 @@ namespace lyren {
 
         // 1. Compact quick-access shortcut strip tailored to this platform's features.
         const bool cloud_recent = bool(prov.features.recent_plays) && (lib.recent_plays.loading || !lib.recent_plays.tracks.empty());
-        const auto &recent_tracks = cloud_recent ? lib.recent_plays.tracks : playback_.history(card.source);
+        const auto &recent_tracks = cloud_recent ? lib.recent_plays.tracks : playback_.history(card.source, card.instance);
         {
             struct Shortcut {
                 std::string_view id, icon, label;
@@ -1455,8 +1455,8 @@ namespace lyren {
         double since = page->section_since;
         if (self) {
             // The account's own come from its library, the liked songs first.
-            const auto &shelf = library_.shelf(card.source);
-            ensure_own_playlists(card.source);
+            const auto &shelf = library_.shelf(card.source, card.instance);
+            ensure_own_playlists({card.source, card.instance});
             made = own_made_;
             saved = own_saved_;
             if (made.empty() && saved.empty()) {
@@ -1513,15 +1513,16 @@ namespace lyren {
             page->collection_tab = 0;
         }
         const bool artists = page->collection_tab == 1;
-        const auto &lib = library_.shelf(card.source);
+        const SourceKey sk{card.source, card.instance};
+        const auto &lib = library_.shelf(sk);
         const Listing &res = lib.collection[static_cast<size_t>(page->collection_tab)];
 
         const Rect bar{r.x, r.y, r.w, control::medium};
         const Rect again{bar.right() - control::medium, bar.y, control::medium, control::medium};
         if (res.loading) {
             ui.spinner(ui::center(again, 16, 16), t.text_dim, 2);
-        } else if (env_.signed_in(card.source) && ui.icon_button(ui.id("profile-collection-refresh"), again, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
-            spawn(library_.load_collection(card.source));
+        } else if (env_.signed_in(sk) && ui.icon_button(ui.id("profile-collection-refresh"), again, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
+            spawn(library_.load_collection(sk));
         }
         if (has_albums && has_artists) {
             const std::array<std::string_view, 2> labels{lyren::tr("Albums"), lyren::tr("Artists")};
@@ -1536,11 +1537,11 @@ namespace lyren {
 
         const float top = bar.bottom() + 16;
         if (res.cards.empty()) {
-            if (!res.loaded && !res.loading && res.error.empty() && env_.signed_in(card.source)) {
-                spawn(library_.load_collection(card.source));
+            if (!res.loaded && !res.loading && res.error.empty() && env_.signed_in(sk)) {
+                spawn(library_.load_collection(sk));
             }
             const Rect room{r.x, top, r.w, 300};
-            if (!page_status(ui, room, res.loading || (!res.loaded && res.error.empty() && env_.signed_in(card.source)), res.error, !env_.signed_in(card.source),
+            if (!page_status(ui, room, res.loading || (!res.loaded && res.error.empty() && env_.signed_in(sk)), res.error, !env_.signed_in(sk),
                              artists ? Placeholder::faces : Placeholder::cards)) {
                 empty(ui, room, artists ? "users" : "disc-album", lyren::tr(artists ? "No followed artists yet" : "No saved albums yet"));
             }

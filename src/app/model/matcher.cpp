@@ -678,6 +678,9 @@ namespace lyren {
             if (!entry.provider->capabilities.supports_search(SearchKind::tracks)) {
                 continue;
             }
+            if (entry.source == Source::subsonic && !entry.provider->logged_in()) {
+                continue;
+            }
             order.push_back({entry.source, entry.instance});
         }
         if (order.empty()) {
@@ -752,6 +755,9 @@ namespace lyren {
                 continue;
             }
             if (!entry.provider->capabilities.supports_search(SearchKind::tracks)) {
+                continue;
+            }
+            if (entry.source == Source::subsonic && !entry.provider->logged_in()) {
                 continue;
             }
             order.push_back({entry.source, entry.instance});

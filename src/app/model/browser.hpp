@@ -193,14 +193,15 @@ namespace lyren {
         void open_profile(Source source, std::string id, std::string name, std::string avatar);
         // False when the platform has no account signed in.
         bool open_own_profile();
-        bool open_own_profile(Source source);
+        bool open_own_profile(SourceKey source);
         bool back();
         bool forward();
         void switch_platform(Source source, std::string instance = {});
+        void on_source_removed(const SourceKey &key);
         // Loads what the page on show still lacks.
         void ensure();
         // Fills a platform's browse pages ahead of their first visit.
-        void warm(Source source);
+        void warm(SourceKey source);
 
         // Search.
         std::string query; // as typed
@@ -333,7 +334,7 @@ namespace lyren {
         std::shared_ptr<TrackList> cached_list(const Card &card, Page page, bool create);
         std::shared_ptr<Artist> cached_artist(const Card &card);
         void enter(Route route, int direction, bool history_step = false);
-        Task<void> warm_catalog(Source source);
+        Task<void> warm_catalog(SourceKey source);
         void on_library(const Library::Event &event);
         template <class F>
         void each_route(F &&visit);
@@ -371,7 +372,7 @@ namespace lyren {
         Selection selection_;
         std::optional<CoverOrigin> pending_origin_;
         CoverOrigin cover_origin_;
-        std::array<Task<void>, platforms.size()> warm_tasks_;
+        StringMap<Task<void>> warm_tasks_;
     };
 
 } // namespace lyren

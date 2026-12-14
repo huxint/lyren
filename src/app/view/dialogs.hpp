@@ -47,7 +47,7 @@ namespace lyren {
         struct Alternatives;
         struct TransferJob;
         void editor(ui::Ui &ui, ui::Rect r, const Card &card, std::vector<Track> &tracks, bool local);
-        void picker(ui::Ui &ui, ui::Rect r, std::optional<Source> online_source, std::string_view sub, std::vector<Track> &tracks, uint64_t selection_tag);
+        void picker(ui::Ui &ui, ui::Rect r, std::optional<SourceKey> online_source, std::string_view sub, std::vector<Track> &tracks, uint64_t selection_tag);
         void transfer_modal(ui::Ui &ui, ui::Rect r, const std::shared_ptr<TransferJob> &job);
         void folders_modal(ui::Ui &ui, ui::Rect r);
         void alternatives_modal(ui::Ui &ui, ui::Rect r, const std::shared_ptr<Alternatives> &state);
@@ -60,7 +60,7 @@ namespace lyren {
         std::string sleep_input_;
         std::string folder_input_;
         bool edit_hidden_ = false, edit_focus_ = false, sleep_focus_ = false, folder_focus_ = false;
-        Source edit_source_ = Source::netease;
+        SourceKey edit_source_{};
     };
 
 } // namespace lyren

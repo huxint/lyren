@@ -67,10 +67,99 @@ namespace lyren {
         return std::hash<std::string_view>{}({reinterpret_cast<const char *>(prims.data()), prims.size_bytes()}) ^ (static_cast<uint64_t>(w) << 32 | h) ^ textures;
     }
 
-    static Providers make_providers(ncm::Netease &ncm, qq::Qq &qq, qishui::Qishui &qishui, kugou::Kugou &kugou, bodian::Bodian &bodian, local::LocalProvider &local) {
-        Providers p{ncm, qq, qishui, kugou, bodian};
-        p.add({.source = Source::local, .provider = &local});
+    Providers App::init_providers() {
+        Providers p{ncm_, qq_, qishui_, kugou_, bodian_};
+        p.add({.source = Source::local, .provider = &local_});
+        StringHashSet seen;
+        for (const auto &srv : config_.config.subsonic) {
+            if (srv.id.empty() || !seen.insert(srv.id).second) {
+                continue;
+            }
+            auto inst = std::make_unique<subsonic::Subsonic>(loop_, http_, srv.id);
+            const std::string label = srv.name.empty() ? srv.id : srv.name;
+            p.add({.source = Source::subsonic, .instance = srv.id, .name = label, .short_name = label, .provider = inst.get()});
+            subsonic_providers_.push_back(std::move(inst));
+        }
         return p;
+    }
+
+    Result<std::string> App::upsert_subsonic_server(Config::SubsonicServer server) {
+        std::vector<Config::SubsonicServer> next = config_.config.subsonic;
+        if (server.id.empty()) {
+            server.id = make_subsonic_id(server.name, server.url, next);
+        }
+        if (server.name.empty()) {
+            server.name = server.id;
+        }
+        auto it = std::ranges::find(next, server.id, &Config::SubsonicServer::id);
+        if (it != next.end()) {
+            *it = server;
+        } else {
+            next.push_back(server);
+        }
+        if (auto r = save_subsonic_servers(config_, next); !r) {
+            return std::unexpected(r.error());
+        }
+        log::info("config: saved subsonic server {}", server.id);
+        sync_subsonic_servers(false, false);
+        return server.id;
+    }
+
+    void App::remove_subsonic_server(std::string_view id) {
+        std::vector<Config::SubsonicServer> next = config_.config.subsonic;
+        if (std::erase_if(next, [&](const Config::SubsonicServer &s) {
+                return s.id == id;
+            }) == 0) {
+            return;
+        }
+        if (auto r = save_subsonic_servers(config_, next); !r) {
+            return toast(r.error());
+        }
+        log::info("config: removed subsonic server {}", id);
+        sync_subsonic_servers(true, true);
+    }
+
+    void App::sync_subsonic_servers(bool init_new, bool erase_removed_creds) {
+        StringHashSet wanted;
+        for (const auto &srv : config_.config.subsonic) {
+            if (!srv.id.empty()) {
+                wanted.insert(srv.id);
+            }
+        }
+        for (auto it = subsonic_providers_.begin(); it != subsonic_providers_.end();) {
+            const std::string id = (*it)->instance();
+            if (!wanted.contains(id)) {
+                const SourceKey sk{Source::subsonic, id};
+                shell_.accounts.on_provider_removed(sk, erase_removed_creds);
+                shell_.library.reset(sk);
+                shell_.env.providers.remove(Source::subsonic, id);
+                shell_.browser.on_source_removed(sk);
+                retired_subsonic_.push_back(std::move(*it));
+                it = subsonic_providers_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        StringHashSet added;
+        for (const auto &srv : config_.config.subsonic) {
+            if (srv.id.empty() || !added.insert(srv.id).second) {
+                continue;
+            }
+            const std::string label = srv.name.empty() ? srv.id : srv.name;
+            auto existing = std::ranges::find_if(subsonic_providers_, [&](const auto &ptr) {
+                return ptr->instance() == srv.id;
+            });
+            if (existing != subsonic_providers_.end()) {
+                shell_.env.providers.add({.source = Source::subsonic, .instance = srv.id, .name = label, .short_name = label, .provider = existing->get()});
+            } else {
+                auto inst = std::make_unique<subsonic::Subsonic>(loop_, http_, srv.id);
+                subsonic::Subsonic *raw = inst.get();
+                subsonic_providers_.push_back(std::move(inst));
+                shell_.env.providers.add({.source = Source::subsonic, .instance = srv.id, .name = label, .short_name = label, .provider = raw});
+                shell_.accounts.on_provider_added({Source::subsonic, srv.id}, init_new);
+            }
+        }
+        request_redraw();
     }
 
     static void feed_pointer(ui::FrameInput &in, const wl::PointerEvent &e, uint32_t mods) {
@@ -142,7 +231,7 @@ namespace lyren {
       shell_(ShellDeps{.loop = loop,
                        .http = http_,
                        .player = player_,
-                       .providers = make_providers(ncm_, qq_, qishui_, kugou_, bodian_, local_),
+                       .providers = init_providers(),
                        .images = images_,
                        .store = &store_,
                        .config = config_.config,
@@ -359,6 +448,12 @@ namespace lyren {
         if (!config_.error.empty()) {
             toast(describe_config_error(config_.error));
         }
+        shell_.accounts.on_upsert_subsonic = [this](Config::SubsonicServer server) {
+            return upsert_subsonic_server(std::move(server));
+        };
+        shell_.accounts.on_remove_subsonic = [this](std::string_view id) {
+            remove_subsonic_server(id);
+        };
         note_input();
         request_redraw();
         if (!initial_uris.empty()) {
@@ -738,6 +833,9 @@ namespace lyren {
             shell_.playback.config_changed(&previous.playback);
             if (previous.local.folders != config_.config.local.folders) {
                 local_.set_folders(config_.config.local.folders);
+            }
+            if (previous.subsonic != config_.config.subsonic) {
+                sync_subsonic_servers(true, false);
             }
             load_text();
             apply_config();

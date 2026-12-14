@@ -145,7 +145,7 @@ namespace lyren {
 
             const size_t qn = playback_.queue().size();
             const bool can_prev = qn > 1;
-            const bool can_next = qn > 1 || (track && playback_.radio(track->source));
+            const bool can_next = qn > 1 || (track && playback_.radio({track->source, track->instance}));
             {
                 ui::Enabled prev_en(ui, can_prev);
                 if (ui.icon_button(ui.id("tray-prev"), {mid_x - 58.f, mid_y - 15.f, 30.f, 30.f}, "skip-back-fill", 16, false, tr("Previous"))) {

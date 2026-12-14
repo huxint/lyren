@@ -2287,3 +2287,96 @@ TEST_CASE("Library::load skips cover prefetches for background platforms") {
     CHECK(std::ranges::contains(prefetched, std::string_view("https://p1.music.126.net/p1.jpg")));
     CHECK(std::ranges::contains(prefetched, std::string_view("https://p1.music.126.net/daily.jpg")));
 }
+
+TEST_CASE("Multi-instance Subsonic sources isolate likes, playlists, releases, and removal") {
+    struct SubsonicStub : LibraryService {
+        std::string inst;
+        explicit SubsonicStub(std::string id)
+        : inst(std::move(id)) {
+            capabilities.session_import = true;
+            capabilities.collect_albums = true;
+            capabilities.follow_artists = true;
+            capabilities.radio = true;
+            release_categories[1] = {{"newest", "Newest"}};
+            current_account = {.id = "user-" + inst, .name = "User " + inst};
+            playlists = {Card{.kind = CardKind::playlist, .source = Source::subsonic, .instance = inst, .id = "pl-1", .title = "Mix " + inst, .owned = true}};
+        }
+        Task<Result<std::pair<Card, std::vector<Card>>>> user_playlists(std::string) override {
+            co_return std::pair{Card{.kind = CardKind::playlist, .source = Source::subsonic, .instance = inst, .id = "starred", .title = "Liked songs"}, playlists};
+        }
+        Task<Result<std::vector<std::string>>> liked_ids(std::string) override {
+            co_return std::vector<std::string>{"shared-id-" + inst};
+        }
+        Task<Result<std::vector<Card>>> recommended_playlists() override {
+            co_return std::vector<Card>{Card{.kind = CardKind::album, .source = Source::subsonic, .instance = inst, .id = "al-1", .title = "Album " + inst}};
+        }
+        Task<Result<Batch>> new_albums(std::string, int) override {
+            co_return Batch{.cards = {Card{.kind = CardKind::album, .source = Source::subsonic, .instance = inst, .id = "rel-1", .title = "Release " + inst}}, .total = 1};
+        }
+    };
+
+    ModelRig<> rig;
+    SubsonicStub srv_a("home"), srv_b("work");
+    rig.env.providers.add({.source = Source::subsonic, .instance = "home", .name = "Home NAS", .short_name = "Home NAS", .provider = &srv_a});
+    rig.env.providers.add({.source = Source::subsonic, .instance = "work", .name = "Work", .short_name = "Work", .provider = &srv_b});
+
+    Library library(rig.env);
+    Social social(rig.env, library);
+    Browser browser(rig.env, library, social, Source::subsonic, "home");
+
+    const SourceKey key_a{Source::subsonic, "home"};
+    const SourceKey key_b{Source::subsonic, "work"};
+    test::run(rig.loop, [&]() -> Task<int> {
+        co_await library.load(key_a);
+        co_await library.load(key_b);
+        co_return 0;
+    }());
+
+    // Accounts, likes, and playlists remain isolated across two Subsonic instances.
+    REQUIRE(library.shelf(key_a).account.has_value());
+    REQUIRE(library.shelf(key_b).account.has_value());
+    CHECK(library.shelf(key_a).account->name == "User home");
+    CHECK(library.shelf(key_b).account->name == "User work");
+    CHECK(library.shelf(key_a).playlists.front().title == "Mix home");
+    CHECK(library.shelf(key_b).playlists.front().title == "Mix work");
+
+    auto pump = [&] {
+        rig.loop.defer([&] {
+            rig.loop.quit();
+        });
+        rig.loop.run();
+    };
+    const Track track_a{.id = "t1", .title = "One", .source = Source::subsonic, .instance = "home"};
+    const Track track_b{.id = "t1", .title = "One", .source = Source::subsonic, .instance = "work"};
+    library.toggle_like(track_a);
+    CHECK(library.liked(track_a));
+    CHECK_FALSE(library.liked(track_b));
+    srv_a.write.release();
+    pump();
+
+    // Albums-only release categories auto-select the Albums tab (tab 1) and load cleanly.
+    browser.open(Page::releases);
+    pump();
+    CHECK(library.shelf(key_a).release_tab == 1);
+    REQUIRE(library.shelf(key_a).releases[1].cards.size() == 1);
+    CHECK(library.shelf(key_a).releases[1].cards.front().title == "Release home");
+    CHECK(library.shelf(key_b).releases[1].cards.empty());
+
+    // Switching between two Subsonic instances stays on Releases for the new server, then opening Recommend loads its own recommendation shelf.
+    browser.switch_platform(Source::subsonic, "work");
+    pump();
+    CHECK(browser.active_key() == key_b);
+    REQUIRE(library.shelf(key_b).releases[1].cards.size() == 1);
+    CHECK(library.shelf(key_b).releases[1].cards.front().title == "Release work");
+    browser.open(Page::recommend);
+    pump();
+    REQUIRE(library.shelf(key_b).recommended.cards.size() == 1);
+    CHECK(library.shelf(key_b).recommended.cards.front().title == "Album work");
+
+    // Removing the active Subsonic server falls back cleanly to a remaining registered provider.
+    library.reset(key_b);
+    REQUIRE(rig.env.providers.remove(Source::subsonic, "work"));
+    browser.on_source_removed(key_b);
+    CHECK(browser.active_key() != key_b);
+    CHECK(rig.env.providers.contains(browser.active_key().source, browser.active_key().instance));
+}

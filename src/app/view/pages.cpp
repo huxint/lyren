@@ -311,17 +311,18 @@ namespace lyren {
         const Card &c = route.card;
         const bool artist = route.page == Page::artist;
         const auto reported = artist ? route.artist->info->followed : route.list->album.collected;
-        const auto kept = library_.kept(c.source, artist ? Library::Preference::artist : Library::Preference::album, c.id, reported);
+        const SourceKey sk{c.source, c.instance};
+        const auto kept = library_.kept(sk, artist ? Library::Preference::artist : Library::Preference::album, c.id, reported);
         const auto yes = lyren::tr(artist ? "Following" : "Saved"), no = lyren::tr(artist ? "Follow" : "Save");
         const float full_w = std::max(ui.button_width(yes, true), ui.button_width(no, true));
         const Rect r{x, y, std::round(std::lerp(full_w, height, ck)), height};
         if (!kept) {
-            if (library_.shelf(c.source).collection[artist].loading) {
+            if (library_.shelf(sk).collection[artist].loading) {
                 ui.spinner(ui::center(r, 16, 16), ui.theme().text_dim, 2);
             } else {
                 const auto retry = lyren::tr("Retry");
                 if (morph_button(ui, ui.id("collection-retry"), r, retry, ui::ButtonKind::secondary, "refresh-cw", ck, full_w)) {
-                    spawn(library_.load_collection(c.source));
+                    spawn(library_.load_collection(sk));
                 }
             }
             return r.w;
@@ -333,9 +334,11 @@ namespace lyren {
         if (morph_button(ui, ui.id(artist ? "follow" : "collect"), r, label, kind, icon, ck, full_w)) {
             if (artist) {
                 const auto &info = *route.artist->info;
-                library_.set_followed({.kind = CardKind::artist, .source = c.source, .id = c.id, .title = info.name, .cover = info.avatar}, !on);
+                library_.set_followed({.kind = CardKind::artist, .source = c.source, .instance = c.instance, .id = c.id, .title = info.name, .cover = info.avatar}, !on);
             } else {
-                library_.set_collected({.kind = CardKind::album, .source = c.source, .id = c.id, .title = c.title, .subtitle = route.list->album.artist, .cover = c.cover}, !on);
+                library_.set_collected(
+                    {.kind = CardKind::album, .source = c.source, .instance = c.instance, .id = c.id, .title = c.title, .subtitle = route.list->album.artist, .cover = c.cover},
+                    !on);
             }
         }
         return r.w;
@@ -725,7 +728,7 @@ namespace lyren {
         // What played on this device is at hand; cloud recent plays live on the platform shelf.
         if (route.page == Page::recent) {
             if (shelf().recent_tab == 0 || !signed_in()) {
-                const auto &played = playback_.history(browser_.active());
+                const auto &played = playback_.history(browser_.active(), browser_.active_key().instance);
                 return list_page(ui, r, played, false, "", std::max(browser_.entered, browser_.tab_since));
             }
             const auto &recent = shelf().recent_plays;
@@ -742,10 +745,17 @@ namespace lyren {
     }
 
     void Pages::recommend_page(ui::Ui &ui, Rect r) {
+        if (browser_.active() == Source::subsonic && !signed_in()) {
+            const Rect body = page_frame(r);
+            page_title(ui, body, r.y + 28, lyren::tr("Discover"), lyren::tr(env_.source_name(browser_.active_key())));
+            page_status(ui, {r.x, r.y + 100, r.w, r.h - 100}, false, "", true);
+            return;
+        }
         auto &p = ui.painter();
         const auto &t = ui.theme();
         auto &lib = shelf();
         const auto &features = provider().features;
+        const auto &active_key = browser_.active_key();
         struct Hero {
             Page page;
             std::string_view id, big, badge, title, subtitle, icon, action;
@@ -757,13 +767,13 @@ namespace lyren {
         if (features.daily.songs) {
             heroes.push_back({Page::daily, "hero-daily", day, month_lbl, "Daily mix", "Fresh picks, every day", {}, "play-fill"});
         }
-        if (browser_.supports(Page::fm, browser_.active())) {
+        if (browser_.supports(Page::fm, active_key.source, active_key.instance)) {
             heroes.push_back({Page::fm, "hero-fm", {}, {}, provider().radio_title, "A station that learns your taste", "radio", "play-fill"});
         }
         if (features.radar) {
             heroes.push_back({Page::radar, "hero-radar", {}, {}, "Radar", "Favorites and new discoveries", "radio", "play-fill"});
         }
-        if (browser_.supports(Page::releases, browser_.active())) {
+        if (browser_.supports(Page::releases, active_key.source, active_key.instance)) {
             heroes.push_back({Page::releases, "hero-releases", {}, {}, "New releases", "Latest songs and albums", "disc-3", "chevron-right"});
         }
         const int hero_count = static_cast<int>(heroes.size());
@@ -950,6 +960,12 @@ namespace lyren {
     }
 
     void Pages::square_page(ui::Ui &ui, Rect r) {
+        if (browser_.active() == Source::subsonic && !signed_in()) {
+            const Rect body = page_frame(r);
+            page_title(ui, body, r.y + 28, lyren::tr("Browse"), lyren::tr(env_.source_name(browser_.active_key())));
+            page_status(ui, {r.x, r.y + 100, r.w, r.h - 100}, false, "", true);
+            return;
+        }
         auto &lib = shelf();
         const auto &t = ui.theme();
         const Rect body = page_frame(r);
@@ -991,7 +1007,7 @@ namespace lyren {
         }
         ui.pop_id();
         if (picked) {
-            library_.set_category(browser_.active(), *picked);
+            library_.set_category(browser_.active_key(), *picked);
         }
 
         const float gy = y + grid_y;
@@ -1006,7 +1022,7 @@ namespace lyren {
             if (lib.square.loading) {
                 ui.spinner(ui::center({body.x, end, body.w, 64}, 20, 20), t.text_dim, 2);
             } else if (end < r.bottom() + 400) {
-                library_.load_square(browser_.active());
+                library_.load_square(browser_.active_key());
             }
         }
         ui.end_scroll();
@@ -1025,7 +1041,7 @@ namespace lyren {
         }
         lib.radio_pos = std::min(lib.radio_pos, static_cast<int>(lib.radio.size()) - 1);
         const Track &track = lib.radio[static_cast<size_t>(lib.radio_pos)];
-        const bool on_air = playback_.radio(browser_.active()) && playback_.is_current(track);
+        const bool on_air = playback_.radio(browser_.active_key()) && playback_.is_current(track);
         const bool active = on_air && playback_.playing();
         const bool can_dislike = provider().capabilities.radio_dislike;
         const bool can_like = provider(track).capabilities.likes;
@@ -1167,11 +1183,11 @@ namespace lyren {
         draw_fm_caption(track, in, 8.f * (1.f - in));
 
         auto next = [&] {
-            const Source source = browser_.active();
-            if (playback_.radio(source)) {
+            const auto &key = browser_.active_key();
+            if (playback_.radio(key)) {
                 playback_.skip(1);
             } else {
-                library_.advance_radio(source);
+                library_.advance_radio(key);
             }
         };
         if (can_like) {
@@ -1201,12 +1217,18 @@ namespace lyren {
                 playback_.toggle();
             } else {
                 lib.radio_pending = false;
-                playback_.play_radio(browser_.active(), lib.radio, lib.radio_pos);
+                playback_.play_radio(browser_.active_key(), lib.radio, lib.radio_pos);
             }
         }
     }
 
     void Pages::releases_page(ui::Ui &ui, Rect r) {
+        if (browser_.active() == Source::subsonic && !signed_in()) {
+            const Rect body = page_frame(r);
+            page_title(ui, body, r.y + 28, lyren::tr("New releases"), lyren::tr(env_.source_name(browser_.active_key())));
+            page_status(ui, {r.x, r.y + 100, r.w, r.h - 100}, false, "", true);
+            return;
+        }
         auto &lib = shelf();
         auto &p = ui.painter();
         const auto &t = ui.theme();
@@ -1218,7 +1240,7 @@ namespace lyren {
         const std::array<std::string_view, 2> tabs = {lyren::tr("Songs"), lyren::tr("Albums")};
         const std::array enabled = {!provider().release_categories[0].empty(), !provider().release_categories[1].empty()};
         if (page_tabs(ui, ui.id("release-tabs"), {tab_bar.x, tab_bar.y, tab_bar.w - 44, tab_bar.h}, tabs, lib.release_tab, enabled)) {
-            library_.load_releases(browser_.active());
+            library_.load_releases(browser_.active_key());
         }
         const int tab = lib.release_tab;
         Listing &res = lib.releases[tab];
@@ -1226,7 +1248,7 @@ namespace lyren {
         if (res.loading) {
             ui.spinner(ui::center(refresh_r, 16, 16), t.text_dim, 2);
         } else if (ui.icon_button(ui.id("release-refresh"), refresh_r, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
-            library_.set_release_category(browser_.active(), lib.release_category[tab]);
+            library_.set_release_category(browser_.active_key(), lib.release_category[tab]);
         }
 
         // One calm toolbar row: play controls on the left for Songs, and region filter chips (or a capsule menu when
@@ -1249,7 +1271,7 @@ namespace lyren {
                 const auto name = lyren::tr(categories[i].name);
                 const float w = ui.chip_width(name);
                 if (ui.chip(ui.id(static_cast<uint64_t>(i)), {cx, bar_y, w, control::medium}, name, static_cast<int>(i) == lib.release_category[tab])) {
-                    library_.set_release_category(browser_.active(), static_cast<int>(i));
+                    library_.set_release_category(browser_.active_key(), static_cast<int>(i));
                 }
                 cx += w + 6;
             }
@@ -1264,7 +1286,7 @@ namespace lyren {
                     items.push_back({.label = std::string(lyren::tr(categories[i].name)),
                                      .action =
                                          [this, i] {
-                                             library_.set_release_category(browser_.active(), static_cast<int>(i));
+                                             library_.set_release_category(browser_.active_key(), static_cast<int>(i));
                                          },
                                      .checked = i == static_cast<size_t>(lib.release_category[tab])});
                 }
@@ -1290,7 +1312,7 @@ namespace lyren {
                 open_captured_card(res.cards[static_cast<size_t>(i)]);
             }
             if (near_end) {
-                library_.load_releases(browser_.active());
+                library_.load_releases(browser_.active_key());
             }
         }
     }
@@ -1312,7 +1334,7 @@ namespace lyren {
         if (res.loading) {
             ui.spinner(ui::center(refresh_r, 16, 16), ui.theme().text_dim, 2);
         } else if (ui.icon_button(ui.id("collection-refresh"), refresh_r, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
-            spawn(library_.load_collection(browser_.active()));
+            spawn(library_.load_collection(browser_.active_key()));
         }
         Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, r.bottom() - tab_bar.bottom() - 18};
         Fade fade(ui.painter(), tab_enter(ui, content));
@@ -2639,7 +2661,7 @@ namespace lyren {
             const auto &caps = provider(c).capabilities;
             const bool editable = c.owned && caps.playlist_edit;
             if (caps.collect_playlists && c.collectable && !c.owned && list) {
-                const bool collected = library_.kept(c.source, Library::Preference::playlist, c.id, playlist ? playlist->collected : std::nullopt).value_or(false);
+                const bool collected = library_.kept({c.source, c.instance}, Library::Preference::playlist, c.id, playlist ? playlist->collected : std::nullopt).value_or(false);
                 const float w = std::max(ui.button_width(lyren::tr("Saved"), true), ui.button_width(lyren::tr("Save"), true));
                 actions.push_back({"collect-playlist", collected ? "star-fill" : "star", collected ? lyren::tr("Saved") : lyren::tr("Save"),
                                    [this, c, collected](Rect) {
@@ -3125,7 +3147,7 @@ namespace lyren {
                                              },
                                              true});
                         } else if (has_builtin_more && page == Page::playlist) {
-                            const bool saving = c.owned && library_.shelf(c.source).playlist_writes.contains(c.id);
+                            const bool saving = c.owned && library_.shelf(c.source, c.instance).playlist_writes.contains(c.id);
                             if (saving && overflow_n == 0) {
                                 env_.notify(std::string(lyren::tr("The playlist is still saving")), "list-music");
                             } else if (!saving) {
@@ -3141,7 +3163,8 @@ namespace lyren {
                                     append_sep();
                                     items.push_back({"list-ordered", std::string(lyren::tr(list->ordering ? "Done reordering" : "Reorder songs")), [this, c, list] {
                                                          if (!provider(c).logged_in()) {
-                                                             return env_.notify(lyren::trf("Sign in to {} to reorder this playlist", lyren::tr(platform(c.source).name)), "user");
+                                                             return env_.notify(
+                                                                 lyren::trf("Sign in to {} to reorder this playlist", lyren::tr(env_.source_name(c.source, c.instance))), "user");
                                                          }
                                                          list->ordering = !list->ordering;
                                                          if (list->ordering && list->refreshing) {
@@ -3158,7 +3181,7 @@ namespace lyren {
                                     append_sep();
                                     items.push_back({"refresh-cw", std::string(lyren::tr("Refresh")), [this, c, list] {
                                                          spawn(browser_.load_list(list, Page::playlist, c));
-                                                         spawn(library_.load(c.source));
+                                                         spawn(library_.load({c.source, c.instance}));
                                                      }});
                                 }
                                 if (list && !list->tracks.empty()) {
@@ -3239,7 +3262,7 @@ namespace lyren {
                     if (ui.button(ui.id("list-retry"), {retry.right() - w, retry.y, w, control::small + 4}, lyren::tr("Retry"), ui::ButtonKind::secondary, "refresh-cw")) {
                         browser_.reload_list();
                         if (c.owned) {
-                            spawn(library_.load(c.source));
+                            spawn(library_.load({c.source, c.instance}));
                         }
                     }
                 }
@@ -3327,7 +3350,7 @@ namespace lyren {
         ui.end_scroll();
         ui.pop_id();
         if (picked) {
-            library_.set_category(browser_.active(), *picked);
+            library_.set_category(browser_.active_key(), *picked);
             ui.close_modal();
         }
     }

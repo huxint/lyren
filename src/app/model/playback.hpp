@@ -41,7 +41,7 @@ namespace lyren {
 
         std::move_only_function<void()> on_change;                        // something worth saving changed
         std::move_only_function<void()> on_publish;                       // playback metadata or status changed (tray, etc.)
-        std::move_only_function<void(Source)> on_radio_skip;              // a radio is asked for its next song
+        std::move_only_function<void(SourceKey)> on_radio_skip;           // a radio is asked for its next song
         std::move_only_function<void(const Track &, bool)> on_cloud_play; // a cloud-reported listen started or settled
 
         // Answers the desktop's media controls from now on. raise brings the window forward.
@@ -53,7 +53,7 @@ namespace lyren {
         void ensure_lyrics();
         void config_changed(const Config::Playback *previous);
         // An account left: its radio and the listen being counted for it end.
-        void forget(Source source);
+        void forget(SourceKey source);
 
         // The queue.
         const std::vector<Track> &queue() const {
@@ -102,11 +102,11 @@ namespace lyren {
         // The whole list: in order from the top, or shuffled from a song picked at random.
         void play_all(const std::vector<Track> &list, bool shuffled);
         // A radio's songs: skipping forward asks on_radio_skip for the next one instead of walking the queue.
-        void play_radio(Source source, const std::vector<Track> &songs, int i);
+        void play_radio(SourceKey source, const std::vector<Track> &songs, int i);
         bool radio() const {
             return radio_;
         }
-        bool radio(Source source) const {
+        bool radio(const SourceKey &source) const {
             return radio_ && radio_source_ == source;
         }
         // The i-th song of the queue.
@@ -129,7 +129,7 @@ namespace lyren {
             double position = 0;
             bool playing = false;
             bool radio = false;
-            Source radio_source = Source::netease;
+            SourceKey radio_source{};
             uint64_t play_gen = 0;
         };
         Snapshot keep_only_current();
@@ -320,7 +320,7 @@ namespace lyren {
         double changed_at_ = -10;
         int8_t switch_dir_ = 1;
         bool radio_ = false;
-        Source radio_source_ = Source::netease;
+        SourceKey radio_source_{};
         Mode mode_ = Mode::list;
         std::vector<int> shuffle_history_;
         int shuffle_next_ = -1;

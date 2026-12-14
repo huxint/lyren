@@ -273,3 +273,38 @@ TEST_CASE("custom theme files load from themes directory while skipping invalid,
     CHECK(theme.border == ui::parse_color("#4c566a"));
     CHECK(theme.danger == ui::parse_color("#ef5b60"));
 }
+
+TEST_CASE("subsonic servers round-trip in TOML while preserving comments and generating unique slugs") {
+    std::string base = "# User header comment\n[interface]\nlanguage = \"en\"\n\n[shortcuts]\nplay_pause = \"Space\"\n";
+    const std::vector<Config::SubsonicServer> servers{
+        {.id = "home", .name = "Home NAS", .url = "https://nas.local:4533", .username = "alice"},
+        {.id = "work", .name = "Work", .url = "http://127.0.0.1:4533"},
+    };
+    const std::string with_two = set_subsonic_servers(base, servers);
+    CHECK(with_two.contains("# User header comment"));
+    CHECK(with_two.contains("play_pause = \"Space\""));
+    auto parsed = parse_config(with_two);
+    REQUIRE(parsed.has_value());
+    REQUIRE(parsed->subsonic.size() == 2);
+    CHECK(parsed->subsonic == servers);
+
+    // Replacing servers removes old [[subsonic]] blocks without duplicating or corrupting other sections.
+    const std::vector<Config::SubsonicServer> one{servers[1]};
+    const std::string with_one = set_subsonic_servers(with_two, one);
+    auto parsed_one = parse_config(with_one);
+    REQUIRE(parsed_one.has_value());
+    CHECK(parsed_one->subsonic == one);
+    CHECK(parsed_one->interface.language == Language::en);
+
+    // Removing all servers leaves clean config without [[subsonic]].
+    const std::string cleared = set_subsonic_servers(with_one, {});
+    CHECK_FALSE(cleared.contains("[[subsonic]]"));
+    auto parsed_none = parse_config(cleared);
+    REQUIRE(parsed_none.has_value());
+    CHECK(parsed_none->subsonic.empty());
+
+    // Slug generation handles collisions and non-ASCII names cleanly.
+    CHECK(make_subsonic_id("Home", "https://music.example.com", servers) == "home-2");
+    CHECK(make_subsonic_id("中文服务器", "https://navidrome.example.com:4533", servers) == "navidrome-example-com");
+    CHECK(make_subsonic_id("", "", {}) == "server");
+}

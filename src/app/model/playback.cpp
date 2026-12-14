@@ -71,7 +71,7 @@ namespace lyren {
 
     void Playback::connect(Library &library) {
         // A radio has no queue to walk: its platform says what comes next.
-        on_radio_skip = [this, &library](Source source) {
+        on_radio_skip = [this, &library](SourceKey source) {
             const auto &shelf = library.shelf(source);
             if (library.advance_radio(source)) {
                 replace(shelf.radio, shelf.radio_pos, false);
@@ -86,12 +86,13 @@ namespace lyren {
             library.note_cloud_play(track, settled);
         };
         library.subscribe([this, &library](const Library::Event &event) {
+            const SourceKey sk = event.source_key();
             if (event.kind == Library::Event::Kind::left) {
-                forget(event.source);
-            } else if (event.kind == Library::Event::Kind::radio_ready && radio(event.source)) {
-                const auto &shelf = library.shelf(event.source);
+                forget(sk);
+            } else if (event.kind == Library::Event::Kind::radio_ready && radio(sk)) {
+                const auto &shelf = library.shelf(sk);
                 replace(shelf.radio, shelf.radio_pos, false);
-            } else if (event.kind == Library::Event::Kind::radio_exhausted && radio(event.source)) {
+            } else if (event.kind == Library::Event::Kind::radio_exhausted && radio(sk)) {
                 stop_skip_run();
             }
         });
@@ -243,12 +244,13 @@ namespace lyren {
         return same_album ? 0.f : static_cast<float>(cf);
     }
 
-    void Playback::forget(Source source) {
-        ++source_gen_[source_id(source)];
-        if (current() && current()->source == source) {
+    void Playback::forget(SourceKey source) {
+        const std::string sid = source.id();
+        ++source_gen_[sid];
+        if (current() && current()->source == source.source && current()->instance == source.instance) {
             ++queue_gen_;
         }
-        if (prefetch_.source == source) {
+        if (prefetch_.source == source.source && prefetch_.key.starts_with(sid + ':')) {
             invalidate_gapless();
             prefetch_ = {};
         }
@@ -257,7 +259,7 @@ namespace lyren {
         if (radio_source_ == source) {
             radio_ = false;
         }
-        if (listen_ && listen_->source == source) {
+        if (listen_ && listen_->source == source.source && listen_->instance == source.instance) {
             listen_.reset();
         }
     }
@@ -464,11 +466,11 @@ namespace lyren {
         play(list, shuffled ? static_cast<int>(random() % list.size()) : 0);
     }
 
-    void Playback::play_radio(Source source, const std::vector<Track> &songs, int i) {
+    void Playback::play_radio(SourceKey source, const std::vector<Track> &songs, int i) {
         if (i < 0 || i >= static_cast<int>(songs.size())) {
             return;
         }
-        radio_ = true, radio_source_ = source;
+        radio_ = true, radio_source_ = std::move(source);
         replace(songs, i);
     }
 

@@ -233,6 +233,12 @@ namespace lyren {
         return id;
     }
 
+    bool ProviderRegistry::remove(std::string_view id) {
+        return std::erase_if(entries_, [&](const SourceEntry &e) {
+                   return e.id == id;
+               }) > 0;
+    }
+
     const SourceEntry *ProviderRegistry::entry(std::string_view id) const {
         auto it = std::ranges::find_if(entries_, [&](const SourceEntry &e) {
             return e.id == id;

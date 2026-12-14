@@ -809,7 +809,7 @@ namespace lyren {
                 Fade fade(p, action_a);
                 ui::Enabled reachable(ui, action_a > 0.5f, 1.f);
                 const float y = r.y + y_online - head_h - off;
-                ui::Enabled idle(ui, !library_.writing(browser_.active(), "") && shelf().account.has_value());
+                ui::Enabled idle(ui, !library_.writing(browser_.active_key(), "") && shelf().account.has_value());
                 if (ui.icon_button(ui.id("new-playlist"), {right_btn_x, y + 10, 26, 26}, "plus", 14, false, lyren::tr("New playlist"))) {
                     shell_.dialogs.edit_playlist(ui);
                 }

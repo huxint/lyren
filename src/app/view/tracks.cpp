@@ -258,8 +258,8 @@ namespace lyren {
         }
         // Every track can be added to a local mixed playlist, even without platform playlist editing or sign-in.
         const bool can_add_playlist = !tracks.empty();
-        const bool online_order_busy =
-            ordering && (route.list->saving_order || route.list->loading || !route.list->error.empty() || library_.writing(route.card.source, route.card.id));
+        const bool online_order_busy = ordering && (route.list->saving_order || route.list->loading || !route.list->error.empty() ||
+                                                    library_.writing({route.card.source, route.card.instance}, route.card.id));
         const bool draggable = shown.size() > 1 && !picked.choosing && ((ordering && !online_order_busy) || (local_pl && trim(filter_).empty() && sort_key_ == SortKey::none));
         if (!draggable) {
             drag_from_ = drag_to_ = -1;
@@ -487,7 +487,7 @@ namespace lyren {
                 right -= 7;
 
                 const bool show_remove = local_pl || (editable && route.card.owned && !tracks.empty() && provider(tracks.front()).capabilities.playlist_edit);
-                const bool busy = !local_pl && show_remove && library_.writing(route.card.source, route.card.id);
+                const bool busy = !local_pl && show_remove && library_.writing({route.card.source, route.card.instance}, route.card.id);
                 const std::string_view remove_key = busy ? "Saving..." : "Remove";
                 const bool has_chosen = !picked.chosen.empty();
                 const auto sel_label = small_trf<48>("{} selected", picked.chosen.size());
@@ -820,7 +820,7 @@ namespace lyren {
         }
         if (ordering) {
             const auto &list = *route.list;
-            const bool busy = list.saving_order || list.loading || !list.error.empty() || library_.writing(route.card.source, route.card.id);
+            const bool busy = list.saving_order || list.loading || !list.error.empty() || library_.writing({route.card.source, route.card.instance}, route.card.id);
             auto move = [&](std::string_view name, Rect cell, std::string_view icon, int to) {
                 ui::Enabled possible(ui, !busy && to >= 0 && to < static_cast<int>(tracks.size()), 0.3f);
                 if (!ui.icon_button(ui.id(name), ui::center(cell, 32, 32), icon, 18)) {

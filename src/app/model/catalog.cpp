@@ -60,7 +60,7 @@ namespace lyren {
         listing.total = listing.more() ? std::max(batch->total, static_cast<int>(listing.size())) : static_cast<int>(listing.size());
     }
 
-    Task<void> Library::load_cards(Source source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request, bool prefetch) {
+    Task<void> Library::load_cards(SourceKey source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request, bool prefetch) {
         Shelf &lib = shelf(source);
         const uint64_t gen = lib.account_gen;
         (lib.*listing).loading = true;
@@ -77,15 +77,17 @@ namespace lyren {
         env_.redraw();
     }
 
-    Task<void> Library::load_recommended(Source source, bool prefetch) {
-        return load_cards(source, &Shelf::recommended, env_.provider(source).recommended_playlists(), prefetch);
+    Task<void> Library::load_recommended(SourceKey source, bool prefetch) {
+        auto req = env_.provider(source).recommended_playlists();
+        return load_cards(std::move(source), &Shelf::recommended, std::move(req), prefetch);
     }
 
-    Task<void> Library::load_toplists(Source source, bool prefetch) {
-        return load_cards(source, &Shelf::toplists, env_.provider(source).toplists(), prefetch);
+    Task<void> Library::load_toplists(SourceKey source, bool prefetch) {
+        auto req = env_.provider(source).toplists();
+        return load_cards(std::move(source), &Shelf::toplists, std::move(req), prefetch);
     }
 
-    Task<void> Library::load_daily_lists(Source source, bool prefetch) {
+    Task<void> Library::load_daily_lists(SourceKey source, bool prefetch) {
         Shelf &lib = shelf(source);
         const uint64_t gen = lib.gen;
         auto r = co_await env_.provider(source).features.daily.playlists();
@@ -100,7 +102,7 @@ namespace lyren {
         env_.redraw();
     }
 
-    Task<void> Library::load_categories(Source source) {
+    Task<void> Library::load_categories(SourceKey source) {
         Shelf &lib = shelf(source);
         lib.categories_loading = true;
         auto r = co_await env_.provider(source).categories();
@@ -111,7 +113,7 @@ namespace lyren {
         env_.redraw();
     }
 
-    void Library::set_category(Source source, Category category) {
+    void Library::set_category(SourceKey source, Category category) {
         Shelf &lib = shelf(source);
         if (category.id == lib.category.id) {
             return;
@@ -120,10 +122,10 @@ namespace lyren {
         ++lib.square_gen;
         lib.square = {};
         lib.square_since = env_.now();
-        load_square(source);
+        load_square(std::move(source));
     }
 
-    void Library::load_square(Source source, bool prefetch) {
+    void Library::load_square(SourceKey source, bool prefetch) {
         Shelf &lib = shelf(source);
         // A first page that failed is asked for again; later pages wait for their retry.
         if (!lib.square.open(!lib.square.loaded)) {
@@ -131,10 +133,10 @@ namespace lyren {
         }
         lib.square.loading = true;
         lib.square.error.clear();
-        spawn(fetch_square(source, lib.square_gen, lib.category.id, lib.square.next_offset, prefetch));
+        spawn(fetch_square(std::move(source), lib.square_gen, lib.category.id, lib.square.next_offset, prefetch));
     }
 
-    Task<void> Library::fetch_square(Source source, uint64_t gen, std::string category, int offset, bool prefetch) {
+    Task<void> Library::fetch_square(SourceKey source, uint64_t gen, std::string category, int offset, bool prefetch) {
         auto r = co_await env_.provider(source).square(std::move(category), offset);
         Shelf &lib = shelf(source);
         if (gen != lib.square_gen) {
@@ -144,30 +146,34 @@ namespace lyren {
         env_.redraw();
     }
 
-    void Library::set_release_category(Source source, int category) {
+    void Library::set_release_category(SourceKey source, int category) {
         Shelf &lib = shelf(source);
         const int tab = lib.release_tab;
         lib.release_category[tab] = category;
         ++lib.release_gen[tab];
         lib.releases[tab] = {};
-        load_releases(source);
+        load_releases(std::move(source));
     }
 
-    void Library::load_releases(Source source, bool prefetch) {
+    void Library::load_releases(SourceKey source, bool prefetch) {
         Shelf &lib = shelf(source);
+        const auto &all_cats = env_.provider(source).release_categories;
+        if (all_cats[lib.release_tab].empty() && !all_cats[1 - lib.release_tab].empty()) {
+            lib.release_tab = 1 - lib.release_tab;
+        }
         const int tab = lib.release_tab;
         Listing &listing = lib.releases[tab];
-        const auto &categories = env_.provider(source).release_categories[tab];
+        const auto &categories = all_cats[tab];
         if (!listing.open(!listing.loaded) || categories.empty()) {
             return;
         }
         listing.loading = true;
         listing.error.clear();
         const auto &category = categories[std::min(static_cast<size_t>(lib.release_category[tab]), categories.size() - 1)];
-        spawn(fetch_releases(source, tab, lib.release_gen[tab], category.id, listing.next_offset, prefetch));
+        spawn(fetch_releases(std::move(source), tab, lib.release_gen[tab], category.id, listing.next_offset, prefetch));
     }
 
-    Task<void> Library::fetch_releases(Source source, int tab, uint64_t gen, std::string category, int offset, bool prefetch) {
+    Task<void> Library::fetch_releases(SourceKey source, int tab, uint64_t gen, std::string category, int offset, bool prefetch) {
         // Not a ?: chain: with co_await in its branches GCC 16 also starts the tasks of branches not taken.
         Result<Batch> r;
         if (tab == 0) {
@@ -187,7 +193,7 @@ namespace lyren {
         env_.redraw();
     }
 
-    void Library::ensure_collection(Source source, bool prefetch) {
+    void Library::ensure_collection(SourceKey source, bool prefetch) {
         if (!env_.signed_in(source)) {
             return;
         }
@@ -202,11 +208,11 @@ namespace lyren {
         const bool ready = lib.collection[0].loaded && lib.collection[1].loaded && lib.collection[0].error.empty() && lib.collection[1].error.empty();
         const double now = env_.now();
         if (now >= lib.collection_retry_at && (!ready || now - lib.collection_at >= 60.0)) {
-            spawn(load_collection(source, false, prefetch));
+            spawn(load_collection(std::move(source), false, prefetch));
         }
     }
 
-    Task<void> Library::load_collection(Source source, bool force, bool prefetch) {
+    Task<void> Library::load_collection(SourceKey source, bool force, bool prefetch) {
         Shelf &lib = shelf(source);
         const uint64_t gen = ++lib.collection_gen, revision = lib.preference_gen;
         for (auto &listing : lib.collection) {
@@ -261,7 +267,7 @@ namespace lyren {
         env_.redraw();
     }
 
-    void Library::ensure_recent_plays(Source source) {
+    void Library::ensure_recent_plays(SourceKey source) {
         if (!env_.signed_in(source) || !env_.provider(source).features.recent_plays) {
             return;
         }
@@ -270,13 +276,13 @@ namespace lyren {
             return;
         }
         if (!recent.loaded || (!recent.error.empty() && recent.tracks.empty())) {
-            spawn(load_recent_plays(source, true));
+            spawn(load_recent_plays(std::move(source), true));
         } else if (recent.due(env_.now(), 60.0, 10.0)) {
-            spawn(load_recent_plays(source, false));
+            spawn(load_recent_plays(std::move(source), false));
         }
     }
 
-    Task<void> Library::load_recent_plays(Source source, bool force) {
+    Task<void> Library::load_recent_plays(SourceKey source, bool force) {
         Shelf &lib = shelf(source);
         auto &recent = lib.recent_plays;
         if (!env_.signed_in(source) || !env_.provider(source).features.recent_plays) {
@@ -315,7 +321,7 @@ namespace lyren {
     }
 
     void Library::note_cloud_play(const Track &track, bool settled) {
-        Shelf &lib = shelf(track.source);
+        Shelf &lib = shelf(track.source, track.instance);
         auto &recent = lib.recent_plays;
         if (recent.busy()) {
             if (!settled) {
@@ -351,7 +357,7 @@ namespace lyren {
         }
     }
 
-    Task<void> Library::load_radio(Source source) {
+    Task<void> Library::load_radio(SourceKey source) {
         Shelf &lib = shelf(source);
         const uint64_t gen = ++lib.radio_gen;
         lib.radio_loading = true;
@@ -376,15 +382,15 @@ namespace lyren {
             if (lib.radio.size() > before) {
                 lib.radio_pos = static_cast<int>(before);
                 lib.radio_since = env_.now();
-                emit({.kind = Event::Kind::radio_ready, .source = source});
+                emit({.kind = Event::Kind::radio_ready, .source = source.source, .instance = source.instance});
             } else {
-                emit({.kind = Event::Kind::radio_exhausted, .source = source});
+                emit({.kind = Event::Kind::radio_exhausted, .source = source.source, .instance = source.instance});
             }
         }
         env_.redraw();
     }
 
-    bool Library::advance_radio(Source source) {
+    bool Library::advance_radio(SourceKey source) {
         Shelf &lib = shelf(source);
         if (lib.radio_pos + 1 >= static_cast<int>(lib.radio.size()) && !lib.radio_loading) {
             // Ask for the next batch now; if the provider answers immediately, we advance below.
@@ -412,19 +418,21 @@ namespace lyren {
     }
 
     void Library::dislike_radio(Track track) {
-        spawn([](Library *self, Track track, uint64_t gen) -> Task<void> {
-            auto r = co_await self->env_.provider(track).fm_trash(track);
-            if (gen != self->shelf(track.source).gen) {
+        SourceKey sk{track.source, track.instance};
+        const uint64_t gen = shelf(sk).gen;
+        spawn([](Library *self, SourceKey sk, Track track, uint64_t gen) -> Task<void> {
+            auto r = co_await self->env_.provider(sk).fm_trash(track);
+            if (gen != self->shelf(sk).gen) {
                 co_return;
             }
             if (!r) {
                 co_return self->env_.notify(lyren::trf("Could not dislike this song: {}", r.error()), "triangle-alert", true);
             }
-            if (self->env_.provider(track).features.exclusions.list) {
-                spawn(self->load_dislikes(track.source, DislikeKind::song));
+            if (self->env_.provider(sk).features.exclusions.list) {
+                spawn(self->load_dislikes(sk, DislikeKind::song));
             }
             self->env_.notify(std::string(lyren::tr("You will hear fewer songs like this")), "thumbs-down");
-        }(this, track, shelf(track.source).gen));
+        }(this, std::move(sk), std::move(track), gen));
     }
 
 } // namespace lyren

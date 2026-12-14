@@ -13,15 +13,18 @@ namespace lyren {
       library_(library) {
         library.subscribe([this](const Library::Event &event) {
             if (event.kind == Library::Event::Kind::left) {
-                likes_.forget(event.source);
-                removals_.forget(event.source);
-                if (draft_.source == event.source) {
-                    draft_ = {};
+                const std::string sid = source_id(event.source, event.instance);
+                if (event.instance.empty()) {
+                    likes_.forget(event.source);
+                    removals_.forget(event.source);
+                    if (draft_.source == event.source) {
+                        draft_ = {};
+                    }
                 }
-                feeds_.erase(source_id(event.source));
-                own_pages_.erase(source_id(event.source));
+                feeds_.erase(sid);
+                own_pages_.erase(sid);
                 other_pages_.erase_if([&](const std::shared_ptr<Page> &page) {
-                    return page->who.source == event.source;
+                    return page->who.source == event.source && page->who.instance == event.instance;
                 });
             }
         });
@@ -120,9 +123,10 @@ namespace lyren {
                 return create(std::move(who), cached.get());
             }
             if (self) {
-                library_.ensure_recent_plays(who.source);
+                const SourceKey sk{who.source, who.instance};
+                library_.ensure_recent_plays(sk);
                 if (cached->section == Section::collection) {
-                    library_.ensure_collection(who.source);
+                    library_.ensure_collection(sk);
                 }
             }
             return cached;
@@ -138,10 +142,11 @@ namespace lyren {
             if (page->section == Section::posts && page->posts_tab == 1) {
                 reload_posts(page, true);
             }
-            spawn(library_.load_recent_plays(page->who.source, true));
-            const auto &caps = env_.provider(page->who).capabilities;
-            if ((caps.collect_albums || caps.follow_artists) && env_.signed_in(page->who.source)) {
-                spawn(library_.load_collection(page->who.source, true));
+            const SourceKey sk{page->who.source, page->who.instance};
+            spawn(library_.load_recent_plays(sk, true));
+            const auto &caps = env_.provider(sk).capabilities;
+            if ((caps.collect_albums || caps.follow_artists) && env_.signed_in(sk)) {
+                spawn(library_.load_collection(sk, true));
             }
         }
         return page;
@@ -155,12 +160,12 @@ namespace lyren {
         } else if (section == Section::chart) {
             load_chart(page, page->chart_tab);
         } else if (section == Section::collection && is_own(page->who)) {
-            const auto source = page->who.source;
-            const auto &tab = library_.shelf(source).collection[page->collection_tab];
-            if (!tab.loaded && !tab.loading && !tab.error.empty() && env_.signed_in(source)) {
-                spawn(library_.load_collection(source, false));
+            const SourceKey sk{page->who.source, page->who.instance};
+            const auto &tab = library_.shelf(sk).collection[page->collection_tab];
+            if (!tab.loaded && !tab.loading && !tab.error.empty() && env_.signed_in(sk)) {
+                spawn(library_.load_collection(sk, false));
             } else {
-                library_.ensure_collection(source);
+                library_.ensure_collection(sk);
             }
         }
         env_.redraw();
@@ -168,8 +173,9 @@ namespace lyren {
 
     Task<void> Social::load_profile(std::shared_ptr<Page> page, bool reloading) {
         const Card &who = page->who;
-        const auto &shelf = library_.shelf(who.source);
-        auto &provider = env_.provider(who);
+        const SourceKey sk{who.source, who.instance};
+        const auto &shelf = library_.shelf(sk);
+        auto &provider = env_.provider(sk);
         const auto &caps = provider.capabilities;
         const bool self = is_own(who);
         const uint64_t account_gen = shelf.account_gen;
@@ -191,8 +197,8 @@ namespace lyren {
             load_chart(page, 0);
         }
         if (self && !reloading) {
-            library_.ensure_recent_plays(who.source);
-            library_.ensure_collection(who.source);
+            library_.ensure_recent_plays(sk);
+            library_.ensure_collection(sk);
         }
         if (!self && caps.profile_playlists) {
             spawn(load_playlists(page));

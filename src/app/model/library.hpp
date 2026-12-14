@@ -102,12 +102,20 @@ namespace lyren {
             };
             Kind kind;
             Source source;
+            std::string_view instance;
             const Track *track = nullptr;
             const Card *playlist = nullptr;
             const std::vector<Track> *fresh = nullptr, *requested = nullptr;
             bool on = false; // liked: joined; tracks: added
             uint64_t tag = 0;
             std::string_view error;
+
+            SourceKey source_key() const {
+                return {source, std::string(instance)};
+            }
+            bool matches(const SourceKey &k) const {
+                return source == k.source && instance == k.instance;
+            }
         };
 
         explicit Library(Env &env);
@@ -134,6 +142,12 @@ namespace lyren {
                 return slot ? *slot : empty_shelf();
             }
             return shelf(source_id(source, instance));
+        }
+        Shelf &shelf(const SourceKey &k) {
+            return shelf(k.source, k.instance);
+        }
+        const Shelf &shelf(const SourceKey &k) const {
+            return shelf(k.source, k.instance);
         }
         Shelf &shelf(std::string_view id) {
             if (!id.contains(':')) {
@@ -165,69 +179,69 @@ namespace lyren {
         }
 
         // The account.
-        Task<void> load(Source source, bool prefetch = true);
-        void reset(Source source);
-        Task<void> sign_out(Source source);
+        Task<void> load(SourceKey source, bool prefetch = true);
+        void reset(SourceKey source);
+        Task<void> sign_out(SourceKey source);
 
         // Likes, follows and collections.
         bool liked(const Track &t) const {
-            return shelf(t.source).liked_ids.contains(t.id);
+            return shelf(t.source, t.instance).liked_ids.contains(t.id);
         }
         // When the song was last liked, for the heart's pop; long ago otherwise.
         double liked_at(const Track &t) const {
-            return pop_source_ == t.source && pop_id_ == t.id ? pop_time_ : -10;
+            return pop_key_ && pop_key_->source == t.source && pop_key_->instance == t.instance && pop_id_ == t.id ? pop_time_ : -10;
         }
         // A local edit takes precedence over the collection and the state reported by the detail page.
-        std::optional<bool> kept(Source source, Preference kind, std::string_view id, std::optional<bool> reported) const;
-        bool following(Source source, const Person &person) const {
+        std::optional<bool> kept(const SourceKey &source, Preference kind, std::string_view id, std::optional<bool> reported) const;
+        bool following(const SourceKey &source, const Person &person) const {
             return *kept(source, Preference::user, person.id, person.followed);
         }
         void toggle_like(Track track);
         void set_followed(Card artist, bool on);
         void set_collected(Card card, bool on);
-        void toggle_follow_user(Source source, const Person &person);
+        void toggle_follow_user(SourceKey source, const Person &person);
         // A read that began at revision came back with value: it stands unless a write has happened since. Returns
         // what to show.
-        bool reconcile(Source source, Preference kind, std::string_view id, bool value, uint64_t revision);
-        void reconcile_all(Source source, Preference kind, uint64_t revision);
+        bool reconcile(const SourceKey &source, Preference kind, std::string_view id, bool value, uint64_t revision);
+        void reconcile_all(const SourceKey &source, Preference kind, uint64_t revision);
         // The liked songs as just read from the service.
-        void set_liked(Source source, const std::vector<Track> &tracks, uint64_t revision);
+        void set_liked(const SourceKey &source, const std::vector<Track> &tracks, uint64_t revision);
 
         // Playlists.
-        bool writing(Source source, std::string_view playlist) const {
+        bool writing(const SourceKey &source, std::string_view playlist) const {
             return shelf(source).playlist_writes.contains(playlist);
         }
         // One write per playlist at a time; false, with a note, when it cannot start.
         bool begin_write(const Card &playlist);
         void finish_write(const Card &playlist);
-        Task<bool> refresh_playlists(Source source, uint64_t account_gen);
-        Task<void> create_playlist(Source source, std::string name, bool hidden, std::vector<Track> tracks);
+        Task<bool> refresh_playlists(SourceKey source, uint64_t account_gen);
+        Task<void> create_playlist(SourceKey source, std::string name, bool hidden, std::vector<Track> tracks);
         Task<void> rename_playlist(Card playlist, std::string name);
         Task<void> delete_playlist(Card playlist);
         // Adds the songs to the playlist or takes them out, then reads it back: the service's list decides the outcome.
         Task<void> edit_playlist(Card playlist, std::vector<Track> tracks, bool add, uint64_t tag = 0);
 
         // Recommendations the listener turned down.
-        Task<void> load_dislikes(Source source, DislikeKind kind);
+        Task<void> load_dislikes(SourceKey source, DislikeKind kind);
         void set_dislike(Dislike item, bool on);
 
         // What the platform offers.
-        Task<void> load_recommended(Source source, bool prefetch = true);
-        Task<void> load_toplists(Source source, bool prefetch = true);
-        Task<void> load_daily_lists(Source source, bool prefetch = true);
-        Task<void> load_categories(Source source);
-        void set_category(Source source, Category category);
-        void load_square(Source source, bool prefetch = true);
-        void set_release_category(Source source, int category);
-        void load_releases(Source source, bool prefetch = true);
-        void ensure_collection(Source source, bool prefetch = true);
-        Task<void> load_collection(Source source, bool force = true, bool prefetch = true);
-        void ensure_recent_plays(Source source);
-        Task<void> load_recent_plays(Source source, bool force = false);
+        Task<void> load_recommended(SourceKey source, bool prefetch = true);
+        Task<void> load_toplists(SourceKey source, bool prefetch = true);
+        Task<void> load_daily_lists(SourceKey source, bool prefetch = true);
+        Task<void> load_categories(SourceKey source);
+        void set_category(SourceKey source, Category category);
+        void load_square(SourceKey source, bool prefetch = true);
+        void set_release_category(SourceKey source, int category);
+        void load_releases(SourceKey source, bool prefetch = true);
+        void ensure_collection(SourceKey source, bool prefetch = true);
+        Task<void> load_collection(SourceKey source, bool force = true, bool prefetch = true);
+        void ensure_recent_plays(SourceKey source);
+        Task<void> load_recent_plays(SourceKey source, bool force = false);
         void note_cloud_play(const Track &track, bool settled);
-        Task<void> load_radio(Source source);
+        Task<void> load_radio(SourceKey source);
         // The radio moves on to its next song, fetching more as the end nears. False while waiting for the next batch.
-        bool advance_radio(Source source);
+        bool advance_radio(SourceKey source);
         // Fewer songs like this one on the radio.
         void dislike_radio(Track track);
 
@@ -240,20 +254,20 @@ namespace lyren {
             return empty;
         }
         void emit(const Event &event);
-        void apply(Source source, Preference kind, const Edit &edit);
-        bool reconcile_one(Source source, Preference kind, Edit &edit, bool value, uint64_t revision);
-        void set(Source source, Preference kind, Track track, Card card, bool on);
-        Task<void> write(Source source, Preference kind, std::string id, uint64_t account_gen);
-        void apply_playlists(Source source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision, bool prefetch = true);
-        Task<void> load_cards(Source source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request, bool prefetch = true);
-        Task<void> fetch_square(Source source, uint64_t gen, std::string category, int offset, bool prefetch);
-        Task<void> fetch_releases(Source source, int tab, uint64_t gen, std::string category, int offset, bool prefetch);
+        void apply(const SourceKey &source, Preference kind, const Edit &edit);
+        bool reconcile_one(const SourceKey &source, Preference kind, Edit &edit, bool value, uint64_t revision);
+        void set(SourceKey source, Preference kind, Track track, Card card, bool on);
+        Task<void> write(SourceKey source, Preference kind, std::string id, uint64_t account_gen);
+        void apply_playlists(const SourceKey &source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision, bool prefetch = true);
+        Task<void> load_cards(SourceKey source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request, bool prefetch = true);
+        Task<void> fetch_square(SourceKey source, uint64_t gen, std::string category, int offset, bool prefetch);
+        Task<void> fetch_releases(SourceKey source, int tab, uint64_t gen, std::string category, int offset, bool prefetch);
 
         Env &env_;
         mutable std::array<std::unique_ptr<Shelf>, source_kinds.size()> builtin_shelves_;
         mutable StringMap<std::unique_ptr<Shelf>> shelves_;
         std::vector<std::move_only_function<void(const Event &)>> listeners_;
-        std::optional<Source> pop_source_; // the song liked last, and when
+        std::optional<SourceKey> pop_key_; // the song liked last, and when
         std::string pop_id_;
         double pop_time_ = -10;
     };

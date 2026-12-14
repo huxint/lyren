@@ -134,3 +134,10 @@ desktop_lyrics = "D"
 search = "/"
 shortcuts = "?"
 quit = "Ctrl+Q"
+
+# Self-hosted OpenSubsonic / Subsonic servers (passwords and API keys are stored encrypted separately).
+# [[subsonic]]
+# id = "navidrome"
+# name = "Navidrome"
+# url = "https://music.example.com"
+# username = "alice"
