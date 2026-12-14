@@ -194,11 +194,25 @@ namespace lyren {
         double song_time() {
             return timeline().to_song(position());
         }
+        double lyric_time() {
+            return song_time() + lyric_offset_seconds();
+        }
         void seek(double song_seconds);
+        bool seek_chorus();
 
         // The stream of the current song.
+        struct StreamSpec {
+            std::string level;
+            std::string format;
+            int bitrate = 0;
+            int sample_rate = 0;
+            int bit_depth = 0;
+        };
         const audio::Player &player() const {
             return player_;
+        }
+        const StreamSpec &stream_spec() const {
+            return stream_spec_;
         }
         // Smoothed 3-band output levels, stepped at most once per frame timestamp.
         const audio::Follower &levels(double now);
@@ -217,7 +231,7 @@ namespace lyren {
         }
         // The quality the service granted, in its own words.
         std::string_view level() const {
-            return stream_level_;
+            return stream_spec_.level;
         }
         // When automatic source fallback supplied the current stream, names the platform providing the audio.
         const std::optional<SourceKey> &fallback_source() const {
@@ -247,6 +261,25 @@ namespace lyren {
         uint64_t lyrics_serial() const {
             return lyrics_serial_;
         }
+        int lyric_offset_ms() const {
+            return lyric_offset_ms_;
+        }
+        double lyric_offset_seconds() const {
+            return lyric_offset_ms_ / 1000.0;
+        }
+        const std::string &lyric_candidate_source() const {
+            return lyric_cand_source_;
+        }
+        const std::string &lyric_candidate_track() const {
+            return lyric_cand_track_;
+        }
+        bool has_custom_lyric_candidate() const {
+            return !lyric_cand_source_.empty() && !lyric_cand_track_.empty();
+        }
+        void adjust_lyric_offset(int delta_ms);
+        void reset_lyric_offset();
+        void apply_lyric_candidate(const Track &candidate, std::vector<LyricLine> lines);
+        void reset_lyric_candidate();
         // The line sung at the song time, or nullptr; nothing while the lyrics on hand are another song's.
         const LyricLine *line_at(const Track &track, double song_seconds) const;
 
@@ -349,7 +382,7 @@ namespace lyren {
         Loop::TimerId sleep_timer_ = 0;
         float track_gain_ = 0, track_peak_ = 0;        // loudness of the current stream
         bool trial_ = false;                           // the current stream is a preview clip
-        std::string stream_level_;                     // the quality actually granted by the service
+        StreamSpec stream_spec_;                       // the quality and audio format granted by the service
         std::optional<SourceKey> fallback_source_;     // set when audio is streamed from another platform via auto_fallback
         double clip_start_ = 0;                        // where a trial clip sits in the song the lyrics are timed for
         double highlight_from_ = 0, highlight_to_ = 0; // the stream's chorus window, s in song time
@@ -360,6 +393,8 @@ namespace lyren {
 
         std::vector<LyricLine> lyrics_;
         std::string lyrics_id_;
+        int lyric_offset_ms_ = 0;
+        std::string lyric_cand_source_, lyric_cand_track_;
         bool lyrics_loading_ = false, has_translation_ = false, has_romanization_ = false;
         double lyrics_since_ = -10;
         uint64_t lyrics_serial_ = 0;

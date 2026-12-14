@@ -38,6 +38,9 @@ namespace lyren {
         Images(const Images &) = delete;
         Images &operator=(const Images &) = delete;
 
+        // Optional resolver for custom logical image URIs (e.g. "subsonic://<instance>/<cover_id>").
+        std::move_only_function<std::string(std::string_view url, int px)> resolve_url;
+
         // Size tier for a cover drawn d buffer pixels wide.
         static int tier(float d);
         // Display scale factor, used to size the HiDPI VRAM budget and match prefetch tiers to drawn covers.

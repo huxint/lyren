@@ -9,6 +9,7 @@
 #include <ranges>
 
 #include "app/state.hpp"
+#include "core/crypto.hpp"
 #include "core/encoding.hpp"
 #include "core/i18n.hpp"
 #include "core/log.hpp"
@@ -777,7 +778,7 @@ namespace lyren {
         pending_song_seek_.reset();
         resume_at_ = last_pos_ = 0;
         trial_ = false, clip_start_ = 0, highlight_from_ = highlight_to_ = 0;
-        stream_level_.clear();
+        stream_spec_ = {};
         fallback_source_.reset();
         stop_player();
     }
@@ -823,7 +824,17 @@ namespace lyren {
             const int seconds = static_cast<int>(played - listen_started_);
             auto &provider = env_.provider(*listen_);
             if (provider.logged_in() && provider.features.reporting.play && (seconds >= 30 || (ended && seconds > 0))) {
-                spawn(provider.features.reporting.play(listen_->id, listen_->album_id, seconds));
+                Track track = *listen_;
+                const bool notify_cloud = !provider.features.reporting.start && bool(provider.features.recent_plays);
+                spawn([](Playback *self, Track track, int secs, bool notify_cloud) -> Task<void> {
+                    if (notify_cloud && self->on_cloud_play) {
+                        self->on_cloud_play(track, false);
+                    }
+                    co_await self->env_.provider(track).features.reporting.play(track.id, track.album_id, secs);
+                    if (notify_cloud && self->on_cloud_play) {
+                        self->on_cloud_play(track, true);
+                    }
+                }(this, std::move(track), seconds, notify_cloud));
             }
             listen_.reset();
         }
@@ -867,6 +878,14 @@ namespace lyren {
         }
     }
 
+    bool Playback::seek_chorus() {
+        if (!current() || highlight_to_ <= highlight_from_) {
+            return false;
+        }
+        seek(highlight_from_);
+        return true;
+    }
+
     void Playback::set_mode(Mode mode) {
         if (mode_ == mode) {
             return;
@@ -892,8 +911,94 @@ namespace lyren {
         if (!same_track_key(lyrics_id_, track)) {
             return nullptr;
         }
-        const int at = lyric_at(lyrics_, song_seconds);
+        const int at = lyric_at(lyrics_, song_seconds + lyric_offset_seconds());
         return at >= 0 ? &lyrics_[static_cast<size_t>(at)] : nullptr;
+    }
+
+    void Playback::adjust_lyric_offset(int delta_ms) {
+        const Track *cur = current();
+        if (!cur) {
+            return;
+        }
+        lyric_offset_ms_ = std::clamp(lyric_offset_ms_ + delta_ms, -60000, 60000);
+        if (env_.store) {
+            env_.store->set_lyric_offset(*cur, lyric_offset_ms_);
+        }
+        env_.notify_keyed("lyric-offset", lyric_offset_ms_ == 0 ? std::string(lyren::tr("Lyric timing reset")) : lyren::trf("Lyric timing {:+.1f}s", lyric_offset_ms_ / 1000.0),
+                          "clock");
+        env_.redraw();
+    }
+
+    void Playback::reset_lyric_offset() {
+        const Track *cur = current();
+        if (!cur || lyric_offset_ms_ == 0) {
+            return;
+        }
+        lyric_offset_ms_ = 0;
+        if (env_.store) {
+            env_.store->set_lyric_offset(*cur, 0);
+        }
+        env_.notify_keyed("lyric-offset", std::string(lyren::tr("Lyric timing reset")), "clock");
+        env_.redraw();
+    }
+
+    void Playback::apply_lyric_candidate(const Track &candidate, std::vector<LyricLine> lines) {
+        const Track *cur = current();
+        if (!cur) {
+            return;
+        }
+        if (same(candidate, *cur)) {
+            lyric_cand_source_.clear();
+            lyric_cand_track_.clear();
+            if (env_.store) {
+                env_.store->set_lyric_candidate(*cur, {}, {});
+            }
+            if (!lines.empty()) {
+                env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
+                lyrics_task_ = {};
+                lyrics_id_ = key(*cur);
+                has_translation_ = lyren::has_translation(lines);
+                has_romanization_ = lyren::has_romanization(lines);
+                lyrics_ = std::move(lines);
+                lyrics_loading_ = false;
+                lyrics_since_ = env_.now();
+                ++lyrics_serial_;
+                env_.redraw();
+            } else {
+                start_lyrics(*cur);
+            }
+            return;
+        }
+        lyric_cand_source_ = source_id(candidate.source, candidate.instance);
+        lyric_cand_track_ = candidate.id;
+        if (env_.store) {
+            env_.store->set_lyric_candidate(*cur, lyric_cand_source_, lyric_cand_track_);
+        }
+        env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
+        lyrics_task_ = {};
+        lyrics_id_ = key(*cur);
+        has_translation_ = lyren::has_translation(lines);
+        has_romanization_ = lyren::has_romanization(lines);
+        lyrics_ = std::move(lines);
+        lyrics_loading_ = false;
+        lyrics_since_ = env_.now();
+        ++lyrics_serial_;
+        env_.redraw();
+    }
+
+    void Playback::reset_lyric_candidate() {
+        const Track *cur = current();
+        if (!cur) {
+            return;
+        }
+        lyric_cand_source_.clear();
+        lyric_cand_track_.clear();
+        if (env_.store) {
+            env_.store->set_lyric_candidate(*cur, {}, {});
+        }
+        drop_lyrics();
+        start_lyrics(*cur);
+        env_.redraw();
     }
 
     void Playback::publish() {
@@ -930,7 +1035,19 @@ namespace lyren {
                 }
             }
             s.album = t->album;
-            s.art = cover_url(t->cover, 512);
+            if (t->cover.starts_with("subsonic://")) {
+                const auto dir = paths::cache_dir() / "covers";
+                for (int px : {480, 240, 150}) {
+                    const auto path = dir / crypto::md5_hex(std::format("{}?px={}", t->cover, px));
+                    std::error_code ec;
+                    if (std::filesystem::exists(path, ec)) {
+                        s.art = paths::file_uri(path);
+                        break;
+                    }
+                }
+            } else {
+                s.art = cover_url(t->cover, 512);
+            }
             s.url = t->source == Source::local ? paths::file_uri(t->id) : share_url(*t);
             s.length = timeline().duration();
             s.can_play = true;
@@ -1072,6 +1189,16 @@ namespace lyren {
         env_.loop.cancel(std::exchange(lyrics_reveal_timer_, 0));
         lyrics_task_ = {};
         lyrics_id_ = current() ? key(*current()) : std::string();
+        if (const Track *cur = current(); cur && env_.store) {
+            auto pref = env_.store->lyric_pref(*cur);
+            lyric_offset_ms_ = pref.offset_ms;
+            lyric_cand_source_ = std::move(pref.cand_source_id);
+            lyric_cand_track_ = std::move(pref.cand_track_id);
+        } else {
+            lyric_offset_ms_ = 0;
+            lyric_cand_source_.clear();
+            lyric_cand_track_.clear();
+        }
         lyrics_.clear();
         has_translation_ = has_romanization_ = false;
         lyrics_loading_ = current() != nullptr;
@@ -1101,7 +1228,7 @@ namespace lyren {
         fetching_ = true;
         // The old stream's window no longer applies until the new one arrives.
         trial_ = false, clip_start_ = 0, highlight_from_ = highlight_to_ = 0;
-        stream_level_.clear();
+        stream_spec_ = {};
         fallback_source_.reset();
         last_pos_ = at;
         pending_song_seek_.reset();
@@ -1193,7 +1320,7 @@ namespace lyren {
         fetching_ = false;
         clip_start_ = s.trial_start;
         trial_ = s.trial;
-        stream_level_ = std::move(s.level);
+        stream_spec_ = {.level = std::move(s.level), .format = std::move(s.format), .bitrate = s.bitrate, .sample_rate = s.sample_rate, .bit_depth = s.bit_depth};
         highlight_from_ = s.highlight_from, highlight_to_ = s.highlight_to;
         track_gain_ = s.gain, track_peak_ = s.peak;
         const double at = pending_song_seek_ ? timeline().to_file(*pending_song_seek_) : last_pos_;
@@ -1256,7 +1383,7 @@ namespace lyren {
         prefetch_ = {};
         clip_start_ = s.trial_start;
         trial_ = s.trial;
-        stream_level_ = std::move(s.level);
+        stream_spec_ = {.level = std::move(s.level), .format = std::move(s.format), .bitrate = s.bitrate, .sample_rate = s.sample_rate, .bit_depth = s.bit_depth};
         fallback_source_.reset();
         highlight_from_ = s.highlight_from;
         highlight_to_ = s.highlight_to;
@@ -1365,6 +1492,12 @@ namespace lyren {
         const uint64_t request = ++lyrics_serial_;
         lyrics_id_ = key(t);
         lyrics_loading_ = true;
+        if (env_.store) {
+            auto pref = env_.store->lyric_pref(t);
+            lyric_offset_ms_ = pref.offset_ms;
+            lyric_cand_source_ = std::move(pref.cand_source_id);
+            lyric_cand_track_ = std::move(pref.cand_track_id);
+        }
         auto publish = [this](std::vector<LyricLine> lines, bool reset_since = true) {
             has_translation_ = lyren::has_translation(lines);
             has_romanization_ = lyren::has_romanization(lines);
@@ -1376,6 +1509,26 @@ namespace lyren {
             ++lyrics_serial_;
             env_.redraw();
         };
+        if (!lyric_cand_source_.empty() && !lyric_cand_track_.empty()) {
+            if (Provider *cand_prov = env_.providers.find(lyric_cand_source_)) {
+                Track cand = t;
+                if (const auto sk = parse_source_key(lyric_cand_source_)) {
+                    cand.source = sk->source;
+                    cand.instance = sk->instance;
+                }
+                cand.id = lyric_cand_track_;
+                cand.mid.clear();
+                cand.media.clear();
+                auto cr = co_await cand_prov->lyrics(std::move(cand));
+                if (request != lyrics_serial_) {
+                    co_return;
+                }
+                if (cr && !cr->empty()) {
+                    publish(std::move(*cr));
+                    co_return;
+                }
+            }
+        }
         auto r = co_await env_.provider(t).lyrics(t);
         if (request != lyrics_serial_) {
             co_return;

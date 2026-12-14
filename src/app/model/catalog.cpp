@@ -125,6 +125,18 @@ namespace lyren {
         load_square(std::move(source));
     }
 
+    void Library::set_square_sort(SourceKey source, bool newest) {
+        Shelf &lib = shelf(source);
+        if (lib.square_newest == newest) {
+            return;
+        }
+        lib.square_newest = newest;
+        ++lib.square_gen;
+        lib.square = {};
+        lib.square_since = env_.now();
+        load_square(std::move(source));
+    }
+
     void Library::load_square(SourceKey source, bool prefetch) {
         Shelf &lib = shelf(source);
         // A first page that failed is asked for again; later pages wait for their retry.
@@ -133,11 +145,11 @@ namespace lyren {
         }
         lib.square.loading = true;
         lib.square.error.clear();
-        spawn(fetch_square(std::move(source), lib.square_gen, lib.category.id, lib.square.next_offset, prefetch));
+        spawn(fetch_square(std::move(source), lib.square_gen, lib.category.id, lib.square.next_offset, lib.square_newest, prefetch));
     }
 
-    Task<void> Library::fetch_square(SourceKey source, uint64_t gen, std::string category, int offset, bool prefetch) {
-        auto r = co_await env_.provider(source).square(std::move(category), offset);
+    Task<void> Library::fetch_square(SourceKey source, uint64_t gen, std::string category, int offset, bool newest, bool prefetch) {
+        auto r = co_await env_.provider(source).square(std::move(category), offset, newest);
         Shelf &lib = shelf(source);
         if (gen != lib.square_gen) {
             co_return;
@@ -357,12 +369,38 @@ namespace lyren {
         }
     }
 
+    void Library::set_radio_mode(SourceKey source, int mode_index, bool auto_play) {
+        const auto &modes = env_.provider(source).radio_modes;
+        if (mode_index < 0 || static_cast<size_t>(mode_index) >= modes.size()) {
+            return;
+        }
+        Shelf &lib = shelf(source);
+        if (lib.radio_mode == mode_index && (!lib.radio.empty() || lib.radio_loading)) {
+            return;
+        }
+        lib.radio_mode = mode_index;
+        ++lib.radio_gen;
+        lib.radio.clear();
+        lib.radio_pos = 0;
+        lib.radio_pending = auto_play;
+        lib.radio_error.clear();
+        lib.radio_since = env_.now();
+        env_.redraw();
+        spawn(load_radio(std::move(source)));
+    }
+
     Task<void> Library::load_radio(SourceKey source) {
         Shelf &lib = shelf(source);
         const uint64_t gen = ++lib.radio_gen;
         lib.radio_loading = true;
         lib.radio_error.clear();
-        auto r = co_await env_.provider(source).fm();
+        std::string mode;
+        const auto &modes = env_.provider(source).radio_modes;
+        if (!modes.empty()) {
+            const size_t idx = lib.radio_mode >= 0 && static_cast<size_t>(lib.radio_mode) < modes.size() ? static_cast<size_t>(lib.radio_mode) : 0;
+            mode = std::string(modes[idx].id);
+        }
+        auto r = co_await env_.provider(source).fm(mode);
         if (gen != lib.radio_gen) {
             co_return;
         }

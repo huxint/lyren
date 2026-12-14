@@ -25,6 +25,14 @@ namespace lyren {
         std::vector<LyricLine> lines;
     };
 
+    struct LyricCandidate {
+        Track track;
+        std::vector<LyricLine> lines;
+        bool word_timed = false;
+        bool has_translation = false;
+        bool has_romanization = false;
+    };
+
     // Compact search query for cross-platform lookup ("<title> <primary artist>").
     std::string match_query(const Track &target);
 
@@ -39,5 +47,8 @@ namespace lyren {
 
     // Strictly matches target on other online platforms to fill missing lyrics or upgrade to word-timed lyrics.
     Task<std::optional<FallbackLyrics>> find_fallback_lyrics(Env &env, const Track &target, bool need_word_timing);
+
+    // Searches all online platforms for selectable lyric candidates matching target.
+    Task<std::vector<LyricCandidate>> find_lyric_candidates(Env &env, const Track &target);
 
 } // namespace lyren

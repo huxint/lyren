@@ -151,6 +151,7 @@ namespace lyren {
             });
             if (existing != subsonic_providers_.end()) {
                 shell_.env.providers.add({.source = Source::subsonic, .instance = srv.id, .name = label, .short_name = label, .provider = existing->get()});
+                shell_.accounts.on_provider_updated({Source::subsonic, srv.id}, init_new);
             } else {
                 auto inst = std::make_unique<subsonic::Subsonic>(loop_, http_, srv.id);
                 subsonic::Subsonic *raw = inst.get();
@@ -448,6 +449,17 @@ namespace lyren {
         if (!config_.error.empty()) {
             toast(describe_config_error(config_.error));
         }
+        images_.resolve_url = [this](std::string_view uri, int px) -> std::string {
+            if (const auto parsed = subsonic::parse_cover_uri(uri)) {
+                auto it = std::ranges::find_if(subsonic_providers_, [&](const auto &p) {
+                    return p->instance() == parsed->first;
+                });
+                if (it != subsonic_providers_.end()) {
+                    return (*it)->resolve_cover_url(parsed->second, px);
+                }
+            }
+            return {};
+        };
         shell_.accounts.on_upsert_subsonic = [this](Config::SubsonicServer server) {
             return upsert_subsonic_server(std::move(server));
         };

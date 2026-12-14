@@ -81,12 +81,15 @@ namespace lyren {
             AlbumInfo album;                             // album pages: the details; the tracks are above
             std::shared_ptr<PlaylistInfo> playlist;      // playlist pages: the details; the tracks are above
             std::optional<DailySlot> daily_slot;         // day-cycle stamp (00:00 / 06:00) for daily mix rollover
+            uint64_t cloud_used = 0, cloud_total = 0;    // cloud drive pages: quota in bytes when reported
             bool ordering = false, saving_order = false; // a playlist being put in order by hand
         };
         // An artist's page: the head, songs and albums a page at a time, the introduction (intro holds only its status).
         struct Artist {
             std::optional<ArtistInfo> info;
             bool loading = false;
+            bool newest = false;
+            uint64_t songs_gen = 0;
             std::string error;
             int tab = 0;
             Listing songs, albums, intro;
@@ -243,10 +246,12 @@ namespace lyren {
         // Asks again for an artist whose page did not load.
         void reload_artist();
         void load_artist_tab(int tab, bool retry = false);
+        void set_artist_song_sort(bool newest);
         // Replaces the cached profile on show with a fresh load.
         void reload_profile();
         // The song leaves the daily list at once; the one the service recommends instead takes its place.
         void dislike_daily(std::shared_ptr<TrackList> list, Track track);
+        void remove_cloud_tracks(std::shared_ptr<TrackList> list, std::vector<Track> tracks, uint64_t selection_tag = 0);
         void add_to_playlist(std::vector<Track> tracks, Card playlist, uint64_t selection_tag = 0);
         void move_track(std::shared_ptr<TrackList> list, Card playlist, int from, int to);
         void delete_playlist(Card playlist);

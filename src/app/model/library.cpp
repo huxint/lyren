@@ -122,6 +122,8 @@ namespace lyren {
         // What does not depend on who is signed in stays.
         fresh.categories = std::move(lib.categories);
         fresh.category = std::move(lib.category);
+        fresh.square_newest = lib.square_newest;
+        fresh.radio_mode = lib.radio_mode;
         fresh.release_category = lib.release_category;
         fresh.release_tab = lib.release_tab, fresh.recent_tab = lib.recent_tab;
         fresh.collection_tab = lib.collection_tab, fresh.dislike_tab = lib.dislike_tab;
@@ -469,14 +471,16 @@ namespace lyren {
         }
     }
 
-    Task<void> Library::rename_playlist(Card playlist, std::string name) {
+    Task<void> Library::update_playlist(Card playlist, PlaylistUpdate update) {
         if (!begin_write(playlist)) {
             co_return;
         }
         const SourceKey sk{playlist.source, playlist.instance};
         Shelf &lib = shelf(sk);
         const uint64_t account_gen = lib.account_gen;
-        auto result = co_await env_.provider(sk).rename_playlist(playlist.id, name);
+        const bool name_only = !update.about && !update.hidden;
+        const std::string wanted_name = update.name;
+        auto result = co_await env_.provider(sk).update_playlist(playlist.id, std::move(update));
         if (account_gen != lib.account_gen) {
             co_return;
         }
@@ -491,10 +495,17 @@ namespace lyren {
         auto it = std::ranges::find_if(lib.playlists, [&](const Card &card) {
             return same(card, playlist);
         });
-        if (it != lib.playlists.end() && it->title == name) {
+        if (it != lib.playlists.end() && it->title == wanted_name && result) {
+            if (!name_only) {
+                emit({.kind = Event::Kind::playlists, .source = sk.source, .instance = sk.instance, .playlist = &playlist});
+            }
+            env_.notify(std::string(lyren::tr(name_only ? "Playlist renamed" : "Playlist updated")), "pencil");
+        } else if (it != lib.playlists.end() && it->title == wanted_name && name_only) {
             env_.notify(std::string(lyren::tr("Playlist renamed")), "pencil");
         } else {
-            env_.notify(result ? std::string(lyren::tr("Playlist name was not saved")) : lyren::trf("Could not rename: {}", lyren::tr(result.error())), "triangle-alert", true);
+            env_.notify(result ? std::string(lyren::tr(name_only ? "Playlist name was not saved" : "Playlist changes were not saved"))
+                               : lyren::trf(name_only ? "Could not rename: {}" : "Could not update playlist: {}", lyren::tr(result.error())),
+                        "triangle-alert", true);
         }
     }
 

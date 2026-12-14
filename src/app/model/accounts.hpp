@@ -86,8 +86,9 @@ namespace lyren {
         void test_settings();
         void sign_out(SourceKey source);
         void remove_subsonic(std::string_view id);
-        // Lifecycle hooks for dynamically added/removed multi-instance providers.
+        // Lifecycle hooks for dynamically added/updated/removed multi-instance providers.
         void on_provider_added(const SourceKey &source, bool initialize_now = true);
+        void on_provider_updated(const SourceKey &source, bool initialize_now = false);
         void on_provider_removed(const SourceKey &source, bool erase_credentials = true);
         bool needs_store_recovery() const {
             return store_ == Store::unreadable;
@@ -104,7 +105,7 @@ namespace lyren {
             recovering
         };
         void attach_provider(const SourceKey &source, Provider &provider);
-        void seed_subsonic_defaults(const SourceKey &source, Provider &provider) const;
+        bool sync_subsonic_config(const SourceKey &source, Provider &provider) const;
         Task<void> load_sessions(std::optional<SourceKey> connected = {});
         void restore_sessions(creds::Credentials saved, std::optional<SourceKey> connected);
         void notify_ready();

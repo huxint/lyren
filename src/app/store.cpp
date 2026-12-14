@@ -156,6 +156,9 @@ namespace lyren {
             if (!valid_source(t.source)) {
                 return std::nullopt;
             }
+            if (std::to_underlying(t.entitlement) > std::to_underlying(Entitlement::unplayable)) {
+                t.entitlement = Entitlement::free;
+            }
             return t;
         }
 
@@ -279,7 +282,7 @@ namespace lyren {
         if (Stmt st(db_, "PRAGMA user_version;"); st && st.step_row()) {
             version = st.i32(0);
         }
-        if (version >= 1) {
+        if (version >= 2) {
             return;
         }
         Txn tx(db_);
@@ -366,7 +369,15 @@ namespace lyren {
                 size INTEGER NOT NULL,
                 track_json TEXT NOT NULL
             );
-            PRAGMA user_version = 1;
+            CREATE TABLE IF NOT EXISTS track_lyric_prefs (
+                source_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                offset_ms INTEGER NOT NULL DEFAULT 0,
+                cand_source_id TEXT NOT NULL DEFAULT '',
+                cand_track_id TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (source_id, track_id)
+            ) WITHOUT ROWID;
+            PRAGMA user_version = 2;
         )SQL");
         if (ok) {
             tx.commit();
@@ -1014,6 +1025,56 @@ namespace lyren {
 
     void Store::clear_local_tracks() {
         exec("DELETE FROM local_tracks;");
+    }
+
+    Store::LyricPref Store::lyric_pref(const Track &track) const {
+        LyricPref out;
+        if (!db_ || track.id.empty()) {
+            return out;
+        }
+        const std::string sid = source_id(track.source, track.instance);
+        Stmt st(db_, "SELECT offset_ms, cand_source_id, cand_track_id FROM track_lyric_prefs WHERE source_id = ?1 AND track_id = ?2;");
+        if (st) {
+            st.bind_all(std::string_view(sid), std::string_view(track.id));
+            if (st.step_row()) {
+                out.offset_ms = st.i32(0);
+                out.cand_source_id = st.text(1);
+                out.cand_track_id = st.text(2);
+            }
+        }
+        return out;
+    }
+
+    void Store::set_lyric_offset(const Track &track, int offset_ms) {
+        if (!db_ || track.id.empty()) {
+            return;
+        }
+        const LyricPref cur = lyric_pref(track);
+        const std::string sid = source_id(track.source, track.instance);
+        if (offset_ms == 0 && cur.cand_source_id.empty()) {
+            Stmt del(db_, "DELETE FROM track_lyric_prefs WHERE source_id = ?1 AND track_id = ?2;");
+            del.run(std::string_view(sid), std::string_view(track.id));
+            return;
+        }
+        Stmt up(db_, "INSERT INTO track_lyric_prefs(source_id, track_id, offset_ms, cand_source_id, cand_track_id) VALUES(?1, ?2, ?3, ?4, ?5) "
+                     "ON CONFLICT(source_id, track_id) DO UPDATE SET offset_ms = excluded.offset_ms;");
+        up.run(std::string_view(sid), std::string_view(track.id), offset_ms, std::string_view(cur.cand_source_id), std::string_view(cur.cand_track_id));
+    }
+
+    void Store::set_lyric_candidate(const Track &track, std::string_view cand_source_id, std::string_view cand_track_id) {
+        if (!db_ || track.id.empty()) {
+            return;
+        }
+        const LyricPref cur = lyric_pref(track);
+        const std::string sid = source_id(track.source, track.instance);
+        if (cur.offset_ms == 0 && cand_source_id.empty()) {
+            Stmt del(db_, "DELETE FROM track_lyric_prefs WHERE source_id = ?1 AND track_id = ?2;");
+            del.run(std::string_view(sid), std::string_view(track.id));
+            return;
+        }
+        Stmt up(db_, "INSERT INTO track_lyric_prefs(source_id, track_id, offset_ms, cand_source_id, cand_track_id) VALUES(?1, ?2, ?3, ?4, ?5) "
+                     "ON CONFLICT(source_id, track_id) DO UPDATE SET cand_source_id = excluded.cand_source_id, cand_track_id = excluded.cand_track_id;");
+        up.run(std::string_view(sid), std::string_view(track.id), cur.offset_ms, cand_source_id, cand_track_id);
     }
 
 } // namespace lyren

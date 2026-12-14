@@ -74,23 +74,27 @@ namespace lyren {
         });
     }
 
-    void Accounts::seed_subsonic_defaults(const SourceKey &source, Provider &provider) const {
+    bool Accounts::sync_subsonic_config(const SourceKey &source, Provider &provider) const {
         if (source.source != Source::subsonic) {
-            return;
+            return false;
         }
         auto &s = provider.session();
+        bool changed = false;
         for (const auto &cfg : env_.config.subsonic) {
             if (cfg.id != source.instance) {
                 continue;
             }
-            if (!cfg.url.empty() && lyren::get(s, "url").empty()) {
+            if (!cfg.url.empty() && lyren::get(s, "url") != cfg.url) {
                 s["url"] = cfg.url;
+                changed = true;
             }
-            if (!cfg.username.empty() && lyren::get(s, "username").empty()) {
+            if (!cfg.username.empty() && lyren::get(s, "username") != cfg.username) {
                 s["username"] = cfg.username;
+                changed = true;
             }
             break;
         }
+        return changed;
     }
 
     void Accounts::on_provider_added(const SourceKey &source, bool initialize_now) {
@@ -105,10 +109,24 @@ namespace lyren {
                     p->session() = it->second;
                 }
             }
-            seed_subsonic_defaults(source, *p);
+            sync_subsonic_config(source, *p);
         }
         if (initialize_now && store_ != Store::loading) {
             start_initialize(source);
+        }
+    }
+
+    void Accounts::on_provider_updated(const SourceKey &source, bool initialize_now) {
+        Provider *p = env_.providers.find(source.source, source.instance);
+        if (!p) {
+            return;
+        }
+        const bool changed = sync_subsonic_config(source, *p);
+        if (changed) {
+            save(false);
+            if (initialize_now && store_ != Store::loading) {
+                start_initialize(source);
+            }
         }
     }
 
@@ -141,7 +159,7 @@ namespace lyren {
         if (!connected) {
             for (const auto &entry : env_.providers.entries()) {
                 if (entry.provider) {
-                    seed_subsonic_defaults({entry.source, entry.instance}, *entry.provider);
+                    sync_subsonic_config({entry.source, entry.instance}, *entry.provider);
                     start_initialize({entry.source, entry.instance});
                 }
             }
@@ -174,7 +192,7 @@ namespace lyren {
             if (!live) {
                 entry.provider->session() = credentials_[entry.id];
             }
-            seed_subsonic_defaults(sk, *entry.provider);
+            sync_subsonic_config(sk, *entry.provider);
             if (store_ == Store::loading || !live) {
                 initialize_sources.push_back(sk);
             }

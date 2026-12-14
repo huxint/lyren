@@ -35,6 +35,15 @@ namespace lyren {
         if (!registered(s.source) || !std::ranges::all_of(s.queue, valid_track) || !std::ranges::all_of(s.recent, valid_track)) {
             return std::unexpected("Unknown platform in saved state");
         }
+        auto sanitize_tracks = [](std::vector<Track> &tracks) {
+            for (auto &t : tracks) {
+                if (std::to_underlying(t.entitlement) > std::to_underlying(Entitlement::unplayable)) {
+                    t.entitlement = Entitlement::free;
+                }
+            }
+        };
+        sanitize_tracks(s.queue);
+        sanitize_tracks(s.recent);
         if (std::to_underlying(s.mode) > std::to_underlying(PlayMode::shuffle)) {
             return std::unexpected("Unknown playback mode in saved state");
         }

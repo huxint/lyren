@@ -103,6 +103,12 @@ namespace lyren {
             FileStamp stamp;
         };
 
+        struct LyricPref {
+            int offset_ms = 0;
+            std::string cand_source_id;
+            std::string cand_track_id;
+        };
+
         // Pass ":memory:" for an ephemeral in-memory database (unit and view tests).
         explicit Store(std::filesystem::path path);
         ~Store();
@@ -158,6 +164,11 @@ namespace lyren {
         void load_local_tracks(std::function_ref<void(Track, FileStamp)> add) const;
         bool update_local_tracks(std::span<const LocalTrackCache> changed, std::span<const std::string> removed);
         void clear_local_tracks();
+
+        // Per-track lyric timing offset (ms) and alternate lyric candidate binding.
+        LyricPref lyric_pref(const Track &track) const;
+        void set_lyric_offset(const Track &track, int offset_ms);
+        void set_lyric_candidate(const Track &track, std::string_view cand_source_id, std::string_view cand_track_id);
 
     private:
         void migrate();

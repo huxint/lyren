@@ -5,6 +5,7 @@
 #include <coroutine>
 #include <cstdint>
 #include <inplace_vector>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -301,6 +302,9 @@ namespace lyren {
         };
 
         MatchScore score_against(const NormalizedTarget &target, const Track &candidate, MatchScratch &sc, uint8_t cand_flags) {
+            if (candidate.entitlement == Entitlement::unplayable) {
+                return {};
+            }
             int duration_diff = 0;
             if (target.duration > 0 && candidate.duration > 0) {
                 const uint32_t diff = target.duration > candidate.duration ? target.duration - candidate.duration : candidate.duration - target.duration;
@@ -396,8 +400,10 @@ namespace lyren {
             if (target.duration > 0 && candidate.duration > 0) {
                 score += (6 - duration_diff) * 2;
             }
-            if (!candidate.paid) {
+            if (candidate.entitlement == Entitlement::free) {
                 score += 4;
+            } else if (candidate.entitlement == Entitlement::vip) {
+                score += 2;
             }
             return {.acceptable = true, .score = score, .duration_diff = duration_diff};
         }
@@ -791,6 +797,88 @@ namespace lyren {
                 state.done = true;
             }
         });
+    }
+
+    Task<std::vector<LyricCandidate>> find_lyric_candidates(Env &env, const Track &target) {
+        const std::string query = match_query(target);
+        std::vector<SourceKey> sources;
+        for (const auto &entry : env.providers.entries()) {
+            if (entry.source == Source::local) {
+                continue;
+            }
+            if (entry.source == Source::subsonic && !entry.provider->logged_in()) {
+                continue;
+            }
+            if (!entry.provider->capabilities.supports_search(SearchKind::tracks) && !(entry.source == target.source && entry.instance == target.instance)) {
+                continue;
+            }
+            sources.push_back({entry.source, entry.instance});
+        }
+        const NormalizedTarget norm(target);
+        auto fetch_for_source = [&](SourceKey sk) -> Task<std::vector<LyricCandidate>> {
+            std::vector<LyricCandidate> found;
+            Provider &provider = env.provider(sk.source, sk.instance);
+            std::vector<Track> to_try;
+            if (sk.source == target.source && sk.instance == target.instance && !target.id.empty()) {
+                to_try.push_back(target);
+            }
+            if (!query.empty() && provider.capabilities.supports_search(SearchKind::tracks)) {
+                if (auto res = co_await provider.search(query, SearchKind::tracks, 0, 6); res && !res->tracks.empty()) {
+                    std::vector<std::pair<int, size_t>> ranked;
+                    MatchScratch sc;
+                    for (size_t i = 0; i < res->tracks.size(); ++i) {
+                        if (same(res->tracks[i], target)) {
+                            continue;
+                        }
+                        if (const auto m = score_against(norm, res->tracks[i], sc); m.acceptable && m.score >= 55 && m.duration_diff <= 8) {
+                            ranked.emplace_back(m.score, i);
+                        }
+                    }
+                    std::ranges::stable_sort(ranked, [](const auto &a, const auto &b) {
+                        return a.first > b.first;
+                    });
+                    const size_t cap = to_try.empty() ? 2 : 1;
+                    for (size_t k = 0; k < std::min(ranked.size(), cap); ++k) {
+                        to_try.push_back(std::move(res->tracks[ranked[k].second]));
+                    }
+                }
+            }
+            for (auto &cand : to_try) {
+                auto r = co_await provider.lyrics(cand);
+                if (!r || r->empty()) {
+                    continue;
+                }
+                const bool wt = has_word_timing(*r);
+                const bool tr_has = has_translation(*r);
+                const bool rm_has = has_romanization(*r);
+                found.push_back({.track = std::move(cand), .lines = std::move(*r), .word_timed = wt, .has_translation = tr_has, .has_romanization = rm_has});
+            }
+            co_return found;
+        };
+        std::vector<Task<std::vector<LyricCandidate>>> tasks;
+        tasks.reserve(sources.size());
+        for (const auto &sk : sources) {
+            tasks.push_back(fetch_for_source(sk));
+        }
+        auto batches = co_await when_all(std::move(tasks));
+        std::vector<LyricCandidate> out;
+        for (auto &batch : batches) {
+            out.append_range(std::views::as_rvalue(batch));
+        }
+        std::ranges::stable_sort(out, [&](const LyricCandidate &a, const LyricCandidate &b) {
+            const bool a_self = same(a.track, target);
+            const bool b_self = same(b.track, target);
+            if (a_self != b_self) {
+                return a_self > b_self;
+            }
+            if (a.word_timed != b.word_timed) {
+                return a.word_timed > b.word_timed;
+            }
+            const int aq = (a.has_translation ? 2 : 0) + (a.has_romanization ? 1 : 0);
+            const int bq = (b.has_translation ? 2 : 0) + (b.has_romanization ? 1 : 0);
+            return aq > bq;
+        });
+        co_return out;
     }
 
 } // namespace lyren

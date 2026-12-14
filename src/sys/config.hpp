@@ -122,6 +122,7 @@ namespace lyren {
             std::string play_pause = "Space";
             std::string seek_back = "Left";
             std::string seek_forward = "Right";
+            std::string seek_chorus;
             std::string previous = "Ctrl+Left";
             std::string next = "Ctrl+Right";
             std::string volume_up = "Up";

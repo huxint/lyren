@@ -2380,3 +2380,83 @@ TEST_CASE("Multi-instance Subsonic sources isolate likes, playlists, releases, a
     CHECK(browser.active_key() != key_b);
     CHECK(rig.env.providers.contains(browser.active_key().source, browser.active_key().instance));
 }
+
+TEST_CASE("Store v2 lyric preferences persist per-track timing offsets and custom lyric candidates across tracks") {
+    lyren::test::TempDir dir;
+    const auto db_path = dir.path / "library.db";
+    {
+        Store store(db_path);
+        REQUIRE(store.open());
+        const Track s1 = make_track("s1");
+        store.set_lyric_offset(s1, 1500);
+        store.set_lyric_candidate(s1, "qq", "004Z8Ihr0JIu5s");
+        const auto pref = store.lyric_pref(s1);
+        CHECK(pref.offset_ms == 1500);
+        CHECK(pref.cand_source_id == "qq");
+        CHECK(pref.cand_track_id == "004Z8Ihr0JIu5s");
+    }
+    // Re-open on disk and verify Playback restores offset, shifts line_at(), and loads persisted lyric candidate.
+    Store reopened(db_path);
+    REQUIRE(reopened.open());
+    ModelRig<> rig;
+    rig.env.store = &reopened;
+
+    test::Service qq_srv;
+    qq_srv.on_lyrics = [](Track t) -> Task<Result<std::vector<LyricLine>>> {
+        if (t.id == "004Z8Ihr0JIu5s") {
+            co_return std::vector<LyricLine>{{.time = 5.0, .text = "QQ Early"}, {.time = 10.0, .text = "QQ Chorus"}};
+        }
+        co_return std::vector<LyricLine>{};
+    };
+    rig.env.providers.add({.source = Source::qq, .name = "QQ Music", .short_name = "QQ", .provider = &qq_srv});
+    rig.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return std::vector<LyricLine>{{.time = 5.0, .text = "Default Line"}};
+    };
+    rig.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{
+            .url = "file://" LYREN_TEST_DATA "/tone.opus", .format = "opus", .bitrate = 128, .sample_rate = 48000, .bit_depth = 16, .highlight_from = 0.2, .highlight_to = 0.8};
+    };
+
+    SavedState saved;
+    audio::Player player(rig.env.loop, rig.env.http);
+    Playback playback(rig.env, player, true, saved);
+    const Track s1 = make_track("s1");
+    playback.play({s1}, 0);
+    rig.env.loop.defer([&] {
+        rig.env.loop.quit();
+    });
+    rig.env.loop.run();
+
+    CHECK(playback.lyric_offset_ms() == 1500);
+    CHECK(playback.has_custom_lyric_candidate());
+    REQUIRE(playback.lyrics().size() == 2);
+    CHECK(playback.lyrics()[1].text == "QQ Chorus");
+    // At song_time = 8.6 s, +1.5 s offset reaches 10.1 s -> matches the 10.0 s line.
+    const LyricLine *at_86 = playback.line_at(s1, 8.6);
+    REQUIRE(at_86 != nullptr);
+    CHECK(at_86->text == "QQ Chorus");
+    CHECK(playback.stream_spec().bit_depth == 16);
+    CHECK(playback.seek_chorus());
+
+    playback.reset_lyric_offset();
+    CHECK(playback.lyric_offset_ms() == 0);
+    CHECK(reopened.lyric_pref(s1).offset_ms == 0);
+    playback.reset_lyric_candidate();
+    rig.env.loop.defer([&] {
+        rig.env.loop.quit();
+    });
+    rig.env.loop.run();
+    CHECK_FALSE(playback.has_custom_lyric_candidate());
+    REQUIRE(playback.lyrics().size() == 1);
+    CHECK(playback.lyrics()[0].text == "Default Line");
+    player.stop();
+
+    // Matcher rejects unplayable candidates even when title, artist, and duration match identically.
+    Track target{.id = "1", .title = "Nocturne", .artist = "Jay Chou", .duration = 226, .source = Source::netease};
+    Track blocked = target;
+    blocked.source = Source::qq;
+    blocked.entitlement = Entitlement::unplayable;
+    CHECK_FALSE(score_match(target, blocked).acceptable);
+    blocked.entitlement = Entitlement::free;
+    CHECK(score_match(target, blocked).acceptable);
+}

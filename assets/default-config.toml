@@ -22,7 +22,7 @@ device = "integrated"
 max_fps = 0
 
 [playback]
-# standard | higher | exhigh | lossless | hires. Availability depends on your account.
+# standard | higher | exhigh | lossless | hires | master. Availability depends on your account.
 # The player shows the quality granted by the service.
 quality = "lossless"
 # skip: skip preview-only tracks; play: play the available preview
@@ -121,6 +121,7 @@ single_key = true
 play_pause = "Space"
 seek_back = "Left"
 seek_forward = "Right"
+seek_chorus = ""
 previous = "Ctrl+Left"
 next = "Ctrl+Right"
 volume_up = "Up"

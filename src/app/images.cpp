@@ -585,6 +585,19 @@ namespace lyren {
             }
             return id;
         }
+        if (url.starts_with("subsonic://")) {
+            std::string req_url = resolve_url ? resolve_url(url, static_cast<int>(px)) : std::string{};
+            if (req_url.empty()) {
+                loader_->loop.post([loader = loader_, id] {
+                    if (loader->owner) {
+                        loader->owner->complete_rgba(id, {});
+                    }
+                });
+                return id;
+            }
+            start_rgba_http(id, std::move(req_url), px, false);
+            return id;
+        }
         std::string req_url = cover_url(url, static_cast<int>(px));
         bool upgraded = url.starts_with("http://") && req_url.starts_with("https://");
         if (upgraded && contains_authority(http_only_hosts_, req_url)) {
@@ -727,6 +740,14 @@ namespace lyren {
     }
 
     void Images::start_http_load(Cached &e, CacheKey key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash) {
+        if (url.empty()) {
+            loader_->loop.post([loader = loader_, key = std::move(key), ticket, background] {
+                if (loader->owner) {
+                    loader->owner->complete(key, ticket, background, false, false, {}, -1.f, {}, "Cover unavailable", false);
+                }
+            });
+            return;
+        }
         const uint64_t gen = loader_->disk_gen.load(std::memory_order_acquire);
         e.request = http_.request({.url = std::move(url), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, background, upgraded, dir = cache_dir_,
                                                                                     hash = std::move(hash), gen](net::Response r) mutable {
@@ -834,7 +855,20 @@ namespace lyren {
                 }
                 continue;
             }
-            std::string url = key.variant & whole ? picture_url(key.text, static_cast<int>(tier)) : cover_url(key.text, static_cast<int>(key.variant ? tier : 128));
+            const int req_px = static_cast<int>(key.variant ? tier : 128);
+            if (key.text.starts_with("subsonic://")) {
+                const int sub_px = req_px <= 150 ? 150 : req_px <= 240 ? 240 : 480;
+                std::string hash = cache_dir_.empty() ? std::string{} : crypto::md5_hex(std::format("{}?px={}", key.text, sub_px));
+                std::string resolved = resolve_url ? resolve_url(key.text, sub_px) : std::string{};
+                if (!cache_dir_.empty() && disk_files_.contains(hash)) {
+                    auto path = cache_dir_ / hash;
+                    start_disk_load(std::move(key), ticket, background, false, std::move(resolved), std::move(hash), std::move(path));
+                    continue;
+                }
+                start_http_load(e, std::move(key), ticket, background, false, std::move(resolved), std::move(hash));
+                continue;
+            }
+            std::string url = key.variant & whole ? picture_url(key.text, static_cast<int>(tier)) : cover_url(key.text, req_px);
             bool upgraded = key.text.starts_with("http://") && url.starts_with("https://");
             if (upgraded && (e.plain_http || contains_authority(http_only_hosts_, url))) {
                 url.erase(4, 1);

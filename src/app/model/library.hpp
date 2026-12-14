@@ -64,6 +64,7 @@ namespace lyren {
             Categories categories;
             bool categories_loading = false;
             Category category;
+            bool square_newest = false;
             Listing square;
             uint64_t square_gen = 0;
             double square_since = -10;
@@ -74,6 +75,7 @@ namespace lyren {
             RecentPlays recent_plays;
 
             std::vector<Track> radio;
+            int radio_mode = 0;
             int radio_pos = 0;
             uint64_t radio_gen = 0;
             bool radio_loading = false;
@@ -216,7 +218,7 @@ namespace lyren {
         void finish_write(const Card &playlist);
         Task<bool> refresh_playlists(SourceKey source, uint64_t account_gen);
         Task<void> create_playlist(SourceKey source, std::string name, bool hidden, std::vector<Track> tracks);
-        Task<void> rename_playlist(Card playlist, std::string name);
+        Task<void> update_playlist(Card playlist, PlaylistUpdate update);
         Task<void> delete_playlist(Card playlist);
         // Adds the songs to the playlist or takes them out, then reads it back: the service's list decides the outcome.
         Task<void> edit_playlist(Card playlist, std::vector<Track> tracks, bool add, uint64_t tag = 0);
@@ -231,6 +233,7 @@ namespace lyren {
         Task<void> load_daily_lists(SourceKey source, bool prefetch = true);
         Task<void> load_categories(SourceKey source);
         void set_category(SourceKey source, Category category);
+        void set_square_sort(SourceKey source, bool newest);
         void load_square(SourceKey source, bool prefetch = true);
         void set_release_category(SourceKey source, int category);
         void load_releases(SourceKey source, bool prefetch = true);
@@ -239,6 +242,7 @@ namespace lyren {
         void ensure_recent_plays(SourceKey source);
         Task<void> load_recent_plays(SourceKey source, bool force = false);
         void note_cloud_play(const Track &track, bool settled);
+        void set_radio_mode(SourceKey source, int mode_index, bool auto_play = false);
         Task<void> load_radio(SourceKey source);
         // The radio moves on to its next song, fetching more as the end nears. False while waiting for the next batch.
         bool advance_radio(SourceKey source);
@@ -260,7 +264,7 @@ namespace lyren {
         Task<void> write(SourceKey source, Preference kind, std::string id, uint64_t account_gen);
         void apply_playlists(const SourceKey &source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision, bool prefetch = true);
         Task<void> load_cards(SourceKey source, Listing Shelf::*listing, Task<Result<std::vector<Card>>> request, bool prefetch = true);
-        Task<void> fetch_square(SourceKey source, uint64_t gen, std::string category, int offset, bool prefetch);
+        Task<void> fetch_square(SourceKey source, uint64_t gen, std::string category, int offset, bool newest, bool prefetch);
         Task<void> fetch_releases(SourceKey source, int tab, uint64_t gen, std::string category, int offset, bool prefetch);
 
         Env &env_;
