@@ -116,7 +116,7 @@ TEST_CASE("KuGou search preserves large IDs and advances a short service page") 
     CHECK(page->tracks[0].artist == "甲 / 乙");
     CHECK(page->tracks[0].artist_id == "3520");
     CHECK(page->tracks[0].duration == 269);
-    CHECK(page->tracks[0].paid);
+    CHECK(page->tracks[0].entitlement == Entitlement::vip);
     auto ugc = kugou::parse_search(R"({"error_code":0,"data":{"total":2,"lists":[
         {"FileHash":"abcdefabcdefabcdefabcdefabcdefab","SongName":"翻唱","Singers":[{"id":0,"name":"路人"}],"Duration":180},
         {"FileHash":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","SongName":"无歌手数组","SingerName":"独立音乐人","Singers":[],"Duration":200}
@@ -474,14 +474,14 @@ TEST_CASE("KuGou creates, renames, and deletes playlists with encrypted cloudlis
     REQUIRE(b64_dec);
     CHECK(*b64_dec == R"({"status":1,"error_code":0,"data":{}})");
 
-    REQUIRE(test::run(loop, provider.rename_playlist("account:321", "New")));
+    REQUIRE(test::run(loop, provider.update_playlist("account:321", {.name = "New", .about = "Updated intro"})));
     CHECK(modify_url.contains("p="));
     CHECK(modify_url.contains("key="));
-    CHECK_FALSE(test::run(loop, provider.rename_playlist("account:999", "Missing")));
+    CHECK_FALSE(test::run(loop, provider.update_playlist("account:999", {.name = "Missing"})));
 
     repeated_pages = 1;
     modify_url.clear();
-    CHECK_FALSE(test::run(loop, provider.rename_playlist("account:999", "Missing")));
+    CHECK_FALSE(test::run(loop, provider.update_playlist("account:999", {.name = "Missing"})));
     CHECK(repeated_pages == 3);
     CHECK(modify_url.empty());
 
@@ -962,12 +962,12 @@ TEST_CASE("kugou follows artists, reads profile, ranking, recent plays, cloud dr
 
     auto cloud = test::run(loop, provider.cloud());
     REQUIRE(cloud);
-    REQUIRE(cloud->size() == 1);
-    CHECK(cloud->front().cloud);
-    CHECK(cloud->front().artist == "Artist");
-    CHECK(cloud->front().title == "Cloud Song");
+    REQUIRE(cloud->tracks.size() == 1);
+    CHECK(cloud->tracks.front().cloud);
+    CHECK(cloud->tracks.front().artist == "Artist");
+    CHECK(cloud->tracks.front().title == "Cloud Song");
 
-    auto cloud_stream = test::run(loop, provider.stream(cloud->front(), Quality::lossless));
+    auto cloud_stream = test::run(loop, provider.stream(cloud->tracks.front(), Quality::lossless));
     REQUIRE(cloud_stream);
     CHECK(cloud_stream->url == "https://cdn.example/cloud.flac");
     CHECK(cloud_url_req.contains("bucket=musicclound"));
@@ -976,4 +976,37 @@ TEST_CASE("kugou follows artists, reads profile, ranking, recent plays, cloud dr
     REQUIRE(radar);
     REQUIRE(radar->size() == 1);
     CHECK(radar->front().id == hash_b);
+}
+
+TEST_CASE("KuGou isolates source=2 collected albums from user playlists") {
+    test::Server server([&](std::string_view req) {
+        if (req.contains("/v7/get_all_list")) {
+            return test::ok(R"({"status":1,"error_code":0,"data":{"info":[
+                {"listid":1,"name":"我喜欢","is_def":2,"count":5},
+                {"listid":2,"name":"自建歌单","list_create_userid":42,"source":1,"count":3},
+                {"listid":3,"name":"收藏歌单","list_create_userid":99,"list_create_gid":"collection_3_99_1_0","source":1,"count":8},
+                {"listid":4,"name":"收藏专辑","list_create_userid":0,"list_create_listid":887766,"source":2,"authors":"陈奕迅","pic":"http://imge.kugou.com/stdmusic/{size}/alb.jpg","count":10}
+            ]}})");
+        }
+        return test::ok(R"({"status":1,"error_code":0,"data":{}})");
+    });
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.client.session = {{"userid", "42"}, {"token", "tok"}, {"mid", "mid123"}, {"dfid", "df123"}};
+
+    auto lists = test::run(loop, provider.user_playlists("42"));
+    REQUIRE(lists);
+    CHECK(lists->first.id == "account:1");
+    REQUIRE(lists->second.size() == 2);
+    CHECK(lists->second[0].title == "自建歌单");
+    CHECK(lists->second[1].title == "收藏歌单");
+
+    auto albums = test::run(loop, provider.collected_albums());
+    REQUIRE(albums);
+    REQUIRE(albums->size() == 1);
+    CHECK(albums->front().kind == CardKind::album);
+    CHECK(albums->front().id == "887766");
+    CHECK(albums->front().title == "收藏专辑");
+    CHECK(albums->front().subtitle == "陈奕迅");
 }
