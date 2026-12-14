@@ -39,7 +39,7 @@ TEST_CASE("NetEase new songs preserve legacy metadata and exact resource IDs") {
     CHECK(song.title == "新歌");
     CHECK(song.alias == "译名");
     CHECK(song.duration == 215);
-    CHECK(song.paid);
+    CHECK(song.entitlement == lyren::Entitlement::vip);
     CHECK(song.artist == "甲 / 乙");
     CHECK(song.artist_id == "31");
     CHECK(song.album_id == "42");
@@ -529,4 +529,60 @@ TEST_CASE("NetEase stream parses chorus interval concurrently and radar delegate
     REQUIRE(radar->size() == 1);
     CHECK(radar->front().title == "RadarTrack");
     CHECK_FALSE(radar_req_body.empty());
+}
+
+TEST_CASE("NetEase song credits, entitlement tiers, and cloud quota with deletion") {
+    using namespace lyren;
+    std::string cloud_del_body;
+    test::Server server([&](std::string_view req) {
+        if (req.contains("/song/lyric")) {
+            return test::ok(
+                R"({"code":200,"lrc":{"lyric":"{\"t\":0,\"c\":[{\"tx\":\"作词 : \"},{\"tx\":\"方文山\"}]}\n{\"t\":100,\"c\":[{\"tx\":\"作曲: 周杰伦\"}]}\n[00:05.00]前奏"}})");
+        }
+        if (req.contains("/v1/cloud/get")) {
+            return test::ok(R"({"code":200,"size":104857600,"maxSize":10737418240,"hasMore":false,"data":[
+                {"songId":901,"songName":"Cloud FLAC","artist":"Artist","album":"Bootleg","simpleSong":{"id":901,"name":"Cloud FLAC","dt":210000,"ar":[{"id":1,"name":"Artist"}],"al":{"id":2,"name":"Bootleg"}}}
+            ]})");
+        }
+        if (req.contains("/cloud/del")) {
+            cloud_del_body = std::string(req.substr(req.find("\r\n\r\n") + 4));
+            return test::ok(R"({"code":200})");
+        }
+        if (req.contains("/discovery/new/songs")) {
+            return test::ok(R"({"code":200,"data":[
+                {"id":10,"name":"PaidAlbum","duration":180000,"fee":4},
+                {"id":11,"name":"Blocked","duration":180000,"fee":0,"privilege":{"st":-200,"pl":0}}
+            ]})");
+        }
+        return test::ok(R"({"code":200})");
+    });
+
+    Loop loop;
+    net::Http http;
+    Netease provider(loop, http, server.url());
+    provider.session()["MUSIC_U"] = "test-cookie";
+
+    auto credits = test::run(loop, provider.song_credits({.id = "186016", .source = Source::netease}));
+    REQUIRE(credits);
+    REQUIRE(credits->entries.size() == 2);
+    CHECK(credits->entries[0] == std::pair<std::string, std::string>{"Lyricist", "方文山"});
+    CHECK(credits->entries[1] == std::pair<std::string, std::string>{"Composer", "周杰伦"});
+
+    auto songs = test::run(loop, provider.new_songs("0"));
+    REQUIRE(songs);
+    REQUIRE(songs->size() == 2);
+    CHECK((*songs)[0].entitlement == Entitlement::paid_album);
+    CHECK((*songs)[1].entitlement == Entitlement::unplayable);
+
+    REQUIRE(provider.features.cloud);
+    auto cloud = test::run(loop, provider.features.cloud.list());
+    REQUIRE(cloud);
+    CHECK(cloud->used_bytes == 104857600ULL);
+    CHECK(cloud->total_bytes == 10737418240ULL);
+    REQUIRE(cloud->tracks.size() == 1);
+    CHECK(cloud->tracks[0].cloud);
+
+    REQUIRE(provider.features.cloud.remove);
+    REQUIRE(test::run(loop, provider.features.cloud.remove(cloud->tracks)));
+    CHECK_FALSE(cloud_del_body.empty());
 }

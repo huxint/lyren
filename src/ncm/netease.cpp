@@ -14,6 +14,7 @@
 #include <tuple>
 #include <unordered_map>
 
+#include "core/json.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
 
@@ -33,6 +34,10 @@ namespace lyren::ncm {
             uint64_t id = 0;
             Str name, picUrl;
         };
+        struct NPrivilege {
+            int st = 0, fee = 0, payed = 0;
+            std::optional<bool> cs;
+        };
         // Newer endpoints use ar/al/dt, older ones artists/album/duration.
         struct NSong {
             uint64_t id = 0;
@@ -42,6 +47,7 @@ namespace lyren::ncm {
             uint32_t dt = 0, duration = 0;
             int fee = 0;
             Strs alia, tns, alias, transNames;
+            std::optional<NPrivilege> privilege;
         };
         struct NCreator {
             Str nickname;
@@ -94,7 +100,8 @@ namespace lyren::ncm {
             double start = 0, end = 0;
         };
         struct NUrl {
-            Str url, level;
+            Str url, level, type, encodeType;
+            int32_t br = 0, sr = 0;
             std::optional<NTrial> freeTrialInfo;
             std::optional<float> gain, peak;
         };
@@ -105,8 +112,12 @@ namespace lyren::ncm {
         struct NLyric {
             Str lyric;
         };
+        struct NLyricUser {
+            Str nickname;
+        };
         struct LyricReply {
             std::optional<NLyric> lrc, tlyric, yrc, ytlrc, romalrc, yromalrc;
+            std::optional<NLyricUser> lyricUser, transUser;
         };
 
         struct NTrackId {
@@ -128,6 +139,7 @@ namespace lyren::ncm {
         };
         struct SongsReply {
             std::optional<std::vector<NSong>> songs;
+            std::optional<std::vector<NPrivilege>> privileges;
         };
         struct NAlbumFull {
             Str name, picUrl, description, company;
@@ -136,6 +148,7 @@ namespace lyren::ncm {
         };
         struct AlbumReply {
             std::optional<std::vector<NSong>> songs;
+            std::optional<std::vector<NPrivilege>> privileges;
             std::optional<NAlbumFull> album;
         };
         struct ArtistReply {
@@ -191,6 +204,10 @@ namespace lyren::ncm {
         struct CloudReply {
             std::optional<std::vector<NCloud>> data;
             std::optional<bool> hasMore;
+            glz::raw_json size, maxSize;
+        };
+        struct TrashReply {
+            std::optional<std::vector<NSong>> data, trashSongs;
         };
         struct IdsReply {
             std::optional<std::vector<uint64_t>> ids;
@@ -300,6 +317,7 @@ namespace lyren::ncm {
         struct NProfile {
             uint64_t userId = 0;
             Str nickname, avatarUrl;
+            int32_t vipType = 0;
         };
         struct AccountReply {
             std::optional<NProfile> profile;
@@ -389,7 +407,27 @@ namespace lyren::ncm {
             return canonical_image_url(std::move(url));
         }
 
-        Track track(const NSong &s) {
+        Entitlement entitlement_of(int fee, const std::optional<NPrivilege> &priv) {
+            if (priv) {
+                if (priv->cs.value_or(false)) {
+                    return Entitlement::free;
+                }
+                if (priv->st < 0) {
+                    return Entitlement::unplayable;
+                }
+                const int f = priv->fee ? priv->fee : fee;
+                if (f == 4 && priv->payed == 0) {
+                    return Entitlement::paid_album;
+                }
+                if (f == 1 && priv->payed == 0) {
+                    return Entitlement::vip;
+                }
+                return Entitlement::free;
+            }
+            return fee == 4 ? Entitlement::paid_album : fee == 1 ? Entitlement::vip : Entitlement::free;
+        }
+
+        Track track(const NSong &s, const std::optional<NPrivilege> &ext_priv = {}) {
             Track t{.id = std::to_string(s.id), .title = s.name.value_or("")};
             if (const auto &ar = s.ar ? s.ar : s.artists) {
                 set_track_artists(
@@ -413,18 +451,23 @@ namespace lyren::ncm {
                 }
             }
             t.duration = static_cast<int>((s.dt > 0 ? s.dt : s.duration) / 1000);
-            t.paid = s.fee == 1 || s.fee == 4;
+            const auto &priv = s.privilege ? s.privilege : ext_priv;
+            if (priv && priv->cs.value_or(false)) {
+                t.cloud = true;
+            }
+            t.entitlement = entitlement_of(s.fee, priv);
             return t;
         }
 
-        std::vector<Track> tracks_of(const std::optional<std::vector<NSong>> &songs) {
+        std::vector<Track> tracks_of(const std::optional<std::vector<NSong>> &songs, const std::optional<std::vector<NPrivilege>> &privs = {}) {
             std::vector<Track> out;
             if (!songs) {
                 return out;
             }
             out.reserve(songs->size());
-            for (const auto &s : *songs) {
-                out.push_back(track(s));
+            for (size_t i = 0; i < songs->size(); ++i) {
+                const std::optional<NPrivilege> ep = privs && i < privs->size() ? std::optional<NPrivilege>((*privs)[i]) : std::nullopt;
+                out.push_back(track((*songs)[i], ep));
             }
             return out;
         }
@@ -436,6 +479,7 @@ namespace lyren::ncm {
             c.subtitle = p.updateFrequency.value_or("");
             c.count_kind = p.updateFrequency ? Card::Count::none : Card::Count::songs;
             c.collectable = p.specialType != 5 && p.privacy != 10;
+            c.hidden = p.privacy == 10;
             return c;
         }
 
@@ -587,6 +631,13 @@ namespace lyren::ncm {
                 const auto c = glz::write_json(batch).value();
                 auto r = co_await ok(parse<SongsReply>(co_await client.call("/api/v3/song/detail", std::format(R"("c":{})", glz::write_json(c).value()), Api::weapi)));
                 if (r.songs) {
+                    if (r.privileges) {
+                        for (size_t i = 0; i < r.songs->size() && i < r.privileges->size(); ++i) {
+                            if (!(*r.songs)[i].privilege) {
+                                (*r.songs)[i].privilege = (*r.privileges)[i];
+                            }
+                        }
+                    }
                     songs.append_range(std::views::as_rvalue(*r.songs));
                 }
             }
@@ -618,6 +669,7 @@ namespace lyren::ncm {
             info.collected = p.subscribed;
             info.collectable = p.specialType != 5 && p.privacy != 10;
             info.commentable = p.privacy != 10;
+            info.hidden = p.privacy == 10;
             return info;
         }
     } // namespace
@@ -626,15 +678,19 @@ namespace lyren::ncm {
     : client(loop, http, std::move(base_url)) {
         capabilities = {.toplists = true,
                         .square = true,
+                        .square_sort = true,
                         .radio = true,
                         .radio_dislike = true,
                         .similar = true,
                         .artist_intro = true,
+                        .artist_song_sort = true,
+                        .song_credits = true,
                         .library = true,
                         .likes = true,
                         .playlist_edit = true,
                         .playlist_order = true,
                         .private_playlists = true,
+                        .playlist_about = true,
                         .collect_playlists = true,
                         .collect_albums = true,
                         .follow_artists = true,
@@ -670,8 +726,19 @@ namespace lyren::ncm {
         features.reporting.play = [this](std::string id, std::string source, int seconds) {
             return report_play(std::move(id), std::move(source), seconds);
         };
-        features.cloud = [this] {
+        radio_modes = {{"DEFAULT", "Personal"},       {"FAMILIAR", "Familiar"},          {"EXPLORE", "Explore"},       {"SCENE:FOCUS", "Focus"},
+                       {"SCENE:EXERCISE", "Workout"}, {"SCENE:NIGHT_EMO", "Late night"}, {"SCENE:SLEEP_HELP", "Sleep"}};
+        features.exclusions.list = [this](DislikeKind kind) {
+            return dislikes(kind);
+        };
+        features.exclusions.set = [this](Dislike item, bool on) {
+            return set_dislike(std::move(item), on);
+        };
+        features.cloud.list = [this] {
             return cloud();
+        };
+        features.cloud.remove = [this](std::span<const Track> tracks) {
+            return remove_cloud(tracks);
         };
         features.recent_plays = [this] {
             return recent_plays();
@@ -686,6 +753,9 @@ namespace lyren::ncm {
 
     Task<Result<void>> Netease::initialize() {
         client.ensure_fingerprint();
+        if (client.logged_in()) {
+            (void)co_await client.call("/api/login/token/refresh", "", Api::weapi, net::Retry::never);
+        }
         co_return Result<void>{};
     }
 
@@ -770,7 +840,7 @@ namespace lyren::ncm {
     }
 
     Task<Result<Stream>> Netease::stream(Track t, Quality quality) {
-        static constexpr std::array levels = {"standard", "higher", "exhigh", "lossless", "hires"};
+        static constexpr std::array levels = {"standard", "higher", "exhigh", "lossless", "hires", "jymaster"};
         // Cloud-drive uploads only resolve through the older endpoint.
         std::vector<Task<Reply>> tasks;
         tasks.reserve(2);
@@ -791,6 +861,9 @@ namespace lyren::ncm {
             const NUrl &u = r.data->front();
             Stream out{.url = https(*u.url),
                        .level = u.level.value_or(""),
+                       .format = ascii_lower(u.type.value_or(u.encodeType.value_or(""))),
+                       .bitrate = u.br > 0 ? u.br / 1000 : 0,
+                       .sample_rate = u.sr,
                        .trial_start = u.freeTrialInfo ? u.freeTrialInfo->start : 0,
                        .gain = u.gain.value_or(0.f),
                        .peak = u.peak.value_or(0.f),
@@ -938,7 +1011,10 @@ namespace lyren::ncm {
             co_return std::unexpected("NetEase Music session expired; scan again to sign in");
         }
         co_return std::move(r).transform([](const AccountReply &r) {
-            return Account{.id = std::to_string(r.profile->userId), .name = r.profile->nickname.value_or(""), .avatar = https(r.profile->avatarUrl.value_or(""))};
+            return Account{.id = std::to_string(r.profile->userId),
+                           .name = r.profile->nickname.value_or(""),
+                           .avatar = https(r.profile->avatarUrl.value_or("")),
+                           .vip = r.profile->vipType > 0};
         });
     }
 
@@ -1072,8 +1148,14 @@ namespace lyren::ncm {
         });
     }
 
-    Task<Result<std::vector<Track>>> Netease::fm() {
-        co_return parse<FmReply>(co_await client.call("/api/v1/radio/get", "", Api::weapi)).transform([&](auto r) -> std::vector<Track> {
+    Task<Result<std::vector<Track>>> Netease::fm(std::string_view mode) {
+        std::string fields;
+        if (mode.starts_with("SCENE:")) {
+            fields = std::format(R"("mode":"SCENE_RCMD","subMode":"{}")", mode.substr(6));
+        } else if (!mode.empty() && mode != "DEFAULT") {
+            fields = std::format(R"("mode":"{}")", mode);
+        }
+        co_return parse<FmReply>(co_await client.call("/api/v1/radio/get", fields, fields.empty() ? Api::weapi : Api::eapi)).transform([&](auto r) -> std::vector<Track> {
             return tracks_of(r.data);
         });
     }
@@ -1082,22 +1164,89 @@ namespace lyren::ncm {
         co_return done(co_await client.call("/api/radio/trash/add", std::format(R"("songId":{},"alg":"RT","time":25)", track.id), Api::weapi, net::Retry::never));
     }
 
-    Task<Result<std::vector<Track>>> Netease::cloud() {
-        std::vector<Track> out;
+    Task<Result<std::vector<Dislike>>> Netease::dislikes(DislikeKind kind) {
+        if (kind != DislikeKind::song) {
+            co_return std::vector<Dislike>{};
+        }
+        auto r = co_await ok(parse<TrashReply>(co_await client.call("/api/v1/radio/trash/get", R"("addTime":-1,"limit":500)")));
+        std::vector<Dislike> out;
+        const auto &songs = r.data ? r.data : r.trashSongs;
+        if (songs) {
+            out.reserve(songs->size());
+            for (const auto &s : *songs) {
+                if (!s.id) {
+                    continue;
+                }
+                const auto &al = s.al ? s.al : s.album;
+                out.push_back({.id = std::to_string(s.id),
+                               .name = s.name.value_or(""),
+                               .cover = al ? https(al->picUrl.value_or("")) : std::string{},
+                               .source = Source::netease,
+                               .kind = DislikeKind::song});
+            }
+        }
+        co_return out;
+    }
+
+    Task<Result<void>> Netease::set_dislike(Dislike item, bool on) {
+        if (item.kind != DislikeKind::song) {
+            co_return std::unexpected("NetEase Music supports song exclusions only");
+        }
+        if (on) {
+            co_return co_await fm_trash(Track{.id = std::move(item.id), .source = Source::netease});
+        }
+        co_return done(co_await client.call("/api/v1/radio/trash/del", std::format(R"("songIds":"[{}]")", item.id), Api::eapi, net::Retry::never));
+    }
+
+    Task<Result<CloudPage>> Netease::cloud() {
+        auto parse_raw_u64 = [](std::string_view raw) -> uint64_t {
+            raw = trim(raw);
+            if (raw.size() >= 2 && raw.front() == '"' && raw.back() == '"') {
+                raw = raw.substr(1, raw.size() - 2);
+            }
+            uint64_t v = 0;
+            const auto [ptr, ec] = std::from_chars(raw.data(), raw.data() + raw.size(), v);
+            return ec == std::errc{} && ptr == raw.data() + raw.size() ? v : 0;
+        };
+        CloudPage out;
         bool more = true;
         for (int offset = 0, page = 0; more && page < 100; offset += 500, ++page) {
             auto r = co_await ok(parse<CloudReply>(co_await client.call("/api/v1/cloud/get", std::format(R"("limit":500,"offset":{})", offset), Api::weapi)));
+            if (page == 0) {
+                out.used_bytes = parse_raw_u64(r.size.str);
+                out.total_bytes = parse_raw_u64(r.maxSize.str);
+            }
             if (r.data) {
                 for (const auto &c : *r.data) {
                     if (c.simpleSong) {
-                        out.push_back(track(*c.simpleSong));
-                        out.back().cloud = true;
+                        out.tracks.push_back(track(*c.simpleSong));
+                        out.tracks.back().cloud = true;
+                        out.tracks.back().entitlement = Entitlement::free;
                     }
                 }
             }
             more = r.hasMore.value_or(false) && r.data && !r.data->empty();
         }
         co_return out;
+    }
+
+    Task<Result<void>> Netease::remove_cloud(std::span<const Track> tracks) {
+        std::string ids;
+        for (const auto &t : tracks) {
+            if (t.id.empty() || !std::ranges::all_of(t.id, [](unsigned char c) {
+                    return std::isdigit(c);
+                })) {
+                continue;
+            }
+            if (!ids.empty()) {
+                ids.push_back(',');
+            }
+            ids.append(t.id);
+        }
+        if (ids.empty()) {
+            co_return Result<void>{};
+        }
+        co_return done(co_await client.call("/api/cloud/del", std::format(R"("songIds":[{}])", ids), Api::weapi, net::Retry::never));
     }
 
     Result<PlaylistPage> parse_user_playlists(const Reply &reply, std::string_view uid, bool own) {
@@ -1175,14 +1324,14 @@ namespace lyren::ncm {
         });
     }
 
-    Task<Result<Batch>> Netease::square(std::string category, int offset) {
+    Task<Result<Batch>> Netease::square(std::string category, int offset, bool newest) {
         if (category.empty()) {
             category = "\u5168\u90e8";
         }
-        co_return parse<SquareReply>(
-            co_await client.call("/api/playlist/list",
-                                 std::format(R"("cat":{},"order":"hot","limit":50,"offset":{},"total":true)", glz::write_json(glz::escape_bytes_t{category}).value(), offset),
-                                 Api::weapi))
+        co_return parse<SquareReply>(co_await client.call("/api/playlist/list",
+                                                          std::format(R"("cat":{},"order":"{}","limit":50,"offset":{},"total":true)",
+                                                                      glz::write_json(glz::escape_bytes_t{category}).value(), newest ? "new" : "hot", offset),
+                                                          Api::weapi))
             .transform([&](auto r) -> Batch {
                 Batch out{.total = static_cast<int>(r.total), .next_offset = offset + 50 < r.total ? offset + 50 : -1};
                 if (r.playlists) {
@@ -1216,9 +1365,10 @@ namespace lyren::ncm {
         co_return out;
     }
 
-    Task<Result<Batch>> Netease::artist_songs(std::string id, int offset) {
+    Task<Result<Batch>> Netease::artist_songs(std::string id, int offset, bool newest) {
         co_return parse<ArtistSongsReply>(
-            co_await client.call("/api/v1/artist/songs", std::format(R"("id":{},"private_cloud":"true","work_type":1,"order":"hot","offset":{},"limit":100)", id, offset)))
+            co_await client.call("/api/v1/artist/songs",
+                                 std::format(R"("id":{},"private_cloud":"true","work_type":1,"order":"{}","offset":{},"limit":100)", id, newest ? "time" : "hot", offset)))
             .transform([&](auto r) -> Batch {
                 return Batch{.tracks = tracks_of(r.songs), .total = static_cast<int>(r.total), .next_offset = offset + 100 < r.total ? offset + 100 : -1};
             });
@@ -1256,8 +1406,9 @@ namespace lyren::ncm {
 
     Task<Result<AlbumInfo>> Netease::album(std::string id) {
         auto r = co_await ok(parse<AlbumReply>(co_await client.call("/api/v1/album/" + id, "", Api::weapi)));
-        AlbumInfo out{.thread = id, .tracks = tracks_of(r.songs)};
+        AlbumInfo out{.id = id, .thread = id, .tracks = tracks_of(r.songs, r.privileges)};
         if (const auto &a = r.album) {
+            out.title = a->name.value_or("");
             out.artist = names(a->artists);
             if (a->artists && !a->artists->empty()) {
                 out.artist_id = std::to_string(a->artists->front().id);
@@ -1269,6 +1420,7 @@ namespace lyren::ncm {
             out.about = trimmed(a->description);
             // Album tracks often come without a cover of their own.
             std::string cover = https(a->picUrl.value_or(""));
+            out.cover = cover;
             for (auto &t : out.tracks) {
                 if (t.cover.empty()) {
                     t.cover = cover;
@@ -1343,9 +1495,91 @@ namespace lyren::ncm {
             });
     }
 
-    Task<Result<void>> Netease::rename_playlist(std::string id, std::string name) {
-        co_return done(co_await client.call("/api/playlist/update/name", std::format(R"("id":"{}","name":{})", id, glz::write_json(glz::escape_bytes_t{name}).value()), Api::eapi,
-                                            net::Retry::never));
+    Task<Result<void>> Netease::update_playlist(std::string id, PlaylistUpdate update) {
+        co_await ok(done(co_await client.call("/api/playlist/update/name", std::format(R"("id":"{}","name":{})", id, glz::write_json(glz::escape_bytes_t{update.name}).value()),
+                                              Api::eapi, net::Retry::never)));
+        if (update.about) {
+            co_await ok(
+                done(co_await client.call("/api/playlist/desc/update", std::format(R"("id":"{}","desc":{})", id, glz::write_json(glz::escape_bytes_t{*update.about}).value()),
+                                          Api::eapi, net::Retry::never)));
+        }
+        if (update.hidden && !*update.hidden) {
+            (void)co_await client.call("/api/playlist/update/privacy", std::format(R"("id":{},"privacy":0)", id), Api::eapi, net::Retry::never);
+        }
+        co_return Result<void>{};
+    }
+
+    Task<Result<SongCredits>> Netease::song_credits(Track t) {
+        SongCredits out;
+        auto lrc_res = parse<LyricReply>(co_await client.call("/api/song/lyric/v1", std::format(R"("id":{},"cp":false,"tv":0,"lv":0,"rv":0,"kv":0,"yv":0,"ytv":0,"yrv":0)", t.id)));
+        if (lrc_res) {
+            const std::string_view raw = lrc_res->lrc && lrc_res->lrc->lyric ? std::string_view(*lrc_res->lrc->lyric) : std::string_view{};
+            for (size_t pos = 0; pos < raw.size();) {
+                const size_t nl = raw.find('\n', pos);
+                std::string_view line = trim(raw.substr(pos, nl == raw.npos ? raw.npos : nl - pos));
+                pos = nl == raw.npos ? raw.size() : nl + 1;
+                if (line.empty()) {
+                    continue;
+                }
+                if (line.starts_with('{')) {
+                    json::Value obj;
+                    if (!json::read_lax(obj, line)) {
+                        continue;
+                    }
+                    std::string joined;
+                    for (const auto &seg : json::array(json::field(obj, "c"))) {
+                        joined += json::text_view(json::field(seg, "tx"));
+                    }
+                    if (const auto colon = joined.find(':'); colon != joined.npos) {
+                        const auto role = normalize_credit_role(trim(std::string_view(joined).substr(0, colon)));
+                        const auto val = trim(std::string_view(joined).substr(colon + 1));
+                        if (!role.empty() && !val.empty()) {
+                            out.entries.emplace_back(std::string(role), std::string(val));
+                        }
+                    } else if (const auto fcolon = joined.find("："); fcolon != joined.npos) {
+                        const auto role = normalize_credit_role(trim(std::string_view(joined).substr(0, fcolon)));
+                        const auto val = trim(std::string_view(joined).substr(fcolon + 3));
+                        if (!role.empty() && !val.empty()) {
+                            out.entries.emplace_back(std::string(role), std::string(val));
+                        }
+                    }
+                    continue;
+                }
+                if (line.starts_with('[')) {
+                    const size_t rb = line.find(']');
+                    if (rb == line.npos) {
+                        continue;
+                    }
+                    line = trim(line.substr(rb + 1));
+                }
+                // Stop scanning plain LRC once past early credit lines.
+                if (out.entries.size() >= 12) {
+                    break;
+                }
+                size_t sep = line.find(" : ");
+                size_t sep_len = 3;
+                if (sep == line.npos) {
+                    sep = line.find("：");
+                    sep_len = 3;
+                }
+                if (sep != line.npos && sep <= 24) {
+                    const auto role = normalize_credit_role(trim(line.substr(0, sep)));
+                    const auto val = trim(line.substr(sep + sep_len));
+                    if (!role.empty() && !val.empty()) {
+                        out.entries.emplace_back(std::string(role), std::string(val));
+                    }
+                } else if (!out.entries.empty()) {
+                    break;
+                }
+            }
+            if (lrc_res->lyricUser && lrc_res->lyricUser->nickname && !lrc_res->lyricUser->nickname->empty()) {
+                out.entries.emplace_back("Lyrics contributor", *lrc_res->lyricUser->nickname);
+            }
+            if (lrc_res->transUser && lrc_res->transUser->nickname && !lrc_res->transUser->nickname->empty()) {
+                out.entries.emplace_back("Translation contributor", *lrc_res->transUser->nickname);
+            }
+        }
+        co_return out;
     }
 
     Task<Result<void>> Netease::delete_playlist(std::string id) {

@@ -42,6 +42,7 @@ namespace lyren::ncm {
         Task<Result<Batch>> search(std::string query, SearchKind kind, int offset, int limit) override;
         Task<Result<std::vector<std::string>>> search_suggest(std::string query) override;
         Task<Result<Track>> track_detail(std::string id) override;
+        Task<Result<SongCredits>> song_credits(Track track) override;
         Task<Result<Stream>> stream(Track track, Quality quality) override;
         Task<Result<std::vector<LyricLine>>> lyrics(Track track) override;
         Task<Result<std::vector<Track>>> tracks(Card card) override;
@@ -69,19 +70,22 @@ namespace lyren::ncm {
         Task<Result<std::vector<Track>>> radar();
         // The account's recent plays on every device.
         Task<Result<std::vector<Track>>> recent_plays();
-        Task<Result<std::vector<Track>>> fm() override;
+        Task<Result<std::vector<Track>>> fm(std::string_view mode = {}) override;
         Task<Result<void>> fm_trash(Track track) override;
-        Task<Result<std::vector<Track>>> cloud();
+        Task<Result<CloudPage>> cloud();
+        Task<Result<void>> remove_cloud(std::span<const Track> tracks);
+        Task<Result<std::vector<Dislike>>> dislikes(DislikeKind kind);
+        Task<Result<void>> set_dislike(Dislike item, bool on);
         // The "liked songs" playlist, then the created and collected ones.
         Task<Result<std::pair<Card, std::vector<Card>>>> user_playlists(std::string uid) override;
         Task<Result<std::vector<std::string>>> liked_ids(std::string uid) override;
         Task<Result<void>> like(Track track, bool on) override;
 
         Task<Result<Categories>> categories() override;
-        Task<Result<Batch>> square(std::string category, int offset) override;
+        Task<Result<Batch>> square(std::string category, int offset, bool newest = false) override;
 
         Task<Result<ArtistInfo>> artist(std::string id) override;
-        Task<Result<Batch>> artist_songs(std::string id, int offset) override;
+        Task<Result<Batch>> artist_songs(std::string id, int offset, bool newest = false) override;
         Task<Result<Batch>> artist_albums(std::string id, int offset) override;
         Task<Result<std::vector<std::pair<std::string, std::string>>>> artist_intro(std::string id) override;
         Task<Result<AlbumInfo>> album(std::string id) override;
@@ -91,7 +95,7 @@ namespace lyren::ncm {
         Task<Result<std::vector<Card>>> followed_artists() override;
 
         Task<Result<Card>> create_playlist(std::string name, bool hidden) override;
-        Task<Result<void>> rename_playlist(std::string id, std::string name) override;
+        Task<Result<void>> update_playlist(std::string id, PlaylistUpdate update) override;
         Task<Result<void>> delete_playlist(std::string id) override;
         using Provider::edit_playlist;
         Task<Result<void>> edit_playlist(std::string id, std::vector<Track> tracks, bool add) override;
