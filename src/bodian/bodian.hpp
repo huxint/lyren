@@ -47,13 +47,13 @@ namespace lyren::bodian {
         Task<Result<std::vector<Card>>> daily_playlists();
         Task<Result<std::vector<Track>>> radar();
         Task<Result<std::vector<Card>>> toplists() override;
-        Task<Result<std::vector<Track>>> fm() override;
+        Task<Result<std::vector<Track>>> fm(std::string_view mode = {}) override;
         Task<Result<std::vector<Track>>> new_songs(std::string area) override;
         Task<Result<Categories>> categories() override;
-        Task<Result<Batch>> square(std::string category, int offset) override;
+        Task<Result<Batch>> square(std::string category, int offset, bool newest = false) override;
         Task<Result<AlbumInfo>> album(std::string id) override;
         Task<Result<ArtistInfo>> artist(std::string id) override;
-        Task<Result<Batch>> artist_songs(std::string id, int offset) override;
+        Task<Result<Batch>> artist_songs(std::string id, int offset, bool newest = false) override;
         Task<Result<Batch>> artist_albums(std::string id, int offset) override;
         Task<Result<std::vector<std::pair<std::string, std::string>>>> artist_intro(std::string id) override;
 
@@ -67,7 +67,7 @@ namespace lyren::bodian {
         Task<Result<std::vector<Card>>> collected_albums() override;
         Task<Result<std::vector<Card>>> followed_artists() override;
         Task<Result<Card>> create_playlist(std::string name, bool hidden) override;
-        Task<Result<void>> rename_playlist(std::string id, std::string name) override;
+        Task<Result<void>> update_playlist(std::string id, PlaylistUpdate update) override;
         Task<Result<void>> delete_playlist(std::string id) override;
         using Provider::edit_playlist;
         Task<Result<void>> edit_playlist(std::string id, std::vector<Track> tracks, bool add) override;

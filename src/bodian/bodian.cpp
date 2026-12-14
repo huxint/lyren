@@ -178,11 +178,16 @@ namespace lyren::bodian {
         struct CommentUser {
             Str nickname, headImg;
         };
+        struct ParentComment {
+            Str content, nickname;
+            std::optional<CommentUser> userInfo;
+        };
         struct SongComment {
             uint64_t id = 0, uid = 0;
             std::optional<uint64_t> parentId;
-            Str nickname, headImg, content, imgUrl, createTime, publishTime;
+            Str nickname, headImg, content, replyContent, imgUrl, createTime, publishTime;
             std::optional<CommentUser> userInfo, replyUserInfo;
+            std::optional<ParentComment> replyComment, parentComment;
             int likeCount = 0, replyCount = 0, like = 0;
         };
         struct Comments {
@@ -336,7 +341,9 @@ namespace lyren::bodian {
                       .cover = take(song.albumPic, song.albumPic120),
                       .duration = static_cast<uint32_t>(std::clamp<int64_t>(song.duration, 0, UINT32_MAX)),
                       .source = Source::bodian,
-                      .paid = song.isPay != 0 || song.bodianPayAlbum != 0};
+                      .entitlement = song.bodianPayAlbum != 0 ? Entitlement::paid_album
+                                     : song.isPay != 0        ? Entitlement::vip
+                                                              : Entitlement::free};
             if (song.artists && !song.artists->empty()) {
                 const std::string prev_id = std::move(out.artist_id);
                 out.artist.clear();
@@ -384,7 +391,8 @@ namespace lyren::bodian {
                     .count_kind = playlist.musicCount || playlist.musicnum ? Card::Count::songs : Card::Count::none,
                     .owned = owned,
                     .commentable = false,
-                    .collectable = !owned && playlist.isPrivate == 0};
+                    .collectable = !owned && playlist.isPrivate == 0,
+                    .hidden = owned ? std::optional<bool>(playlist.isPrivate != 0) : std::nullopt};
         }
 
         Card album_card(Album &&album) {
@@ -537,7 +545,7 @@ namespace lyren::bodian {
 
         std::string quality_name(std::string_view format, int bitrate) {
             if (format == "flac") {
-                return "lossless";
+                return bitrate >= 3000 ? "hires" : "lossless";
             }
             return bitrate >= 256 ? "exhigh" : bitrate >= 160 ? "higher" : "standard";
         }
@@ -547,24 +555,36 @@ namespace lyren::bodian {
         }
 
         Result<std::string> audio_spec(const Song &song, Quality quality) {
-            const int wanted = std::to_underlying(quality);
+            const int wanted = std::min(4, static_cast<int>(std::to_underlying(quality)));
             const Audio *selected = nullptr;
             int best = -1;
             uint64_t best_bitrate = 0;
             if (song.audios) {
                 for (const auto &audio : *song.audios) {
-                    const auto level = view(audio.level);
-                    const auto format = view(audio.format);
-                    const int rank = format == "flac" && level == "ff" ? 3 : format != "mp3" ? -1 : level == "p" ? 2 : level == "h" ? 1 : level == "s" ? 0 : -1;
-                    if (rank < 0 || !audio.bitrate) {
+                    if (!audio.bitrate) {
                         continue;
                     }
                     const auto bitrate = id_number(*audio.bitrate);
                     if (!bitrate) {
                         continue;
                     }
+                    const auto level = view(audio.level);
+                    const auto format = view(audio.format);
+                    int rank = -1;
+                    if (format == "flac") {
+                        if (level == "hr" || *bitrate >= 3000) {
+                            rank = 4;
+                        } else if (level == "ff") {
+                            rank = 3;
+                        }
+                    } else if (format == "mp3") {
+                        rank = level == "p" ? 2 : level == "h" ? 1 : level == "s" ? 0 : -1;
+                    }
+                    if (rank < 0) {
+                        continue;
+                    }
                     // Prefer the highest tier within the request, then the lowest available upgrade.
-                    const int score = rank <= wanted ? 4 + rank : 3 - rank;
+                    const int score = rank <= wanted ? 5 + rank : 4 - rank;
                     if (score > best || (score == best && *bitrate > best_bitrate)) {
                         selected = &audio;
                         best = score;
@@ -607,7 +627,13 @@ namespace lyren::bodian {
             if (!audio_url(url) || trial.start < 0 || trial.end < trial.start) {
                 return std::unexpected("Could not parse server response");
             }
-            return Stream{.url = std::move(url), .level = quality_name(view(trial.format), trial.br), .trial_start = static_cast<double>(trial.start), .trial = true};
+            std::string fmt = take(trial.format);
+            return Stream{.url = std::move(url),
+                          .level = quality_name(fmt, trial.br),
+                          .format = std::move(fmt),
+                          .bitrate = std::max(0, trial.br),
+                          .trial_start = static_cast<double>(trial.start),
+                          .trial = true};
         }
 
     } // namespace
@@ -636,7 +662,8 @@ namespace lyren::bodian {
             if (!audio_url(url)) {
                 return std::unexpected("This song is unavailable (membership or licensing restriction)");
             }
-            return Stream{.url = std::move(url), .level = quality_name(view(data.format), data.bitrate)};
+            std::string fmt = take(data.format);
+            return Stream{.url = std::move(url), .level = quality_name(fmt, data.bitrate), .format = std::move(fmt), .bitrate = std::max(0, data.bitrate)};
         });
     }
 
@@ -658,6 +685,7 @@ namespace lyren::bodian {
         capabilities.search[4] = true;
         capabilities.toplists = capabilities.square = capabilities.radio = capabilities.artist_intro = true;
         capabilities.library = capabilities.likes = capabilities.playlist_edit = capabilities.private_playlists = true;
+        capabilities.playlist_about = capabilities.playlist_privacy_edit = true;
         capabilities.collect_playlists = capabilities.collect_albums = capabilities.follow_artists = true;
         capabilities.comments = {true, false, false};
         capabilities.comment_sort = capabilities.comment_replies = capabilities.comment_likes = capabilities.comment_post = true;
@@ -843,6 +871,20 @@ namespace lyren::bodian {
             info.count = std::max(0, detail->musicCount ? detail->musicCount : detail->musicnum);
             info.commentable = false;
             info.collectable = !card.owned && detail->isPrivate == 0;
+            if (card.owned) {
+                info.hidden = detail->isPrivate != 0;
+            }
+        }
+        if (logged_in() && !card.owned && info.collectable.value_or(false)) {
+            auto state = parse<CollectStates>(
+                co_await client.call({.path = "service/collect/multipleState", .query = {{"source", "4"}, {"sourceIds", std::to_string(id.id)}}, .sign = true}));
+            if (state && state->result) {
+                for (const auto &item : *state->result) {
+                    if (item.id == id.id) {
+                        info.collected = item.collect;
+                    }
+                }
+            }
         }
         info.tracks = std::move(songs);
         info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
@@ -930,9 +972,16 @@ namespace lyren::bodian {
         tasks.push_back(client.call({.path = "service/home/module", .query = {{"moduleId", "12"}}}));
         auto replies = co_await when_all(std::move(tasks));
         std::vector<Card> out;
+        std::string first_error;
         for (size_t idx = 0; idx < replies.size(); ++idx) {
             auto data = parse<ModuleData<Group>>(replies[idx]);
-            if (!data || !data->songList) {
+            if (!data) {
+                if (first_error.empty()) {
+                    first_error = data.error();
+                }
+                continue;
+            }
+            if (!data->songList) {
                 continue;
             }
             for (size_t i = 0; i < data->songList->size(); ++i) {
@@ -951,6 +1000,9 @@ namespace lyren::bodian {
                                .cover = std::move(cover),
                                .commentable = false});
             }
+        }
+        if (out.empty() && !first_error.empty()) {
+            co_return std::unexpected(std::move(first_error));
         }
         co_return out;
     }
@@ -986,7 +1038,7 @@ namespace lyren::bodian {
         });
     }
 
-    Task<Result<std::vector<Track>>> Bodian::fm() {
+    Task<Result<std::vector<Track>>> Bodian::fm(std::string_view) {
         auto reply = co_await client.call({.path = "service/home/module", .query = {{"moduleId", "3"}}});
         co_return parse<ModuleData<Group>>(reply).transform([](auto data) {
             return tracks_of(std::move(data.musicList));
@@ -1022,7 +1074,7 @@ namespace lyren::bodian {
         });
     }
 
-    Task<Result<Batch>> Bodian::square(std::string category, int offset) {
+    Task<Result<Batch>> Bodian::square(std::string category, int offset, bool) {
         if (category.empty()) {
             co_return (co_await recommended_playlists()).transform([](std::vector<Card> cards) {
                 const int total = static_cast<int>(cards.size());
@@ -1035,7 +1087,7 @@ namespace lyren::bodian {
         });
     }
 
-    Task<Result<Batch>> Bodian::artist_songs(std::string id, int offset) {
+    Task<Result<Batch>> Bodian::artist_songs(std::string id, int offset, bool) {
         co_return co_await track_page(client, "service/artist/music/" + id, {}, offset, 100);
     }
 
@@ -1082,7 +1134,11 @@ namespace lyren::bodian {
         }
         auto songs = co_await ok(co_await all_tracks(client, "service/album/music/" + id));
         auto &album = *data.albumInfo;
-        AlbumInfo out{.artist = take(album.artist),
+        std::string canonical_id = album.albumId ? std::to_string(album.albumId) : (album.id ? std::to_string(album.id) : id);
+        AlbumInfo out{.id = std::move(canonical_id),
+                      .title = take(album.name),
+                      .cover = take(album.pic),
+                      .artist = take(album.artist),
                       .artist_id = album.artistId ? std::to_string(album.artistId) : "",
                       .date = take(album.showtime),
                       .about = take(album.info),
@@ -1167,7 +1223,7 @@ namespace lyren::bodian {
             co_return std::unexpected("Sign in to continue");
         }
         auto user = co_await ok(co_await profile(client.get("uid")));
-        co_return Account{.id = std::move(user.id), .name = std::move(user.name), .avatar = std::move(user.avatar)};
+        co_return Account{.id = std::move(user.id), .name = std::move(user.name), .avatar = std::move(user.avatar), .vip = user.vip};
     }
 
     Task<Result<Profile>> Bodian::profile(std::string uid) {
@@ -1414,11 +1470,11 @@ namespace lyren::bodian {
             if (!data.id) {
                 return std::unexpected("Could not parse server response");
             }
-            return Card{.source = Source::bodian, .id = "5:" + std::to_string(data.id), .title = std::move(name), .owned = true, .commentable = false};
+            return Card{.source = Source::bodian, .id = "5:" + std::to_string(data.id), .title = std::move(name), .owned = true, .commentable = false, .hidden = hidden};
         });
     }
 
-    Task<Result<void>> Bodian::rename_playlist(std::string id, std::string name) {
+    Task<Result<void>> Bodian::update_playlist(std::string id, PlaylistUpdate update) {
         auto pid = co_await ok(playlist_id(id));
         auto detail = co_await ok(
             parse<Playlist>(co_await client.call({.path = std::format("service/playlist/info/{}", pid.id), .query = {{"source", std::to_string(pid.source)}}, .sign = true})));
@@ -1428,7 +1484,12 @@ namespace lyren::bodian {
                 categories.push_back(category.id);
             }
         }
-        auto body = glz::write_json(glz::obj{"id", pid.id, "name", name, "description", view(detail.description), "pic", view(detail.pic), "categoryList", categories}).value();
+        const std::string_view desc = update.about ? std::string_view(*update.about) : view(detail.description);
+        std::string body =
+            update.hidden
+                ? glz::write_json(glz::obj{"id", pid.id, "name", update.name, "description", desc, "pic", view(detail.pic), "categoryList", categories, "private", *update.hidden})
+                      .value()
+                : glz::write_json(glz::obj{"id", pid.id, "name", update.name, "description", desc, "pic", view(detail.pic), "categoryList", categories}).value();
         co_return write_result(co_await client.call({.path = "service/playlist", .body = std::move(body), .method = "PUT", .sign = true}));
     }
 
@@ -1467,13 +1528,26 @@ namespace lyren::bodian {
                 if (comment.parentId && *comment.parentId) {
                     id = std::to_string(*comment.parentId) + ':' + id;
                 }
+                std::string reply_text = take(comment.replyContent);
+                std::string reply_user = comment.replyUserInfo ? take(comment.replyUserInfo->nickname) : "";
+                for (auto *parent : {&comment.replyComment, &comment.parentComment}) {
+                    if (*parent) {
+                        if (reply_text.empty()) {
+                            reply_text = take((*parent)->content);
+                        }
+                        if (reply_user.empty()) {
+                            reply_user = (*parent)->userInfo ? take((*parent)->nickname, (*parent)->userInfo->nickname) : take((*parent)->nickname);
+                        }
+                    }
+                }
                 out.comments.push_back({.id = std::move(id),
                                         .user_id = comment.uid ? std::to_string(comment.uid) : "",
                                         .user = comment.userInfo ? take(comment.nickname, comment.userInfo->nickname) : take(comment.nickname),
                                         .avatar = comment.userInfo ? take(comment.headImg, comment.userInfo->headImg) : take(comment.headImg),
                                         .text = take(comment.content),
                                         .time = take(comment.createTime, comment.publishTime),
-                                        .reply_user = comment.replyUserInfo ? take(comment.replyUserInfo->nickname) : "",
+                                        .reply_user = std::move(reply_user),
+                                        .reply = std::move(reply_text),
                                         .image = take(comment.imgUrl),
                                         .likes = std::max(0, comment.likeCount),
                                         .replies = std::max(0, comment.replyCount),

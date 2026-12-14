@@ -355,7 +355,7 @@ TEST_CASE("Bodian playlist edits preserve metadata and never replay an uncertain
         net::Http http;
         bodian::Bodian provider(loop, http, server.url() + '/');
         provider.session() = {{"uid", "42"}, {"token", "session"}, {"devid", "device"}};
-        result = run(loop, provider.rename_playlist("5:9", "新名字"));
+        result = run(loop, provider.update_playlist("5:9", {.name = "新名字"}));
     }
     CHECK_FALSE(result);
     REQUIRE(requests.size() == 2);
@@ -625,4 +625,45 @@ TEST_CASE("bodian daily recommendations, radar, artist follow state, and profile
     auto prof = run(loop, provider.profile("42"));
     REQUIRE(prof);
     CHECK(prof->days > 1000);
+}
+
+TEST_CASE("Bodian selects clear Hi-Res FLAC streams and updates playlist privacy and description") {
+    std::string put_body;
+    std::string audio_req;
+    test::Server server([&](std::string_view req) {
+        if (req.starts_with("GET /service/playlist/info/9?")) {
+            return test::ok(R"({"code":200,"data":{"id":9,"name":"原名","description":"原简介","pic":"https://img/p.jpg","categories":[]}})");
+        }
+        if (req.starts_with("PUT /service/playlist?")) {
+            put_body = body(req);
+            return test::ok(R"({"code":200,"data":{}})");
+        }
+        if (req.starts_with("GET /service/music/info?")) {
+            return test::ok(
+                R"({"code":200,"data":{"id":77,"name":"HiRes","audios":[{"level":"hr","format":"flac","bitrate":"3200"},{"level":"ff","format":"flac","bitrate":"1000"}],"payInfo":{"freeSign":"ok"}}})");
+        }
+        if (req.starts_with("GET /play/music/v2/checkRight?")) {
+            return test::ok(R"({"code":200,"data":{"status":4}})");
+        }
+        if (req.starts_with("GET /play/music/v2/audioUrl?")) {
+            audio_req = body(req);
+            return test::ok(R"({"code":200,"data":{"audioUrl":"https://cdn.example/hr.flac","format":"flac","bitrate":3200}})");
+        }
+        return test::ok(R"({"code":200,"data":{}})");
+    });
+    Loop loop;
+    net::Http http;
+    bodian::Bodian provider(loop, http, server.url() + '/');
+    provider.session() = {{"uid", "42"}, {"token", "tok"}, {"devid", "dev"}};
+
+    REQUIRE(run(loop, provider.update_playlist("5:9", {.name = "夜间", .about = "新简介", .hidden = true})));
+    CHECK(put_body.contains(R"("description":"新简介")"));
+    CHECK(put_body.contains(R"("private":true)"));
+
+    auto hr = run(loop, provider.stream({.id = "77", .source = Source::bodian}, Quality::hires));
+    REQUIRE(hr);
+    CHECK(audio_req.contains(R"("br":"3200kflac")"));
+    CHECK(hr->level == "hires");
+    CHECK(hr->format == "flac");
+    CHECK(hr->bitrate == 3200);
 }
