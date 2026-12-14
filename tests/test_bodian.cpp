@@ -564,3 +564,65 @@ TEST_CASE("Bodian user search, discover FM, new songs, and chart playlist metada
     CHECK(chart->count == 1);
     REQUIRE(chart->tracks.size() == 1);
 }
+
+TEST_CASE("bodian daily recommendations, radar, artist follow state, and profile age") {
+    test::Server server([](std::string_view req) -> std::string {
+        if (req.starts_with("GET /service/home/module?moduleId=1&")) {
+            return test::ok(R"({"code":200,"data":{"songList":[
+                {"id":0,"title":"潮趣日推","passRecName":"","songs":[{"id":1,"name":"Fallback","artist":"A","albumPic":"https://img/0.jpg","duration":180}]},
+                {"id":1,"title":"新歌大赏","passRecName":"new","songs":[{"id":2,"name":"B","artist":"B","albumPic":"https://img/1.jpg","duration":200}]}
+            ]}})");
+        }
+        if (req.starts_with("GET /service/home/module?moduleId=12&")) {
+            return test::ok(
+                R"({"code":200,"data":{"songList":[{"id":0,"title":"华文流行","passRecName":"0_15","songs":[{"id":3,"name":"C","artist":"C","albumPic":"https://img/2.jpg","duration":190}]}]}})");
+        }
+        if (req.starts_with("GET /service/home/aiPlaylistDetail?")) {
+            return test::ok(R"({"code":200,"data":{"musicList":[{"id":10,"name":"Daily Track","artist":"Singer","duration":210}]}})");
+        }
+        if (req.starts_with("GET /service/home/module?moduleId=10&")) {
+            return test::ok(R"({"code":200,"data":{"musicList":[{"id":20,"name":"Radar Track","artist":"Singer","duration":220}]}})");
+        }
+        if (req.starts_with("GET /service/artist/336?")) {
+            return test::ok(R"({"code":200,"data":{"artistInfo":{"id":336,"name":"Jay","musicCnt":200,"albumCnt":15}}})");
+        }
+        if (req.starts_with("GET /service/collect/multipleState?") && req.contains("source=7")) {
+            return test::ok(R"({"code":200,"data":{"result":[{"id":336,"collect":true}]}})");
+        }
+        if (req.starts_with("GET /ucenter/users/pub/42?")) {
+            return test::ok(R"({"code":200,"data":{"userInfo":{"nickname":"User","headImg":"https://img/u.jpg","createTime":"2020-01-01 00:00:00"}}})");
+        }
+        return test::ok(R"({"code":500,"msg":"unexpected"})");
+    });
+    Loop loop;
+    net::Http http;
+    bodian::Bodian provider(loop, http, server.url() + '/');
+    provider.client.session = {{"uid", "42"}, {"token", "tok"}, {"devid", "dev"}};
+
+    REQUIRE(provider.features.daily.songs);
+    auto daily = run(loop, provider.features.daily.songs());
+    REQUIRE(daily);
+    REQUIRE(daily->size() == 1);
+    CHECK(daily->front().id == "10");
+
+    REQUIRE(provider.features.daily.playlists);
+    auto playlists = run(loop, provider.features.daily.playlists());
+    REQUIRE(playlists);
+    REQUIRE(playlists->size() == 2);
+    CHECK((*playlists)[0].title == "新歌大赏");
+    CHECK((*playlists)[1].id == "ai:0:0_15");
+
+    REQUIRE(provider.features.radar);
+    auto radar = run(loop, provider.features.radar());
+    REQUIRE(radar);
+    REQUIRE(radar->size() == 1);
+    CHECK(radar->front().id == "20");
+
+    auto art = run(loop, provider.artist("336"));
+    REQUIRE(art);
+    CHECK(art->followed == std::optional<bool>{true});
+
+    auto prof = run(loop, provider.profile("42"));
+    REQUIRE(prof);
+    CHECK(prof->days > 1000);
+}

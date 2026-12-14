@@ -43,6 +43,9 @@ namespace lyren::bodian {
         Task<Result<std::vector<Track>>> tracks(Card card) override;
         Task<Result<PlaylistInfo>> playlist(Card card) override;
         Task<Result<std::vector<Card>>> recommended_playlists() override;
+        Task<Result<std::vector<Track>>> daily_songs();
+        Task<Result<std::vector<Card>>> daily_playlists();
+        Task<Result<std::vector<Track>>> radar();
         Task<Result<std::vector<Card>>> toplists() override;
         Task<Result<std::vector<Track>>> fm() override;
         Task<Result<std::vector<Track>>> new_songs(std::string area) override;

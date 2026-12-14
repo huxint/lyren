@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <format>
 #include <iterator>
@@ -128,7 +129,7 @@ namespace lyren::bodian {
             Str nickname, headImg;
         };
         struct SearchUserInfo {
-            Str nickname, headImg, description, bgImg, ipCity;
+            Str nickname, headImg, description, bgImg, ipCity, createTime;
             std::optional<int> isVip;
         };
         struct SearchUser {
@@ -665,6 +666,15 @@ namespace lyren::bodian {
         radio_title = "For You";
         release_categories[0] = {{"17", "All"}, {"104", "Chinese"}, {"22", "Western"}, {"184", "Korea"}};
         reload_after_edit = true;
+        features.daily.songs = [this] {
+            return daily_songs();
+        };
+        features.daily.playlists = [this] {
+            return daily_playlists();
+        };
+        features.radar = [this] {
+            return radar();
+        };
     }
 
     Task<Result<void>> Bodian::initialize() {
@@ -899,6 +909,60 @@ namespace lyren::bodian {
         co_return out;
     }
 
+    Task<Result<std::vector<Track>>> Bodian::daily_songs() {
+        auto data = co_await ok(parse<ModuleData<Group>>(co_await client.call({.path = "service/home/module", .query = {{"moduleId", "1"}}})));
+        if (!data.songList || data.songList->empty()) {
+            co_return std::vector<Track>{};
+        }
+        const auto &first = data.songList->front();
+        auto detail =
+            co_await client.call({.path = "service/home/aiPlaylistDetail", .query = {{"index", std::to_string(first.id)}, {"passRecName", first.passRecName.value_or("")}}});
+        if (auto parsed = parse<ModuleData<Group>>(detail); parsed && parsed->musicList && !parsed->musicList->empty()) {
+            co_return tracks_of(std::move(parsed->musicList));
+        }
+        co_return tracks_of(std::move(data.songList->front().songs));
+    }
+
+    Task<Result<std::vector<Card>>> Bodian::daily_playlists() {
+        std::vector<Task<Reply>> tasks;
+        tasks.reserve(2);
+        tasks.push_back(client.call({.path = "service/home/module", .query = {{"moduleId", "1"}}}));
+        tasks.push_back(client.call({.path = "service/home/module", .query = {{"moduleId", "12"}}}));
+        auto replies = co_await when_all(std::move(tasks));
+        std::vector<Card> out;
+        for (size_t idx = 0; idx < replies.size(); ++idx) {
+            auto data = parse<ModuleData<Group>>(replies[idx]);
+            if (!data || !data->songList) {
+                continue;
+            }
+            for (size_t i = 0; i < data->songList->size(); ++i) {
+                // Skip module 1's first slot ("潮趣日推") which backs daily_songs().
+                if (idx == 0 && i == 0) {
+                    continue;
+                }
+                auto &group = (*data->songList)[i];
+                std::string cover;
+                if (group.songs && !group.songs->empty()) {
+                    cover = take(group.songs->front().albumPic, group.songs->front().albumPic120);
+                }
+                out.push_back({.source = Source::bodian,
+                               .id = std::format("ai:{}:{}", group.id, group.passRecName.value_or("")),
+                               .title = group.title.value_or(group.passRecName.value_or("")),
+                               .cover = std::move(cover),
+                               .commentable = false});
+            }
+        }
+        co_return out;
+    }
+
+    Task<Result<std::vector<Track>>> Bodian::radar() {
+        auto reply = co_await client.call({.path = "service/home/module", .query = {{"moduleId", "10"}}});
+        if (auto data = parse<ModuleData<Group>>(reply); data && data->musicList && !data->musicList->empty()) {
+            co_return tracks_of(std::move(data->musicList));
+        }
+        co_return co_await fm();
+    }
+
     Task<Result<std::vector<Card>>> Bodian::toplists() {
         co_return parse<std::vector<BangSection>>(co_await client.call({.path = "service/home/bangNew"})).transform([](auto sections) {
             std::vector<Card> out;
@@ -996,8 +1060,19 @@ namespace lyren::bodian {
             co_return std::unexpected("Could not parse server response");
         }
         auto &artist = *data.artistInfo;
-        co_return ArtistInfo{
+        ArtistInfo out{
             .name = take(artist.name), .alias = take(artist.aliasName), .avatar = take(artist.pic), .songs = std::max(0, artist.musicCnt), .albums = std::max(0, artist.albumCnt)};
+        if (logged_in()) {
+            auto state = parse<CollectStates>(co_await client.call({.path = "service/collect/multipleState", .query = {{"source", "7"}, {"sourceIds", id}}, .sign = true}));
+            if (state && state->result) {
+                for (const auto &item : *state->result) {
+                    if (std::to_string(item.id) == id) {
+                        out.followed = item.collect;
+                    }
+                }
+            }
+        }
+        co_return out;
     }
 
     Task<Result<AlbumInfo>> Bodian::album(std::string id) {
@@ -1106,6 +1181,22 @@ namespace lyren::bodian {
             out.location = strip_ip_prefix(take(u.userInfo->ipCity));
             if (u.userInfo->isVip && *u.userInfo->isVip > 0) {
                 out.vip = true;
+            }
+            if (u.userInfo->createTime && u.userInfo->createTime->size() >= 10) {
+                const std::string_view ct = *u.userInfo->createTime;
+                int y = 0;
+                unsigned m = 0, d = 0;
+                if (std::from_chars(ct.data(), ct.data() + 4, y).ec == std::errc{} && ct[4] == '-' && std::from_chars(ct.data() + 5, ct.data() + 7, m).ec == std::errc{} &&
+                    ct[7] == '-' && std::from_chars(ct.data() + 8, ct.data() + 10, d).ec == std::errc{}) {
+                    const std::chrono::year_month_day ymd{std::chrono::year{y}, std::chrono::month{m}, std::chrono::day{d}};
+                    if (ymd.ok()) {
+                        const auto today = std::chrono::floor<std::chrono::days>(std::chrono::system_clock::now());
+                        const auto diff = (today - std::chrono::sys_days{ymd}).count();
+                        if (diff >= 0) {
+                            out.days = static_cast<int>(diff);
+                        }
+                    }
+                }
             }
         }
         if (out.name.empty()) {
