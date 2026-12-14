@@ -858,3 +858,122 @@ TEST_CASE("KuGou handles stream chorus, FM/similar/author bio, comments write, p
     REQUIRE(test::run(loop, provider.features.exclusions.set({.id = std::string(hash_b), .name = "Lin - B", .source = Source::kugou, .kind = DislikeKind::song}, false)));
     CHECK(edit_excl_body.contains(R"("action":"delete")"));
 }
+
+TEST_CASE("kugou follows artists, reads profile, ranking, recent plays, cloud drive, and radar") {
+    constexpr std::string_view hash_a = "0123456789ABCDEF0123456789ABCDEF";
+    constexpr std::string_view hash_b = "FEDCBA9876543210FEDCBA9876543210";
+    std::string follow_req, upload_req, cloud_url_req;
+    test::Server server([&](std::string_view req) -> std::string {
+        if (req.starts_with("POST /followservice/v3/follow_singer") || req.starts_with("POST /followservice/v3/unfollow_singer")) {
+            follow_req = std::string(req);
+            return test::ok(R"({"status":1,"errcode":0,"data":{}})");
+        }
+        if (req.starts_with("POST /v4/follow_list")) {
+            return test::ok(R"({"status":1,"errcode":0,"data":{"lists":[
+                {"singerid":3060,"nickname":"Joker Xue","pic":"https://img.example/s1.jpg"},
+                {"singerid":0,"nickname":"Regular User","pic":"https://img.example/u1.jpg"}
+            ]}})");
+        }
+        if (req.starts_with("POST /v3/get_my_info")) {
+            return test::ok(
+                R"({"status":1,"errcode":0,"data":{"nickname":"Listener","pic":"https://img.example/me.jpg","bg_pic":"https://img.example/bg.jpg","descri":"Bio text","follows":11,"fans":3,"vip_type":6,"reg_time":"1700000000"}})");
+        }
+        if (req.starts_with("POST /v2/get_list")) {
+            return test::ok(std::format(R"({{"status":1,"errcode":0,"data":{{"lists":[
+                {{"hash":"{}","pc":40}},
+                {{"hash":"{}","pc":10}}
+            ]}}}})",
+                                        hash_a, hash_b));
+        }
+        if (req.starts_with("POST /playhistory/v1/get_songs")) {
+            return test::ok(std::format(R"({{"status":1,"errcode":0,"data":{{"songs":[{{"info":{{"hash":"{}"}}}}]}}}})", hash_a));
+        }
+        if (req.starts_with("POST /playhistory/v1/upload_songs")) {
+            upload_req = std::string(req);
+            return test::ok(R"({"status":1,"errcode":0,"data":{}})");
+        }
+        if (req.starts_with("POST /v1/get_list")) {
+            return test::ok(std::format(
+                R"({{"status":1,"errcode":0,"data":{{"list_count":1,"list":[{{"hash":"{}","audio_id":11,"album_audio_id":22,"name":"Artist - Cloud Song","timelen":215000}}]}}}})",
+                hash_b));
+        }
+        if (req.starts_with("GET /bsstrackercdngz/v2/query_musicclound_url")) {
+            cloud_url_req = std::string(req);
+            return test::ok(R"({"status":1,"errcode":0,"data":{"url":"https://cdn.example/cloud.flac"}})");
+        }
+        if (req.starts_with("POST /everydayrec.service/everyday_style_recommend")) {
+            return test::ok(std::format(R"({{"status":1,"errcode":0,"data":{{"song_list":[{{"hash":"{}"}}]}}}})", hash_b));
+        }
+        if (req.starts_with("POST /v3/album_audio/audio")) {
+            return test::ok(std::format(
+                R"({{"status":1,"errcode":0,"data":[
+                    {{"songname":"Song A","author_name":"Alpha","album_info":{{"album_name":"Album A","album_id":101}},"base":{{"album_audio_id":5001}},"audio_info":{{"hash":"{}","audio_id":1001,"timelength":210000}}}},
+                    {{"songname":"Song B","author_name":"Beta","album_info":{{"album_name":"Album B","album_id":102}},"base":{{"album_audio_id":5002}},"audio_info":{{"hash":"{}","audio_id":1002,"timelength":180000}}}}
+                ]}})",
+                hash_a, hash_b));
+        }
+        return test::ok(R"({"status":0,"errcode":404})");
+    });
+
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.client.session = {{"userid", "42"}, {"token", "tok"}, {"mid", "mid123"}, {"dfid", "df123"}};
+
+    REQUIRE(test::run(loop, provider.follow("3060", true)));
+    CHECK(follow_req.starts_with("POST /followservice/v3/follow_singer"));
+    CHECK(follow_req.contains(R"("singerid":3060)"));
+    CHECK(follow_req.contains(R"("params":")"));
+    REQUIRE(test::run(loop, provider.follow("3060", false)));
+    CHECK(follow_req.starts_with("POST /followservice/v3/unfollow_singer"));
+
+    auto artists = test::run(loop, provider.followed_artists());
+    REQUIRE(artists);
+    REQUIRE(artists->size() == 1);
+    CHECK(artists->front().id == "3060");
+    CHECK(artists->front().title == "Joker Xue");
+
+    auto prof = test::run(loop, provider.profile("42"));
+    REQUIRE(prof);
+    CHECK(prof->name == "Listener");
+    CHECK(prof->follows == 11);
+    CHECK(prof->fans == 3);
+    CHECK(prof->vip);
+    CHECK(prof->days > 0);
+    CHECK_FALSE(test::run(loop, provider.profile("999")).has_value());
+
+    auto rank = test::run(loop, provider.ranking("42", true));
+    REQUIRE(rank);
+    REQUIRE(rank->tracks.size() == 2);
+    CHECK(rank->tracks[0].title == "Song A");
+    CHECK(rank->plays == std::vector<int>{40, 10});
+    CHECK(rank->scores == std::vector<int>{100, 25});
+
+    auto recent = test::run(loop, provider.recent_plays());
+    REQUIRE(recent);
+    REQUIRE(recent->size() == 1);
+    CHECK(recent->front().id == hash_a);
+
+    test::run(loop, [&]() -> Task<int> {
+        co_await provider.report_play(std::string(hash_a), "", 60);
+        co_return 0;
+    }());
+    CHECK(upload_req.contains(R"("mxid":5001)"));
+
+    auto cloud = test::run(loop, provider.cloud());
+    REQUIRE(cloud);
+    REQUIRE(cloud->size() == 1);
+    CHECK(cloud->front().cloud);
+    CHECK(cloud->front().artist == "Artist");
+    CHECK(cloud->front().title == "Cloud Song");
+
+    auto cloud_stream = test::run(loop, provider.stream(cloud->front(), Quality::lossless));
+    REQUIRE(cloud_stream);
+    CHECK(cloud_stream->url == "https://cdn.example/cloud.flac");
+    CHECK(cloud_url_req.contains("bucket=musicclound"));
+
+    auto radar = test::run(loop, provider.radar());
+    REQUIRE(radar);
+    REQUIRE(radar->size() == 1);
+    CHECK(radar->front().id == hash_b);
+}

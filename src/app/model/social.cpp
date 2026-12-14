@@ -197,8 +197,8 @@ namespace lyren {
         if (!self && caps.profile_playlists) {
             spawn(load_playlists(page));
         }
-        // A platform without listener pages still has the account's name and picture.
-        if (!caps.profiles) {
+        // A platform without public listener pages may still supply detailed profile info for the signed-in account.
+        if (!caps.profiles && !self) {
             page->loading = false;
             page->info = Profile{.id = who.id, .name = who.title, .avatar = who.cover};
             co_return;
@@ -216,6 +216,8 @@ namespace lyren {
             }
             env_.prefetch(r->avatar, 256);
             page->info = std::move(*r);
+        } else if (!caps.profiles) {
+            page->info = Profile{.id = who.id, .name = who.title, .avatar = who.cover};
         } else {
             page->error = r.error();
         }

@@ -61,6 +61,8 @@ namespace lyren::kugou {
         Task<Result<std::pair<Card, std::vector<Card>>>> user_playlists(std::string uid) override;
         Task<Result<std::vector<std::string>>> liked_ids(std::string uid) override;
         Task<Result<void>> like(Track track, bool on) override;
+        Task<Result<void>> follow(std::string artist, bool on) override;
+        Task<Result<std::vector<Card>>> followed_artists() override;
         Task<Result<std::vector<Card>>> collected_playlists() override;
         Task<Result<void>> collect_playlist(std::string id, bool on) override;
         Task<Result<void>> reorder_playlist(std::string id, std::vector<Track> tracks) override;
@@ -69,7 +71,13 @@ namespace lyren::kugou {
         Task<Result<void>> delete_playlist(std::string id) override;
         using Provider::edit_playlist;
         Task<Result<void>> edit_playlist(std::string id, std::vector<Track> tracks, bool add) override;
+        Task<Result<Profile>> profile(std::string uid) override;
+        Task<Result<Ranking>> ranking(std::string uid, bool all_time) override;
         Task<Result<std::vector<Track>>> daily_songs();
+        Task<Result<std::vector<Track>>> radar();
+        Task<Result<std::vector<Track>>> recent_plays();
+        Task<Result<std::vector<Track>>> cloud();
+        Task<void> report_play(std::string id, std::string source, int seconds);
         Task<Result<std::vector<Dislike>>> dislikes(DislikeKind kind);
         Task<Result<void>> set_dislike(Dislike item, bool on);
 
@@ -96,6 +104,7 @@ namespace lyren::kugou {
         Task<Result<std::vector<Track>>> metadata(std::span<const std::string> hashes, uint64_t album_id = 0);
         Task<Result<Batch>> song_page(std::string url, Params query, int offset, int limit, std::string album_id = {});
         StringHashMap<std::string> playlist_gids_;
+        StringHashMap<std::string> mixsong_ids_;
         std::string liked_list_id_;
         uint64_t liked_session_gen_ = 0;
         std::string square_category_;

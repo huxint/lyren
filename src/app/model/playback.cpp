@@ -1268,10 +1268,12 @@ namespace lyren {
                 local_listen_started_ = player_.played_seconds();
             }
             auto &provider = env_.provider(*cur);
-            if (provider.logged_in() && !trial_ && provider.features.reporting.start) {
+            if (provider.logged_in() && !trial_ && (provider.features.reporting.start || provider.features.reporting.play)) {
                 listen_ = *cur;
                 listen_started_ = player_.played_seconds();
-                spawn(report_start(*listen_));
+                if (provider.features.reporting.start) {
+                    spawn(report_start(*listen_));
+                }
             }
             drop_lyrics();
             start_lyrics(*cur);
@@ -1473,9 +1475,12 @@ namespace lyren {
                     local_listen_started_ = player_.played_seconds();
                 }
                 auto &provider = env_.provider(*current());
-                if (provider.logged_in() && !trial_ && provider.features.reporting.start) {
+                if (provider.logged_in() && !trial_ && (provider.features.reporting.start || provider.features.reporting.play)) {
                     listen_ = *current();
-                    spawn(report_start(*listen_));
+                    listen_started_ = player_.played_seconds();
+                    if (provider.features.reporting.start) {
+                        spawn(report_start(*listen_));
+                    }
                 }
             }
             if (s == State::paused && on_change) {
