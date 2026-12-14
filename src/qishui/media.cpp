@@ -11,7 +11,7 @@
 
 namespace lyren::qishui {
 
-    std::vector<LyricLine> parse_lyrics(std::string_view text, std::string_view format, std::string_view translation) {
+    std::vector<LyricLine> parse_lyrics(std::string_view text, std::string_view format, std::string_view translation, std::string_view romanization) {
         auto lines = format == "krc" ? lyren::parse_krc(text) : lyren::parse_timed_lrc(text);
         if (!translation.empty() && !lines.empty() && !lyren::has_translation(lines)) {
             auto trans = lyren::parse_lyrics(translation);
@@ -19,6 +19,13 @@ namespace lyren::qishui {
                 line.translation = std::move(line.text);
             }
             lyren::merge_lyric_aux(lines, trans);
+        }
+        if (!romanization.empty() && !lines.empty() && !lyren::has_romanization(lines)) {
+            auto roma = lyren::parse_lyrics(romanization);
+            for (auto &line : roma) {
+                line.romanization = std::move(line.text);
+            }
+            lyren::merge_lyric_aux(lines, roma);
         }
         return lines;
     }
@@ -63,7 +70,7 @@ namespace lyren::qishui {
 
     namespace {
         struct Candidate {
-            std::string_view url, quality, auth;
+            std::string_view url, quality, format, auth;
             double duration = 0, bitrate = 0;
             int rank = 0;
         };
@@ -136,12 +143,19 @@ namespace lyren::qishui {
                 if (quality.empty()) {
                     quality = json::text_view(json::field(meta, "quality"));
                 }
+                auto format = json::text_view(json::field(value, pascal ? "Format" : "format"));
+                if (format.empty()) {
+                    format = json::text_view(json::field(meta, "format"));
+                }
+                if (format.empty()) {
+                    format = json::text_view(json::field(value, pascal ? "Codec" : "codec_type"));
+                }
                 double bitrate = json::number(json::field(value, pascal ? "Bitrate" : "bitrate"));
                 if (bitrate <= 0) {
                     bitrate = json::number(json::field(meta, "bitrate"));
                 }
                 if ((url.starts_with("https://") || url.starts_with("http://")) && quality != "spatial" && quality != "immersive") {
-                    select(Candidate{url, quality, auth, duration, bitrate, quality_rank(quality)});
+                    select(Candidate{url, quality, format, auth, duration, bitrate, quality_rank(quality)});
                 }
                 return;
             }
@@ -223,9 +237,24 @@ namespace lyren::qishui {
             return std::unexpected("Qishui Music did not provide playable audio for this account");
         }
         Stream stream{.url = std::string(best->url), .level = std::string(normalize_quality(best->quality))};
+        if (best->bitrate > 0) {
+            stream.bitrate = static_cast<int>(std::lround(best->bitrate > 10000.0 ? best->bitrate / 1000.0 : best->bitrate));
+        }
+        const auto path = best->url.substr(0, best->url.find('?'));
+        if (best->format == "flac" || best->quality == "hi_res" || best->quality == "lossless" || path.ends_with(".flac")) {
+            stream.format = "flac";
+        } else if (best->format == "mp3" || path.ends_with(".mp3")) {
+            stream.format = "mp3";
+        } else if (best->format == "ogg" || path.ends_with(".ogg")) {
+            stream.format = "ogg";
+        } else if (!best->format.empty() || path.ends_with(".m4a") || path.ends_with(".mp4") || !best->auth.empty()) {
+            stream.format = "aac";
+        }
         stream.trial = best->duration > 0 && track_duration > 0 && best->duration < track_duration - 2.0;
         if (volume) {
             apply_volume(stream, *volume);
+        } else {
+            apply_stream_volume(stream, response);
         }
         if (!best->auth.empty()) {
             auto key = stream_key(best->auth);
@@ -235,6 +264,27 @@ namespace lyren::qishui {
             stream.decrypt_key = std::move(*key);
         }
         return stream;
+    }
+
+    void apply_stream_volume(Stream &stream, const Json &response) {
+        if (stream.trial || stream.gain != 0.f) {
+            return;
+        }
+        const auto &raw_model = json::field(json::field(response, "track_player"), "video_model");
+        if (raw_model.is_string()) {
+            Json model;
+            if (!glz::read_json(model, raw_model.get<std::string>())) {
+                apply_volume(stream, json::field(model, "volume"));
+            }
+        } else if (raw_model.is_object()) {
+            apply_volume(stream, json::field(raw_model, "volume"));
+        }
+        if (stream.gain == 0.f) {
+            apply_volume(stream, json::field(json::field(response, "track"), "audio_info"));
+        }
+        if (stream.gain == 0.f) {
+            apply_volume(stream, json::field(json::field(response, "Result"), "Data"));
+        }
     }
 
 } // namespace lyren::qishui

@@ -793,4 +793,27 @@ TEST_CASE("qishui parses ReplayGain loudness from video_model and merges lyric t
     CHECK(lines[0].text == "夢ならば");
     CHECK(lines[0].translation == "若这一切");
     CHECK(lines[1].translation == "只是一场梦");
+
+    // Romanization attached without CJK translation does not pollute translation, and explicit romanization merges cleanly.
+    auto with_roma = qishui::parse_lyrics("[1600,1080]<0,330,0>夢<330,270,0>な<600,170,0>ら<770,310,0>ば", "krc", "[00:01.60]若这一切", "[00:01.60]yume naraba");
+    REQUIRE(with_roma.size() == 1);
+    CHECK(with_roma[0].translation == "若这一切");
+    CHECK(with_roma[0].romanization == "yume naraba");
+
+    // User search and comment timestamp formatting.
+    auto users = qishui::parse_search(
+        parse_json(R"({"result_groups":[{"id":"search_user","has_more":false,"data":[{"entity":{"user":{"id":"u77","nickname":"Luna","count_follower":1280}}}]}]})"),
+        SearchKind::users);
+    REQUIRE(users);
+    REQUIRE(users->batch.cards.size() == 1);
+    CHECK(users->batch.cards[0].kind == CardKind::user);
+    CHECK(users->batch.cards[0].id == "u77");
+    CHECK(users->batch.cards[0].title == "Luna");
+
+    auto cpage = qishui::parse_comments(
+        parse_json(R"({"count":1,"has_more":false,"comments":[{"id":"c1","content":"好听","time_created":1704067200,"user":{"id":"u1","nickname":"A"}}]})"), "u1", "");
+    REQUIRE(cpage);
+    REQUIRE(cpage->comments.size() == 1);
+    CHECK_FALSE(cpage->comments[0].time.empty());
+    CHECK(cpage->comments[0].time.contains("2024/"));
 }
