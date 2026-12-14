@@ -1199,3 +1199,69 @@ TEST_CASE("QQ search falls back from DoSearchForQQMusicMobile 2001 to DoSearchFo
     CHECK_FALSE(users);
     CHECK(lite_calls == lite_before_users);
 }
+
+TEST_CASE("qq parses WeChat QR auth responses, requests Hi-Res RS01, follows users, and dislikes daily songs") {
+    CHECK(qq::wx_qr_uuid(R"(<img src="/connect/qrcode/031vYeTD0gHzFa1y" />)") == "031vYeTD0gHzFa1y");
+    CHECK(qq::wx_qr_uuid("no code here").empty());
+
+    auto waiting = qq::wx_qr_poll_result("window.wx_errcode=408;window.wx_code='';");
+    REQUIRE(waiting);
+    CHECK(waiting->code == 408);
+    CHECK(waiting->wx_code.empty());
+
+    auto confirmed = qq::wx_qr_poll_result("window.wx_errcode=405;window.wx_code='091abcXYZ';");
+    REQUIRE(confirmed);
+    CHECK(confirmed->code == 405);
+    CHECK(confirmed->wx_code == "091abcXYZ");
+
+    std::string follow_body, dislike_body, vkey_body, renew_body;
+    test::Server server([&](std::string_view req) -> std::string {
+        if (req.contains("cgi_concern_user_v2")) {
+            follow_body = std::string(req);
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{}}})");
+        }
+        if (req.contains("AddDislike")) {
+            dislike_body = std::string(req);
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"Retcode":0}}})");
+        }
+        if (req.contains("UrlGetVkey")) {
+            vkey_body = std::string(req);
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"sip":["https://cdn.example/"],"midurlinfo":[
+                {"filename":"RS01media123.flac","purl":"hires.flac?vkey=1","result":0}
+            ]}},"req_1":{"code":0,"data":{"track_info":{"id":10,"mid":"song123","name":"T"}}}})");
+        }
+        if (req.contains("music.login.LoginServer")) {
+            renew_body = std::string(req);
+            return test::ok(
+                R"({"code":0,"req_0":{"code":0,"data":{"str_musicid":"555","musickey":"W_X_new","openid":"wx-open","refresh_token":"wx-rt","refresh_key":"wx-rk","unionid":"wx-u","loginType":1}}})");
+        }
+        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{}}})");
+    });
+
+    Loop loop;
+    net::Http http;
+    qq::Qq provider(loop, http, server.url() + '/');
+    provider.session() = {{"musicid", "555"},       {"musickey", "W_X_old"}, {"openid", "wx-open"}, {"refresh_token", "wx-rt"},
+                          {"refresh_key", "wx-rk"}, {"unionid", "wx-u"},     {"login_type", "1"}};
+    provider.client.refresh_session = {};
+
+    REQUIRE(run(loop, provider.follow_user("encUin123", true)));
+    CHECK(follow_body.contains(R"("usertype":0)"));
+    CHECK(follow_body.contains(R"("userid":"encUin123")"));
+    CHECK(follow_body.contains(R"("tmeLoginType":1)"));
+
+    REQUIRE(provider.features.daily.dislike);
+    REQUIRE(run(loop, provider.features.daily.dislike("97773")));
+    CHECK(dislike_body.contains(R"("ID":"97773")"));
+
+    auto hires = run(loop, provider.stream({.id = "10", .mid = "song123", .media = "media123", .source = Source::qq}, Quality::hires));
+    REQUIRE(hires);
+    CHECK(vkey_body.contains("RS01media123.flac"));
+    CHECK(hires->level == "hires");
+
+    REQUIRE(run(loop, provider.renew(true)));
+    CHECK(renew_body.contains(R"("module":"music.login.LoginServer")"));
+    CHECK(renew_body.contains(R"("refresh_key":"wx-rk")"));
+    CHECK(provider.session()["musickey"] == "W_X_new");
+    CHECK(provider.session()["login_type"] == "1");
+}

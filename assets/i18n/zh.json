@@ -829,5 +829,13 @@
   "Ready to bind via desktop portal": "可通过桌面 Portal 配置绑定",
   "Configure": "配置",
   "CLI commands (for Sway, Niri, or custom keybinds)": "CLI 遥控命令 (适用于 Sway, Niri 等合成器绑定)",
-  "Copied: {}": "已复制: {}"
+  "Copied: {}": "已复制: {}",
+  "WeChat": "微信",
+  "Scan with WeChat, then confirm QQ Music sign-in": "微信扫码确认登录",
+  "Could not connect to the WeChat sign-in service": "无法连接微信登录服务",
+  "WeChat sign-in page returned no QR token": "未获取微信二维码令牌",
+  "WeChat sign-in service returned no QR code": "未获取微信二维码",
+  "Could not check WeChat QR code status": "查询微信扫码状态失败",
+  "Unrecognized WeChat sign-in status": "微信登录状态异常",
+  "WeChat QR sign-in failed ({})": "微信扫码登录失败 ({})"
 }

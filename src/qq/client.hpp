@@ -24,11 +24,12 @@ namespace lyren::qq {
     };
 
     // The comm block: the app's for reads and playback, the Linux client's for the login exchange and its renewal,
-    // and Android's for mobile-only RPCs such as UnifiedHomepageSrv.
+    // Android's for mobile-only RPCs such as UnifiedHomepageSrv, and WeChat's for music.login.LoginServer.
     enum class Comm : uint8_t {
         app,
         linux,
-        android
+        android,
+        wechat
     };
 
     // Reads and writes use signed RPC: unsigned searches soon answer with 2001. The Linux login exchange uses musicu.fcg.

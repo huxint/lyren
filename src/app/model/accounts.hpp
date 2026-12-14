@@ -22,6 +22,7 @@ namespace lyren {
             // The code to scan: modules row by row, or the service's own encoded image bytes (decoded by the view).
             std::vector<uint8_t> modules;
             int size = 0;
+            int qr_method = 0; // selected index in Provider::qr_methods
             std::string image_bytes;
             uint64_t image_gen = 0;
             std::optional<QrStatus> status;
@@ -59,6 +60,7 @@ namespace lyren {
         void begin(Source source);
         // Back to the list of accounts. A late answer cannot sign anyone in.
         void cancel();
+        void set_qr_method(int index);
         void refresh_code();
         void import_settings();
         void test_settings();

@@ -364,10 +364,30 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &sign_in = accounts_.sign_in();
+        const auto &methods = provider(source).qr_methods;
+        const bool multi_method = methods.size() > 1;
         ui.label({r.x + 32, r.y, r.w - 72, 30}, lyren::tr("Scan to sign in"), t.style(type::title, t.text, text::semibold));
-        ui.label({r.x, r.y + 40, r.w, 20}, lyren::tr(platform(source).scan_hint), t.style(type::label, t.text_dim), Align::center);
+        float top = r.y + 40;
+        if (multi_method) {
+            std::inplace_vector<std::string_view, 4> labels;
+            for (const auto &m : methods) {
+                if (labels.size() < labels.capacity()) {
+                    labels.push_back(lyren::tr(m.label));
+                }
+            }
+            const float seg_w = std::min(r.w, 196.f);
+            int chosen = sign_in.qr_method;
+            if (ui.segmented(ui.id("qr-method"), {r.x + (r.w - seg_w) / 2, top, seg_w, control::small}, labels, chosen)) {
+                accounts_.set_qr_method(chosen);
+            }
+            top += control::small + 10;
+        }
+        const std::string_view hint = multi_method && sign_in.qr_method >= 0 && static_cast<size_t>(sign_in.qr_method) < methods.size()
+                                          ? methods[static_cast<size_t>(sign_in.qr_method)].scan_hint
+                                          : platform(source).scan_hint;
+        ui.label({r.x, top, r.w, 20}, lyren::tr(hint), t.style(type::label, t.text_dim), Align::center);
         // The code keeps its white card in every theme: phones read dark modules on white.
-        const Rect card = ui::center({r.x, r.y + 76, r.w, 240}, 228, 228);
+        const Rect card = ui::center({r.x, top + 28, r.w, multi_method ? 228.f : 240.f}, multi_method ? 212.f : 228.f, multi_method ? 212.f : 228.f);
         p.rect(card, white, 14);
         if (!sign_in.image_bytes.empty()) {
             if (qr_gen_ != sign_in.image_gen) {

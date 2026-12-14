@@ -2,6 +2,7 @@
 
 #include "core/encoding.hpp"
 #include <algorithm>
+#include <charconv>
 
 namespace lyren::qq {
 
@@ -111,6 +112,56 @@ namespace lyren::qq {
             return std::unexpected("Unrecognized QQ sign-in confirmation URL");
         }
         return net::Request{.url = std::string(redirect), .headers = {"Referer: https://xui.ptlogin2.qq.com/"}};
+    }
+
+    std::string wx_qr_uuid(std::string_view html) {
+        for (std::string_view needle : {"connect/qrcode/", "qrconnect?uuid="}) {
+            const size_t at = html.find(needle);
+            if (at == html.npos) {
+                continue;
+            }
+            const std::string_view tail = html.substr(at + needle.size());
+            size_t len = 0;
+            while (len < tail.size()) {
+                const unsigned char c = static_cast<unsigned char>(tail[len]);
+                if ((c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || c == '-') {
+                    ++len;
+                } else {
+                    break;
+                }
+            }
+            if (len > 0) {
+                return std::string(tail.substr(0, len));
+            }
+        }
+        return {};
+    }
+
+    Result<WxPoll> wx_qr_poll_result(std::string_view body) {
+        constexpr std::string_view err_key = "wx_errcode=";
+        const size_t err_at = body.find(err_key);
+        if (err_at == body.npos) {
+            return std::unexpected("Unrecognized WeChat sign-in status");
+        }
+        std::string_view rest = body.substr(err_at + err_key.size());
+        int code = 0;
+        const auto [end, ec] = std::from_chars(rest.data(), rest.data() + rest.size(), code);
+        if (ec != std::errc{} || end == rest.data()) {
+            return std::unexpected("Unrecognized WeChat sign-in status");
+        }
+        WxPoll out{.code = code};
+        constexpr std::string_view code_key = "wx_code=";
+        if (const size_t code_at = body.find(code_key); code_at != body.npos) {
+            std::string_view val = body.substr(code_at + code_key.size());
+            if (!val.empty() && (val.front() == '\'' || val.front() == '"')) {
+                const char quote = val.front();
+                val.remove_prefix(1);
+                if (const size_t close = val.find(quote); close != val.npos) {
+                    out.wx_code = std::string(val.substr(0, close));
+                }
+            }
+        }
+        return out;
     }
 
 } // namespace lyren::qq

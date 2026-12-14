@@ -328,6 +328,18 @@ namespace lyren {
         sign_in_ = {.since = env_.now()};
     }
 
+    void Accounts::set_qr_method(int index) {
+        if (!sign_in_.source) {
+            return;
+        }
+        const auto &methods = env_.provider(*sign_in_.source).qr_methods;
+        if (index < 0 || static_cast<size_t>(index) >= methods.size() || index == sign_in_.qr_method) {
+            return;
+        }
+        sign_in_.qr_method = index;
+        spawn(scan());
+    }
+
     void Accounts::refresh_code() {
         if (sign_in_.source) {
             spawn(scan());
@@ -429,10 +441,13 @@ namespace lyren {
     Task<void> Accounts::scan() {
         const uint64_t gen = ++gen_;
         const Source source = *sign_in_.source;
+        const int method_idx = sign_in_.qr_method;
         Provider &provider = env_.provider(source);
         provider.cancel_login();
-        sign_in_ = {.source = source, .since = sign_in_.since};
-        auto code = co_await provider.qr_start();
+        sign_in_ = {.source = source, .since = sign_in_.since, .qr_method = method_idx};
+        const std::string_view method =
+            method_idx >= 0 && static_cast<size_t>(method_idx) < provider.qr_methods.size() ? provider.qr_methods[static_cast<size_t>(method_idx)].id : std::string_view{};
+        auto code = co_await (method.empty() ? provider.qr_start() : provider.qr_start(method));
         if (gen != gen_) {
             co_return;
         }

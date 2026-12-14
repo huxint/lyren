@@ -84,6 +84,10 @@ namespace lyren {
         }
     };
 
+    struct QrMethod {
+        std::string_view id, label, scan_hint;
+    };
+
     // The shared platform contract; adapters supply their optional features without changing the shell.
     class Provider {
     public:
@@ -92,6 +96,7 @@ namespace lyren {
         Features features;
         Capabilities capabilities;
         std::string_view radio_title = "Personal FM";
+        std::vector<QrMethod> qr_methods;                        // non-empty when the platform supports multiple QR sign-in methods
         std::array<std::vector<Category>, 2> release_categories; // songs, albums
         bool reload_after_edit = false;                          // server-assigned playlist metadata and order need a readback
         virtual StringMap<std::string> &session();
@@ -167,6 +172,7 @@ namespace lyren {
         virtual bool logged_in() const;
         // A URL to encode or the login service's PNG.
         virtual Task<Result<QrCode>> qr_start();
+        virtual Task<Result<QrCode>> qr_start(std::string_view method);
         virtual Task<Result<QrStatus>> qr_poll();
         virtual Task<Result<void>> import_session(std::string json);
         virtual Task<SessionCheck> check_session(std::string json);

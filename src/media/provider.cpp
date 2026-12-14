@@ -170,6 +170,9 @@ namespace lyren {
     Task<Result<QrCode>> Provider::qr_start() {
         return unavailable<QrCode>();
     }
+    Task<Result<QrCode>> Provider::qr_start(std::string_view) {
+        return qr_start();
+    }
     Task<Result<QrStatus>> Provider::qr_poll() {
         return unavailable<QrStatus>();
     }

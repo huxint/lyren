@@ -373,10 +373,15 @@ namespace lyren::qq {
             std::string_view musickey;
             int onlyNeedAccessToken = 0, forceRefreshToken = 0;
         };
+        struct WeChatCredentials {
+            std::string_view openid, refresh_token, str_musicid, musickey, unionid, refresh_key;
+            int loginMode = 2;
+        };
         struct QSession {
             uint64_t musicid = 0;
-            Str musickey, openid, access_token, refresh_token, unionid, encryptUin;
+            Str str_musicid, musickey, openid, access_token, refresh_token, refresh_key, unionid, encryptUin;
             int64_t expired_at = 0;
+            int loginType = 0;
         };
         struct QUser {
             Str headurl, nick;
@@ -775,17 +780,24 @@ namespace lyren::qq {
 
         Result<StringMap<std::string>> login_session(const Reply &reply) {
             return parse_data<QSession>(reply).and_then([&](auto s) -> Result<StringMap<std::string>> {
-                if (!s.musicid || s.musickey.value_or("").empty() || s.openid.value_or("").empty() || s.refresh_token.value_or("").empty()) {
+                std::string mid = s.musicid ? std::to_string(s.musicid) : s.str_musicid.value_or("");
+                if (mid.empty() || s.musickey.value_or("").empty() || s.openid.value_or("").empty() || s.refresh_token.value_or("").empty()) {
                     return std::unexpected("QQ Music returned incomplete credentials");
                 }
-                return StringMap<std::string>{{"musicid", std::to_string(s.musicid)},
-                                              {"musickey", *s.musickey},
-                                              {"openid", *s.openid},
-                                              {"access_token", s.access_token.value_or("")},
-                                              {"refresh_token", *s.refresh_token},
-                                              {"unionid", s.unionid.value_or("")},
-                                              {"expired_at", std::to_string(s.expired_at)},
-                                              {"encrypt_uin", s.encryptUin.value_or("")}};
+                const int login_type = s.loginType ? s.loginType : (s.musickey->starts_with("W_X") ? 1 : 2);
+                StringMap<std::string> out{{"musicid", std::move(mid)},
+                                           {"musickey", *s.musickey},
+                                           {"openid", *s.openid},
+                                           {"access_token", s.access_token.value_or("")},
+                                           {"refresh_token", *s.refresh_token},
+                                           {"unionid", s.unionid.value_or("")},
+                                           {"expired_at", std::to_string(s.expired_at)},
+                                           {"encrypt_uin", s.encryptUin.value_or("")},
+                                           {"login_type", std::to_string(login_type)}};
+                if (s.refresh_key && !s.refresh_key->empty()) {
+                    out["refresh_key"] = *s.refresh_key;
+                }
+                return out;
             });
         }
 
@@ -1096,8 +1108,10 @@ namespace lyren::qq {
                         .qr_login = true,
                         .profiles = true,
                         .people = true,
+                        .follow_users = true,
                         .profile_playlists = true};
         capabilities.search[4] = true;
+        qr_methods = {{"qq", "QQ", "Scan with QQ, then confirm QQ Music sign-in"}, {"wechat", "WeChat", "Scan with WeChat, then confirm QQ Music sign-in"}};
         client.refresh_session = [this](bool force) {
             return renew(force);
         };
@@ -1108,6 +1122,11 @@ namespace lyren::qq {
         };
         features.daily.playlists = [this] {
             return daily_playlists();
+        };
+        features.daily.dislike = [this](std::string id) -> Task<Result<std::optional<Track>>> {
+            co_return (co_await dislike({.id = std::move(id), .source = Source::qq, .kind = DislikeKind::song}, true)).transform([] {
+                return std::optional<Track>{};
+            });
         };
         features.exclusions.list = [this](DislikeKind kind) {
             return dislikes(kind);
@@ -1377,10 +1396,14 @@ namespace lyren::qq {
         struct File {
             const char *prefix, *ext, *level;
         };
-        static constexpr auto files =
-            std::to_array<File>({{"F000", "flac", "lossless"}, {"M800", "mp3", "exhigh"}, {"M500", "mp3", "standard"}, {"C400", "m4a", "aac96"}, {"RS02", "mp3", "standard"}});
-        // QQ's confirmed formats have no 192 kbps or Hi-Res tier; use the next supported tier below the request.
-        size_t first = quality >= Quality::lossless ? 0 : quality == Quality::exhigh ? 1 : 2;
+        static constexpr auto files = std::to_array<File>({{"RS01", "flac", "hires"},
+                                                           {"F000", "flac", "lossless"},
+                                                           {"M800", "mp3", "exhigh"},
+                                                           {"M500", "mp3", "standard"},
+                                                           {"C400", "m4a", "aac96"},
+                                                           {"RS02", "mp3", "standard"}});
+        // QQ has no 192 kbps tier; step down from Hi-Res (RS01) -> FLAC (F000) -> 320 kbps -> 128 kbps -> AAC 96 -> preview.
+        size_t first = quality == Quality::hires ? 0 : quality == Quality::lossless ? 1 : quality == Quality::exhigh ? 2 : 3;
         const std::string mid_json = glz::write_json(t.mid).value();
         const std::string detail = std::format(R"({{"song_mid":{}}})", mid_json);
         std::optional<QSong> prefetched;
@@ -2278,6 +2301,13 @@ namespace lyren::qq {
             .transform([](const auto &) {});
     }
 
+    Task<Result<void>> Qq::follow_user(std::string uid, bool on) {
+        co_return written(co_await client.call({{"Concern.ConcernSystemServer", "cgi_concern_user_v2",
+                                                 std::format(R"({{"opertype":{},"source":0,"userinfo":{{"usertype":0,"userid":{}}}}})", on ? 0 : 1, glz::write_json(uid).value())}},
+                                               Comm::app, net::Retry::never))
+            .transform([](const auto &) {});
+    }
+
     Result<PeoplePage> parse_people(const Reply &reply, int from) {
         return parse_data<QRelations>(reply).and_then([&](auto d) -> Result<PeoplePage> {
             PeoplePage out{.total = d.Total};
@@ -2445,7 +2475,46 @@ namespace lyren::qq {
     }
 
     Task<Result<QrCode>> Qq::qr_start() {
+        co_return co_await qr_start("qq");
+    }
+
+    Task<Result<QrCode>> Qq::qr_start(std::string_view method) {
         uint64_t gen = ++qr_gen_;
+        qr_method_ = method == "wechat" ? "wechat" : "qq";
+        wx_uuid_.clear();
+        wx_last_ = 0;
+        if (qr_method_ == "wechat") {
+            auto page = co_await net::fetch{loop_,
+                                            http_,
+                                            {.url = "https://open.weixin.qq.com/connect/qrconnect?" +
+                                                    encoding::query_string({{"appid", "wx48db31d50e334801"},
+                                                                            {"redirect_uri", "https://y.qq.com/portal/wx_redirect.html?login_type=2&surl=https://y.qq.com/"},
+                                                                            {"response_type", "code"},
+                                                                            {"scope", "snsapi_login"},
+                                                                            {"state", "STATE"},
+                                                                            {"href", "https://y.qq.com/mediastyle/music_v17/src/css/popup_wechat.css"}}) +
+                                                    "#wechat_redirect"}};
+            if (gen != qr_gen_) {
+                co_return std::unexpected("QR sign-in was canceled");
+            }
+            if (!page.error.empty() || page.status != 200) {
+                co_return std::unexpected("Could not connect to the WeChat sign-in service");
+            }
+            std::string uuid = wx_qr_uuid(page.body);
+            if (uuid.empty()) {
+                co_return std::unexpected("WeChat sign-in page returned no QR token");
+            }
+            auto qr = co_await net::fetch{
+                loop_, http_, {.url = "https://open.weixin.qq.com/connect/qrcode/" + uuid, .headers = {"Referer: https://open.weixin.qq.com/connect/qrconnect"}}};
+            if (gen != qr_gen_) {
+                co_return std::unexpected("QR sign-in was canceled");
+            }
+            if (!qr.error.empty() || qr.status != 200 || qr.body.empty()) {
+                co_return std::unexpected("WeChat sign-in service returned no QR code");
+            }
+            wx_uuid_ = std::move(uuid);
+            co_return QrCode{.image = std::move(qr.body)};
+        }
         net::CookieJar cookies;
         auto page = co_await net::fetch{
             loop_,
@@ -2497,6 +2566,64 @@ namespace lyren::qq {
 
     Task<Result<QrStatus>> Qq::qr_poll() {
         uint64_t gen = qr_gen_;
+        if (qr_method_ == "wechat") {
+            if (wx_uuid_.empty()) {
+                co_return QrStatus{.state = QrState::expired};
+            }
+            std::vector<std::pair<std::string_view, std::string>> params{{"uuid", wx_uuid_}, {"_", std::to_string(unix_timestamp<std::chrono::milliseconds>())}};
+            if (wx_last_ != 0) {
+                params.emplace_back("last", std::to_string(wx_last_));
+            }
+            std::vector<std::pair<std::string_view, std::string_view>> qv;
+            qv.reserve(params.size());
+            for (const auto &[k, v] : params) {
+                qv.emplace_back(k, v);
+            }
+            auto poll = co_await net::fetch{
+                loop_, http_, {.url = "https://lp.open.weixin.qq.com/connect/l/qrconnect?" + encoding::query_string(qv), .headers = {"Referer: https://open.weixin.qq.com/"}}};
+            if (gen != qr_gen_) {
+                co_return QrStatus{};
+            }
+            if (!poll.error.empty()) {
+                if (poll.error.contains("timed out") || poll.error.contains("Timeout")) {
+                    co_return QrStatus{};
+                }
+                co_return std::unexpected("Could not check WeChat QR code status");
+            }
+            if (poll.status != 200) {
+                co_return std::unexpected("Could not check WeChat QR code status");
+            }
+            auto wx = co_await ok(wx_qr_poll_result(poll.body));
+            if (wx.code == 408) {
+                co_return QrStatus{};
+            }
+            if (wx.code == 404) {
+                wx_last_ = 404;
+                co_return QrStatus{.state = QrState::scanned};
+            }
+            if (wx.code == 402 || wx.code == 403) {
+                co_return QrStatus{.state = QrState::expired};
+            }
+            if (wx.code != 405 || wx.wx_code.empty()) {
+                co_return std::unexpected(lyren::trf("WeChat QR sign-in failed ({})", wx.code));
+            }
+            auto reply =
+                co_await client.call({{"music.login.LoginServer", "Login", std::format(R"({{"code":{},"strAppid":"wx48db31d50e334801"}})", glz::write_json(wx.wx_code).value())}},
+                                     Comm::wechat, net::Retry::never);
+            if (gen != qr_gen_) {
+                co_return QrStatus{};
+            }
+            client.session = co_await ok(login_session(reply));
+            client.session["login_type"] = "1";
+            ++client.session_gen;
+            renew_after_ = Clock::now() + 30min;
+            wx_uuid_.clear();
+            wx_last_ = 0;
+            if (client.on_session) {
+                client.on_session();
+            }
+            co_return QrStatus{.state = QrState::confirmed};
+        }
         auto cookies = qr_cookies_;
         std::string state = oauth_state_;
         auto poll = co_await net::fetch{loop_,
@@ -2670,16 +2797,30 @@ namespace lyren::qq {
         if (!logged_in()) {
             co_return std::unexpected("QQ Music session expired; scan again");
         }
-        const Credentials credentials{client.get("openid"), client.get("access_token"), client.get("refresh_token"), client.music_id(), client.get("musickey")};
-        if (!credentials.musicid) {
-            co_return std::unexpected("QQ Music returned incomplete credentials");
+        const bool is_wechat = client.get("login_type") == "1" || client.get("musickey").starts_with("W_X");
+        Reply reply;
+        if (is_wechat) {
+            const WeChatCredentials credentials{client.get("openid"),   client.get("refresh_token"), client.get("musicid"),
+                                                client.get("musickey"), client.get("unionid"),       client.get("refresh_key")};
+            if (credentials.str_musicid.empty()) {
+                co_return std::unexpected("QQ Music returned incomplete credentials");
+            }
+            reply = co_await client.call({{"music.login.LoginServer", "Login", *glz::write_json(credentials)}}, Comm::wechat, net::Retry::never);
+        } else {
+            const Credentials credentials{client.get("openid"), client.get("access_token"), client.get("refresh_token"), client.music_id(), client.get("musickey")};
+            if (!credentials.musicid) {
+                co_return std::unexpected("QQ Music returned incomplete credentials");
+            }
+            reply = co_await client.call({{"QQConnectLogin.LoginServer", "QQLogin", *glz::write_json(credentials)}}, Comm::linux, net::Retry::never);
         }
-        auto reply = co_await client.call({{"QQConnectLogin.LoginServer", "QQLogin", *glz::write_json(credentials)}}, Comm::linux, net::Retry::never);
         if (reply.needs_login) {
             co_await logout();
             co_return std::unexpected("QQ Music session expired; scan again");
         }
         co_return login_session(reply).transform([&](auto session) -> void {
+            if (is_wechat) {
+                session["login_type"] = "1";
+            }
             client.session = std::move(session);
             if (client.on_session) {
                 client.on_session();

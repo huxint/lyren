@@ -72,14 +72,17 @@ namespace lyren::qq {
     Task<Reply> Client::request(const std::vector<Rpc> &parts, Comm comm, net::Retry retry) {
         // The signature covers these exact bytes, so the body is built once and sent as is.
         std::string body;
+        const bool is_wechat = get("login_type") == "1" || get("musickey").starts_with("W_X");
         if (comm == Comm::android) {
-            body = std::format(R"({{"comm":{{"ct":11,"cv":13020508,"tmeAppID":"qqmusic","uin":{},"authst":{}}})", logged_in() ? music_id() : 1,
-                               glz::write_json(logged_in() ? get("musickey") : std::string("placeholder-musickey")).value());
+            body = std::format(R"({{"comm":{{"ct":11,"cv":13020508,"tmeAppID":"qqmusic","uin":{},"authst":{}{}}})", logged_in() ? music_id() : 1,
+                               glz::write_json(logged_in() ? get("musickey") : std::string("placeholder-musickey")).value(), is_wechat ? R"(,"tmeLoginType":1)" : "");
+        } else if (comm == Comm::wechat) {
+            body = R"({"comm":{"ct":19,"cv":1,"tmeAppID":"qqmusic","tmeLoginType":1})";
         } else {
             body = comm == Comm::app ? R"({"comm":{"ct":20,"cv":1770,"tmeAppID":"qqmusic"})" : R"({"comm":{"ct":19,"cv":1,"tmeAppID":"qqmusic"})";
             if (comm == Comm::app && logged_in()) {
                 body.pop_back();
-                std::format_to(std::back_inserter(body), R"(,"uin":{},"g_tk":{}}})", music_id(), hash33(get("musickey"), 5381));
+                std::format_to(std::back_inserter(body), R"(,"uin":{},"g_tk":{}{}}})", music_id(), hash33(get("musickey"), 5381), is_wechat ? R"(,"tmeLoginType":1)" : "");
             }
         }
         std::string what;
@@ -91,7 +94,7 @@ namespace lyren::qq {
         std::string url = comm == Comm::app ? base_url_ + "musics.fcg?sign=" + sign(body) : base_url_ + "musicu.fcg";
         net::Request req{.url = std::move(url), .body = std::move(body), .headers = {"Content-Type: application/json", "Referer: https://y.qq.com/", "Origin: https://y.qq.com"}};
         if (logged_in()) {
-            req.headers.push_back(std::format("Cookie: uin={0}; qqmusic_uin={0}; qqmusic_key={1}; qqmusic_version=17; qqmusic_miniversion=70; "
+            req.headers.push_back(std::format("Cookie: uin={0}; qqmusic_uin={0}; qqmusic_key={1}; qm_keyst={1}; qqmusic_version=17; qqmusic_miniversion=70; "
                                               "psrf_qqopenid={2}; psrf_qqaccess_token={3}",
                                               get("musicid"), get("musickey"), get("openid"), get("access_token")));
         }

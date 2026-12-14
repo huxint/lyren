@@ -138,14 +138,18 @@ namespace lyren::qq {
             return client.logged_in();
         }
         Task<Result<QrCode>> qr_start() override;
+        Task<Result<QrCode>> qr_start(std::string_view method) override;
         Task<Result<QrStatus>> qr_poll() override;
         Task<Result<Account>> account() override;
         Task<Result<Profile>> profile(std::string uid) override;
         Task<Result<PeoplePage>> people(std::string uid, bool fans, std::string cursor) override;
+        Task<Result<void>> follow_user(std::string uid, bool on) override;
         Task<void> logout() override;
         Task<Result<void>> renew(bool force = true);
         void cancel_login() override {
             ++qr_gen_;
+            wx_uuid_.clear();
+            wx_last_ = 0;
         }
 
     private:
@@ -166,6 +170,8 @@ namespace lyren::qq {
         uint64_t qr_gen_ = 0;
         net::CookieJar qr_cookies_;
         std::string js_version_, oauth_state_;
+        std::string qr_method_ = "qq", wx_uuid_;
+        int wx_last_ = 0;
     };
 
 } // namespace lyren::qq
