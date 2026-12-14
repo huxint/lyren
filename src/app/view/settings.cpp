@@ -46,12 +46,13 @@ namespace lyren {
         struct QualitySpec {
             std::string_view name, badge, detail;
         };
-        constexpr std::array<QualitySpec, 5> quality_specs{{
+        constexpr std::array<QualitySpec, 6> quality_specs{{
             {"Standard", "128 kbps", "Compact stream for everyday listening"},
             {"High", "192 kbps", "Balanced clarity with modest bandwidth"},
             {"Very high", "320 kbps", "Crisp high-bitrate stereo detail"},
             {"Lossless", "FLAC 16-bit", "CD-quality lossless audio when available"},
             {"Hi-Res", "FLAC 24-bit", "Studio master depth and extended harmonics"},
+            {"Master", "FLAC 24-bit / 192 kHz", "Original studio master or AI-restored master stream"},
         }};
 
         bool same_color(std::string_view a, std::string_view b) {
@@ -1162,8 +1163,8 @@ namespace lyren {
 
     void SettingsPage::playback_tab(ui::Ui &ui, Rows &rows) {
         // Playback: audio quality summary + selector, output & timing controls, equalizer, and listening behavior.
-        const std::array<std::string_view, 5> names{lyren::tr("Standard"), lyren::tr("High"), lyren::tr("Very high"), lyren::tr("Lossless"), "Hi-Res"};
-        const std::array<std::string_view, 5> values{"standard", "higher", "exhigh", "lossless", "hires"};
+        const std::array<std::string_view, 6> names{lyren::tr("Standard"), lyren::tr("High"), lyren::tr("Very high"), lyren::tr("Lossless"), "Hi-Res", lyren::tr("Master")};
+        const std::array<std::string_view, 6> values{"standard", "higher", "exhigh", "lossless", "hires", "master"};
         int quality = static_cast<int>(env_.config.playback.quality);
         const bool skip_now = env_.config.playback.trial == TrialMode::skip;
         const bool norm_now = env_.config.playback.normalize;
@@ -1728,13 +1729,24 @@ namespace lyren {
             const auto name_sv = lyren::tr(entry.name);
             const float nw = std::min(std::ceil(p.measure(name_sv, name_style)) + 1, text_w);
             ui.label({tx, rr.y + 13, nw, 22}, name_sv, name_style);
-            if (active && nw + 56 < text_w) {
+            float bx = tx + nw + 8;
+            if (active && bx + 48 < tx + text_w) {
                 const auto badge_sv = lyren::tr("Active");
                 const auto badge_st = t.style(type::micro, t.accent, text::medium);
                 const float bw = std::ceil(p.measure(badge_sv, badge_st)) + 12;
-                const Rect pill{tx + nw + 8, rr.y + 15, bw, 18};
+                const Rect pill{bx, rr.y + 15, bw, 18};
                 p.rect(pill, t.accent.with_alpha(0.14f), 9);
                 ui.label(pill, badge_sv, badge_st, Align::center);
+                bx += bw + 6;
+            }
+            if (account && account->vip) {
+                const auto vip_st = t.style(type::micro, t.accent, text::semibold);
+                const float vw = std::ceil(p.measure("VIP", vip_st)) + 10;
+                if (bx + vw <= tx + text_w) {
+                    const Rect pill{bx, rr.y + 15, vw, 18};
+                    p.rect(pill, t.accent.with_alpha(0.14f), 9);
+                    ui.label(pill, "VIP", vip_st, Align::center);
+                }
             }
 
             std::string local_status;
@@ -1981,14 +1993,18 @@ namespace lyren {
             right = mx - 14;
 
             const auto &player = playback_.player();
+            const auto &stream_spec = playback_.stream_spec();
             const float info_a =
-                ui.anim(ui.id("audio-live-info"), playback_.current() && r.w >= 480 && (!player.codec().empty() || !playback_.level().empty()) ? 1.f : 0.f, pace::steady);
+                ui.anim(ui.id("audio-live-info"),
+                        playback_.current() && r.w >= 480 && (!player.codec().empty() || !stream_spec.format.empty() || !playback_.level().empty()) ? 1.f : 0.f, pace::steady);
             if (info_a > 0.01f) {
                 Fade fade(p, info_a);
                 const std::string_view tier_sv = quality_name(playback_.level());
-                SmallText<32> tech;
-                if (!player.codec().empty() && player.format().rate > 0) {
-                    tech = codec_label(player.codec(), player.format().rate);
+                const std::string_view codec_sv = !player.codec().empty() ? player.codec() : std::string_view(stream_spec.format);
+                const uint32_t rate_hz = player.format().rate > 0 ? player.format().rate : static_cast<uint32_t>(std::max(0, stream_spec.sample_rate));
+                SmallText<64> tech;
+                if (!codec_sv.empty() && (rate_hz > 0 || stream_spec.bit_depth > 0)) {
+                    tech = audio_spec_label(codec_sv, stream_spec.bit_depth, rate_hz);
                 }
                 const float col_w = std::min(148.f, std::max(0.f, right - r.x - 180));
                 if (col_w > 48) {

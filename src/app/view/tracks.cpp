@@ -486,9 +486,11 @@ namespace lyren {
                 p.rect({right - 1, tray.y + 9, 1, tray.h - 18}, t.line(0.85f));
                 right -= 7;
 
-                const bool show_remove = local_pl || (editable && route.card.owned && !tracks.empty() && provider(tracks.front()).capabilities.playlist_edit);
-                const bool busy = !local_pl && show_remove && library_.writing({route.card.source, route.card.instance}, route.card.id);
-                const std::string_view remove_key = busy ? "Saving..." : "Remove";
+                const bool cloud_removable = route.page == Page::cloud && route.list && &tracks == &route.list->tracks && bool(provider(route.card).features.cloud.remove);
+                const bool show_remove = local_pl || cloud_removable || (editable && route.card.owned && !tracks.empty() && provider(tracks.front()).capabilities.playlist_edit);
+                const bool busy = !local_pl && !cloud_removable && show_remove && library_.writing({route.card.source, route.card.instance}, route.card.id);
+                const std::string_view remove_key = busy ? "Saving..." : cloud_removable ? "Delete from cloud" : "Remove";
+                const std::string_view remove_icon = cloud_removable ? "trash" : "list-minus";
                 const bool has_chosen = !picked.chosen.empty();
                 const auto sel_label = small_trf<48>("{} selected", picked.chosen.size());
                 const auto sel_st = t.style(type::label, has_chosen ? t.text : t.text_dim, (has_chosen ? text::medium : 0) | text::tabular_nums);
@@ -522,10 +524,12 @@ namespace lyren {
                     right -= w + 6;
                     return clicked;
                 };
-                if (show_remove && bar_button("remove-selected", remove_key, "list-minus", has_chosen && !busy, lbl_remove)) {
+                if (show_remove && bar_button("remove-selected", remove_key, remove_icon, has_chosen && !busy, lbl_remove)) {
                     if (local_pl) {
                         const auto targets = picked.of(shown);
                         remove_from_local_playlist(ui, route.card.id, targets, false);
+                    } else if (cloud_removable) {
+                        browser_.remove_cloud_tracks(route.list, picked.of(shown), picked.revision);
                     } else {
                         spawn(library_.edit_playlist(route.card, picked.of(shown), false, picked.revision));
                     }
@@ -771,18 +775,42 @@ namespace lyren {
         const Rect art{c.title.x, r.y + (r.h - 40) / 2, 40, 40};
         cover(ui, art, track.cover, t.radius_s());
         const float tx = art.right() + 14, tw = std::max(0.f, c.title.right() - tx - 8);
-        const auto title = t.style(type::body, t.text.mix(t.accent, on_k), on ? text::medium : 0);
-        const auto sub_style = t.style(type::caption, t.text_dim);
-        const auto alias_style = t.style(type::body, t.faint());
+        const bool unplayable = track.entitlement == Entitlement::unplayable;
+        const float row_dim = (unplayable && !on) ? 0.52f : 1.f;
+        const auto title = t.style(type::body, t.text.mix(t.accent, on_k).with_alpha(row_dim), on ? text::medium : 0);
+        const auto sub_style = t.style(type::caption, t.text_dim.with_alpha(row_dim));
+        const auto alias_style = t.style(type::body, t.faint().with_alpha(row_dim));
         constexpr std::string_view open_p = " (", close_p = ")";
         const auto [b1, b2] = two_line_baselines(p, r, title.size, sub_style.size, 4.f);
         const float mid_y = cap_center_y(b1, title.size);
 
-        const auto vip_style = t.style(type::micro, t.text_dim, text::semibold);
-        const float vip_h = std::round(vip_style.size * 1.34f);
-        const float vip_w = track.paid ? std::ceil(p.measure("VIP", vip_style)) + 10 : 0.f;
-        const float vip_reserve = track.paid && tw > vip_w + 36 ? vip_w + 7 : 0.f;
-        const float lim = std::max(0.f, tw - vip_reserve);
+        std::string_view badge_text;
+        bool vip_active = false;
+        switch (track.entitlement) {
+            case Entitlement::free:
+                break;
+            case Entitlement::vip: {
+                badge_text = "VIP";
+                const auto &acct = library_.shelf(track.source, track.instance).account;
+                vip_active = acct && acct->vip;
+                break;
+            }
+            case Entitlement::paid_album:
+                badge_text = lyren::tr("Paid");
+                break;
+            case Entitlement::unplayable:
+                badge_text = lyren::tr("Unavailable");
+                break;
+        }
+        const auto badge_style = t.style(type::micro,
+                                         vip_active   ? t.accent
+                                         : unplayable ? t.faint()
+                                                      : t.text_dim,
+                                         track.entitlement == Entitlement::vip ? text::semibold : text::medium);
+        const float badge_h = std::round(badge_style.size * 1.34f);
+        const float badge_w = !badge_text.empty() ? std::ceil(p.measure(badge_text, badge_style)) + 10 : 0.f;
+        const float badge_reserve = !badge_text.empty() && tw > badge_w + 36 ? badge_w + 7 : 0.f;
+        const float lim = std::max(0.f, tw - badge_reserve);
         const float w = p.text(tx, b1, track.title, title, lim);
         float after_x = tx + w;
         if (!track.alias.empty() && after_x + 24 < tx + lim) {
@@ -800,10 +828,10 @@ namespace lyren {
             }
             after_x = ax;
         }
-        if (track.paid && after_x + 7 + vip_w <= tx + tw + 0.5f) {
-            const Rect badge{after_x + 7, std::round(mid_y - vip_h / 2), vip_w, vip_h};
-            p.rect(badge, t.fill(1.15f), std::min(4.f, t.radius_s() * 0.7f));
-            ui.label(badge, "VIP", vip_style, Align::center);
+        if (!badge_text.empty() && after_x + 7 + badge_w <= tx + tw + 0.5f) {
+            const Rect badge{after_x + 7, std::round(mid_y - badge_h / 2), badge_w, badge_h};
+            p.rect(badge, vip_active ? t.accent.with_alpha(0.13f) : t.fill(unplayable ? 0.95f : 1.15f), std::min(4.f, t.radius_s() * 0.7f));
+            ui.label(badge, badge_text, badge_style, Align::center);
         }
 
         float sub_x = tx;
@@ -888,7 +916,9 @@ namespace lyren {
         const auto &caps = provider(track).capabilities;
         const bool removable_local = !in_queue && route.page == Page::local_playlist;
         const bool removable_online = !in_queue && route.page == Page::playlist && route.card.owned && caps.playlist_edit && route.list && &tracks.source == &route.list->tracks;
-        const bool removable = removable_local || removable_online;
+        const bool removable_cloud =
+            !in_queue && route.page == Page::cloud && route.list && &tracks.source == &route.list->tracks && bool(provider(route.card).features.cloud.remove);
+        const bool removable = removable_local || removable_online || removable_cloud;
         std::vector<ui::MenuItem> items;
         auto add = [&](std::string_view icon, std::string_view label, std::move_only_function<void()> action, bool danger = false) {
             items.push_back({std::string(icon), std::string(lyren::tr(label)), std::move(action), danger});
@@ -936,6 +966,13 @@ namespace lyren {
                     "list-minus", "Remove from playlist",
                     [this, playlist = route.card, songs, tag = picked.revision] {
                         spawn(library_.edit_playlist(playlist, *songs, false, tag));
+                    },
+                    true);
+            } else if (removable_cloud) {
+                add(
+                    "trash", "Delete from cloud",
+                    [this, list = route.list, songs, tag = picked.revision] {
+                        browser_.remove_cloud_tracks(list, *songs, tag);
                     },
                     true);
             }
@@ -1042,6 +1079,14 @@ namespace lyren {
                 shell_.dialogs.find_alternatives(ui, track);
             });
         }
+        add("info", "Song info", [this, &ui, track] {
+            shell_.dialogs.song_info(ui, track);
+        });
+        if (playback_.is_current(track)) {
+            add("captions", "Switch lyrics", [this, &ui, track] {
+                shell_.dialogs.lyric_candidates(ui, track);
+            });
+        }
         if (caps.similar) {
             add("audio-lines", "Similar songs", [this, track] {
                 browser_.open(Page::similar, {.source = track.source, .id = track.id, .title = track.title, .subtitle = track.artist, .cover = track.cover});
@@ -1110,6 +1155,13 @@ namespace lyren {
                 "list-minus", "Remove from playlist",
                 [this, playlist = route.card, track] {
                     spawn(library_.edit_playlist(playlist, {track}, false));
+                },
+                true);
+        } else if (removable_cloud) {
+            add(
+                "trash", "Delete from cloud",
+                [this, list = route.list, track] {
+                    browser_.remove_cloud_tracks(list, {track});
                 },
                 true);
         }

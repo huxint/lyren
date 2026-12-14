@@ -137,7 +137,13 @@ namespace lyren {
                 }
                 cover(ui, face, mine->avatar, 14, "user");
                 if (it.hovered && !it.held) {
-                    ui.tooltip(id, face, here ? lyren::tr("Accounts") : lyren::tr("My profile"));
+                    SmallText<64> tip_buf;
+                    std::string_view tip = here ? lyren::tr("Accounts") : lyren::tr("My profile");
+                    if (!here && mine->vip) {
+                        tip_buf = small_format<64>("{} (VIP)", tip);
+                        tip = tip_buf;
+                    }
+                    ui.tooltip(id, face, tip);
                 }
                 if (it.right_clicked || (it.clicked && here)) {
                     shell_.account.open(ui);
@@ -731,7 +737,11 @@ namespace lyren {
             if (labels > 0.01f) {
                 const ui::Color color = t.text_dim.mix(t.text, 0.45f + 0.55f * std::max(hot, active_k));
                 const float tx = r.x + metrics::sidebar_text_x;
-                ui.label({tx, row.y, std::max(0.f, row.right() - tx - 8), row.h}, label, t.style(type::body, color.with_alpha(labels), on ? text::medium : 0));
+                const bool locked = playlist && !is_local && playlist->hidden.value_or(false) && labels > 0.5f;
+                if (locked) {
+                    p.icon("lock", {row.right() - 20, row.y + (row.h - 12) * 0.5f, 12, 12}, t.faint().with_alpha(labels));
+                }
+                ui.label({tx, row.y, std::max(0.f, row.right() - tx - (locked ? 26.f : 8.f)), row.h}, label, t.style(type::body, color.with_alpha(labels), on ? text::medium : 0));
             } else if (it.hovered && !it.held) {
                 ui.tooltip(id, row, label);
             }
@@ -764,7 +774,7 @@ namespace lyren {
                                         }});
                     }
                     if (c.owned && provider(c).capabilities.playlist_edit) {
-                        menu.push_back({"pencil", std::string(lyren::tr("Rename")), [this, &ui, c] {
+                        menu.push_back({"pencil", std::string(lyren::tr("Edit playlist")), [this, &ui, c] {
                                             shell_.dialogs.edit_playlist(ui, c);
                                         }});
                         menu.push_back({"trash", std::string(lyren::tr("Delete playlist")),

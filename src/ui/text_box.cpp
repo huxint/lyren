@@ -190,7 +190,54 @@ namespace lyren::ui {
         return line_end && row > 0 && lines[row - 1].to == byte ? row - 1 : row;
     }
 
-    void Ui::edit_input(Id id, EditBox &box, std::string &text, bool &submitted, float multiline_width) {
+    namespace {
+        size_t count_codepoints(std::string_view s) {
+            size_t n = 0;
+            for (unsigned char c : s) {
+                n += (c & 0xc0) != 0x80;
+            }
+            return n;
+        }
+
+        size_t byte_at_codepoint(std::string_view s, size_t target_cp) {
+            size_t cp = 0;
+            for (size_t i = 0; i < s.size(); ++i) {
+                if ((static_cast<unsigned char>(s[i]) & 0xc0) != 0x80) {
+                    if (cp == target_cp) {
+                        return i;
+                    }
+                    ++cp;
+                }
+            }
+            return s.size();
+        }
+
+        struct MaskedView {
+            std::array<char, 384> stack{};
+            std::string heap;
+            std::string_view view;
+
+            explicit MaskedView(std::string_view s) {
+                const size_t n = count_codepoints(s);
+                if (n * 3 <= stack.size()) {
+                    char *p = stack.data();
+                    for (size_t i = 0; i < n; ++i) {
+                        p[0] = '\xe2', p[1] = '\x80', p[2] = '\xa2';
+                        p += 3;
+                    }
+                    view = {stack.data(), n * 3};
+                } else {
+                    heap.reserve(n * 3);
+                    for (size_t i = 0; i < n; ++i) {
+                        heap.append("\xe2\x80\xa2");
+                    }
+                    view = heap;
+                }
+            }
+        };
+    } // namespace
+
+    void Ui::edit_input(Id id, EditBox &box, std::string &text, bool &submitted, float multiline_width, bool secret) {
         FrameInput &in = *in_;
         TextEdit &e = box.edit;
         bool multiline = multiline_width > 0;
@@ -268,7 +315,9 @@ namespace lyren::ui {
             } else if (r == TextEdit::Key::cancel) {
                 focus = 0;
             } else if (r == TextEdit::Key::copy) {
-                copy = std::move(copied);
+                if (!secret) {
+                    copy = std::move(copied);
+                }
             } else if (r == TextEdit::Key::paste) {
                 want_paste = true;
             }
@@ -278,7 +327,7 @@ namespace lyren::ui {
         }
     }
 
-    bool Ui::text_box(Id id, Rect r, std::string &text, std::string_view placeholder, std::string_view icon, std::string_view shortcut) {
+    bool Ui::text_box(Id id, Rect r, std::string &text, std::string_view placeholder, std::string_view icon, std::string_view shortcut, bool secret) {
         const Theme &t = *theme_;
         EditBox &box = edits_[id];
         box.seen = frame_;
@@ -306,6 +355,11 @@ namespace lyren::ui {
             focus = id;
         }
         auto hit = [&](float px) {
+            if (secret) {
+                const MaskedView mv(text);
+                const size_t mb = offset_at(p_->shape(mv.view, st), mv.view.size(), (px - inner.x + box.scroll_x) / st.size);
+                return byte_at_codepoint(text, mb / 3);
+            }
             return offset_at(p_->shape(text, st), text.size(), (px - inner.x + box.scroll_x) / st.size);
         };
         if (it.pressed) {
@@ -313,7 +367,11 @@ namespace lyren::ui {
             box.blink = now;
             size_t at = hit(it.px);
             if (it.double_clicked) {
-                box.edit.select_word(text, at);
+                if (secret) {
+                    box.edit.select_all(text);
+                } else {
+                    box.edit.select_word(text, at);
+                }
             } else {
                 box.edit.move(at, in_->mods & wl::mod_shift);
             }
@@ -323,7 +381,7 @@ namespace lyren::ui {
 
         bool focused = focus == id, submitted = false;
         if (focused) {
-            edit_input(id, box, text, submitted);
+            edit_input(id, box, text, submitted, 0, secret);
         } else {
             box.preedit.clear();
         }
@@ -344,8 +402,16 @@ namespace lyren::ui {
         // What is shown: the text with the preedit spliced in at the cursor.
         const TextEdit &e = box.edit;
         const auto cv = compose_preedit(text, e.cursor, box.preedit, box.preedit_cursor, focused);
-        const std::string_view shown = cv.shown;
-        const size_t caret = cv.caret, pre_begin = cv.pre_begin, pre_end = cv.pre_end;
+        const std::string_view raw_shown = cv.shown;
+        std::optional<MaskedView> masked;
+        if (secret && !raw_shown.empty()) {
+            masked.emplace(raw_shown);
+        }
+        const std::string_view shown = masked ? masked->view : raw_shown;
+        auto to_shown = [&](size_t raw_b) {
+            return secret ? count_codepoints(raw_shown.substr(0, std::min(raw_b, raw_shown.size()))) * 3 : raw_b;
+        };
+        const size_t caret = to_shown(cv.caret), pre_begin = to_shown(cv.pre_begin), pre_end = to_shown(cv.pre_end);
         const bool show_caret = cv.show_caret;
         const auto &sh = p_->shape(shown, st);
         auto x_of = [&](size_t b) {
@@ -372,8 +438,8 @@ namespace lyren::ui {
             p_->text(inner.x, baseline, placeholder, {.size = st.size, .color = t.faint()}, inner.w);
         } else {
             if (focused && e.has_selection()) {
-                const size_t sel_shift = e.cursor == e.lo() ? (pre_end - pre_begin) : 0;
-                float x0 = x_of(e.lo() + sel_shift), x1 = x_of(e.hi() + sel_shift);
+                const size_t sel_shift = e.cursor == e.lo() ? (cv.pre_end - cv.pre_begin) : 0;
+                float x0 = x_of(to_shown(e.lo() + sel_shift)), x1 = x_of(to_shown(e.hi() + sel_shift));
                 if (x0 > x1) {
                     std::swap(x0, x1);
                 }
@@ -400,7 +466,12 @@ namespace lyren::ui {
             text_input.enabled = true;
             text_input.x = static_cast<int>(cx), text_input.y = static_cast<int>(line_y);
             text_input.w = 1, text_input.h = static_cast<int>(line_h);
-            fill_surrounding(text_input, text, e.cursor, e.anchor);
+            if (secret) {
+                text_input.surrounding.clear();
+                text_input.cursor = text_input.anchor = 0;
+            } else {
+                fill_surrounding(text_input, text, e.cursor, e.anchor);
+            }
         }
         pop_clip();
 

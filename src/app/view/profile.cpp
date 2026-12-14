@@ -1578,7 +1578,7 @@ namespace lyren {
                 social_.load_people(page, fans);
             }
             const Rect room{r.x, top, r.w, 300};
-            if (!list.error.empty() && !env_.signed_in(card.source)) {
+            if (!list.error.empty() && !env_.signed_in(card.source, card.instance)) {
                 // Some services show who follows whom only to those signed in.
                 page_status(ui, room, false, "", true);
             } else if (!page_status(ui, room, list.loading || (list.more && list.error.empty()), list.error, false, Placeholder::faces)) {

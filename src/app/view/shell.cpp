@@ -852,6 +852,10 @@ namespace lyren {
                         playback.seek(std::clamp(playback.song_time() + delta, lo * dur, hi * dur));
                     }
                 }
+            } else if (match(ShortcutAction::seek_chorus)) {
+                if (playback.current() && !playback.seek_chorus()) {
+                    ui.toast(std::string(lyren::tr("No chorus marker for this song")), "music");
+                }
             } else if (match(ShortcutAction::volume_up)) {
                 playback.set_volume(playback.volume() + 0.05f);
             } else if (match(ShortcutAction::volume_down)) {

@@ -132,6 +132,43 @@ namespace lyren {
         return rate ? small_format<32>("{} {:.1f} kHz", name, rate / 1000.0) : small_format<32>("{}", name);
     }
 
+    inline SmallText<64> audio_spec_label(std::string_view codec, int bit_depth, uint32_t rate, int bitrate_kbps = 0) {
+        std::array<char, 16> upper{};
+        const size_t n = std::min(codec.size(), upper.size());
+        for (size_t i = 0; i < n; ++i) {
+            const unsigned char c = static_cast<unsigned char>(codec[i]);
+            upper[i] = static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
+        }
+        const std::string_view name(upper.data(), n);
+        SmallText<64> out;
+        auto append = [&]<typename... Args>(std::string_view sep, std::format_string<Args...> fmt, Args &&...args) {
+            if (out.len > 0 && !sep.empty()) {
+                const size_t sn = std::min(sep.size(), out.buf.size() - out.len);
+                std::memcpy(out.buf.data() + out.len, sep.data(), sn);
+                out.len += sn;
+            }
+            const auto res = std::format_to_n(out.buf.data() + out.len, out.buf.size() - out.len, fmt, std::forward<Args>(args)...);
+            out.len = static_cast<size_t>(res.out - out.buf.data());
+        };
+        if (!name.empty()) {
+            append("", "{}", name);
+        }
+        if (bit_depth > 0) {
+            append(" ", "{}-bit", bit_depth);
+        }
+        if (rate > 0) {
+            if (rate % 1000 == 0) {
+                append(" ", "{} kHz", rate / 1000);
+            } else {
+                append(" ", "{:.1f} kHz", rate / 1000.0);
+            }
+        }
+        if (bitrate_kbps > 0) {
+            append(", ", "{} kbps", bitrate_kbps);
+        }
+        return out;
+    }
+
     inline SmallText<24> int_text(int64_t n) {
         SmallText<24> out;
         const auto res = std::to_chars(out.buf.data(), out.buf.data() + out.buf.size(), n);

@@ -131,7 +131,7 @@ namespace lyren {
         selecting_ = need_scroll_freeze_ = true;
         int seed = initial_index;
         if (seed < 0 || static_cast<size_t>(seed) >= lines.size()) {
-            seed = std::max(lyric_at(lines, playback_.song_time() + lyric_lead), 0);
+            seed = std::max(lyric_at(lines, playback_.lyric_time() + lyric_lead), 0);
         }
         selected_ = {static_cast<size_t>(seed)};
         env_.redraw();
@@ -192,6 +192,34 @@ namespace lyren {
         }
         if (has_t && has_r) {
             add_mode(LyricAux::both, "Translation & Romanization");
+        }
+        if (const Track *cur = playback_.current()) {
+            menu.push_back({});
+            menu.push_back({"clock", std::string(lyren::tr("Lyric timing -0.5s")), [this, &ui] {
+                                playback_.adjust_lyric_offset(-500);
+                                ui.replace_toast("lyric-offset", lyren::trf("Lyric timing {:+.1f}s", playback_.lyric_offset_seconds()), "clock");
+                            }});
+            menu.push_back({"clock", std::string(lyren::tr("Lyric timing +0.5s")), [this, &ui] {
+                                playback_.adjust_lyric_offset(500);
+                                ui.replace_toast("lyric-offset", lyren::trf("Lyric timing {:+.1f}s", playback_.lyric_offset_seconds()), "clock");
+                            }});
+            if (playback_.lyric_offset_ms() != 0) {
+                menu.push_back({"rotate-ccw", std::string(lyren::tr("Reset lyric timing")), [this, &ui] {
+                                    playback_.reset_lyric_offset();
+                                    ui.replace_toast("lyric-offset", std::string(lyren::tr("Lyric timing reset")), "clock");
+                                }});
+            }
+            menu.push_back({});
+            const Track song = *cur;
+            menu.push_back({"captions", std::string(lyren::tr("Switch lyrics")), [this, &ui, song] {
+                                shell_.dialogs.lyric_candidates(ui, song);
+                            }});
+            if (playback_.has_custom_lyric_candidate()) {
+                menu.push_back({"rotate-ccw", std::string(lyren::tr("Reset lyrics")), [this, &ui] {
+                                    playback_.reset_lyric_candidate();
+                                    ui.toast(std::string(lyren::tr("Lyrics reset")), "captions");
+                                }});
+            }
         }
         ui.open_menu(anchor.x, anchor.y - 6, std::move(menu));
     }
@@ -276,7 +304,8 @@ namespace lyren {
         const Rect staged = mix(stacked.cover, large.cover, wide);
         const float under = smooth01((staged.w - stacked.cover.w) / (std::min(160.f, large.cover.w) - stacked.cover.w));
         const auto &player = playback_.player();
-        const bool has_audio_info = !player.codec().empty() || !playback_.level().empty() || playback_.fallback_source().has_value();
+        const auto &stream_spec = playback_.stream_spec();
+        const bool has_audio_info = !player.codec().empty() || !stream_spec.format.empty() || !playback_.level().empty() || playback_.fallback_source().has_value();
         const float beside_title_sz = t.fs(type::title), beside_sub_sz = t.fs(type::label), beside_fmt_sz = t.fs(type::micro);
         const float ba1 = p.ascent(beside_title_sz), bd1 = p.descent(beside_title_sz);
         const float ba2 = p.ascent(beside_sub_sz), bd2 = p.descent(beside_sub_sz);
@@ -437,8 +466,11 @@ namespace lyren {
                     }
                     format += part;
                 };
-                if (!player.codec().empty()) {
-                    append(codec_label(player.codec(), player.format().rate));
+                const std::string_view codec_sv = !player.codec().empty() ? player.codec() : std::string_view(stream_spec.format);
+                const uint32_t rate_hz = player.format().rate > 0 ? player.format().rate : static_cast<uint32_t>(std::max(0, stream_spec.sample_rate));
+                const int kbps = player.bitrate_kbps() > 0 ? player.bitrate_kbps() : stream_spec.bitrate;
+                if (!codec_sv.empty() || stream_spec.bit_depth > 0 || rate_hz > 0) {
+                    append(audio_spec_label(codec_sv, stream_spec.bit_depth, rate_hz, rate_hz == 0 ? kbps : 0));
                 }
                 if (playback_.trial()) {
                     append(lyren::tr("Preview"));
@@ -857,7 +889,18 @@ namespace lyren {
             Fade empty_fade(p, stage_k);
             const auto style = t.style(type::heading, t.text_dim);
             const float w = p.measure(lyren::tr("No lyrics available"), style);
-            return ui.label({r.x + (r.w - w) / 2 * centered, r.y, w + 1, r.h}, lyren::tr("No lyrics available"), style);
+            const Track *cur = playback_.current();
+            const float cy = r.y + r.h * 0.5f - (cur ? 18.f : 0.f);
+            ui.label({r.x + (r.w - w) / 2 * centered, cy - 16.f, w + 1, 32.f}, lyren::tr("No lyrics available"), style);
+            if (cur && (!fullscreen_ || chrome_ > 0.01f) && stage_k >= 0.7f) {
+                const auto sw_lbl = lyren::tr("Switch lyrics");
+                const float bw = ui.button_width(sw_lbl, true);
+                const Rect btn{r.x + (r.w - bw) / 2 * centered, cy + 24.f, bw, ui::control::medium};
+                if (ui.button(ui.id("empty-switch-lyrics"), btn, sw_lbl, ui::ButtonKind::secondary, "captions")) {
+                    shell_.dialogs.lyric_candidates(ui, *cur);
+                }
+            }
+            return;
         }
         bool cancel_sel = false;
         const float sel_k = ui.spring(ui.id("lyric-sel-bar"), selecting_ && r.h > 88 ? 1.f : 0.f, 240);
@@ -887,7 +930,7 @@ namespace lyren {
             p.rect({bar.x, bar.bottom() - 1, bar.w, 1}, t.line(0.55f));
             ui.pop_clip();
         }
-        const double now = playback_.song_time();
+        const double now = playback_.lyric_time();
         const int current = lyric_at(lines, now + lyric_lead);
         // A long pause before a line, at the start or after a word-timed line (the others do not say where they end):
         // three dots take the stage and fill up until the line comes.
@@ -1240,7 +1283,7 @@ namespace lyren {
                 const float norm_hot = hot * (1.f - sel_mode);
                 p.rect(hit, t.fill(norm_hot), t.radius_s());
                 if (time_gutter > 0) {
-                    ui.label({hit.right() - 52, top + (main_lh - 18) / 2, 40, 18}, mmss(l.time),
+                    ui.label({hit.right() - 52, top + (main_lh - 18) / 2, 40, 18}, mmss(std::max(0.0, l.time - playback_.lyric_offset_seconds())),
                              t.style(type::micro, t.faint().with_alpha(norm_hot * (1 - centered)), text::tabular_nums), Align::right);
                 }
             }
@@ -1310,9 +1353,10 @@ namespace lyren {
                     }
                 } else {
                     // A preview clip ends long before the song does; a line beyond it must not end the song.
+                    const double seek_to = std::max(0.0, l.time - playback_.lyric_offset_seconds());
                     const auto clock = playback_.timeline();
-                    if (clock.file_duration() <= 0 || l.time < clock.to_song(clock.file_duration())) {
-                        playback_.seek(l.time);
+                    if (clock.file_duration() <= 0 || seek_to < clock.to_song(clock.file_duration())) {
+                        playback_.seek(seek_to);
                     }
                     manual_until_ = 0;
                 }
@@ -1367,7 +1411,7 @@ namespace lyren {
                     if (can_comment) {
                         add("message-square", "Quote in comment", [this, song, quoted] {
                             shell_.open_comments(song.source, Subject::song, song.id, song.title + " · " + song.artist, song.cover, true);
-                            if (env_.signed_in(song.source)) {
+                            if (env_.signed_in(song.source, song.instance)) {
                                 auto draft = comments_.thread().draft;
                                 draft->expanded = true;
                                 draft->focus = true;
@@ -1404,6 +1448,34 @@ namespace lyren {
                                          .checked = on});
                     }
                 }
+                if (track) {
+                    items.push_back({});
+                    add("clock", "Lyric timing -0.5s", [this, &ui] {
+                        playback_.adjust_lyric_offset(-500);
+                        ui.replace_toast("lyric-offset", lyren::trf("Lyric timing {:+.1f}s", playback_.lyric_offset_seconds()), "clock");
+                    });
+                    add("clock", "Lyric timing +0.5s", [this, &ui] {
+                        playback_.adjust_lyric_offset(500);
+                        ui.replace_toast("lyric-offset", lyren::trf("Lyric timing {:+.1f}s", playback_.lyric_offset_seconds()), "clock");
+                    });
+                    if (playback_.lyric_offset_ms() != 0) {
+                        add("rotate-ccw", "Reset lyric timing", [this, &ui] {
+                            playback_.reset_lyric_offset();
+                            ui.replace_toast("lyric-offset", std::string(lyren::tr("Lyric timing reset")), "clock");
+                        });
+                    }
+                    items.push_back({});
+                    const Track song = *track;
+                    add("captions", "Switch lyrics", [this, &ui, song] {
+                        shell_.dialogs.lyric_candidates(ui, song);
+                    });
+                    if (playback_.has_custom_lyric_candidate()) {
+                        add("rotate-ccw", "Reset lyrics", [this, &ui] {
+                            playback_.reset_lyric_candidate();
+                            ui.toast(std::string(lyren::tr("Lyrics reset")), "captions");
+                        });
+                    }
+                }
                 ui.open_menu(it.px, it.py, std::move(items));
             }
         }
@@ -1434,23 +1506,30 @@ namespace lyren {
             p.rect({r.x, r.y + 58, r.w, 1}, t.line(0.8f));
 
             const auto &player = playback_.player();
+            const auto &spec = playback_.stream_spec();
             const auto fmt = player.format();
             std::string quality = playback_.level().empty() ? "—" : std::string(quality_name(playback_.level()));
             if (playback_.trial()) {
                 quality += std::format(" ({})", lyren::tr("Preview"));
             }
-            const std::string codec = player.codec().empty() ? "—" : ascii_upper(player.codec());
-            const int kbps = player.bitrate_kbps();
+            const std::string_view raw_codec = !player.codec().empty() ? player.codec() : std::string_view(spec.format);
+            std::string codec = raw_codec.empty() ? "—" : ascii_upper(raw_codec);
+            if (spec.bit_depth > 0) {
+                codec = raw_codec.empty() ? std::format("{}-bit", spec.bit_depth) : std::format("{} {}-bit", codec, spec.bit_depth);
+            }
+            const int kbps = player.bitrate_kbps() > 0 ? player.bitrate_kbps() : spec.bitrate;
             const std::string bitrate = kbps > 0 ? std::format("{} kbps", kbps) : "—";
             std::string sample_rate = "—";
-            if (fmt.rate > 0) {
+            const uint32_t rate_hz = fmt.rate > 0 ? fmt.rate : static_cast<uint32_t>(std::max(0, spec.sample_rate));
+            if (rate_hz > 0) {
                 const uint32_t gr = playback_.graph_rate();
-                if (gr > 0 && gr != fmt.rate) {
-                    sample_rate = std::format("{:.1f} -> {:.1f} kHz, {} ch", fmt.rate / 1000.0, gr / 1000.0, fmt.channels);
-                } else if (gr > 0 && gr == fmt.rate && env_.config.playback.rate_passthrough) {
-                    sample_rate = std::format("{:.1f} kHz, {} ch ({})", fmt.rate / 1000.0, fmt.channels, lyren::tr("Direct"));
+                const uint32_t ch = fmt.channels > 0 ? fmt.channels : 2;
+                if (fmt.rate > 0 && gr > 0 && gr != fmt.rate) {
+                    sample_rate = std::format("{:.1f} -> {:.1f} kHz, {} ch", fmt.rate / 1000.0, gr / 1000.0, ch);
+                } else if (fmt.rate > 0 && gr > 0 && gr == fmt.rate && env_.config.playback.rate_passthrough) {
+                    sample_rate = std::format("{:.1f} kHz, {} ch ({})", fmt.rate / 1000.0, ch, lyren::tr("Direct"));
                 } else {
-                    sample_rate = std::format("{:.1f} kHz, {} ch", fmt.rate / 1000.0, fmt.channels);
+                    sample_rate = std::format("{:.1f} kHz, {} ch", rate_hz / 1000.0, ch);
                 }
             }
             const double lat = playback_.latency_ms();

@@ -26,6 +26,7 @@ namespace lyren {
         play_pause,
         seek_back,
         seek_forward,
+        seek_chorus,
         previous,
         next,
         volume_up,

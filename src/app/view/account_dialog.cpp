@@ -134,16 +134,26 @@ namespace lyren {
                 }
                 right = button.x - 8;
             }
-            const float text_w = std::max(0.f, right - face.right() - 18);
+            const float tx = face.right() + 14, text_w = std::max(0.f, right - tx - 4);
             const auto [b1, b2] = two_line_baselines(p, row, t.fs(type::lead), t.fs(type::caption), 3.f);
-            p.text(face.right() + 14, b1, lyren::tr(entry.name), t.style(type::lead, t.text, text::medium), text_w);
+            const auto name_st = t.style(type::lead, t.text, text::medium);
+            const float nw = p.text(tx, b1, lyren::tr(entry.name), name_st, text_w);
+            if (account && account->vip) {
+                const auto vip_st = t.style(type::micro, t.accent, text::semibold);
+                const float vw = std::ceil(p.measure("VIP", vip_st)) + 10.f;
+                if (nw + 8.f + vw <= text_w) {
+                    const Rect badge{tx + nw + 8.f, std::round(cap_center_y(b1, name_st.size) - 8.5f), vw, 17.f};
+                    p.rect(badge, t.accent.with_alpha(0.14f), 8.5f);
+                    ui.label(badge, "VIP", vip_st, Align::center);
+                }
+            }
             const std::string_view status = account               ? std::string_view(account->name)
                                             : in                  ? lyren::tr("Loading account")
                                             : is_subsonic         ? lyren::tr("Not connected")
                                             : signer_only         ? lyren::tr("Signing service connected, not signed in")
                                             : caps.session_import ? lyren::tr("Not signed in, anonymous playback ready")
                                                                   : lyren::tr("Not signed in");
-            p.text(face.right() + 14, b2, status, t.style(type::caption, account || signer_only ? t.accent : t.text_dim), text_w);
+            p.text(tx, b2, status, t.style(type::caption, account || signer_only ? t.accent : t.text_dim), text_w);
         }
         scroll_fade(p, view, t.elevated, off);
         scroll_fade(p, view, t.elevated, content_h - view.h - off, 18.f, 0.95f, true);
@@ -224,7 +234,7 @@ namespace lyren {
 
             ui.label({x, y, w, 18}, lyren::tr("Access token (optional)"), t.style(type::label, t.text, text::medium));
             y += 22;
-            ui.text_box(ui.id("qs-signer-token"), {x, y, w, control::medium}, sign_in.signer_token, lyren::tr("Bearer token if your signing service requires one"));
+            ui.text_box(ui.id("qs-signer-token"), {x, y, w, control::medium}, sign_in.signer_token, lyren::tr("Bearer token if your signing service requires one"), {}, {}, true);
             y += control::medium + 12;
 
             // 3. Cookie / Netscape cookie_jar / JSON paste.
@@ -457,7 +467,7 @@ namespace lyren {
             ui.label({x + half + 10, y, w - half - 10, 18}, lyren::tr("Password"), t.style(type::label, t.text, text::medium));
             y += 22;
             ui.text_box(ui.id("sub-user"), {x, y, half, control::medium}, sign_in.subsonic_username, "alice", "user");
-            ui.text_box(ui.id("sub-pass"), {x + half + 10, y, w - half - 10, control::medium}, sign_in.subsonic_password, lyren::tr("Password"), "lock");
+            ui.text_box(ui.id("sub-pass"), {x + half + 10, y, w - half - 10, control::medium}, sign_in.subsonic_password, lyren::tr("Password"), "lock", {}, true);
             y += control::medium + 12;
         }
 
@@ -488,7 +498,7 @@ namespace lyren {
             float ay = y;
             ui.label({x + 20, ay, w - 20, 16}, lyren::tr("OpenSubsonic API key (replaces username and password when set)"), t.style(type::micro, t.faint()));
             ay += 20;
-            ui.text_box(ui.id("sub-apikey"), {x + 20, ay, w - 20, control::small}, sign_in.subsonic_api_key, lyren::tr("API key (optional)"));
+            ui.text_box(ui.id("sub-apikey"), {x + 20, ay, w - 20, control::small}, sign_in.subsonic_api_key, lyren::tr("API key (optional)"), {}, {}, true);
             ay += control::small + 14;
             ui.label({x + 20, ay, w - 80, 18}, lyren::tr("Legacy password auth"), t.style(type::caption, t.text, text::medium));
             ui.label({x + 20, ay + 18, w - 80, 16}, lyren::tr("Send hex-encoded password instead of salted MD5 token"), t.style(type::micro, t.faint()));

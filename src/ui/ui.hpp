@@ -283,7 +283,7 @@ namespace lyren::ui {
         // immediate: bypass the hover delay and show at once (e.g. direct click feedback on a cycling toggle).
         void tooltip(Id id, Rect anchor, std::string_view text, bool immediate = false);
         // Returns true when Enter is pressed. shortcut shows a quiet keycap badge at the right while empty and unfocused.
-        bool text_box(Id id, Rect r, std::string &text, std::string_view placeholder, std::string_view icon = {}, std::string_view shortcut = {});
+        bool text_box(Id id, Rect r, std::string &text, std::string_view placeholder, std::string_view icon = {}, std::string_view shortcut = {}, bool secret = false);
         // Wrapped multiline editor. Enter never submits. Unframed editors use the parent's padding and focus ring.
         void text_area(Id id, Rect r, std::string &text, std::string_view placeholder, bool framed = true);
         void invalidate_text_layout();
@@ -461,7 +461,7 @@ namespace lyren::ui {
         }
         void step_scroll(Scroll &s);
         const std::vector<EditLine> &edit_lines(EditBox &box, std::string_view text, float size, float width);
-        void edit_input(Id id, EditBox &box, std::string &text, bool &submitted, float multiline_width = 0);
+        void edit_input(Id id, EditBox &box, std::string &text, bool &submitted, float multiline_width = 0, bool secret = false);
         void close_menu();
         void draw_menu();
         void draw_modal();

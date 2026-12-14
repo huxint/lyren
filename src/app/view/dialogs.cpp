@@ -51,45 +51,126 @@ namespace lyren {
         }
     } // namespace
 
-    void Dialogs::edit_playlist(ui::Ui &ui, Card card, std::vector<Track> tracks) {
-        edit_name_ = card.title;
-        edit_hidden_ = false;
-        edit_focus_ = true;
-        edit_source_ =
+    struct Dialogs::PlaylistEditState {
+        Card card;
+        std::vector<Track> tracks;
+        SourceKey source;
+        std::string name;
+        std::string about;
+        std::string initial_about;
+        std::optional<bool> initial_hidden;
+        bool hidden = false;
+        bool make_public = false;
+        bool about_known = false;
+        bool loading_meta = false;
+        bool focus_name = true;
+    };
+
+    void Dialogs::edit_playlist(ui::Ui &ui, Card card, std::vector<Track> tracks, std::string about, bool about_known) {
+        auto state = std::make_shared<PlaylistEditState>();
+        state->source =
             card.id.empty() ? (tracks.empty() ? browser_.active_key() : SourceKey{tracks.front().source, tracks.front().instance}) : SourceKey{card.source, card.instance};
-        const bool with_privacy = card.id.empty() && provider(edit_source_).capabilities.private_playlists;
-        ui.open_modal(400, with_privacy ? 290 : 226, [this, card = std::move(card), tracks = std::move(tracks)](ui::Ui &u, Rect r) mutable {
-            editor(u, r, card, tracks, false);
+        state->name = card.title;
+        state->about = about;
+        state->initial_about = std::move(about);
+        state->initial_hidden = card.hidden;
+        state->hidden = card.hidden.value_or(false);
+        state->about_known = about_known || card.id.empty();
+        state->card = std::move(card);
+        state->tracks = std::move(tracks);
+
+        const auto &caps = provider(state->source).capabilities;
+        const bool create = state->card.id.empty();
+        if (!create && (caps.playlist_about || caps.playlist_privacy_edit || state->source.source == Source::netease) &&
+            (!state->about_known || !state->initial_hidden.has_value())) {
+            state->loading_meta = true;
+            spawn(load_playlist_meta(state, state->card));
+        }
+        const bool with_about = !create && caps.playlist_about;
+        const bool with_privacy = (create && caps.private_playlists) || (!create && (caps.playlist_privacy_edit || (state->source.source == Source::netease && state->hidden)));
+        const float init_h = 226.f + (with_about ? 98.f : 0.f) + (with_privacy ? 64.f : 0.f);
+        ui.open_modal(420, init_h, [this, state](ui::Ui &u, Rect r) {
+            editor(u, r, state, false);
         });
+    }
+
+    Task<void> Dialogs::load_playlist_meta(std::weak_ptr<PlaylistEditState> weak, Card card) {
+        const std::weak_ptr<int> alive = life_;
+        auto res = co_await env_.provider(card).playlist(card);
+        if (alive.expired()) {
+            co_return;
+        }
+        if (auto st = weak.lock()) {
+            st->loading_meta = false;
+            if (res) {
+                if (!st->about_known) {
+                    st->initial_about = res->about;
+                    st->about = res->about;
+                    st->about_known = true;
+                }
+                if (res->hidden.has_value() && !st->initial_hidden.has_value()) {
+                    st->initial_hidden = res->hidden;
+                    st->hidden = *res->hidden;
+                }
+            }
+            env_.redraw();
+        }
     }
 
     void Dialogs::edit_local_playlist(ui::Ui &ui, Card card, std::vector<Track> tracks) {
-        edit_name_ = card.title;
-        edit_focus_ = true;
-        ui.open_modal(400, 220, [this, card = std::move(card), tracks = std::move(tracks)](ui::Ui &u, Rect r) mutable {
-            editor(u, r, card, tracks, true);
+        auto state = std::make_shared<PlaylistEditState>();
+        state->name = card.title;
+        state->card = std::move(card);
+        state->tracks = std::move(tracks);
+        ui.open_modal(400, 220, [this, state](ui::Ui &u, Rect r) {
+            editor(u, r, state, true);
         });
     }
 
-    void Dialogs::editor(ui::Ui &ui, Rect r, const Card &card, std::vector<Track> &tracks, bool local) {
+    void Dialogs::editor(ui::Ui &ui, Rect r, const std::shared_ptr<PlaylistEditState> &state, bool local) {
         const auto &t = ui.theme();
+        const Card &card = state->card;
         const bool create = card.id.empty();
-        const std::string_view title = create ? lyren::tr(local ? "New local playlist" : "New playlist") : lyren::tr("Rename playlist");
-        const std::string_view sub = local ? lyren::tr("Local playlists") : lyren::tr(env_.source_name(edit_source_));
+        const auto &caps = local ? Capabilities{} : provider(state->source).capabilities;
+        const std::string_view title = create ? lyren::tr(local ? "New local playlist" : "New playlist") : local ? lyren::tr("Rename playlist") : lyren::tr("Edit playlist");
+        const std::string_view sub = local ? lyren::tr("Local playlists") : lyren::tr(env_.source_name(state->source));
         dialog_title(ui, r, title, sub);
+        if (state->loading_meta) {
+            ui.spinner({r.right() - 56, r.y + 7, 16, 16}, t.text_dim, 2);
+        }
+
+        const bool with_about = !local && !create && caps.playlist_about;
+        const bool ncm_make_public = !local && !create && !caps.playlist_privacy_edit && state->source.source == Source::netease && state->initial_hidden.value_or(false);
+        const bool with_privacy = !local && ((create && caps.private_playlists) || (!create && (caps.playlist_privacy_edit || ncm_make_public)));
+        const float want_h = (local ? 220.f : 226.f) + (with_about ? 98.f : 0.f) + (with_privacy ? 64.f : 0.f);
+        ui.resize_modal(local ? 400.f : 420.f, want_h);
+
         const ui::Id field = ui.id(local ? "local-playlist-name" : "playlist-name");
-        if (std::exchange(edit_focus_, false)) {
+        if (std::exchange(state->focus_name, false)) {
             ui.focus = field;
         }
-        bool submit = ui.text_box(field, {r.x, r.y + 66, r.w, 38}, edit_name_, lyren::tr("Playlist name"));
-        if (!local && create && provider(edit_source_).capabilities.private_playlists) {
-            const float y = r.y + 122;
-            ui.label({r.x, y, r.w - 60, 20}, lyren::tr("Private playlist"), t.style(type::body, t.text));
-            ui.label({r.x, y + 22, r.w - 60, 18}, lyren::tr("Only you can see it"), t.style(type::caption, t.text_dim));
-            ui.toggle(ui.id("playlist-hidden"), {r.right() - 40, y + 9, 40, 22}, edit_hidden_);
+        float y = r.y + 66;
+        bool submit = ui.text_box(field, {r.x, y, r.w, 38}, state->name, lyren::tr("Playlist name"));
+        y += 50;
+
+        if (with_about) {
+            ui::Enabled about_live(ui, state->about_known);
+            ui.text_area(ui.id("playlist-about"), {r.x, y, r.w, 84}, state->about, state->loading_meta ? lyren::tr("Loading...") : lyren::tr("Description (optional)"));
+            y += 98;
         }
-        const auto name = trim(edit_name_);
-        const bool busy = !local && library_.writing(edit_source_, card.id);
+        if (with_privacy) {
+            if (ncm_make_public) {
+                ui.label({r.x, y + 6, r.w - 60, 20}, lyren::tr("Make playlist public"), t.style(type::body, t.text));
+                ui.label({r.x, y + 28, r.w - 60, 18}, lyren::tr("Anyone can view this playlist"), t.style(type::caption, t.text_dim));
+                ui.toggle(ui.id("playlist-make-public"), {r.right() - 40, y + 15, 40, 22}, state->make_public);
+            } else {
+                ui.label({r.x, y + 6, r.w - 60, 20}, lyren::tr("Private playlist"), t.style(type::body, t.text));
+                ui.label({r.x, y + 28, r.w - 60, 18}, lyren::tr("Only you can see it"), t.style(type::caption, t.text_dim));
+                ui.toggle(ui.id("playlist-hidden"), {r.right() - 40, y + 15, 40, 22}, state->hidden);
+            }
+        }
+        const auto name = trim(state->name);
+        const bool busy = !local && library_.writing(state->source, card.id);
         submit |= dialog_actions(ui, r, create ? lyren::tr("Create") : lyren::tr("Save changes"), !busy && !name.empty());
         if (!submit || name.empty() || busy || !ui.modal_open()) {
             return;
@@ -97,22 +178,33 @@ namespace lyren {
         ui.close_modal();
         if (local) {
             if (create) {
-                if (const std::string id = local_playlists_.create(name, tracks); !id.empty()) {
-                    if (tracks.empty()) {
+                if (const std::string id = local_playlists_.create(name, state->tracks); !id.empty()) {
+                    if (state->tracks.empty()) {
                         if (auto created = local_playlists_.card(id)) {
                             browser_.open(*created);
                         }
                     } else {
-                        env_.notify(lyren::trf("Added {} songs to {}", tracks.size(), name), "folder-plus");
+                        env_.notify(lyren::trf("Added {} songs to {}", state->tracks.size(), name), "folder-plus");
                     }
                 }
             } else if (name != card.title) {
                 local_playlists_.rename(card.id, name);
             }
         } else if (create) {
-            spawn(library_.create_playlist(edit_source_, std::string(name), edit_hidden_, std::move(tracks)));
-        } else if (name != card.title) {
-            spawn(library_.rename_playlist(card, std::string(name)));
+            spawn(library_.create_playlist(state->source, std::string(name), state->hidden, std::move(state->tracks)));
+        } else {
+            PlaylistUpdate update{.name = std::string(name)};
+            if (with_about && state->about_known && state->about != state->initial_about) {
+                update.about = state->about;
+            }
+            if (!create && caps.playlist_privacy_edit && (!state->initial_hidden.has_value() || state->hidden != *state->initial_hidden)) {
+                update.hidden = state->hidden;
+            } else if (ncm_make_public && state->make_public) {
+                update.hidden = false;
+            }
+            if (update.name != card.title || update.about.has_value() || update.hidden.has_value()) {
+                spawn(library_.update_playlist(card, std::move(update)));
+            }
         }
     }
 
@@ -1057,9 +1149,10 @@ namespace lyren {
             if (!active) {
                 if (row.stream) {
                     tag = row.stream->trial ? lyren::tr("Preview") : !row.stream->level.empty() ? quality_name(row.stream->level) : lyren::tr("Playable");
-                    high_quality =
-                        !row.stream->trial && (row.stream->level == "lossless" || row.stream->level == "hires" || row.stream->level == "jyeffect" || row.stream->level == "sky" ||
-                                               row.stream->level == "jymaster" || row.stream->level == "flac" || row.stream->level == "high");
+                    high_quality = !row.stream->trial &&
+                                   (row.stream->level == "lossless" || row.stream->level == "hires" || row.stream->level == "master" || row.stream->level == "jyeffect" ||
+                                    row.stream->level == "sky" || row.stream->level == "jymaster" || row.stream->level == "viper_clear" || row.stream->level == "viper_tape" ||
+                                    row.stream->level == "flac" || row.stream->level == "high");
                 } else if (row.match) {
                     tag = lyren::tr("Unavailable");
                 }
@@ -1113,6 +1206,288 @@ namespace lyren {
         } else if (play_next_track) {
             playback_.play_next(std::move(*play_next_track));
             ui.toast(std::string(lyren::tr("Added to play next")), "list-start");
+        }
+    }
+
+    struct Dialogs::SongInfoState {
+        Track track;
+        bool loading = false;
+        SongCredits credits;
+    };
+
+    void Dialogs::song_info(ui::Ui &ui, Track track) {
+        auto state = std::make_shared<SongInfoState>();
+        state->loading = provider(track).capabilities.song_credits;
+        state->track = std::move(track);
+        if (state->loading) {
+            spawn(load_song_info(state, state->track));
+        }
+        ui.open_modal(480, 360, [this, state](ui::Ui &u, Rect r) {
+            song_info_modal(u, r, state);
+        });
+    }
+
+    Task<void> Dialogs::load_song_info(std::weak_ptr<SongInfoState> weak, Track track) {
+        const std::weak_ptr<int> alive = life_;
+        auto res = co_await env_.provider(track).song_credits(track);
+        if (alive.expired()) {
+            co_return;
+        }
+        if (auto st = weak.lock()) {
+            st->loading = false;
+            if (res) {
+                st->credits = std::move(*res);
+            }
+            env_.redraw();
+        }
+    }
+
+    void Dialogs::song_info_modal(ui::Ui &ui, Rect r, const std::shared_ptr<SongInfoState> &state) {
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        const Track &tr = state->track;
+        const std::string sub = tr.title + (tr.artist.empty() ? "" : " · " + tr.artist);
+        dialog_title(ui, r, lyren::tr("Song info"), sub);
+        if (state->loading) {
+            ui.spinner({r.right() - 56, r.y + 7, 16, 16}, t.text_dim, 2);
+        }
+        constexpr float top = 64.f, row_h = 36.f;
+        p.rect({r.x, r.y + top - 6, r.w, 1}, t.line(0.8f));
+
+        std::vector<std::pair<std::string, std::string>> rows;
+        rows.reserve(6 + state->credits.entries.size());
+        const std::string full_title = tr.alias.empty() ? tr.title : std::format("{} ({})", tr.title, tr.alias);
+        if (!full_title.empty()) {
+            rows.emplace_back(std::string(lyren::tr("Title")), full_title);
+        }
+        if (!tr.artist.empty()) {
+            rows.emplace_back(std::string(lyren::tr("Artist")), tr.artist);
+        }
+        if (!tr.album.empty()) {
+            rows.emplace_back(std::string(lyren::tr("Album")), tr.album);
+        }
+        if (tr.duration > 0) {
+            rows.emplace_back(std::string(lyren::tr("Time")), std::string(std::string_view(mmss(tr.duration))));
+        }
+        rows.emplace_back(std::string(lyren::tr("Audio source")), std::string(lyren::tr(env_.source_name(tr.source, tr.instance))));
+        if (!tr.id.empty()) {
+            rows.emplace_back("ID", tr.id);
+        }
+        for (const auto &[role, val] : state->credits.entries) {
+            if (!role.empty() && !val.empty() && !(role == "Album" && !tr.album.empty())) {
+                rows.emplace_back(std::string(lyren::tr(role)), val);
+            }
+        }
+
+        const auto about_st = t.style(type::caption, t.text_dim);
+        const float about_lh = std::round(about_st.size * 1.6f);
+        std::vector<std::string_view> about_lines;
+        if (!state->credits.about.empty()) {
+            about_lines = p.wrap_lines(state->credits.about, about_st.size, std::max(120.f, r.w - 16.f));
+        }
+        const float about_h = about_lines.empty() ? 0.f : 38.f + static_cast<float>(about_lines.size()) * about_lh;
+        const float content_h = static_cast<float>(rows.size()) * row_h + about_h;
+        ui.resize_modal(std::min(480.f, ui.width - 40), std::min(ui.height - 80, top + content_h + 44));
+
+        const Rect view{r.x - 4, r.y + top, r.w + 8, std::max(0.f, r.h - top)};
+        const bool scrolls = content_h > view.h + 1.f;
+        const float cw = view.w - (scrolls ? 10.f : 0.f);
+        const float off = ui.begin_scroll(ui.id("song-info-scroll"), view, content_h);
+        const auto key_st = t.style(type::label, t.text_dim);
+        const auto val_st = t.style(type::label, t.text, text::medium | text::tabular_nums);
+
+        float y = view.y - off;
+        ui.push_id(ui.id("song-info-rows"));
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const Rect rr{view.x, y, cw, row_h};
+            const ui::Id rid = ui.id(static_cast<uint64_t>(i));
+            const auto it = ui.interact(rid, rr);
+            if (it.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+            const float hot = ui.anim_zero(rid, it.hovered ? 1.f : 0.f, pace::quick);
+            if (hot > 0.01f) {
+                p.rect(rr.inset(0, 1), t.fill(0.75f * hot), t.radius_s());
+            }
+            const float kw = std::min(cw * 0.38f, std::ceil(p.measure(rows[i].first, key_st)) + 12.f);
+            ui.label({rr.x + 4, rr.y, kw, row_h}, rows[i].first, key_st);
+            ui.label({rr.x + 4 + kw, rr.y, std::max(0.f, rr.w - 8 - kw), row_h}, rows[i].second, val_st, ui::Align::right);
+            if (it.clicked) {
+                ui.copy = rows[i].second;
+                ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
+            }
+            if (i + 1 < rows.size()) {
+                p.rect({rr.x + 4, rr.bottom() - 1, std::max(0.f, rr.w - 8), 1}, t.line(0.45f));
+            }
+            y += row_h;
+        }
+        ui.pop_id();
+        if (!about_lines.empty()) {
+            p.rect({view.x + 4, y + 6, std::max(0.f, cw - 8), 1}, t.line(0.6f));
+            ui.label({view.x + 4, y + 12, cw - 8, 20}, lyren::tr("About"), t.style(type::caption, t.faint(), text::semibold));
+            float ay = y + 34;
+            for (const auto line : about_lines) {
+                ui.label({view.x + 4, ay, cw - 8, about_lh}, line, about_st);
+                ay += about_lh;
+            }
+        }
+        scroll_fade(p, view, t.elevated, off);
+        scroll_fade(p, view, t.elevated, content_h - view.h - off, 18.f, 0.95f, true);
+        ui.end_scroll();
+    }
+
+    struct Dialogs::LyricCandidatesState {
+        Track target;
+        bool loading = true;
+        std::vector<LyricCandidate> items;
+    };
+
+    void Dialogs::lyric_candidates(ui::Ui &ui, Track track) {
+        auto state = std::make_shared<LyricCandidatesState>();
+        state->target = std::move(track);
+        spawn(load_lyric_candidates(state, state->target));
+        ui.open_modal(520, 380, [this, state](ui::Ui &u, Rect r) {
+            lyric_candidates_modal(u, r, state);
+        });
+    }
+
+    Task<void> Dialogs::load_lyric_candidates(std::weak_ptr<LyricCandidatesState> weak, Track track) {
+        const std::weak_ptr<int> alive = life_;
+        auto items = co_await find_lyric_candidates(env_, track);
+        if (alive.expired()) {
+            co_return;
+        }
+        if (auto st = weak.lock()) {
+            st->loading = false;
+            st->items = std::move(items);
+            env_.redraw();
+        }
+    }
+
+    void Dialogs::lyric_candidates_modal(ui::Ui &ui, Rect r, const std::shared_ptr<LyricCandidatesState> &state) {
+        auto &p = ui.painter();
+        const auto &t = ui.theme();
+        const std::string sub = state->target.title + (state->target.artist.empty() ? "" : " · " + state->target.artist);
+        const bool can_reset = playback_.is_current(state->target) && playback_.has_custom_lyric_candidate();
+        const auto reset_lbl = lyren::tr("Reset");
+        const float reset_w = can_reset ? ui.button_width(reset_lbl, true) : 0.f;
+        if (can_reset) {
+            if (ui.button(ui.id("lyric-cand-reset"), {r.right() - 36 - reset_w, r.y + 1, reset_w, 28}, reset_lbl, ui::ButtonKind::ghost, "rotate-ccw")) {
+                playback_.reset_lyric_candidate();
+                ui.toast(std::string(lyren::tr("Lyrics reset")), "captions");
+                ui.close_modal();
+                return;
+            }
+        }
+        dialog_title(ui, {r.x, r.y, r.w - (can_reset ? reset_w + 12.f : 0.f), r.h}, lyren::tr("Switch lyrics"), sub);
+        constexpr float top = 66.f, row_h = 68.f;
+        p.rect({r.x, r.y + top - 6, r.w, 1}, t.line(0.8f));
+
+        if (state->loading) {
+            ui.resize_modal(std::min(520.f, ui.width - 40), 220.f);
+            ui.spinner(ui::center({r.x, r.y + top, r.w, r.h - top}, 22, 22), t.text_dim, 2);
+            return;
+        }
+        if (state->items.empty()) {
+            ui.resize_modal(std::min(520.f, ui.width - 40), 240.f);
+            empty(ui, {r.x, r.y + top, r.w, r.h - top}, "captions", lyren::tr("No lyrics available"));
+            return;
+        }
+
+        const float list_h = static_cast<float>(state->items.size()) * row_h;
+        ui.resize_modal(std::min(520.f, ui.width - 40), std::min(ui.height - 96, top + list_h + 44));
+        const Rect view{r.x - 6, r.y + top, r.w + 12, std::max(0.f, r.h - top)};
+        const bool scrolls = list_h > view.h + 1;
+        const float content_w = view.w - (scrolls ? 10.f : 0.f);
+        const float off = ui.begin_scroll(ui.id("lyric-cands-scroll"), view, list_h);
+
+        std::optional<size_t> picked;
+        ui.push_id(ui.id("lyric-cands-rows"));
+        for (size_t i = 0; i < state->items.size(); ++i) {
+            const auto &cand = state->items[i];
+            const Rect rr{view.x, view.y + static_cast<float>(i) * row_h - off, content_w, row_h};
+            const ui::Id rid = ui.id(static_cast<uint64_t>(i));
+            const auto it = ui.interact(rid, rr);
+            if (it.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+            const float hot = ui.anim(rid, it.hovered ? 1.f : 0.f, pace::quick);
+            const bool active = playback_.is_current(state->target) &&
+                                (playback_.has_custom_lyric_candidate() ? (playback_.lyric_candidate_source() == source_id(cand.track.source, cand.track.instance) &&
+                                                                           playback_.lyric_candidate_track() == cand.track.id)
+                                                                        : same(cand.track, state->target));
+            if (hot > 0 || active) {
+                p.rect(rr.inset(0, 2), active ? t.accent.with_alpha(0.08f + 0.04f * hot) : t.fill(0.85f * hot), t.radius_s());
+            }
+
+            const Rect art{rr.x + 6, rr.y + (rr.h - 40) / 2, 40, 40};
+            cover(ui, art, cand.track.cover, t.radius_s(), "captions");
+
+            const float tx = art.right() + 12;
+            const float tw = std::max(0.f, rr.right() - 10 - tx);
+            const std::string_view src_name = lyren::tr(env_.source_name(cand.track.source, cand.track.instance));
+            const auto name_st = t.style(type::body, t.text, text::medium);
+            float x = tx + p.text(tx, rr.y + 24, src_name, name_st, tw) + 8;
+
+            auto draw_pill = [&](std::string_view label, bool accent_pill) {
+                const auto pst = t.style(type::micro, accent_pill ? t.accent : t.text_dim, text::medium);
+                const float pw = std::ceil(p.measure(label, pst)) + 12;
+                if (x + pw <= tx + tw) {
+                    const Rect pill{x, rr.y + 9, pw, 18};
+                    p.rect(pill, accent_pill ? t.accent.with_alpha(0.14f) : t.fill(1.1f), 9);
+                    ui.label(pill, label, pst, ui::Align::center);
+                    x += pw + 6;
+                }
+            };
+            if (active) {
+                draw_pill(lyren::tr("Active"), true);
+            }
+            if (cand.word_timed) {
+                draw_pill(lyren::tr("Word-timed"), !active);
+            }
+            if (cand.has_translation) {
+                draw_pill(lyren::tr("Translation"), false);
+            }
+            if (cand.has_romanization) {
+                draw_pill(lyren::tr("Romanization"), false);
+            }
+
+            std::string meta = cand.track.title;
+            if (!cand.track.artist.empty()) {
+                meta += " · " + cand.track.artist;
+            }
+            if (cand.track.duration > 0) {
+                meta += std::format(" ({})", std::string_view(mmss(cand.track.duration)));
+            }
+            for (const auto &line : cand.lines) {
+                const std::string_view preview = trim(line.text);
+                if (!preview.empty()) {
+                    meta += " — ";
+                    meta += preview;
+                    break;
+                }
+            }
+            p.text(tx, rr.y + 46, meta, t.style(type::caption, t.text_dim), tw);
+
+            if (it.clicked) {
+                picked = i;
+            }
+            if (i + 1 < state->items.size()) {
+                p.rect({tx, rr.bottom() - 1, std::max(0.f, rr.right() - 6 - tx), 1}, t.line(0.42f));
+            }
+        }
+        ui.pop_id();
+        scroll_fade(p, view, t.elevated, off);
+        scroll_fade(p, view, t.elevated, list_h - view.h - off, 18.f, 0.95f, true);
+        ui.end_scroll();
+
+        if (picked) {
+            const auto &cand = state->items[*picked];
+            if (playback_.is_current(state->target)) {
+                playback_.apply_lyric_candidate(cand.track, cand.lines);
+                ui.toast(lyren::trf("Lyrics switched to {}", lyren::tr(env_.source_name(cand.track.source, cand.track.instance))), "captions");
+            }
+            ui.close_modal();
         }
     }
 

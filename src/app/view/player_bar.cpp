@@ -326,7 +326,7 @@ namespace lyren {
             dragged_ |= std::abs(it.drag_x - press_x_) > 3.f;
             drag_v_ = std::clamp(pointer, from, to);
         }
-        const bool snap_chorus = has_chorus && !(dragging_ && dragged_) && std::abs((dragging_ ? press_x_ : ui.input().x) - chorus_left) <= 8.f;
+        const bool snap_chorus = has_chorus && !(dragging_ && dragged_) && std::abs((dragging_ ? press_x_ : ui.input().x) - chorus_left) <= 10.f;
         const float active_v = snap_chorus ? std::clamp(clock.fraction(chorus_from), from, to) : drag_v_;
         const bool released = dragging_ && it.released;
         if (released) {
@@ -393,9 +393,15 @@ namespace lyren {
             if (chorus_right > unplayed_l) {
                 p.rect({unplayed_l, cy - thickness / 2, chorus_right - unplayed_l, thickness}, t.accent.with_alpha(0.28f + 0.22f * hot_clamped), thickness / 2);
             }
-            if (chorus_left >= sx + filled - 1.f) {
-                const float dot = 3.6f + 1.4f * std::max(chorus_snap, hot_clamped * 0.5f);
-                p.rect({chorus_left - dot / 2, cy - dot / 2, dot, dot}, t.accent.with_alpha(0.72f + 0.28f * hot_clamped), dot / 2);
+            if (!seekable || std::abs(chorus_left - (sx + filled)) > 4.5f) {
+                const bool played = chorus_left < sx + filled;
+                const float dot = 3.6f + 1.6f * std::max(chorus_snap, hot_clamped * 0.5f);
+                const Rect dot_r{chorus_left - dot / 2, cy - dot / 2, dot, dot};
+                if (played) {
+                    p.rect(dot_r, t.surface.mix(t.accent, 0.35f), dot / 2, t.accent.mix(white, 0.55f), 1.2f);
+                } else {
+                    p.rect(dot_r, t.accent.with_alpha(0.74f + 0.26f * hot_clamped), dot / 2);
+                }
             }
         }
         if (seekable) {

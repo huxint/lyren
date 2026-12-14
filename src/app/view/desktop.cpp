@@ -203,7 +203,7 @@ namespace lyren {
         const bool art = options.cover, ring = art && options.progress;
         const Track *track = playback_.current();
         const auto clock = playback_.timeline();
-        const double elapsed = playback_.position(), now = clock.to_song(elapsed);
+        const double elapsed = playback_.position(), song_now = clock.to_song(elapsed), now = song_now + playback_.lyric_offset_seconds();
         const int at = lyric_at(playback_.lyrics(), now + lyric_lead);
         const LyricLine *line = at >= 0 ? &playback_.lyrics()[static_cast<size_t>(at)] : nullptr;
         const std::string_view text = line ? std::string_view(line->text) : track ? std::string_view(track->title) : lyren::tr("Nothing playing");
@@ -506,7 +506,7 @@ namespace lyren {
                     island_.seeking = false;
                     playback_.seek(island_.seek_v * duration);
                 }
-                detail({card.x + pad, py + 11, 38, 0}, mmss(island_.seeking ? island_.seek_v * duration : now), times);
+                detail({card.x + pad, py + 11, 38, 0}, mmss(island_.seeking ? island_.seek_v * duration : song_now), times);
                 const auto total = mmss(duration);
                 detail({card.right() - pad - p.measure(total, times), py + 11, 38, 0}, total, times);
 
@@ -578,7 +578,7 @@ namespace lyren {
         float front = 0;
         lyric_lifts_.clear();
         if (sung) {
-            const double now = playback_.song_time();
+            const double now = playback_.lyric_time();
             front = lyric_sung_x(p, *live, text, font, soft, now, features);
             if (t.motion > 0) {
                 fill_lyric_wave(lyric_lifts_, p.shape(live->text, {.size = font, .features = features}), *live, text, font, now, focus);
@@ -622,7 +622,7 @@ namespace lyren {
 
         Fade opacity_fade(p, t.lyric_opacity);
         const Track *track = playback_.current();
-        const double now = playback_.song_time();
+        const double now = playback_.lyric_time();
         const LyricAux aux = shell_.stage.aux();
         const bool show_roma = wants_romanization(aux);
         const bool show_trans = wants_translation(aux);

@@ -20,6 +20,7 @@ namespace lyren {
             {ShortcutAction::play_pause, "Playback", "play_pause", "Play / Pause", false, false, &Config::Shortcuts::play_pause},
             {ShortcutAction::seek_back, "Playback", "seek_back", "Seek -5s", true, false, &Config::Shortcuts::seek_back},
             {ShortcutAction::seek_forward, "Playback", "seek_forward", "Seek +5s", true, false, &Config::Shortcuts::seek_forward},
+            {ShortcutAction::seek_chorus, "Playback", "seek_chorus", "Jump to chorus", false, false, &Config::Shortcuts::seek_chorus},
             {ShortcutAction::previous, "Playback", "previous", "Previous", false, false, &Config::Shortcuts::previous},
             {ShortcutAction::next, "Playback", "next", "Next", false, false, &Config::Shortcuts::next},
             {ShortcutAction::volume_up, "Playback", "volume_up", "Volume up", true, false, &Config::Shortcuts::volume_up},

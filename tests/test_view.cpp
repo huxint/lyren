@@ -988,7 +988,7 @@ TEST_CASE("playlist picker culls off-screen rows and stays valid through modal f
 TEST_CASE("global shortcuts, keyboard list navigation, multi-select without playlist_edit, filter, sort, and VIP badge") {
     gfx::select_driver(GpuChoice::integrated);
     Track paid = test::Service::song(0);
-    paid.paid = true;
+    paid.entitlement = Entitlement::vip;
     Scene scene({.queue = {paid, test::Service::song(1)}, .current = 0});
     scene.service.capabilities.playlist_edit = false;
     scene.service.features.daily.songs = []() -> Task<Result<std::vector<Track>>> {
@@ -998,7 +998,7 @@ TEST_CASE("global shortcuts, keyboard list navigation, multi-select without play
             t.id = std::format("track-{:02}", i);
             t.title = i == 0 ? "Zeta Song" : i == 1 ? "Alpha Song" : std::format("Track {:02}", i);
             t.duration = 100 + static_cast<uint32_t>(i * 15);
-            t.paid = i == 0;
+            t.entitlement = i == 0 ? Entitlement::vip : i == 2 ? Entitlement::paid_album : Entitlement::free;
             out.push_back(std::move(t));
         }
         co_return out;
@@ -1011,6 +1011,7 @@ TEST_CASE("global shortcuts, keyboard list navigation, multi-select without play
     // and Escape clears and collapses it cleanly without vertical layout jump.
     CHECK_FALSE(drew(list_runs, "Filter songs"));
     CHECK(drew(list_runs, "VIP"));
+    CHECK(drew(list_runs, "Paid"));
     const ui::Painter::Run *filter_icon = nullptr;
     for (const auto &run : list_runs) {
         if (run.icon && run.text == "search" && run.box.x > 800.f && run.box.y > 180.f && run.box.y < 320.f) {
