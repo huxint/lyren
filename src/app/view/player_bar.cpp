@@ -385,34 +385,64 @@ namespace lyren {
                 }
             }
         }
+        const float bead = std::max(3.5f, 4.4f + 6.0f * hot + 2.2f * press);
+        const auto string_lift = [&](float px) {
+            constexpr float wl = 42.f;
+            const float x0 = sx + thickness * 0.5f, x1 = sx + width - thickness * 0.5f;
+            if (x1 <= x0) {
+                return 0.f;
+            }
+            const float end = std::clamp(sx + filled, x0, x1), span = end - x0;
+            const float x = std::clamp(px, x0, x1);
+            const auto cubic = [](float v) {
+                v = std::clamp(v, 0.f, 1.f);
+                return v * v * (3.f - 2.f * v);
+            };
+            float lift = 0.f;
+            const float amp = std::max(0.f, amplitude) * cubic(span / (2.f * wl));
+            if (amp > 0.f && x < end && span > 0.f) {
+                const float taper = std::min(wl, span * 0.5f);
+                const auto quintic = [](float u) {
+                    u = std::clamp(u, 0.f, 1.f);
+                    return u * u * u * (u * (6.f * u - 15.f) + 10.f);
+                };
+                const float env = quintic((x - x0) / taper) * quintic((end - x) / taper);
+                lift += amp * env * std::sin((x - x0) * (2.f * std::numbers::pi_v<float> / wl) + phase);
+            }
+            if (pluck.lift != 0.f) {
+                const float spread = std::max(pluck.spread, 1.f);
+                const float u = (x - sx - pluck.at) / spread;
+                lift += pluck.lift * std::exp(-u * u) * cubic((x - x0) / (2.f * spread)) * cubic((x1 - x) / (2.f * spread));
+            }
+            return lift;
+        };
+
         // Chorus span integrated directly onto the rail: a subtle accent tint along the unplayed chorus segment and a
-        // quiet cue dot at the chorus entrance, never colliding with the wave or stealing drag hits.
+        // cue pearl riding the string's exact curve (fading out on an active idle wave so nothing bobs in the periphery).
         const float chorus_snap = ui.anim_zero(ui.id("chorus-snap"), has_chorus && snap_chorus && reaching ? 1.f : 0.f, pace::quick);
         if (has_chorus && chorus_right > chorus_left) {
             const float unplayed_l = std::max(chorus_left, sx + filled);
             if (chorus_right > unplayed_l) {
                 p.rect({unplayed_l, cy - thickness / 2, chorus_right - unplayed_l, thickness}, t.accent.with_alpha(0.28f + 0.22f * hot_clamped), thickness / 2);
             }
-            if (!seekable || std::abs(chorus_left - (sx + filled)) > 4.5f) {
-                const bool played = chorus_left < sx + filled;
-                const float dot = 3.6f + 1.6f * std::max(chorus_snap, hot_clamped * 0.5f);
-                const Rect dot_r{chorus_left - dot / 2, cy - dot / 2, dot, dot};
+            const bool played = chorus_left < sx + filled;
+            const float clear = seekable ? smooth01((std::abs(chorus_left - (sx + filled)) - (bead * 0.5f + 1.f)) / 3.5f) : 1.f;
+            const float vis = clear * (played ? std::max(1.f - live, hot_clamped) : 1.f);
+            if (vis > 0.01f) {
+                const float dot = 3.8f + 1.6f * std::max(chorus_snap, hot_clamped * 0.5f);
+                const float dy = string_lift(chorus_left);
+                const Rect dot_r{chorus_left - dot / 2, cy - dy - dot / 2, dot, dot};
                 if (played) {
-                    p.rect(dot_r, t.surface.mix(t.accent, 0.35f), dot / 2, t.accent.mix(white, 0.55f), 1.2f);
+                    p.rect(dot_r.inset(-1.f), t.bg.with_alpha(0.45f * vis), (dot + 2.f) / 2);
+                    p.rect(dot_r, t.accent.mix(white, 0.68f + 0.32f * chorus_snap).with_alpha(vis), dot / 2);
                 } else {
-                    p.rect(dot_r, t.accent.with_alpha(0.74f + 0.26f * hot_clamped), dot / 2);
+                    p.rect(dot_r, t.accent.with_alpha((0.74f + 0.26f * hot_clamped) * vis), dot / 2);
                 }
             }
         }
         if (seekable) {
             // An elastic bead rides the string where the song stands, swelling under the pointer and rebounding on release.
-            const float bead = std::max(3.5f, 4.4f + 6.0f * hot + 2.2f * press);
-            const auto pin = [](float x) {
-                x = std::clamp(x, 0.f, 1.f);
-                return x * x * (3 - 2 * x);
-            };
-            const float u = (filled - pluck.at) / pluck.spread;
-            const float lift = pluck.lift * std::exp(-u * u) * pin((filled - thickness / 2) / (2 * pluck.spread)) * pin((width - thickness / 2 - filled) / (2 * pluck.spread));
+            const float lift = string_lift(sx + filled);
             const Rect knob{sx + filled - bead / 2, cy - lift - bead / 2, bead, bead};
             if (hot_clamped > 0.01f) {
                 p.shadow(knob, bead / 2, 8, t.shadow.with_alpha(hot_clamped));
