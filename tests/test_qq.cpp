@@ -294,7 +294,7 @@ TEST_CASE("QQ discovery responses keep identities, metadata and totals") {
         CHECK(track.album_id == "album-mid");
         CHECK(track.duration == 237);
         CHECK(track.type == 1);
-        CHECK(track.paid);
+        CHECK(track.entitlement == Entitlement::vip);
     }
     {
         auto result = qq::parse_radar({.body = R"({"req_0":{"code":0,"data":{"VecSongs":[
@@ -1264,4 +1264,63 @@ TEST_CASE("qq parses WeChat QR auth responses, requests Hi-Res RS01, follows use
     CHECK(renew_body.contains(R"("refresh_key":"wx-rk")"));
     CHECK(provider.session()["musickey"] == "W_X_new");
     CHECK(provider.session()["login_type"] == "1");
+}
+
+TEST_CASE("QQ song credits, entitlement bitmasks, numeric album IDs, and Master AI00 stream") {
+    auto credits = qq::parse_song_credits({.body = R"({"req_0":{"code":0,"data":{"info":[
+        {"type":"item","title":"作词","content":[{"value":"方文山"}]},
+        {"type":"item","title":"作曲","content":[{"value":"周杰伦"}]},
+        {"type":"item","title":"编曲","content":[{"value":"洪敬尧"},{"value":"钟兴民"}]},
+        {"type":"desc","title":"简介","content":[{"value":"经典收录曲"}]}
+    ]}}})"});
+    REQUIRE(credits);
+    REQUIRE(credits->entries.size() == 3);
+    CHECK(credits->entries[0] == std::pair<std::string, std::string>{"Lyricist", "方文山"});
+    CHECK(credits->entries[1] == std::pair<std::string, std::string>{"Composer", "周杰伦"});
+    CHECK(credits->entries[2] == std::pair<std::string, std::string>{"Arranger", "洪敬尧 / 钟兴民"});
+    CHECK(credits->about == "经典收录曲");
+
+    auto entitlements = qq::parse_new_songs({.body = R"({"req_0":{"code":0,"data":{"songlist":[
+        {"id":1,"mid":"m1","title":"DigitalAlbum","pay":{"pay_album":1,"pay_play":1},"action":{"switch":14}},
+        {"id":2,"mid":"m2","title":"GreyedOut","pay":{"pay_play":0},"action":{"switch":1}},
+        {"id":3,"mid":"m3","title":"TimeFree","pay":{"pay_play":1,"time_free":1},"action":{"switch":14}}
+    ]}}})"});
+    REQUIRE(entitlements);
+    REQUIRE(entitlements->size() == 3);
+    CHECK((*entitlements)[0].entitlement == Entitlement::paid_album);
+    CHECK((*entitlements)[1].entitlement == Entitlement::unplayable);
+    CHECK((*entitlements)[2].entitlement == Entitlement::free);
+
+    std::string album_req, vkey_req;
+    test::Server server([&](std::string_view req) -> std::string {
+        if (req.contains("GetAlbumDetail")) {
+            album_req = std::string(req);
+            return test::ok(
+                R"({"code":0,"req_0":{"code":0,"data":{"basicInfo":{"albumMid":"001abc","albumName":"Fantasy","publishDate":"2001-09-14"},"company":{"name":"BMG"},"singer":{"singerList":[{"mid":"s1","name":"Jay"}]}}},"req_1":{"code":0,"data":{"totalNum":1,"songList":[{"songInfo":{"id":10,"mid":"song1","title":"Love Before BC"}}]}}})");
+        }
+        if (req.contains("UrlGetVkey")) {
+            vkey_req = std::string(req);
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"sip":["https://cdn.example/"],"midurlinfo":[
+                {"filename":"AI00media99.flac","purl":"master.flac?vkey=1","result":0}
+            ]}},"req_1":{"code":0,"data":{"track_info":{"id":10,"mid":"song1","name":"Love Before BC"}}}})");
+        }
+        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{}}})");
+    });
+
+    Loop loop;
+    net::Http http;
+    qq::Qq provider(loop, http, server.url() + '/');
+
+    auto alb = run(loop, provider.album("8220"));
+    REQUIRE(alb);
+    CHECK(album_req.contains(R"("albumID":8220)"));
+    CHECK(alb->id == "001abc");
+    CHECK(alb->title == "Fantasy");
+    REQUIRE(alb->tracks.size() == 1);
+
+    auto master = run(loop, provider.stream({.id = "10", .mid = "song1", .media = "media99", .source = Source::qq}, Quality::master));
+    REQUIRE(master);
+    CHECK(vkey_req.contains("AI00media99.flac"));
+    CHECK(master->level == "master");
+    CHECK(master->format == "flac");
 }

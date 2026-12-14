@@ -64,6 +64,7 @@ namespace lyren::qq {
 
     Result<DislikesPage> parse_dislikes(const Reply &reply, DislikeKind kind);
     Result<void> parse_dislike_write(const Reply &reply);
+    Result<SongCredits> parse_song_credits(const Reply &reply);
     Result<Profile> parse_profile(const Reply &reply, std::string_view uid);
     // from: where the page asked for starts.
     Result<PeoplePage> parse_people(const Reply &reply, int from);
@@ -87,6 +88,7 @@ namespace lyren::qq {
         Task<Result<Batch>> search(std::string query, SearchKind kind, int offset, int limit) override;
         Task<Result<std::vector<std::string>>> search_suggest(std::string query) override;
         Task<Result<Track>> track_detail(std::string id) override;
+        Task<Result<SongCredits>> song_credits(Track track) override;
         Task<Result<Stream>> stream(Track track, Quality quality) override;
         Task<Result<std::vector<LyricLine>>> lyrics(Track track) override;
         Task<Result<std::vector<Track>>> tracks(Card card) override;
@@ -96,20 +98,21 @@ namespace lyren::qq {
         Task<Result<std::vector<Track>>> daily_songs();
         Task<Result<std::vector<Card>>> daily_playlists();
         Task<Result<std::vector<Card>>> toplists() override;
-        Task<Result<std::vector<Track>>> fm() override;
+        Task<Result<std::vector<Track>>> fm(std::string_view mode = {}) override;
         Task<Result<void>> fm_trash(Track track) override;
         Task<Result<std::vector<Track>>> radar();
+        Task<Result<std::vector<Track>>> heartbeat(std::string id, std::string pid = {});
         Task<Result<std::vector<Track>>> recent_plays();
         Task<Result<std::vector<Track>>> new_songs(std::string type) override;
         Task<Result<Batch>> new_albums(std::string area, int offset) override;
         Task<Result<Categories>> categories() override;
-        Task<Result<Batch>> square(std::string category, int offset) override;
+        Task<Result<Batch>> square(std::string category, int offset, bool newest = false) override;
         Task<Result<std::vector<Track>>> similar(std::string id) override;
         Task<Result<std::vector<Dislike>>> dislikes(DislikeKind kind);
         Task<Result<void>> dislike(Dislike item, bool on);
         Task<Result<AlbumInfo>> album(std::string mid) override;
         Task<Result<ArtistInfo>> artist(std::string mid) override;
-        Task<Result<Batch>> artist_songs(std::string mid, int offset) override;
+        Task<Result<Batch>> artist_songs(std::string mid, int offset, bool newest = false) override;
         Task<Result<Batch>> artist_albums(std::string mid, int offset) override;
         Task<Result<std::vector<std::pair<std::string, std::string>>>> artist_intro(std::string mid) override;
         Task<Result<CommentPage>> comments(Subject subject, std::string id, bool hot, int page, std::string cursor) override;
@@ -128,7 +131,7 @@ namespace lyren::qq {
         Task<Result<std::vector<Card>>> collected_albums() override;
         Task<Result<std::vector<Card>>> followed_artists() override;
         Task<Result<Card>> create_playlist(std::string name, bool hidden) override;
-        Task<Result<void>> rename_playlist(std::string id, std::string name) override;
+        Task<Result<void>> update_playlist(std::string id, PlaylistUpdate update) override;
         Task<Result<void>> delete_playlist(std::string id) override;
         using Provider::edit_playlist;
         Task<Result<void>> edit_playlist(std::string id, std::vector<Track> tracks, bool add) override;
