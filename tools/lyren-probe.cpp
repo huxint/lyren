@@ -57,6 +57,7 @@
 #include "qishui/qishui.hpp"
 #include "qq/qq.hpp"
 #include "subsonic/subsonic.hpp"
+#include "sys/config.hpp"
 #include "sys/creds.hpp"
 #include "sys/paths.hpp"
 
@@ -236,7 +237,7 @@ namespace {
     }
 
     Quality parse_quality(std::string_view name) {
-        static constexpr std::array names = {"standard", "higher", "exhigh", "lossless", "hires"};
+        static constexpr std::array names = {"standard", "higher", "exhigh", "lossless", "hires", "master"};
         for (size_t k = 0; k < names.size(); ++k) {
             if (name == names[k]) {
                 return static_cast<Quality>(k);
@@ -247,8 +248,12 @@ namespace {
 
     void print_tracks(std::span<const Track> tracks) {
         for (const auto &t : tracks) {
+            const char *tag = t.entitlement == Entitlement::vip          ? "  vip"
+                              : t.entitlement == Entitlement::paid_album ? "  paid"
+                              : t.entitlement == Entitlement::unplayable ? "  unavailable"
+                                                                         : "";
             std::println("{:>12} {:>14} {:>14}  {}{}  {} · {}  {}:{:02}{}", t.id, t.mid, t.media, t.title, t.alias.empty() ? "" : " (" + t.alias + ')', t.artist, t.album,
-                         t.duration / 60, t.duration % 60, t.paid ? "  paid" : "");
+                         t.duration / 60, t.duration % 60, tag);
         }
     }
 
@@ -328,11 +333,12 @@ namespace {
         }
         if (cmd == "url") {
             if (args.empty()) {
-                co_return std::unexpected("Expected url <id> [standard|higher|exhigh|lossless|hires]");
+                co_return std::unexpected("Expected url <id> [standard|higher|exhigh|lossless|hires|master]");
             }
             Track track = co_await ok(co_await resolve(args[0]));
             auto r = co_await ok(co_await p.stream(std::move(track), parse_quality(arg(1))));
-            std::println("{}\nlevel {}, gain {:+.2f} dB, peak {:.3f}{}{}", r.url, r.level, r.gain, r.peak,
+            std::println("{}\nlevel {}, format {}, {} kbps, {} Hz, {}-bit, gain {:+.2f} dB, peak {:.3f}{}{}", r.url, r.level, r.format.empty() ? "-" : r.format, r.bitrate,
+                         r.sample_rate, r.bit_depth, r.gain, r.peak,
                          r.highlight_to > r.highlight_from ? std::format(", chorus {:.1f}-{:.1f} s", r.highlight_from, r.highlight_to) : "",
                          r.trial ? std::format(", trial clip only (from {} s)", r.trial_start) : "");
             co_return Result<void>{};
@@ -404,9 +410,20 @@ namespace {
             co_return Result<void>{};
         }
         if (cmd == "guess" || cmd == "daily-songs" || cmd == "radar" || cmd == "recent" || cmd == "cloud") {
+            if (cmd == "cloud") {
+                if (!p.features.cloud) {
+                    co_return std::unexpected("Not supported by this service");
+                }
+                auto page = co_await ok(co_await p.features.cloud.list());
+                if (page.total_bytes > 0) {
+                    std::println("quota: {} / {} bytes", page.used_bytes, page.total_bytes);
+                }
+                print_tracks(page.tracks);
+                co_return Result<void>{};
+            }
             Result<std::vector<Track>> r;
             if (cmd == "guess") {
-                r = co_await p.fm();
+                r = co_await p.fm(arg(0));
             } else if (cmd == "radar") {
                 if (!p.features.radar) {
                     co_return std::unexpected("Not supported by this service");
@@ -417,11 +434,6 @@ namespace {
                     co_return std::unexpected("Not supported by this service");
                 }
                 r = co_await p.features.recent_plays();
-            } else if (cmd == "cloud") {
-                if (!p.features.cloud) {
-                    co_return std::unexpected("Not supported by this service");
-                }
-                r = co_await p.features.cloud();
             } else if (p.features.daily.songs) {
                 r = co_await p.features.daily.songs();
             } else {
@@ -875,7 +887,7 @@ namespace {
             return it == candidates.end() ? nullptr : &*it;
         };
         const Track *sample = pick_track([](const Track &t) {
-            return !t.id.empty() && !t.paid && !t.album_id.empty() && !t.artist_id.empty();
+            return !t.id.empty() && t.entitlement == Entitlement::free && !t.album_id.empty() && !t.artist_id.empty();
         });
         if (!sample) {
             sample = pick_track([](const Track &t) {
@@ -959,7 +971,8 @@ namespace {
             size_t stream_tries = 0;
             for (const bool free_only : {true, false}) {
                 for (const auto &cand : candidates) {
-                    if (cand.id.empty() || (free_only && cand.paid) || (!free_only && !cand.paid)) {
+                    const bool is_free = cand.entitlement == Entitlement::free;
+                    if (cand.id.empty() || cand.entitlement == Entitlement::unplayable || (free_only && !is_free) || (!free_only && is_free)) {
                         continue;
                     }
                     if (auto r = co_await p.stream(cand, Quality::standard); r && !r->url.empty()) {
@@ -1076,6 +1089,10 @@ namespace {
                     owned = std::make_unique<bodian::Bodian>(loop, http);
                     break;
                 case Source::subsonic: {
+                    const auto cfg = load_config();
+                    if (key.instance.empty() && !cfg.config.subsonic.empty()) {
+                        key.instance = cfg.config.subsonic.front().id;
+                    }
                     auto p = std::make_unique<subsonic::Subsonic>(loop, http, key.instance);
                     subsonic_ptr = p.get();
                     owned = std::move(p);
@@ -1101,6 +1118,20 @@ namespace {
                 } else {
                     credentials = std::move(*saved);
                     owned->session() = credentials[key.id()];
+                }
+                if (subsonic_ptr) {
+                    const auto cfg = load_config();
+                    for (const auto &srv : cfg.config.subsonic) {
+                        if (srv.id == key.instance) {
+                            if (!srv.url.empty()) {
+                                subsonic_ptr->session()["url"] = srv.url;
+                            }
+                            if (!srv.username.empty()) {
+                                subsonic_ptr->session()["username"] = srv.username;
+                            }
+                            break;
+                        }
+                    }
                 }
             }
             if (qishui_ptr && cmd == "check") {
