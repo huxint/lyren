@@ -723,7 +723,7 @@ TEST_CASE("recommend sticky header docks above scrolled cards, stays clickable, 
     }
 
     // Docked wide header stays pinned at the top and settles idle as scroll advances.
-    scene.ui.scroll_to(scroll, 320.f, false);
+    scene.ui.scroll_to(scroll, 400.f, false);
     const auto docked_a = scene.draw(1440, 760);
     const auto *daily_dock = find_in_page(docked_a, "Daily mix", 220.f);
     const auto *fm_dock = find_in_page(docked_a, "Personal FM", 220.f);
@@ -756,24 +756,160 @@ TEST_CASE("recommend sticky header docks above scrolled cards, stays clickable, 
     for (int i = 0; i < 8; ++i) {
         scene.draw(760, 760);
     }
-    scene.ui.scroll_to(scroll, 192.f, false);
-    const auto mid_narrow = scene.draw(760, 760);
-    const auto *mid_daily = find_in_page(mid_narrow, "Daily mix");
-    REQUIRE(mid_daily != nullptr);
-    scene.click(*mid_daily, 760, 760);
+    scene.ui.scroll_to(scroll, 560.f, false);
+    const auto narrow_docked = scene.draw(760, 760);
+    const auto *narrow_daily = find_in_page(narrow_docked, "Daily mix");
+    const auto *narrow_fm = find_in_page(narrow_docked, "Personal FM");
+    const auto *narrow_radar = find_in_page(narrow_docked, "Radar");
+    REQUIRE(narrow_daily != nullptr);
+    REQUIRE(narrow_fm != nullptr);
+    REQUIRE(narrow_radar != nullptr);
+    CHECK_FALSE(overlaps(narrow_daily->box, narrow_fm->box));
+    CHECK_FALSE(overlaps(narrow_fm->box, narrow_radar->box));
+    scene.click(*narrow_daily, 760, 760);
     CHECK(scene.shell.browser.route().page == Page::daily);
     scene.shell.browser.back();
     scene.draw(760, 760);
 
-    scene.ui.scroll_to(scroll, 520.f, false);
-    const auto narrow_docked = scene.draw(760, 760);
-    const auto *narrow_fm = find_in_page(narrow_docked, "Personal FM");
-    const auto *narrow_radar = find_in_page(narrow_docked, "Radar");
+    scene.ui.scroll_to(scroll, 560.f, false);
+    const auto narrow_back = scene.draw(760, 760);
+    narrow_fm = find_in_page(narrow_back, "Personal FM");
     REQUIRE(narrow_fm != nullptr);
-    REQUIRE(narrow_radar != nullptr);
-    CHECK_FALSE(overlaps(narrow_fm->box, narrow_radar->box));
     scene.click(*narrow_fm, 760, 760);
     CHECK(scene.shell.browser.route().page == Page::fm);
+}
+
+TEST_CASE("recommend Bento cards split direct playback from navigation and display daily preview") {
+    gfx::select_driver(GpuChoice::integrated);
+    std::array<test::Gate, 8> stream_gates;
+    size_t stream_idx = 0;
+    Scene scene;
+    scene.service.release_categories[0] = {{"0", "All"}};
+    scene.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        if (stream_idx < stream_gates.size()) {
+            co_await stream_gates[stream_idx++];
+        }
+        co_return std::unexpected("Stopped");
+    };
+    // Warm daily tracks into cache as Browser::warm_catalog does on startup.
+    auto daily_list = scene.shell.browser.built_in(Page::daily, Source::netease, true);
+    spawn(scene.shell.browser.load_list(daily_list, Page::daily, {.source = Source::netease}, false, false));
+
+    const auto runs = scene.draw(1280, 800);
+    CHECK(drew(runs, "3 songs, updated daily"));
+    CHECK(drew(runs, "Mira Chen / YOASOBI / The Long Afternoon Ensemble"));
+
+    // Collect play buttons rendered inside the Bento cards (y < 420, inside page x > 220).
+    std::vector<const ui::Painter::Run *> play_icons;
+    for (const auto &run : runs) {
+        if (run.icon && run.text == "play-fill" && run.box.x > 220.f && run.box.y < 420.f) {
+            play_icons.push_back(&run);
+        }
+    }
+    REQUIRE(play_icons.size() == 3);
+    // Order: Daily mix (left column), Personal FM (top-right), Radar (bottom-right-left).
+    const ui::Painter::Run daily_play = *play_icons[0];
+    const ui::Painter::Run fm_play = *play_icons[1];
+    const ui::Painter::Run radar_play = *play_icons[2];
+
+    // 1. Clicking Daily play button starts playback immediately without leaving the recommend page.
+    scene.click(daily_play, 1280, 800);
+    CHECK(scene.shell.browser.route().page == Page::recommend);
+    CHECK(scene.shell.playback.playing());
+    REQUIRE(scene.shell.playback.current() != nullptr);
+    CHECK(scene.shell.playback.current()->id == test::Service::song(0).id);
+
+    // Clicking the same play button again toggles pause cleanly.
+    scene.click(daily_play, 1280, 800);
+    CHECK_FALSE(scene.shell.playback.playing());
+
+    // 2. Clicking Personal FM play button fetches radio if empty and starts radio playback on the recommend page.
+    scene.click(fm_play, 1280, 800);
+    CHECK(scene.shell.browser.route().page == Page::recommend);
+    CHECK(scene.shell.playback.radio(Source::netease));
+    CHECK(scene.shell.playback.playing());
+
+    // 3. Clicking Radar play button loads Radar tracks on demand and starts playing without navigating away.
+    scene.click(radar_play, 1280, 800);
+    CHECK(scene.shell.browser.route().page == Page::recommend);
+    CHECK_FALSE(scene.shell.playback.radio());
+    REQUIRE(scene.shell.playback.current() != nullptr);
+    CHECK(scene.shell.playback.current()->id == test::Service::song(2).id);
+
+    // 4. Clicking the Daily mix card title navigates to Page::daily as before.
+    const auto *daily_title = scene.find("Daily mix");
+    REQUIRE(daily_title != nullptr);
+    scene.click(*daily_title, 1280, 800);
+    CHECK(scene.shell.browser.route().page == Page::daily);
+
+    // 5. Responsive Bento reflow: monotonic across sidebar unfold (no medium->wide->medium ping-pong),
+    // non-overlapping during two-phase morph, balanced in narrow+Queue layout, and settles completely idle.
+    Scene anim({.motion = 1.0});
+    anim.service.release_categories[0] = {{"0", "All"}};
+    auto find_card_title = [](std::span<const ui::Painter::Run> runs, std::string_view text, float min_x = 70.f) -> const ui::Painter::Run * {
+        for (const auto &run : runs) {
+            if (!run.icon && run.text == text && run.box.x >= min_x) {
+                return &run;
+            }
+        }
+        return nullptr;
+    };
+    auto check_bento_disjoint = [&](std::span<const ui::Painter::Run> runs, float min_x) {
+        const auto *d = find_card_title(runs, "Daily mix", min_x);
+        const auto *f = find_card_title(runs, "Personal FM", min_x);
+        const auto *r = find_card_title(runs, "Radar", min_x);
+        const auto *n = find_card_title(runs, "New releases", min_x);
+        REQUIRE(d != nullptr);
+        REQUIRE(f != nullptr);
+        REQUIRE(r != nullptr);
+        REQUIRE(n != nullptr);
+        CHECK_FALSE(overlaps(d->box, f->box));
+        CHECK_FALSE(overlaps(f->box, r->box));
+        CHECK_FALSE(overlaps(r->box, n->box));
+        return std::array{d->box, f->box, r->box, n->box};
+    };
+
+    // Start narrow (740x760 + Queue panel open): all 4 cards stack cleanly inside the page column.
+    anim.shell.panel.show(SidePanel::Kind::queue);
+    for (int i = 0; i < 6; ++i) {
+        anim.draw_dt(740, 760, 0.5);
+    }
+    const float page_right = 740.f - 8.f - SidePanel::width(SidePanel::Kind::queue, 740.f);
+    const auto narrow_boxes = check_bento_disjoint(anim.painter.runs(), 70.f);
+    CHECK(narrow_boxes[0].y < narrow_boxes[1].y);
+    CHECK(narrow_boxes[1].y < narrow_boxes[2].y);
+    CHECK(narrow_boxes[2].y < narrow_boxes[3].y);
+    for (const auto &box : narrow_boxes) {
+        CHECK(box.right() <= page_right);
+    }
+    CHECK_FALSE(anim.ui.animating());
+
+    // Dragging up across the sidebar unfold boundary (760 -> 905 -> 920 -> 1280) stays medium until after unfold.
+    anim.shell.panel.show(SidePanel::Kind::none);
+    for (float w : {760.f, 905.f, 920.f}) {
+        for (int i = 0; i < 6; ++i) {
+            anim.draw_dt(w, 760, 0.2);
+        }
+        const auto boxes = check_bento_disjoint(anim.painter.runs(), w >= 912.f ? 220.f : 70.f);
+        CHECK(boxes[1].y > boxes[0].bottom()); // FM stays below Daily mix (no premature wide flip before sidebar unfolds)
+    }
+
+    // Crossing into wide (1280x800) morphs in two non-overlapping phases (horizontal slide, then vertical rise) and settles idle.
+    const auto mid_start = check_bento_disjoint(anim.draw_dt(1280, 800, 0.016), 220.f);
+    const auto mid_a = check_bento_disjoint(anim.draw_dt(1280, 800, 0.05), 220.f);
+    const auto mid_b = check_bento_disjoint(anim.draw_dt(1280, 800, 0.07), 220.f);
+    CHECK(anim.ui.animating());
+    CHECK(mid_a[1].x > mid_start[1].x + 20.f);
+    CHECK(mid_b[1].x > mid_a[1].x + 10.f);
+    CHECK(mid_b[1].y < mid_a[1].y - 10.f);
+    for (int i = 0; i < 6; ++i) {
+        anim.draw_dt(1280, 800, 0.5);
+    }
+    const auto wide_end = check_bento_disjoint(anim.painter.runs(), 220.f);
+    CHECK(wide_end[1].y < mid_b[1].y - 10.f);
+    CHECK(wide_end[1].x > wide_end[0].right());
+    CHECK(wide_end[1].y < wide_end[2].y);
+    CHECK_FALSE(anim.ui.animating());
 }
 
 TEST_CASE("an unknown album preference retries the collection before offering a write") {

@@ -102,6 +102,9 @@ void main() {
     vec2 half_size = p.rect.zw * 0.5;
     vec2 local = v_pos - p.rect.xy - half_size;
     uint kind = p.info.x;
+    if ((kind == KIND_RECT || kind == KIND_SHADOW || kind == KIND_IMAGE) && p.params.w != 0.0) {
+        local = vec2(v_extra.x * local.x + v_extra.y * local.y, -v_extra.y * local.x + v_extra.x * local.y);
+    }
     if (kind == KIND_RECT) {
         float d = sd_rrect(local, half_size, p.radii);
         float cov = clamp(0.5 - d, 0.0, 1.0);
@@ -189,7 +192,7 @@ void main() {
         float cov = clamp(0.5 - sd_rrect(local, half_size, p.radii), 0.0, 1.0);
         vec2 sz = max(p.rect.zw, vec2(1.0));
         vec2 pad = min(vec2(0.5) / sz, vec2(0.5));
-        vec2 uv = mix(p.uv.xy, p.uv.zw, clamp((v_pos - p.rect.xy) / sz, pad, vec2(1.0) - pad));
+        vec2 uv = mix(p.uv.xy, p.uv.zw, clamp((local + half_size) / sz, pad, vec2(1.0) - pad));
         o = texture(textures[nonuniformEXT(p.info.y)], uv) * p.color * cov;
         if (p.color.a < 0.95 || (p.info.z & FLAG_GRADIENT) != 0u) {
             o = dither(o, cov);

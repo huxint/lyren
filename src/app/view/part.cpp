@@ -67,21 +67,21 @@ namespace lyren {
       local_playlists_(shell.local_playlists),
       local_(shell.local) {}
 
-    void Part::cover(ui::Ui &ui, Rect r, std::string_view url, float radius, std::string_view placeholder) {
+    void Part::cover(ui::Ui &ui, Rect r, std::string_view url, float radius, std::string_view placeholder, float angle) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const int px = Images::tier(r.w * p.scale());
         const auto &e = images_.get(url, static_cast<uint32_t>(px));
         const float shown = e.ready ? ui.progress(e.ready_at, 320, ease::standard) : 0;
         if (shown < 1) {
-            if (!url.empty() && !e.failed) {
+            if (!url.empty() && !e.failed && angle == 0.f) {
                 // Shimmer while a cover is in flight, then dissolve cleanly into the decoded art without flashing the
                 // empty-cover icon.
                 Fade fade(p, 1 - shown);
                 ui.skeleton(r, radius);
             } else {
-                p.rect(r, t.fill(1.4f), radius);
-                if (!placeholder.empty() && r.w >= 28) {
+                p.rect(r, t.fill(1.4f), radius, {}, 0, angle);
+                if (!placeholder.empty() && r.w >= 28 && angle == 0.f) {
                     const float s = std::round(std::min(r.w, r.h) * 0.36f);
                     p.icon(placeholder, ui::center(r, s, s), t.text_dim.with_alpha(0.5f * (1 - shown)));
                 }
@@ -89,8 +89,8 @@ namespace lyren {
         }
         if (e.ready) {
             Fade fade(p, shown);
-            p.image(r, e.tex, radius);
-            p.rect(r, {}, radius, t.surface_edge(0.85f), 1);
+            p.image(r, e.tex, radius, white, {0, 0, 1, 1}, false, angle);
+            p.rect(r, {}, radius, t.surface_edge(0.85f), 1, angle);
         }
     }
 

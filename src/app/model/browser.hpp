@@ -241,7 +241,12 @@ namespace lyren {
         void load_results(int tab, bool retry = false);
 
         // The songs, artist and listener of the page on show.
-        Task<void> load_list(std::shared_ptr<TrackList> list, Page page, Card card, bool background = false);
+        const TrackList *peek_built_in(Page page, const SourceKey &source) const;
+        const TrackList *peek_built_in(Page page) const {
+            return peek_built_in(page, active_);
+        }
+        std::shared_ptr<TrackList> built_in(Page page, const SourceKey &source, bool create = true);
+        Task<void> load_list(std::shared_ptr<TrackList> list, Page page, Card card, bool background = false, bool prefetch = true);
         void reload_list();
         // Asks again for an artist whose page did not load.
         void reload_artist();

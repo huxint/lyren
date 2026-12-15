@@ -92,6 +92,21 @@ namespace lyren {
         }
     }
 
+    const Browser::TrackList *Browser::peek_built_in(Page page, const SourceKey &source) const {
+        const int slot = page_meta(page).built_in_slot;
+        if (slot < 0) {
+            return nullptr;
+        }
+        if (auto it = built_in_lists_.find(source.id()); it != built_in_lists_.end()) {
+            return it->second[static_cast<size_t>(slot)].get();
+        }
+        return nullptr;
+    }
+
+    std::shared_ptr<Browser::TrackList> Browser::built_in(Page page, const SourceKey &source, bool create) {
+        return cached_list({.source = source.source, .instance = source.instance}, page, create);
+    }
+
     std::shared_ptr<Browser::TrackList> Browser::cached_list(const Card &card, Page page, bool create) {
         const auto sid = source_id(card.source, card.instance);
         if (const int slot = page_meta(page).built_in_slot; slot >= 0) {
@@ -593,6 +608,17 @@ namespace lyren {
         if (!lib.recommended.loaded && !lib.recommended.loading) {
             co_await library_.load_recommended(source, false);
         }
+        if (source == active_ && env_.providers.contains(source.source, source.instance) && env_.signed_in(source) && supports(Page::daily, source.source, source.instance)) {
+            const Card card{.source = source.source, .instance = source.instance};
+            if (auto list = cached_list(card, Page::daily, true); !list->busy() && (!list->loaded || list->stale || (list->daily_slot && list->daily_slot != daily_slot_))) {
+                const bool quiet = !list->tracks.empty();
+                co_await load_list(std::move(list), Page::daily, card, quiet, false);
+            }
+        }
+        if (source == active_ && env_.providers.contains(source.source, source.instance) && supports(Page::releases, source.source, source.instance) &&
+            !lib.releases[static_cast<size_t>(lib.release_tab)].loaded) {
+            library_.load_releases(source, false);
+        }
         if (source == active_ && env_.providers.contains(source.source, source.instance) && p.capabilities.toplists && !lib.toplists.loaded && !lib.toplists.loading) {
             co_await library_.load_toplists(source, false);
         }
@@ -603,10 +629,6 @@ namespace lyren {
             if (lib.categories.groups.empty() && !lib.categories_loading) {
                 co_await library_.load_categories(source);
             }
-        }
-        if (source == active_ && env_.providers.contains(source.source, source.instance) && supports(Page::releases, source.source, source.instance) &&
-            !lib.releases[static_cast<size_t>(lib.release_tab)].loaded) {
-            library_.load_releases(source, false);
         }
         if (source == active_ && env_.providers.contains(source.source, source.instance)) {
             library_.ensure_collection(source, false);
@@ -853,7 +875,7 @@ namespace lyren {
         env_.redraw();
     }
 
-    Task<void> Browser::load_list(std::shared_ptr<TrackList> list, Page page, Card card, bool background) {
+    Task<void> Browser::load_list(std::shared_ptr<TrackList> list, Page page, Card card, bool background, bool prefetch) {
         auto &lib = library_.shelf(card.source, card.instance);
         Provider &provider = env_.provider(card);
         const bool quiet = background && list->loaded && !list->tracks.empty();
@@ -990,7 +1012,9 @@ namespace lyren {
             if (page == Page::liked) {
                 library_.set_liked({card.source, card.instance}, list->tracks, revision);
             }
-            env_.prefetch(list->tracks);
+            if (prefetch) {
+                env_.prefetch(list->tracks);
+            }
         } else {
             list->fail(r.error(), env_.now(), quiet);
         }

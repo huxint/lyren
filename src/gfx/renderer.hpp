@@ -36,7 +36,8 @@ namespace lyren::gfx {
         std::array<float, 4> color;
         std::array<float, 4> color2;
         std::array<float, 4> radii; // wave: the pluck, as its position from the left, its height and its width
-        // rect: border width (or with flag_shimmer: xy axis / half-width, z centre / half-width); shadow: _, sigma;
+        // rect: border width (or with flag_shimmer: xy axis / half-width, z centre / half-width), w angle;
+        // shadow: _, sigma, _, angle; image: _, _, _, angle (clockwise radians about centre);
         // arc: thickness, start, sweep (radians, clockwise from 12 o'clock);
         // wave: thickness, amplitude, wavelength, phase; glyph with flag_gradient: wipe x, half its width
         std::array<float, 4> params;

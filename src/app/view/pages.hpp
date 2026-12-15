@@ -63,14 +63,19 @@ namespace lyren {
         void list_page(ui::Ui &ui, ui::Rect r, const std::vector<Track> &tracks, bool loading, std::string_view error, double since);
         // card_grid in its own scrolling view; near_end tells when the last rows are close.
         int grid_view(ui::Ui &ui, ui::Rect r, ui::Id id, const std::vector<Card> &cards, bool round, double since, bool more, bool &near_end);
-        struct HeroSlot {
-            ui::Rect rect;
-            float dock = 0;
-            bool show_action = true;
-            bool icon_only = false;
-        };
-        bool hero(ui::Ui &ui, ui::Id id, HeroSlot slot, std::string_view big, std::string_view badge, std::string_view title, std::string_view subtitle, std::string_view icon = {},
-                  std::string_view action_icon = "play-fill");
+        bool is_hero_active(Page page) const;
+        bool is_hero_loading(Page page) const;
+        void play_hero(Page page);
+        void resolve_hero_play();
+        std::string_view daily_artists_preview(const Browser::TrackList *daily);
+        void draw_bento_sleeve(ui::Ui &ui, std::pair<float, float> center, float size, float angle, std::string_view url, ui::Color top_c, ui::Color bot_c, bool ring);
+        void draw_bento_daily(ui::Ui &ui, ui::Rect r, std::string_view day, std::string_view month, std::string_view title, const Browser::TrackList *daily,
+                              std::span<const std::string_view> covers, bool stacked);
+        void draw_bento_fm(ui::Ui &ui, ui::Rect r, std::string_view title, bool stacked);
+        void draw_bento_radar(ui::Ui &ui, ui::Rect r, std::string_view title, bool stacked);
+        void draw_bento_releases(ui::Ui &ui, ui::Rect r, std::string_view title, std::span<const std::string_view> covers, bool stacked);
+        void draw_dock_pill(ui::Ui &ui, ui::Id id, ui::Rect r, Page page, std::string_view day, std::string_view icon, std::string_view title, std::string_view action,
+                            bool show_action, bool icon_only);
         // "Play all" and "Shuffle" from x; returns where the next button goes.
         float play_buttons(ui::Ui &ui, float x, float y, const std::vector<Track> &tracks, float height = ui::control::large, float compact = 0.f);
         float collection_button(ui::Ui &ui, float x, float y, float height, float compact);
@@ -112,8 +117,27 @@ namespace lyren {
         bool artist_compact_ = false, artist_stacked_ = false;
         ui::Rect last_card_cov_{};
         bool last_card_round_ = false;
-        std::vector<std::string_view> intro_wrapped_;
+        std::vector<std::string_view> intro_wrapped_, hero_wrap_;
         std::vector<size_t> intro_ends_;
+        struct HeroPending {
+            SourceKey source{};
+            Page page = Page::daily;
+            uint64_t queue_version = 0;
+            uint64_t account_gen = 0;
+        };
+        uint64_t hero_play_gen_ = 0;
+        std::optional<HeroPending> hero_loading_;
+        uint64_t bento_visit_ = 0;
+        int bento_mode_ = -1, bento_from_mode_ = -1;
+        int bento_count_ = 0;
+        double bento_since_ = -10.0;
+        std::array<ui::Rect, 4> bento_from_{}, bento_cur_{};
+        float bento_h_from_ = 0.f, bento_h_cur_ = 0.f;
+        float radar_angle_ = 0.14f, radar_speed_ = 0.f;
+        double radar_at_ = -1.0;
+        const Browser::TrackList *daily_preview_ptr_ = nullptr;
+        size_t daily_preview_n_ = 0;
+        std::string daily_preview_first_, daily_preview_;
         Track fm_cur_, fm_prev_;
         double fm_since_ = -10;
         bool fm_wide_ = false;

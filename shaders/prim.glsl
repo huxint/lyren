@@ -20,7 +20,8 @@ struct Prim {
     vec4 color;  // premultiplied
     vec4 color2; // premultiplied border colour or gradient end
     vec4 radii;  // top-left, top-right, bottom-right, bottom-left; wave: x pluck position, y its height, z its width
-    vec4 params; // rect: x border width (or with FLAG_SHIMMER: xy axis / half-width, z centre / half-width); shadow: y sigma;
+    vec4 params; // rect: x border width (or with FLAG_SHIMMER: xy axis / half-width, z centre / half-width), w angle;
+                 // shadow: y sigma, w angle; image: w angle (clockwise radians about centre);
                  // arc: thickness, start, sweep; wave: thickness, amplitude, wavelength, phase;
                  // glyph with FLAG_GRADIENT: wipe x, half its width
 };

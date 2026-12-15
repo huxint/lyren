@@ -60,6 +60,17 @@ namespace lyren::ui {
         return x1 + pad <= c[0] || y1 + pad <= c[1] || x0 - pad >= c[2] || y0 - pad >= c[3];
     }
 
+    bool Painter::clipped_out_rotated(float x0, float y0, float x1, float y1, float angle, float pad) const {
+        if (angle == 0.f) {
+            return clipped_out(x0, y0, x1, y1, pad);
+        }
+        const float cx = (x0 + x1) * 0.5f, cy = (y0 + y1) * 0.5f;
+        const float hx = (x1 - x0) * 0.5f, hy = (y1 - y0) * 0.5f;
+        const float ca = std::abs(std::cos(angle)), sa = std::abs(std::sin(angle));
+        const float rx = ca * hx + sa * hy, ry = sa * hx + ca * hy;
+        return clipped_out(cx - rx, cy - ry, cx + rx, cy + ry, pad);
+    }
+
     gfx::Prim &Painter::emit(gfx::Kind kind, float x0, float y0, float x1, float y1) {
         gfx::Prim &p = (deferring_ ? deferred_ : prims_).emplace_back();
         p.rect[0] = x0, p.rect[1] = y0, p.rect[2] = x1 - x0, p.rect[3] = y1 - y0;
@@ -68,18 +79,19 @@ namespace lyren::ui {
         return p;
     }
 
-    void Painter::emit_gradient(Rect r, Color a, Color b, float radius, uint32_t flag) {
+    void Painter::emit_gradient(Rect r, Color a, Color b, float radius, uint32_t flag, float angle) {
         if (r.w <= 0 || r.h <= 0 || std::max(a.a, b.a) * alpha_ <= 1.f / 512.f) {
             return;
         }
         const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
-        if (clipped_out(x0, y0, x1, y1)) {
+        if (clipped_out_rotated(x0, y0, x1, y1, angle)) {
             return;
         }
         auto &p = emit(gfx::Kind::rect, x0, y0, x1, y1);
         premul(p.color, a);
         premul(p.color2, b);
         p.radii.fill(radius * scale_);
+        p.params[3] = angle;
         p.info[2] = flag;
     }
 
@@ -95,14 +107,14 @@ namespace lyren::ui {
         rect(r, fill, radius, {}, 0);
     }
 
-    void Painter::rect(Rect r, Color fill, float radius, Color border, float border_width) {
+    void Painter::rect(Rect r, Color fill, float radius, Color border, float border_width, float angle) {
         if (r.w <= 0 || r.h <= 0 || (fill.a * alpha_ <= 1.f / 512.f && (border_width <= 0 || border.a * alpha_ <= 1.f / 512.f))) {
             return;
         }
         float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_;
         float x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
         // Keep 1px hairlines crisp on physical pixel rows/columns while letting surfaces and controls glide smoothly.
-        if (radius == 0 && border_width == 0) {
+        if (radius == 0 && border_width == 0 && angle == 0) {
             if (r.h <= 1.f && r.w > 2.f) {
                 y0 = snap(r.y + oy_);
                 y1 = y0 + std::max(1.f, std::round(r.h * scale_));
@@ -111,7 +123,7 @@ namespace lyren::ui {
                 x1 = x0 + std::max(1.f, std::round(r.w * scale_));
             }
         }
-        if (clipped_out(x0, y0, x1, y1)) {
+        if (clipped_out_rotated(x0, y0, x1, y1, angle)) {
             return;
         }
         auto &p = emit(gfx::Kind::rect, x0, y0, x1, y1);
@@ -119,6 +131,7 @@ namespace lyren::ui {
         premul(p.color2, border);
         p.radii.fill(radius * scale_);
         p.params[0] = border_width > 0 ? std::max(1.f, border_width * scale_) : 0;
+        p.params[3] = angle;
     }
 
     void Painter::rect(Rect r, Color fill, const std::array<float, 4> &radii) {
@@ -136,8 +149,8 @@ namespace lyren::ui {
         });
     }
 
-    void Painter::gradient(Rect r, Color top, Color bottom, float radius) {
-        emit_gradient(r, top, bottom, radius, gfx::flag_gradient);
+    void Painter::gradient(Rect r, Color top, Color bottom, float radius, float angle) {
+        emit_gradient(r, top, bottom, radius, gfx::flag_gradient, angle);
     }
 
     void Painter::hgradient(Rect r, Color left, Color right, float radius) {
@@ -161,14 +174,14 @@ namespace lyren::ui {
         p.info[2] = gfx::flag_shimmer;
     }
 
-    void Painter::shadow(Rect r, float radius, float blur, Color color, bool cutout, std::optional<Rect> hole) {
+    void Painter::shadow(Rect r, float radius, float blur, Color color, bool cutout, std::optional<Rect> hole, float angle) {
         if (r.w <= 0 || r.h <= 0 || color.a * alpha_ <= 1.f / 512.f) {
             return;
         }
         const float sigma = std::max(0.5f, blur * 0.5f * scale_);
         const float pad = 3.f * sigma;
         const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
-        if (clipped_out(x0, y0, x1, y1, pad)) {
+        if (clipped_out_rotated(x0, y0, x1, y1, angle, pad)) {
             return;
         }
         const float rad = radius * scale_;
@@ -176,7 +189,7 @@ namespace lyren::ui {
             if (clip[2] <= clip[0] || clip[3] <= clip[1]) {
                 return;
             }
-            if (x1 + pad <= clip[0] || y1 + pad <= clip[1] || x0 - pad >= clip[2] || y0 - pad >= clip[3]) {
+            if (angle == 0.f && (x1 + pad <= clip[0] || y1 + pad <= clip[1] || x0 - pad >= clip[2] || y0 - pad >= clip[3])) {
                 return;
             }
             auto &p = emit(gfx::Kind::shadow, x0, y0, x1, y1);
@@ -184,6 +197,7 @@ namespace lyren::ui {
             premul(p.color, color);
             p.radii.fill(rad);
             p.params[1] = sigma;
+            p.params[3] = angle;
             if (cutout) {
                 p.info[2] = gfx::flag_cutout;
             }
@@ -200,12 +214,12 @@ namespace lyren::ui {
             emit_strip({std::max(c[0], ix1), mid_y0, c[2], mid_y1});
             return true;
         };
-        if (cutout) {
+        if (angle == 0.f && cutout) {
             // Skip rasterizing the opaque interior masked out by FLAG_CUTOUT by splitting into 4 disjoint strips.
             if (split_around(std::ceil(x0 + rad + 1.f), std::ceil(y0 + rad + 1.f), std::floor(x1 - rad - 1.f), std::floor(y1 - rad - 1.f))) {
                 return;
             }
-        } else if (hole && hole->w > 0 && hole->h > 0) {
+        } else if (angle == 0.f && hole && hole->w > 0 && hole->h > 0) {
             if (split_around(std::ceil((hole->x + ox_) * scale_), std::ceil((hole->y + oy_) * scale_), std::floor((hole->right() + ox_) * scale_),
                              std::floor((hole->bottom() + oy_) * scale_))) {
                 return;
@@ -251,18 +265,19 @@ namespace lyren::ui {
         }
     }
 
-    void Painter::image(Rect r, gfx::TextureId tex, float radius, Color tint, Rect uv, bool dither) {
+    void Painter::image(Rect r, gfx::TextureId tex, float radius, Color tint, Rect uv, bool dither, float angle) {
         if (r.w <= 0 || r.h <= 0 || tint.a * alpha_ <= 1.f / 512.f) {
             return;
         }
         const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
-        if (clipped_out(x0, y0, x1, y1)) {
+        if (clipped_out_rotated(x0, y0, x1, y1, angle)) {
             return;
         }
         auto &p = emit(gfx::Kind::image, x0, y0, x1, y1);
         premul(p.color, tint);
         p.radii.fill(radius * scale_);
         p.uv[0] = uv.x, p.uv[1] = uv.y, p.uv[2] = uv.right(), p.uv[3] = uv.bottom();
+        p.params[3] = angle;
         p.info[1] = tex;
         if (dither) {
             p.info[2] = gfx::flag_gradient;
