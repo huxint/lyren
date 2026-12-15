@@ -27,35 +27,35 @@ namespace lyren {
     namespace control = ui::control;
 
     namespace {
-        // Shared tactile Bento card surface: warm elevated paper with soft theme-matched ambient shadow in light mode,
-        // architectural dark slate with crisp perimeter hairline in dark mode.
+        // Shared borderless tonal Bento card surface (matching settings, profile, and stats cards): translucent
+        // theme-ink lift in dark mode, soft theme-matched paper tint in light mode — zero box outlines or heavy shadows.
         void draw_bento_surface(ui::Painter &p, const ui::Theme &t, Rect card, float radius, float hot) {
-            const std::optional<Rect> hole = p.alpha() >= 0.99f ? std::optional<Rect>{card.inset(std::min(radius, std::min(card.w, card.h) * 0.25f))} : std::nullopt;
-            if (t.dark) {
-                p.shadow({card.x, card.y + 3.f + hot, card.w, card.h}, radius, 12.f + 4.f * hot, t.shadow.with_alpha(0.32f + 0.14f * hot), false, hole);
-                p.rect(card, t.surface.mix(t.elevated, 0.72f + 0.24f * hot), radius, t.border.with_alpha(0.50f + 0.30f * hot), 1.f);
-            } else {
-                // Derive light-mode shadow from theme text ink so warm schemes (Ivory) never pick up a cool-gray halo.
-                p.shadow({card.x, card.y + 3.f + hot * 1.5f, card.w, card.h}, radius, 14.f + 5.f * hot, t.text.with_alpha(0.055f + 0.03f * hot), false, hole);
-                p.rect(card, t.elevated, radius, t.border.with_alpha(0.45f + 0.25f * hot), 1.f);
-            }
+            const ui::Color fill = t.dark ? t.fill(0.92f + 0.45f * hot) : t.bg.mix(t.surface, 0.48f - 0.14f * hot);
+            p.rect(card, fill, radius);
+        }
+
+        // Opaque secondary action-button backing (FM, Radar, Releases): matches the theme's own surface temperature
+        // cleanly above the Bento card so Radar's concentric rings never bleed through.
+        ui::Color bento_button_bg(const ui::Theme &t) {
+            return t.dark ? t.surface.mix(t.text, 0.095f) : t.surface;
         }
 
         // Tactile pressed vinyl disc with fine concentric grooves, opposing lacquer specular arcs, and center label.
         void draw_vinyl_disc(ui::Painter &p, const ui::Theme &t, float cx, float cy, float d, ui::Color label_col, float spin = 0.f) {
             const float r = d * 0.5f;
             const Rect disc{cx - r, cy - r, d, d};
-            p.shadow({disc.x, disc.y + 2.f, disc.w, disc.h}, r, std::max(5.f, d * 0.09f), ui::Color{0, 0, 0, t.dark ? 0.38f : 0.16f});
-            const ui::Color rim = t.dark ? white.with_alpha(0.18f) : ui::Color{0.16f, 0.15f, 0.14f, 0.88f};
+            const ui::Color sh = t.dark ? ui::Color{0, 0, 0, 0.34f} : t.text.with_alpha(0.08f);
+            p.shadow({disc.x, disc.y + 1.5f, disc.w, disc.h}, r, std::clamp(d * 0.065f, 3.f, 6.5f), sh);
+            const ui::Color rim = t.dark ? white.with_alpha(0.24f) : ui::Color{0.16f, 0.15f, 0.14f, 0.85f};
             p.rect(disc, ink, r, rim, 1.f);
             for (const float k : {0.13f, 0.23f, 0.33f}) {
                 const Rect g = disc.inset(d * k);
-                p.rect(g, {}, g.w * 0.5f, white.with_alpha(t.dark ? 0.075f : 0.085f), 1.f);
+                p.rect(g, {}, g.w * 0.5f, white.with_alpha(t.dark ? 0.095f : 0.085f), 1.f);
             }
             const float sheen_r = r * 0.72f, sheen_th = std::max(3.f, r * 0.28f);
             const Rect sheen{cx - sheen_r, cy - sheen_r, sheen_r * 2.f, sheen_r * 2.f};
-            p.arc(sheen, sheen_th, 0.55f + spin, 0.72f, white.with_alpha(0.075f));
-            p.arc(sheen, sheen_th, 3.69f + spin, 0.72f, white.with_alpha(0.050f));
+            p.arc(sheen, sheen_th, 0.55f + spin, 0.72f, white.with_alpha(t.dark ? 0.095f : 0.075f));
+            p.arc(sheen, sheen_th, 3.69f + spin, 0.72f, white.with_alpha(t.dark ? 0.065f : 0.050f));
             const float lbl_d = std::max(14.f, d * 0.34f);
             p.rect({cx - lbl_d * 0.5f, cy - lbl_d * 0.5f, lbl_d, lbl_d}, label_col, lbl_d * 0.5f, white.with_alpha(0.18f), 1.f);
             const float hole_d = std::max(4.f, d * 0.085f);
@@ -89,15 +89,15 @@ namespace lyren {
             // Arm rod centered midway between pivot and cartridge tip.
             const float ax = px - sa * arm_len * 0.5f, ay = py + ca * arm_len * 0.5f;
             const Rect rod{ax - 1.35f, ay - arm_len * 0.5f, 2.7f, arm_len};
-            p.shadow({rod.x, rod.y + 1.5f, rod.w, rod.h}, 1.35f, 3.5f, ui::Color{0, 0, 0, t.dark ? 0.40f : 0.28f}, false, std::nullopt, angle);
+            p.shadow({rod.x, rod.y + 1.5f, rod.w, rod.h}, 1.35f, 3.f, t.dark ? ui::Color{0, 0, 0, 0.36f} : t.text.with_alpha(0.16f), false, std::nullopt, angle);
             p.rect(rod, metal, 1.35f, {}, 0, angle);
             // Angled headshell cartridge at tip.
             const float tx = px - sa * arm_len, ty = py + ca * arm_len;
             const Rect cart{tx - 2.9f, ty - 4.8f, 5.8f, 9.6f};
-            p.shadow({cart.x, cart.y + 1.5f, cart.w, cart.h}, 1.8f, 3.f, ui::Color{0, 0, 0, 0.35f}, false, std::nullopt, angle + 0.18f);
+            p.shadow({cart.x, cart.y + 1.5f, cart.w, cart.h}, 1.8f, 2.8f, t.dark ? ui::Color{0, 0, 0, 0.32f} : t.text.with_alpha(0.20f), false, std::nullopt, angle + 0.18f);
             p.rect(cart, head, 1.8f, white.with_alpha(0.28f), 0.75f, angle + 0.18f);
             // Pivot housing and center pin.
-            p.shadow({px - 6.f, py - 5.f, 12.f, 12.f}, 6.f, 4.f, ui::Color{0, 0, 0, t.dark ? 0.35f : 0.16f});
+            p.shadow({px - 6.f, py - 5.f, 12.f, 12.f}, 6.f, 3.5f, t.dark ? ui::Color{0, 0, 0, 0.32f} : t.text.with_alpha(0.09f));
             p.rect({px - 6.f, py - 6.f, 12.f, 12.f}, pivot_outer, 6.f, white.with_alpha(0.25f), 1.f);
             p.rect({px - 2.6f, py - 2.6f, 5.2f, 5.2f}, pivot_inner, 2.6f);
         }
@@ -110,11 +110,13 @@ namespace lyren {
             const Rect disc = r.inset(-1.2f * bhot + 1.8f * bdown);
             const float lit = solid_accent ? 1.f : std::max(bhot, playing ? 1.f : 0.f);
             if (solid_accent) {
-                p.shadow({disc.x, disc.y + 2.f, disc.w, disc.h}, disc.w * 0.5f, 7.f + 3.f * bhot, t.accent.with_alpha(0.28f + 0.12f * bhot));
+                if (const float sa = t.dark ? (0.24f + 0.10f * bhot) : (0.09f * bhot); sa > 0.01f) {
+                    p.shadow({disc.x, disc.y + 1.5f, disc.w, disc.h}, disc.w * 0.5f, 5.f + 2.f * bhot, t.dark ? ui::Color{0, 0, 0, sa} : t.text.with_alpha(sa));
+                }
                 p.rect(disc, t.accent.mix(white, 0.08f * bhot), disc.w * 0.5f);
             } else {
-                const ui::Color rest_bg = t.elevated;
-                const ui::Color rest_edge = t.border.mix(t.text_dim, 0.30f);
+                const ui::Color rest_bg = bento_button_bg(t);
+                const ui::Color rest_edge = t.surface_edge(t.dark ? 3.2f : 3.6f);
                 p.rect(disc, rest_bg.mix(t.accent, lit), disc.w * 0.5f, rest_edge.with_alpha(1.f - lit), 1.25f);
             }
             const ui::Color fg = (t.dark ? t.text.with_alpha(0.85f) : t.text.with_alpha(0.75f)).mix(t.on_accent(), lit);
@@ -639,18 +641,19 @@ namespace lyren {
         const auto &t = ui.theme();
         const Rect sr{center.first - size * 0.5f, center.second - size * 0.5f, size, size};
         const float rad = std::min(ring ? t.radius : t.radius_s(), size * 0.10f);
-        p.shadow({sr.x, sr.y + (ring ? 3.f : 2.f), sr.w, sr.h}, rad, std::clamp(size * 0.11f, 5.f, 12.f), ui::Color{0, 0, 0, t.dark ? 0.40f : 0.21f}, false, std::nullopt, angle);
+        const ui::Color sh = t.dark ? ui::Color{0, 0, 0, 0.36f} : t.text.with_alpha(0.10f);
+        p.shadow({sr.x, sr.y + (ring ? 2.f : 1.5f), sr.w, sr.h}, rad, std::clamp(size * 0.075f, 3.5f, 8.f), sh, false, std::nullopt, angle);
         if (!url.empty()) {
             p.rect(sr, top_c.mix(t.elevated, 0.35f), rad, {}, 0, angle);
             cover(ui, sr, url, rad, {}, angle);
-            p.rect(sr, {}, rad, t.dark ? white.with_alpha(0.14f) : white.with_alpha(0.75f), 1.f, angle);
+            p.rect(sr, {}, rad, t.dark ? white.with_alpha(0.16f) : t.elevated.with_alpha(0.85f), 1.f, angle);
             return;
         }
         p.gradient(sr, top_c, bot_c, rad, angle);
-        p.rect(sr, {}, rad, t.dark ? white.with_alpha(0.10f) : t.border.with_alpha(0.65f), 1.f, angle);
+        p.rect(sr, {}, rad, t.dark ? white.with_alpha(0.12f) : t.surface_edge(2.4f), 1.f, angle);
         if (ring) {
             const Rect inner = sr.inset(size * 0.22f);
-            p.rect(inner, {}, inner.w * 0.5f, white.with_alpha(t.dark ? 0.08f : 0.18f), 1.f, angle);
+            p.rect(inner, {}, inner.w * 0.5f, white.with_alpha(t.dark ? 0.08f : 0.22f), 1.f, angle);
         }
     }
 
@@ -708,12 +711,12 @@ namespace lyren {
 
             ui.push_clip(card);
             Fade art_fade(p, art_a);
-            const ui::Color fb0_t = t.dark ? hsl(0.06f, 0.30f, 0.28f) : t.bg.mix(t.accent, 0.26f);
-            const ui::Color fb0_b = t.dark ? hsl(0.08f, 0.24f, 0.17f) : t.bg.mix(t.accent, 0.12f);
-            const ui::Color fb1_t = t.dark ? hsl(0.58f, 0.26f, 0.25f) : t.bg.mix(t.text_dim, 0.22f);
-            const ui::Color fb1_b = t.dark ? hsl(0.62f, 0.22f, 0.16f) : t.bg.mix(t.text_dim, 0.10f);
-            const ui::Color fb2_t = t.dark ? hsl(0.10f, 0.26f, 0.24f) : t.bg.mix(t.accent, 0.18f);
-            const ui::Color fb2_b = t.dark ? hsl(0.12f, 0.20f, 0.15f) : t.bg.mix(t.border, 0.45f);
+            const ui::Color fb0_t = t.dark ? t.surface.mix(t.accent, 0.28f) : t.bg.mix(t.accent, 0.22f);
+            const ui::Color fb0_b = t.dark ? t.surface.mix(t.accent, 0.13f) : t.bg.mix(t.accent, 0.08f);
+            const ui::Color fb1_t = t.dark ? t.surface.mix(t.text, 0.18f) : t.bg.mix(t.text_dim, 0.20f);
+            const ui::Color fb1_b = t.dark ? t.surface.mix(t.text, 0.09f) : t.bg.mix(t.text_dim, 0.08f);
+            const ui::Color fb2_t = t.dark ? t.surface.mix(t.accent, 0.20f) : t.bg.mix(t.accent, 0.14f);
+            const ui::Color fb2_b = t.dark ? t.surface.mix(t.text, 0.11f) : t.bg.mix(t.border, 0.40f);
             const std::string_view c0 = covers.size() > 0 ? covers[0] : std::string_view{};
             const std::string_view c1 = covers.size() > 1 ? covers[1] : std::string_view{};
             const std::string_view c2 = covers.size() > 2 ? covers[2] : std::string_view{};
@@ -730,8 +733,8 @@ namespace lyren {
         }
 
         const float cal_r = std::min(t.radius, 10.f);
-        const ui::Color cal_fill = t.dark ? t.accent.with_alpha(0.12f + 0.04f * hot) : t.bg.mix(t.accent, 0.07f + 0.04f * hot);
-        p.rect(cal, cal_fill, cal_r, t.accent.with_alpha(t.dark ? 0.34f : 0.28f), 1.f);
+        const ui::Color cal_fill = t.dark ? t.accent.with_alpha(0.13f + 0.04f * hot) : t.surface.mix(t.accent, 0.06f + 0.04f * hot);
+        p.rect(cal, cal_fill, cal_r, t.accent.with_alpha(t.dark ? 0.34f : 0.26f), 1.f);
         p.rect(cal.inset(3.5f), {}, std::max(2.f, cal_r - 3.f), t.accent.with_alpha(0.16f), 1.f);
         const float month_h = std::lerp(16.f, 19.f, tall_k);
         ui.label({cal.x, cal.y + 2.f, cal.w, month_h}, month, {.size = std::min(t.fs(type::micro), 11.f), .color = t.accent.with_alpha(0.92f), .features = text::semibold},
@@ -778,7 +781,7 @@ namespace lyren {
 
         const Rect btn_r{btn_base.x, btn_base.y - 1.5f * hot, btn_base.w, btn_base.h};
         if (playing) {
-            p.rect(btn_r.inset(-3.5f), {}, (btn_r.w + 7.f) * 0.5f, t.accent.with_alpha(0.26f), 1.5f);
+            p.rect(btn_r.inset(-3.f), {}, (btn_r.w + 6.f) * 0.5f, t.accent.with_alpha(0.32f), 1.25f);
         }
         draw_hero_play_button(ui, play_id, btn_r, btn_it, playing, loading, true, std::lerp(15.f, 16.f, tall_k));
 
@@ -845,12 +848,12 @@ namespace lyren {
 
             const Rect sleeve{sleeve_x, sleeve_y, sleeve_s, sleeve_s};
             const float srad = std::min(t.radius_s() + 2.f, 8.f);
-            p.shadow({sleeve.x, sleeve.y + 2.f, sleeve.w, sleeve.h}, srad, 6.f, ui::Color{0, 0, 0, t.dark ? 0.34f : 0.13f});
+            p.shadow({sleeve.x, sleeve.y + 1.f, sleeve.w, sleeve.h}, srad, 3.5f, t.dark ? ui::Color{0, 0, 0, 0.28f} : t.text.with_alpha(0.055f));
             const float live_art = ui.anim(ui.id("hero-fm-live-art"), on_air && fm_track && !fm_track->cover.empty() ? 1.f : 0.f, 300.f);
             if (live_art < 0.99f) {
                 Fade f(p, 1.f - live_art);
-                const ui::Color paper = t.dark ? t.elevated.mix(white, 0.06f) : t.bg.mix(t.elevated, 0.50f);
-                p.rect(sleeve, paper, srad, t.border.with_alpha(t.dark ? 0.65f : 0.70f), 1.f);
+                const ui::Color paper = t.dark ? t.surface.mix(t.text, 0.11f) : t.surface;
+                p.rect(sleeve, paper, srad);
                 static constexpr std::array<float, 11> base_bars{0.18f, 0.30f, 0.46f, 0.28f, 0.66f, 0.90f, 0.54f, 0.70f, 0.34f, 0.44f, 0.20f};
                 std::array<float, 11> bars = base_bars;
                 if (playing && t.motion > 0.f) {
@@ -861,7 +864,7 @@ namespace lyren {
                     }
                 }
                 const float bar_w = sleeve_s < 56.f ? 1.8f : 2.2f;
-                draw_waveform_bars(p, sleeve.inset(sleeve_s * 0.17f, sleeve_s * 0.22f), bars, bar_w, bar_w, t.text_dim.with_alpha(0.55f).mix(t.accent, hot * 0.65f));
+                draw_waveform_bars(p, sleeve.inset(sleeve_s * 0.17f, sleeve_s * 0.22f), bars, bar_w, bar_w, t.text_dim.with_alpha(0.62f).mix(t.accent, hot * 0.65f));
             }
             if (live_art > 0.01f && fm_track && !fm_track->cover.empty()) {
                 Fade f(p, live_art);
@@ -966,12 +969,12 @@ namespace lyren {
 
             ui.push_clip(card);
             Fade art_fade(p, art_a);
-            for (const auto &[rad, alpha] : std::array<std::pair<float, float>, 4>{{{24.f * sc, 0.78f}, {38.f * sc, 0.62f}, {52.f * sc, 0.45f}, {66.f * sc, 0.28f}}}) {
-                p.rect({rcx - rad, rcy - rad, rad * 2.f, rad * 2.f}, {}, rad, t.line(alpha * (1.f + 0.28f * hot)), 1.f);
+            for (const auto &[rad, k] : std::array<std::pair<float, float>, 4>{{{24.f * sc, 1.0f}, {38.f * sc, 0.75f}, {52.f * sc, 0.52f}, {66.f * sc, 0.32f}}}) {
+                p.rect({rcx - rad, rcy - rad, rad * 2.f, rad * 2.f}, {}, rad, t.text.with_alpha((t.dark ? 0.15f : 0.13f) * k * (1.f + 0.32f * hot)), 1.f);
             }
             static constexpr std::array<float, 6> wave_h{0.26f, 0.48f, 0.80f, 0.42f, 0.62f, 0.28f};
-            draw_waveform_bars(p, {rcx - 54.f * sc, rcy - 10.f * sc, 28.f * sc, 20.f * sc}, wave_h, 1.8f, 2.2f * sc, t.text_dim.with_alpha(0.28f + 0.16f * hot));
-            draw_waveform_bars(p, {rcx + 26.f * sc, rcy - 10.f * sc, 28.f * sc, 20.f * sc}, wave_h, 1.8f, 2.2f * sc, t.text_dim.with_alpha(0.28f + 0.16f * hot));
+            draw_waveform_bars(p, {rcx - 54.f * sc, rcy - 10.f * sc, 28.f * sc, 20.f * sc}, wave_h, 1.8f, 2.2f * sc, t.text_dim.with_alpha(0.36f + 0.18f * hot));
+            draw_waveform_bars(p, {rcx + 26.f * sc, rcy - 10.f * sc, 28.f * sc, 20.f * sc}, wave_h, 1.8f, 2.2f * sc, t.text_dim.with_alpha(0.36f + 0.18f * hot));
 
             constexpr float sector = 0.78f;
             const float gain = (t.dark ? 1.35f : 1.0f) * (1.f + 0.40f * hot);
@@ -988,8 +991,8 @@ namespace lyren {
             p.rect({rx - 0.75f, ry - ray_len * 0.5f, 1.5f, ray_len}, t.accent.with_alpha(0.42f * gain), 0.75f, {}, 0, lead_a);
 
             const float cd = 34.f * sc;
-            p.shadow({rcx - cd * 0.5f, rcy - cd * 0.5f + 2.f, cd, cd}, cd * 0.5f, 6.f, ui::Color{0, 0, 0, t.dark ? 0.42f : 0.18f});
-            p.rect({rcx - cd * 0.5f, rcy - cd * 0.5f, cd, cd}, ink, cd * 0.5f, t.dark ? white.with_alpha(0.18f) : ui::Color{0.2f, 0.2f, 0.2f, 0.75f}, 1.f);
+            p.shadow({rcx - cd * 0.5f, rcy - cd * 0.5f + 1.5f, cd, cd}, cd * 0.5f, 4.f, t.dark ? ui::Color{0, 0, 0, 0.36f} : t.text.with_alpha(0.09f));
+            p.rect({rcx - cd * 0.5f, rcy - cd * 0.5f, cd, cd}, ink, cd * 0.5f, t.dark ? white.with_alpha(0.24f) : ui::Color{0.2f, 0.2f, 0.2f, 0.75f}, 1.f);
             const float gr = 11.f * sc;
             p.rect({rcx - gr, rcy - gr, gr * 2.f, gr * 2.f}, {}, gr, white.with_alpha(0.10f), 1.f);
             p.rect({rcx - 2.f * sc, rcy - 7.f * sc, 4.f * sc, 14.f * sc}, t.accent, 2.f * sc, {}, 0, lead_a);
@@ -1042,25 +1045,27 @@ namespace lyren {
         const float disc_y = std::lerp(card.bottom() - bottom_pad - btn_d, card.y + (card.h - btn_d) * 0.5f, row_k);
         const Rect disc{card.right() - right_pad - btn_d, disc_y, btn_d, btn_d};
 
-        // Compact fanned new-release covers + mini vinyl, clearing both the card border and the right action button.
+        // Fanned new-release covers + peeking vinyl, scaled generously with card room while clearing the chevron button.
         const float art_a = smooth01((card.w - 175.f) / 30.f);
         float art_guard = disc.x - 14.f;
         if (art_a > 0.01f) {
-            const float ms = std::clamp(std::min(card.w * 0.21f, card.h * std::lerp(0.37f, 0.48f, row_k)), 40.f, 54.f);
-            const float mx_sq = card.right() - right_pad - ms * 0.86f;
-            const float my_sq = std::clamp(card.y + card.h * 0.32f, card.y + ms * 0.56f + 6.f, disc.y - ms * 0.54f - 6.f);
-            const float mx_row = disc.x - 18.f - ms * 0.80f;
+            const float ms_w = (card.w - std::lerp(108.f, 110.f, row_k)) * std::lerp(0.44f, 0.42f, row_k);
+            const float ms_h = card.h * std::lerp(0.56f, 0.58f, row_k);
+            const float ms = std::clamp(std::min(ms_w, ms_h), 44.f, 70.f);
+            const float mx_sq = disc.x - ms * 0.56f - 5.f;
+            const float my_sq = std::clamp(card.y + card.h * 0.42f, card.y + ms * 0.59f + 8.f, card.bottom() - ms * 0.59f - 8.f);
+            const float mx_row = disc.x - 16.f - ms * 0.84f;
             const float my_row = card.y + card.h * 0.50f;
             const float mx = std::lerp(mx_sq, mx_row, row_k);
             const float my = std::lerp(my_sq, my_row, row_k);
-            art_guard = std::lerp(disc.x - 14.f, mx - ms * 0.68f - 10.f, art_a);
+            art_guard = std::lerp(disc.x - 14.f, mx - ms * 0.68f - 8.f, art_a);
 
             ui.push_clip(card);
             Fade art_fade(p, art_a);
-            const ui::Color fb0_t = t.dark ? hsl(0.95f, 0.28f, 0.28f) : t.bg.mix(t.accent, 0.26f);
-            const ui::Color fb0_b = t.dark ? hsl(0.02f, 0.24f, 0.17f) : t.bg.mix(t.accent, 0.12f);
-            const ui::Color fb1_t = t.dark ? hsl(0.56f, 0.26f, 0.26f) : t.bg.mix(t.text_dim, 0.24f);
-            const ui::Color fb1_b = t.dark ? hsl(0.60f, 0.22f, 0.16f) : t.bg.mix(t.text_dim, 0.10f);
+            const ui::Color fb0_t = t.dark ? t.surface.mix(t.accent, 0.28f) : t.bg.mix(t.accent, 0.22f);
+            const ui::Color fb0_b = t.dark ? t.surface.mix(t.accent, 0.13f) : t.bg.mix(t.accent, 0.08f);
+            const ui::Color fb1_t = t.dark ? t.surface.mix(t.text, 0.18f) : t.bg.mix(t.text_dim, 0.20f);
+            const ui::Color fb1_b = t.dark ? t.surface.mix(t.text, 0.09f) : t.bg.mix(t.text_dim, 0.08f);
             const std::string_view c0 = covers.size() > 0 ? covers[0] : std::string_view{};
             const std::string_view c1 = covers.size() > 1 ? covers[1] : std::string_view{};
 
@@ -1096,8 +1101,9 @@ namespace lyren {
         p.rect(badge, t.accent.with_alpha(t.dark ? 0.22f : 0.14f), 6.f);
         ui.label(badge, "NEW", new_st, Align::center);
 
-        const ui::Color disc_bg = t.elevated.mix(t.fill(1.6f), hot);
-        const ui::Color disc_edge = t.border.mix(t.text_dim, 0.30f + 0.35f * hot);
+        const ui::Color disc_rest = bento_button_bg(t);
+        const ui::Color disc_bg = disc_rest.mix(t.text, (t.dark ? 0.08f : 0.045f) * hot);
+        const ui::Color disc_edge = t.surface_edge((t.dark ? 3.2f : 3.6f) + 2.2f * hot);
         p.rect(disc, disc_bg, disc.w * 0.5f, disc_edge, 1.25f);
         const Rect ic = ui::center(disc, 15.f, 15.f);
         const ui::Color ic_fg = (t.dark ? t.text.with_alpha(0.85f) : t.text.with_alpha(0.75f)).mix(t.text, hot);
@@ -1129,15 +1135,14 @@ namespace lyren {
         const auto [hot, down] = ui.feel(id, visual_it, pace::steady);
         const Rect pill = Rect{r.x, r.y - 0.5f * hot, r.w, r.h}.inset(down * 0.6f);
         const float radius = t.round(pill.h);
-        const ui::Color paper = t.dark ? t.fill(0.88f + 0.52f * hot) : t.elevated;
-        const ui::Color edge = t.dark ? t.border.with_alpha(0.35f * hot) : t.border.with_alpha(0.70f + 0.25f * hot);
-        p.rect(pill, paper, radius, edge, t.dark ? (hot > 0.01f ? 1.f : 0.f) : 1.f);
+        const ui::Color paper = t.dark ? t.fill(0.90f + 0.45f * hot) : t.bg.mix(t.surface, 0.48f - 0.16f * hot);
+        p.rect(pill, paper, radius);
         if (icon_only && card_it.hovered && !card_it.held) {
             ui.tooltip(id, pill, title);
         }
 
         const Rect emblem = icon_only ? ui::center(pill, 26.f, 26.f) : Rect{pill.x + 5.f, pill.y + (pill.h - 26.f) * 0.5f, 26.f, 26.f};
-        const ui::Color emblem_rest = t.dark ? t.fill(1.25f) : t.bg.mix(t.surface, 0.35f);
+        const ui::Color emblem_rest = t.dark ? t.fill(1.25f) : t.surface;
         const ui::Color emblem_hot = t.dark ? t.accent.with_alpha(0.20f) : t.surface.mix(t.accent, 0.14f);
         p.rect(emblem, emblem_rest.mix(emblem_hot, hot), emblem.h * 0.5f);
         if (icon.empty()) {
@@ -1159,7 +1164,7 @@ namespace lyren {
                 const bool loading = is_hero_loading(page);
                 const float lit = std::max(hot, playing ? 1.f : 0.f);
                 const ui::Color rest_bg = t.dark ? t.fill(1.25f) : t.surface;
-                p.rect(disc, rest_bg.mix(t.accent, lit), disc.w * 0.5f, t.border.with_alpha(t.dark ? 0.f : 0.75f * (1.f - lit)), t.dark ? 0.f : 1.f);
+                p.rect(disc, rest_bg.mix(t.accent, lit), disc.w * 0.5f, t.border.with_alpha(t.dark ? 0.f : 0.80f * (1.f - lit)), t.dark ? 0.f : 1.f);
                 const ui::Color fg = (t.dark ? t.text_dim : t.text.with_alpha(0.75f)).mix(t.on_accent(), lit);
                 if (loading) {
                     ui.spinner(ui::center(disc, 12.f, 12.f), fg, 1.8f);
@@ -1602,10 +1607,12 @@ namespace lyren {
         const Rect clip = ui.clip();
         const float corner = t.radius_sheet();
 
-        // Gentle full-header wash dissolves as the page scrolls; kept soft in light mode so warm paper stays clean.
+        // Gentle full-header wash dissolves as the page scrolls; kept restrained so every dark and light scheme
+        // preserves its own surface temperature even under vivid cover-derived auto-accents.
         if (const float wash_a = 1.f - smooth01(off / 220.f); wash_a > 0.01f) {
             const float wash_h = std::max(280.f, top_pad + title_h + bento_h + 36.f);
-            p.gradient({clip.x, clip.y, clip.w, wash_h}, t.accent.with_alpha((t.dark ? 0.07f : 0.022f) * wash_a), t.accent.with_alpha(0), corner);
+            const float strength = t.dark ? (t.neutral_accent ? 0.025f : 0.042f) : (t.neutral_accent ? 0.010f : 0.016f);
+            p.gradient({clip.x, clip.y, clip.w, wash_h}, t.accent.with_alpha(strength * wash_a), t.accent.with_alpha(0), corner);
         }
 
         std::array<std::string_view, 4> titles{};
