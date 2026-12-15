@@ -1114,76 +1114,6 @@ namespace lyren {
         }
     }
 
-    void Pages::draw_dock_pill(ui::Ui &ui, ui::Id id, Rect r, Page page, std::string_view day, std::string_view icon, std::string_view title, std::string_view action,
-                               bool show_action, bool icon_only) {
-        auto &p = ui.painter();
-        const auto &t = ui.theme();
-        const bool playable = action == "play-fill";
-        const bool has_action = show_action && !icon_only;
-        const Rect disc_base{r.right() - 30.f, r.y + (r.h - 24.f) * 0.5f, 24.f, 24.f};
-
-        ui::Interaction btn_it;
-        if (has_action && playable) {
-            btn_it = ui.interact(ui::sub_id(id, 0xd0), disc_base);
-        }
-        const auto card_it = ui.interact(id, r);
-        if (card_it.hovered || btn_it.hovered) {
-            ui.cursor = wl::Cursor::pointer;
-        }
-        ui::Interaction visual_it = card_it;
-        visual_it.hovered |= btn_it.hovered;
-        const auto [hot, down] = ui.feel(id, visual_it, pace::steady);
-        const Rect pill = Rect{r.x, r.y - 0.5f * hot, r.w, r.h}.inset(down * 0.6f);
-        const float radius = t.round(pill.h);
-        const ui::Color paper = t.dark ? t.fill(0.90f + 0.45f * hot) : t.bg.mix(t.surface, 0.48f - 0.16f * hot);
-        p.rect(pill, paper, radius);
-        if (icon_only && card_it.hovered && !card_it.held) {
-            ui.tooltip(id, pill, title);
-        }
-
-        const Rect emblem = icon_only ? ui::center(pill, 26.f, 26.f) : Rect{pill.x + 5.f, pill.y + (pill.h - 26.f) * 0.5f, 26.f, 26.f};
-        const ui::Color emblem_rest = t.dark ? t.fill(1.25f) : t.surface;
-        const ui::Color emblem_hot = t.dark ? t.accent.with_alpha(0.20f) : t.surface.mix(t.accent, 0.14f);
-        p.rect(emblem, emblem_rest.mix(emblem_hot, hot), emblem.h * 0.5f);
-        if (icon.empty()) {
-            ui.label(emblem, day, {.size = std::min(t.fs(type::caption), emblem.h * 0.54f), .color = t.accent, .features = text::semibold | text::tabular_nums}, Align::center);
-        } else {
-            p.icon(icon, ui::center(emblem, 15.f, 15.f), t.text.with_alpha(0.78f).mix(t.accent, hot));
-        }
-
-        if (!icon_only) {
-            const float tx = emblem.right() + 8.f;
-            const float tw = std::max(0.f, pill.right() - tx - (has_action ? 36.f : 12.f));
-            ui.label({tx, pill.y + (pill.h - 20.f) * 0.5f, tw, 20.f}, title, t.style(type::label, t.text, text::medium));
-        }
-
-        if (has_action) {
-            const Rect disc{disc_base.x, disc_base.y - 0.5f * hot, disc_base.w, disc_base.h};
-            if (playable) {
-                const bool playing = is_hero_active(page) && playback_.playing();
-                const bool loading = is_hero_loading(page);
-                const float lit = std::max(hot, playing ? 1.f : 0.f);
-                const ui::Color rest_bg = t.dark ? t.fill(1.25f) : t.surface;
-                p.rect(disc, rest_bg.mix(t.accent, lit), disc.w * 0.5f, t.border.with_alpha(t.dark ? 0.f : 0.80f * (1.f - lit)), t.dark ? 0.f : 1.f);
-                const ui::Color fg = (t.dark ? t.text_dim : t.text.with_alpha(0.75f)).mix(t.on_accent(), lit);
-                if (loading) {
-                    ui.spinner(ui::center(disc, 12.f, 12.f), fg, 1.8f);
-                } else {
-                    p.icon(playing ? "pause-fill" : "play-fill", ui::center(disc, 12.f, 12.f), fg);
-                }
-            } else {
-                const Rect ic = ui::center(disc, 14.f, 14.f);
-                p.icon(action, {ic.x + 1.5f * hot, ic.y, ic.w, ic.h}, t.text_dim.mix(t.text, hot));
-            }
-        }
-
-        if (btn_it.clicked) {
-            play_hero(page);
-        } else if (card_it.clicked) {
-            browser_.open(page);
-        }
-    }
-
     float Pages::special_hue(Page page) {
         switch (page) {
             case Page::liked:
@@ -1429,30 +1359,27 @@ namespace lyren {
         const auto &active_key = browser_.active_key();
         struct Hero {
             Page page;
-            std::string_view id, big, badge, title, icon, action;
+            std::string_view title;
         };
         std::inplace_vector<Hero, 4> heroes;
         const auto today = browser_.today();
-        const auto day = small_format<8>("{:02}", static_cast<unsigned>(today.day()));
-        const std::string_view month_lbl = month_short(today.month());
         if (features.daily.songs) {
-            heroes.push_back({Page::daily, "hero-daily", day, month_lbl, "Daily mix", {}, "play-fill"});
+            heroes.push_back({Page::daily, "Daily mix"});
         }
         if (browser_.supports(Page::fm, active_key.source, active_key.instance)) {
-            heroes.push_back({Page::fm, "hero-fm", {}, {}, provider().radio_title, "radio", "play-fill"});
+            heroes.push_back({Page::fm, provider().radio_title});
         }
         if (features.radar) {
-            heroes.push_back({Page::radar, "hero-radar", {}, {}, "Radar", "radio", "play-fill"});
+            heroes.push_back({Page::radar, "Radar"});
         }
         if (browser_.supports(Page::releases, active_key.source, active_key.instance)) {
-            heroes.push_back({Page::releases, "hero-releases", {}, {}, "New releases", "disc-3", "chevron-right"});
+            heroes.push_back({Page::releases, "New releases"});
         }
         const int hero_count = static_cast<int>(heroes.size());
         const Rect body = page_frame(r);
         const CardGrid daily_grid(ui, ui.id("daily-cards"), body.w);
         const CardGrid g(ui, ui.id("rec-cards"), body.w);
         constexpr float top_pad = 28.f, title_h = 74.f, gap = 14.f, after_heroes = 28.f;
-        constexpr float dock_h = metrics::sticky_h, pill_h = 36.f, pill_gap = 10.f, pill_pad_y = (dock_h - pill_h) * 0.5f;
         const float fs_k = std::clamp(t.font_size / 14.f, 1.f, 1.45f);
 
         // Hysteresis prevents layout thrashing near sidebar-fold breakpoints; two-phase reflow (horizontal then
@@ -1602,118 +1529,40 @@ namespace lyren {
         const float heroes_h = hero_count ? bento_h + after_heroes : 0.f;
         const float daily_h = lib.daily_lists.empty() ? 0.f : 42.f + daily_grid.height(lib.daily_lists.size()) + 36.f;
         const float content = top_pad + title_h + heroes_h + daily_h + 42.f + std::max(g.height(lib.recommended.cards.size()), 120.f) + 32.f;
-        const ui::Id scroll = ui.id("recommend");
-        const float off = ui.begin_scroll(scroll, r, content);
+        const float off = ui.begin_scroll(ui.id("recommend"), r, content);
         const Rect clip = ui.clip();
-        const float corner = t.radius_sheet();
 
         // Gentle full-header wash dissolves as the page scrolls; kept restrained so every dark and light scheme
         // preserves its own surface temperature even under vivid cover-derived auto-accents.
         if (const float wash_a = 1.f - smooth01(off / 220.f); wash_a > 0.01f) {
             const float wash_h = std::max(280.f, top_pad + title_h + bento_h + 36.f);
             const float strength = t.dark ? (t.neutral_accent ? 0.025f : 0.042f) : (t.neutral_accent ? 0.010f : 0.016f);
-            p.gradient({clip.x, clip.y, clip.w, wash_h}, t.accent.with_alpha(strength * wash_a), t.accent.with_alpha(0), corner);
+            p.gradient({clip.x, clip.y, clip.w, wash_h}, t.accent.with_alpha(strength * wash_a), t.accent.with_alpha(0), t.radius_sheet());
         }
-
-        std::array<std::string_view, 4> titles{};
-        std::array<Rect, 4> dock_rects{};
-        bool dock_action = true, dock_icon_only = false;
-        if (hero_count) {
-            const auto dock_title_style = t.style(type::label, t.text, text::medium);
-            std::array<float, 4> title_ws{};
-            float sum_full = 0.f, sum_compact = 0.f;
-            for (int i = 0; i < hero_count; ++i) {
-                const auto idx = static_cast<size_t>(i);
-                titles[idx] = lyren::tr(heroes[idx].title);
-                title_ws[idx] = std::ceil(p.measure(titles[idx], dock_title_style)) + 1.f;
-                sum_full += title_ws[idx] + 81.f;
-                sum_compact += title_ws[idx] + 55.f;
-            }
-            const float gaps_w = hero_count > 1 ? pill_gap * static_cast<float>(hero_count - 1) : 0.f;
-            dock_action = sum_full + gaps_w <= body.w;
-            const bool dock_natural = dock_action || (sum_compact + gaps_w <= body.w);
-            const float each_w = (body.w - gaps_w) / static_cast<float>(hero_count);
-            dock_icon_only = !dock_natural && each_w < 84.f;
-            float dx = body.x;
-            for (int i = 0; i < hero_count; ++i) {
-                const auto idx = static_cast<size_t>(i);
-                const float w = dock_action ? title_ws[idx] + 81.f : dock_natural ? title_ws[idx] + 55.f : each_w;
-                dock_rects[idx] = {dx, r.y + pill_pad_y, w, pill_h};
-                dx += w + pill_gap;
-            }
-        }
-
-        // Docked quick-access pill bar glides in only after the Bento block has cleared the top of the viewport.
-        // Laid out before scrolled content (so it takes clicks first) and raised above it after so mid-scroll frames
-        // never slice or overlap the pinned bar.
-        const float bento_end = top_pad + title_h + bento_h;
-        const float dock_start = hero_count ? std::max(0.f, bento_end - 24.f) : 0.f;
-        const float pinned = hero_count ? smooth01((off - dock_start) / 40.f) : 0.f;
-        const size_t dock_from = p.mark();
-
-        if (hero_count && pinned > 0.01f) {
-            ui.push_clip({clip.x, clip.y, clip.w, dock_h});
-            p.rect({clip.x, clip.y, clip.w, std::max(dock_h, corner * 2.f)}, t.surface.with_alpha(pinned), {corner, corner, 0, 0});
-            {
-                ui::Enabled live(ui, pinned >= 0.5f, 1.f);
-                for (int i = 0; i < hero_count; ++i) {
-                    const auto idx = static_cast<size_t>(i);
-                    const auto &entry = heroes[idx];
-                    const float lag = static_cast<float>(i) * 0.06f;
-                    const float pill_k = smooth01((pinned - lag) / std::max(0.2f, 1.f - lag));
-                    if (pill_k <= 0.01f) {
-                        continue;
-                    }
-                    Fade f(p, pill_k);
-                    const Rect dr{dock_rects[idx].x, dock_rects[idx].y - (1.f - pill_k) * 8.f, dock_rects[idx].w, dock_rects[idx].h};
-                    draw_dock_pill(ui, ui::sub_id(ui.id(entry.id), 0x70), dr, entry.page, entry.big, entry.icon, titles[idx], entry.action, dock_action, dock_icon_only);
-                }
-            }
-            ui.pop_clip();
-            const float x0 = std::lerp(body.x, clip.x, pinned);
-            const float x1 = std::lerp(body.right(), clip.right(), pinned);
-            p.rect({x0, r.y + dock_h - 1.f, std::max(0.f, x1 - x0), 1.f}, t.line(pinned));
-        }
-        const size_t dock_to = p.mark();
-
-        // Once the sticky bar is active, clip scrolled content below dock_h so hidden cards cannot steal clicks.
-        const float cut_y = pinned >= 0.5f ? r.y + dock_h : r.y;
-        ui.push_clip({clip.x, cut_y, clip.w, std::max(0.f, clip.bottom() - cut_y)});
 
         float y = r.y + top_pad - off;
-        // Page title and greeting dissolve cleanly before reaching the top clip edge so glyphs are never sliced.
-        const float title_a = 1.f - smooth01((off - 4.f) / 30.f);
-        const float sub_a = 1.f - smooth01((off - 36.f) / 34.f);
-        if (y + title_h > cut_y && y < clip.bottom()) {
-            if (title_a > 0.01f) {
-                Fade tf(p, title_a);
-                ui.label({body.x, y, body.w, 38.f}, lyren::tr("For you"), t.style(type::display, t.text, text::semibold));
+        if (y + title_h > clip.y && y < clip.bottom()) {
+            ui.label({body.x, y, body.w, 38.f}, lyren::tr("For you"), t.style(type::display, t.text, text::semibold));
+            subtitle_.clear();
+            auto out = std::back_inserter(subtitle_);
+            std::format_to(out, "{}, ", std::string_view(date_label(today)));
+            if (lib.account) {
+                std::vformat_to(out, lyren::tr("Picked for you, {}"), std::make_format_args(lib.account->name));
+            } else {
+                subtitle_.append(lyren::tr("Picked for you"));
             }
-            if (sub_a > 0.01f) {
-                Fade sf(p, sub_a);
-                subtitle_.clear();
-                auto out = std::back_inserter(subtitle_);
-                std::format_to(out, "{}, ", std::string_view(date_label(today)));
-                if (lib.account) {
-                    std::vformat_to(out, lyren::tr("Picked for you, {}"), std::make_format_args(lib.account->name));
-                } else {
-                    subtitle_.append(lyren::tr("Picked for you"));
-                }
-                const auto sub_st = t.style(type::label, t.text_dim);
-                const float sub_w = std::min(std::ceil(p.measure(subtitle_, sub_st)) + 1.f, std::max(0.f, body.w - 24.f));
-                ui.label({body.x, y + 42.f, sub_w, 20.f}, subtitle_, sub_st);
-                if (sub_w + 22.f <= body.w) {
-                    const ui::Color wave_c = playback_.playing() ? t.accent.with_alpha(0.72f) : t.faint();
-                    p.icon("audio-lines", {body.x + sub_w + 8.f, y + 45.f, 14.f, 14.f}, wave_c);
-                }
+            const auto sub_st = t.style(type::label, t.text_dim);
+            const float sub_w = std::min(std::ceil(p.measure(subtitle_, sub_st)) + 1.f, std::max(0.f, body.w - 24.f));
+            ui.label({body.x, y + 42.f, sub_w, 20.f}, subtitle_, sub_st);
+            if (sub_w + 22.f <= body.w) {
+                const ui::Color wave_c = playback_.playing() ? t.accent.with_alpha(0.72f) : t.faint();
+                p.icon("audio-lines", {body.x + sub_w + 8.f, y + 45.f, 14.f, 14.f}, wave_c);
             }
         }
         y += title_h;
 
-        // Editorial Bento hero section (dissolves cleanly right before the sticky dock fades in).
-        const float bento_out = hero_count ? 1.f - smooth01((off - std::max(0.f, dock_start - 16.f)) / 24.f) : 0.f;
-        if (hero_count && bento_out > 0.01f && y + bento_h > cut_y && y < clip.bottom()) {
-            Fade out_fade(p, bento_out);
+        // Editorial Bento hero section.
+        if (hero_count && y + bento_h > clip.y && y < clip.bottom()) {
             const auto *daily_list = features.daily.songs ? browser_.peek_built_in(Page::daily) : nullptr;
             std::inplace_vector<std::string_view, 3> daily_covers;
             auto add_daily_cover = [&](std::string_view url) {
@@ -1752,22 +1601,24 @@ namespace lyren {
                 const float in = ui.cascade(browser_.entered, i, pace::arrive);
                 Fade fade(p, in);
                 const Rect cr{body.x + bento_rel[idx].x, y + bento_rel[idx].y + (1.f - in) * 8.f, bento_rel[idx].w, bento_rel[idx].h};
-                if (cr.bottom() < cut_y || cr.y > clip.bottom()) {
+                if (cr.bottom() < clip.y || cr.y > clip.bottom()) {
                     continue;
                 }
                 const bool stacked = mode == 0 || (hero_count == 3 && mode == 2 && i > 0);
+                const std::string_view title = lyren::tr(entry.title);
                 switch (entry.page) {
                     case Page::daily:
-                        draw_bento_daily(ui, cr, entry.big, entry.badge, titles[idx], daily_list, daily_covers, stacked);
+                        draw_bento_daily(ui, cr, small_format<8>("{:02}", static_cast<unsigned>(today.day())), month_short(today.month()), title, daily_list, daily_covers,
+                                         stacked);
                         break;
                     case Page::fm:
-                        draw_bento_fm(ui, cr, titles[idx], stacked);
+                        draw_bento_fm(ui, cr, title, stacked);
                         break;
                     case Page::radar:
-                        draw_bento_radar(ui, cr, titles[idx], stacked);
+                        draw_bento_radar(ui, cr, title, stacked);
                         break;
                     case Page::releases:
-                        draw_bento_releases(ui, cr, titles[idx], release_covers, stacked);
+                        draw_bento_releases(ui, cr, title, release_covers, stacked);
                         break;
                     default:
                         break;
@@ -1792,10 +1643,6 @@ namespace lyren {
             if (int i = card_grid(ui, rec_r, ui.id("rec-cards"), res.cards, false, std::max(browser_.entered + 0.06, res.since)); i >= 0) {
                 open_grid_card(ui, rec_r, ui.id("rec-cards"), res.cards, i, false);
             }
-        }
-        ui.pop_clip();
-        if (dock_to > dock_from) {
-            p.raise(dock_from, dock_to);
         }
         ui.end_scroll();
     }

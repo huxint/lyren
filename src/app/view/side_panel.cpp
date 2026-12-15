@@ -42,7 +42,7 @@ namespace lyren {
         Fade edge(p, edge_a);
         // On the stage the panel is a pane of glass over the cover, standing clear of the player below it.
         const Rect frame{slot.x + 8, slot.y, slot.w - 8, slot.h - std::round(4 * stage)};
-        p.rect(frame, t.surface, std::min(t.radius_sheet(), frame.w * 0.5f), t.surface_edge(1.1f), 1);
+        p.rect(frame, t.surface, std::min(t.radius_sheet(), frame.w * 0.5f));
         ui.push_clip(frame);
         // Both views follow one spring so reversing a switch keeps their position and opacity continuous.
         const float mix = ui.spring(ui.id("panel-content"), panel_last_ == Kind::comments ? 1.f : 0.f, 280);

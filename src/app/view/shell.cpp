@@ -459,7 +459,7 @@ namespace lyren {
             last_page_ = on;
         }
         // The page is an architectural sheet with a whisper wash of its own colour at the top.
-        p.rect(area, t.surface, t.radius_sheet(), t.surface_edge(1.1f), 1);
+        p.rect(area, t.surface, t.radius_sheet());
         const float enter = ui.progress(browser.entered, browser.peer_switch ? 180.f : ui::pace::glide);
         if (on != Page::search && on != Page::settings && on != Page::profile && on != Page::recommend && on != Page::stats) {
             const float hue = pages.hue(ui);

@@ -699,86 +699,6 @@ TEST_CASE("structured session-import account dialog unpacks JSON, diagnoses step
     CHECK(scene.shell.accounts.sign_in().show_advanced);
 }
 
-TEST_CASE("recommend sticky header docks above scrolled cards, stays clickable, and settles idle") {
-    gfx::select_driver(GpuChoice::integrated);
-    Scene scene({.motion = 1.0});
-    auto &shelf = scene.shell.library.shelf(Source::netease);
-    shelf.daily_lists.push_back({.id = "daily-list-0", .title = "Morning Coffee", .count = 20, .count_kind = Card::Count::songs});
-    for (int i = 6; i < 36; ++i) {
-        shelf.recommended.cards.push_back({.id = std::format("rec-{}", i), .title = std::format("Late Night Tape {}", i + 1), .count = 18 + i, .count_kind = Card::Count::songs});
-    }
-
-    auto find_in_page = [](std::span<const ui::Painter::Run> runs, std::string_view text, float min_x = 80.f) -> const ui::Painter::Run * {
-        for (const auto &run : runs) {
-            if (!run.icon && run.text == text && run.box.x >= min_x) {
-                return &run;
-            }
-        }
-        return nullptr;
-    };
-
-    const ui::Id scroll = scene.ui.id("recommend");
-    for (int i = 0; i < 8; ++i) {
-        scene.draw(1440, 760);
-    }
-
-    // Docked wide header stays pinned at the top and settles idle as scroll advances.
-    scene.ui.scroll_to(scroll, 400.f, false);
-    const auto docked_a = scene.draw(1440, 760);
-    const auto *daily_dock = find_in_page(docked_a, "Daily mix", 220.f);
-    const auto *fm_dock = find_in_page(docked_a, "Personal FM", 220.f);
-    REQUIRE(daily_dock != nullptr);
-    REQUIRE(fm_dock != nullptr);
-    CHECK_FALSE(overlaps(daily_dock->box, fm_dock->box));
-    CHECK(daily_dock->box.y < 100.f);
-    const float pinned_y = daily_dock->box.y;
-
-    scene.ui.scroll_to(scroll, 520.f, false);
-    const auto docked_b = scene.draw(1440, 760);
-    const auto *daily_deeper = find_in_page(docked_b, "Daily mix", 220.f);
-    REQUIRE(daily_deeper != nullptr);
-    CHECK(std::abs(daily_deeper->box.y - pinned_y) < 0.01f);
-    CHECK_FALSE(scene.ui.animating());
-
-    // The page is still drawn while the stage rises. Its dock must not consume a click through the stage.
-    const float x = daily_deeper->box.x + daily_deeper->box.w / 2, y = daily_deeper->box.y + daily_deeper->box.h / 2;
-    scene.shell.stage.show(true);
-    scene.draw_dt(1440, 760, 0.016);
-    scene.draw_dt(1440, 760, 0.35);
-    scene.button(x, y, true, 1440, 760, 0.016);
-    scene.button(x, y, false, 1440, 760, 0.016);
-    CHECK(scene.shell.browser.route().page == Page::recommend);
-    CHECK(scene.shell.stage.open());
-    scene.shell.stage.show(false);
-    scene.point(-1, -1);
-
-    // Narrow scrolled layout: clicking docked Daily mix or Personal FM routes to the hero target, not a playlist card underneath.
-    for (int i = 0; i < 8; ++i) {
-        scene.draw(760, 760);
-    }
-    scene.ui.scroll_to(scroll, 560.f, false);
-    const auto narrow_docked = scene.draw(760, 760);
-    const auto *narrow_daily = find_in_page(narrow_docked, "Daily mix");
-    const auto *narrow_fm = find_in_page(narrow_docked, "Personal FM");
-    const auto *narrow_radar = find_in_page(narrow_docked, "Radar");
-    REQUIRE(narrow_daily != nullptr);
-    REQUIRE(narrow_fm != nullptr);
-    REQUIRE(narrow_radar != nullptr);
-    CHECK_FALSE(overlaps(narrow_daily->box, narrow_fm->box));
-    CHECK_FALSE(overlaps(narrow_fm->box, narrow_radar->box));
-    scene.click(*narrow_daily, 760, 760);
-    CHECK(scene.shell.browser.route().page == Page::daily);
-    scene.shell.browser.back();
-    scene.draw(760, 760);
-
-    scene.ui.scroll_to(scroll, 560.f, false);
-    const auto narrow_back = scene.draw(760, 760);
-    narrow_fm = find_in_page(narrow_back, "Personal FM");
-    REQUIRE(narrow_fm != nullptr);
-    scene.click(*narrow_fm, 760, 760);
-    CHECK(scene.shell.browser.route().page == Page::fm);
-}
-
 TEST_CASE("recommend Bento cards split direct playback from navigation and display daily preview") {
     gfx::select_driver(GpuChoice::integrated);
     std::array<test::Gate, 8> stream_gates;
@@ -910,6 +830,16 @@ TEST_CASE("recommend Bento cards split direct playback from navigation and displ
     CHECK(wide_end[1].x > wide_end[0].right());
     CHECK(wide_end[1].y < wide_end[2].y);
     CHECK_FALSE(anim.ui.animating());
+
+    // The underlying page is still drawn while the stage rises; clicks over the rising stage must not hit it.
+    const float sx = wide_end[0].x + wide_end[0].w * 0.5f, sy = wide_end[0].y + wide_end[0].h * 0.5f;
+    anim.shell.stage.show(true);
+    anim.draw_dt(1280, 800, 0.016);
+    anim.draw_dt(1280, 800, 0.35);
+    anim.button(sx, sy, true, 1280, 800, 0.016);
+    anim.button(sx, sy, false, 1280, 800, 0.016);
+    CHECK(anim.shell.browser.route().page == Page::recommend);
+    CHECK(anim.shell.stage.open());
 }
 
 TEST_CASE("an unknown album preference retries the collection before offering a write") {

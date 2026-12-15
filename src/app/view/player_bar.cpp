@@ -38,7 +38,7 @@ namespace lyren {
         // The floating card dissolves seamlessly as the stage container takes over the window.
         const float card_a = 1 - smooth01(stage / 0.3f);
         if (card_a > 0.005f) {
-            p.rect(l.card, t.surface.with_alpha(card_a), t.radius_sheet(), t.surface_edge(1.1f).with_alpha(card_a), 1);
+            p.rect(l.card, t.surface.with_alpha(card_a), t.radius_sheet());
         }
         if (chrome <= 0.005f) {
             return;

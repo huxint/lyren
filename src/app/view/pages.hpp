@@ -74,8 +74,6 @@ namespace lyren {
         void draw_bento_fm(ui::Ui &ui, ui::Rect r, std::string_view title, bool stacked);
         void draw_bento_radar(ui::Ui &ui, ui::Rect r, std::string_view title, bool stacked);
         void draw_bento_releases(ui::Ui &ui, ui::Rect r, std::string_view title, std::span<const std::string_view> covers, bool stacked);
-        void draw_dock_pill(ui::Ui &ui, ui::Id id, ui::Rect r, Page page, std::string_view day, std::string_view icon, std::string_view title, std::string_view action,
-                            bool show_action, bool icon_only);
         // "Play all" and "Shuffle" from x; returns where the next button goes.
         float play_buttons(ui::Ui &ui, float x, float y, const std::vector<Track> &tracks, float height = ui::control::large, float compact = 0.f);
         float collection_button(ui::Ui &ui, float x, float y, float height, float compact);
