@@ -38,6 +38,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <inplace_vector>
 #include <memory>
 #include <print>
 #include <ranges>
@@ -844,19 +845,19 @@ namespace {
         std::println("smoke {} (anonymous read-only)", platform(source).id);
         report("init", true, "initialized");
 
-        Card top_card, rec_card;
+        std::vector<Card> top_cards, rec_cards;
         if (p.capabilities.toplists) {
             if (auto r = co_await p.toplists(); r && !r->empty()) {
-                top_card = r->front();
-                report("toplists", true, std::format("{} charts (first: {})", r->size(), top_card.title));
+                top_cards = std::move(*r);
+                report("toplists", true, std::format("{} charts (first: {})", top_cards.size(), top_cards.front().title));
             } else {
                 report("toplists", false, r ? "empty chart list" : r.error());
             }
         }
 
         if (auto r = co_await p.recommended_playlists(); r && !r->empty()) {
-            rec_card = r->front();
-            report("recommend", true, std::format("{} playlists (first: {})", r->size(), rec_card.title));
+            rec_cards = std::move(*r);
+            report("recommend", true, std::format("{} playlists (first: {})", rec_cards.size(), rec_cards.front().title));
         } else {
             report("recommend", false, r ? "empty playlist list" : r.error());
         }
@@ -869,17 +870,40 @@ namespace {
             report("search", false, r ? "empty search result" : r.error());
         }
 
-        const Card &list_card = !rec_card.id.empty() ? rec_card : top_card;
-        if (!list_card.id.empty()) {
-            if (auto r = co_await p.playlist(list_card); r && !r->tracks.empty()) {
-                report("playlist", true, std::format("{} tracks from {}", r->tracks.size(), list_card.id));
-                const size_t take = std::min<size_t>(5, r->tracks.size());
-                candidates.insert(candidates.end(), r->tracks.begin(), r->tracks.begin() + static_cast<std::ptrdiff_t>(take));
-            } else {
-                report("playlist", false, r ? "empty playlist tracks" : r.error());
+        {
+            std::inplace_vector<const Card *, 8> list_cards;
+            for (const auto &c : !rec_cards.empty() ? rec_cards : top_cards) {
+                if (!c.id.empty() && !std::ranges::contains(list_cards, c.id, &Card::id)) {
+                    list_cards.push_back(&c);
+                    if (list_cards.size() == list_cards.capacity()) {
+                        break;
+                    }
+                }
             }
-        } else {
-            report("playlist", false, "no playlist card available from discovery");
+            if (list_cards.empty()) {
+                report("playlist", false, "no playlist card available from discovery");
+            } else {
+                std::string playlist_err = "empty playlist tracks";
+                bool playlist_ok = false;
+                size_t errors = 0;
+                for (const Card *card : list_cards) {
+                    if (auto r = co_await p.playlist(*card); r && !r->tracks.empty()) {
+                        report("playlist", true, std::format("{} tracks from {}", r->tracks.size(), card->id));
+                        const size_t take = std::min<size_t>(5, r->tracks.size());
+                        candidates.insert(candidates.end(), r->tracks.begin(), r->tracks.begin() + static_cast<std::ptrdiff_t>(take));
+                        playlist_ok = true;
+                        break;
+                    } else if (!r) {
+                        playlist_err = r.error();
+                        if (++errors >= 3) {
+                            break;
+                        }
+                    }
+                }
+                if (!playlist_ok) {
+                    report("playlist", false, playlist_err);
+                }
+            }
         }
 
         auto pick_track = [&](auto pred) -> const Track * {
