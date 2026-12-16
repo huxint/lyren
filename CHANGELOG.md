@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.9](https://github.com/huxint/lyren/compare/v0.1.8...v0.1.9) (2026-12-16)
+
+
+### Features
+
+* **ui:** redesign recommend hero as editorial Bento grid with direct playback ([bc62836](https://github.com/huxint/lyren/commit/bc6283616228e98d6fd184cc3c9c9776430df8cf))
+
+
+### Bug Fixes
+
+* **probe:** try multiple candidate playlists in smoke check ([276ecb1](https://github.com/huxint/lyren/commit/276ecb11d8a3b6c4eb3374ba5dcb5520216aac2a)), closes [#37](https://github.com/huxint/lyren/issues/37)
+* **ui:** align played chorus marker with progress wave curve ([8c12ec1](https://github.com/huxint/lyren/commit/8c12ec13d3345a8df188ce3cf2f04374dd12f3f2))
+* **ui:** place modal header actions clear of close button ([23536c9](https://github.com/huxint/lyren/commit/23536c9e634fc563978cafb29fea01aef2ea85c4))
+
+
+### Refactoring
+
+* **ui:** remove recommend sticky dock and shell sheet borders ([cfb96f3](https://github.com/huxint/lyren/commit/cfb96f3ae883b84645c700fa362f14bebbcab546))
+
 ## [0.1.8](https://github.com/huxint/lyren/compare/v0.1.7...v0.1.8) (2026-12-14)
 
 
