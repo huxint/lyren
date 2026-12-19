@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.10](https://github.com/huxint/lyren/compare/v0.1.9...v0.1.10) (2026-12-19)
+
+
+### Features
+
+* **audio,ui:** add PipeWire exclusive output mode ([42139ca](https://github.com/huxint/lyren/commit/42139ca33a9f0dc4cff5862c825b494d8a21674c))
+
+
+### Bug Fixes
+
+* **audio:** guard exclusive stream reuse and non-streaming pause ([9d2a095](https://github.com/huxint/lyren/commit/9d2a095f467063eaf0600506409a3cb58831742c))
+
 ## [0.1.9](https://github.com/huxint/lyren/compare/v0.1.8...v0.1.9) (2026-12-16)
 
 
