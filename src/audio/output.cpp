@@ -551,8 +551,8 @@ namespace lyren::audio {
         }
         {
             PwLock lk(loop_);
-            const bool stream_exclusive = exclusive_phase_ == ExclusivePhase::connecting || exclusive_phase_ == ExclusivePhase::established;
-            if (stream_ && !stream_error_.load(std::memory_order_acquire) && f == fmt_ && (!exclusive_ || stream_exclusive)) {
+            if (stream_ && !stream_error_.load(std::memory_order_acquire) && pw_stream_get_state(stream_, nullptr) != PW_STREAM_STATE_ERROR && f == fmt_ &&
+                (!exclusive_ || exclusive_phase_ == ExclusivePhase::established)) {
                 generation_ = generation;
                 ++stream_id_;
                 active_stream_id_.store(stream_id_, std::memory_order_release);
@@ -971,7 +971,7 @@ namespace lyren::audio {
                 }
             } else {
                 if (!stream_ || immediate || !stream_active_.load(std::memory_order_acquire) || !volume_ready_.load(std::memory_order_acquire) ||
-                    drained_state_.load(std::memory_order_acquire)) {
+                    drained_state_.load(std::memory_order_acquire) || pw_stream_get_state(stream_, nullptr) != PW_STREAM_STATE_STREAMING) {
                     suspend_stream_locked();
                 } else {
                     // Keep the stream running for ~10 ms while process() fades the audio down to silence.
