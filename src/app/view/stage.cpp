@@ -1497,7 +1497,7 @@ namespace lyren {
     }
 
     void Stage::show_audio_info(ui::Ui &ui) {
-        ui.open_modal(440, 366, [this](ui::Ui &u, Rect r) {
+        ui.open_modal(440, 438, [this](ui::Ui &u, Rect r) {
             auto &p = u.painter();
             const auto &t = u.theme();
             const Track *track = playback_.current();
@@ -1526,10 +1526,27 @@ namespace lyren {
                 const uint32_t ch = fmt.channels > 0 ? fmt.channels : 2;
                 if (fmt.rate > 0 && gr > 0 && gr != fmt.rate) {
                     sample_rate = std::format("{:.1f} -> {:.1f} kHz, {} ch", fmt.rate / 1000.0, gr / 1000.0, ch);
-                } else if (fmt.rate > 0 && gr > 0 && gr == fmt.rate && env_.config.playback.rate_passthrough) {
+                } else if (fmt.rate > 0 && gr > 0 && gr == fmt.rate && (env_.config.playback.rate_passthrough || env_.config.playback.exclusive)) {
                     sample_rate = std::format("{:.1f} kHz, {} ch ({})", fmt.rate / 1000.0, ch, lyren::tr("Direct"));
                 } else {
                     sample_rate = std::format("{:.1f} kHz, {} ch", rate_hz / 1000.0, ch);
+                }
+            }
+            std::string_view output_mode = "—";
+            if (const auto st = player.state(); st == audio::Player::State::playing || st == audio::Player::State::paused) {
+                switch (playback_.exclusive_state()) {
+                    case audio::ExclusiveState::off:
+                        output_mode = lyren::tr("Shared");
+                        break;
+                    case audio::ExclusiveState::standby:
+                        output_mode = lyren::tr("Exclusive (released)");
+                        break;
+                    case audio::ExclusiveState::active:
+                        output_mode = lyren::tr("Exclusive");
+                        break;
+                    case audio::ExclusiveState::fallback:
+                        output_mode = lyren::tr("Shared (device busy)");
+                        break;
                 }
             }
             const double lat = playback_.latency_ms();
@@ -1580,12 +1597,13 @@ namespace lyren {
                 audio_source = std::string(entry ? lyren::tr(entry->name) : lyren::tr(platform(track->source).name));
             }
 
-            const std::array<std::pair<std::string_view, std::string_view>, 8> rows{{
+            const std::array<std::pair<std::string_view, std::string_view>, 9> rows{{
                 {lyren::tr("Audio source"), audio_source},
                 {lyren::tr("Audio quality"), quality},
                 {lyren::tr("Codec"), codec},
                 {lyren::tr("Bitrate"), bitrate},
                 {lyren::tr("Sample rate"), sample_rate},
+                {lyren::tr("Output mode"), output_mode},
                 {lyren::tr("Output latency"), latency},
                 {lyren::tr("Loudness"), loudness},
                 {lyren::tr("Cache"), cache},

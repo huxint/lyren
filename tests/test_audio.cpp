@@ -94,6 +94,37 @@ namespace {
         return m;
     }
 
+    template <class Pred>
+    bool wait_until(lyren::Loop &loop, Player &player, Pred &&pred, std::chrono::milliseconds limit = std::chrono::milliseconds(4000)) {
+        if (pred()) {
+            return true;
+        }
+        bool timed_out = false;
+        const auto guard = loop.after(limit, [&] {
+            timed_out = true;
+            loop.quit();
+        });
+        auto prev_change = std::move(player.on_change);
+        player.on_change = [&] {
+            if (prev_change) {
+                prev_change();
+            }
+            if (pred()) {
+                loop.quit();
+            }
+        };
+        while (!pred() && !timed_out) {
+            const auto tick = loop.after(std::chrono::milliseconds(20), [&] {
+                loop.quit();
+            });
+            loop.run();
+            loop.cancel(tick);
+        }
+        player.on_change = std::move(prev_change);
+        loop.cancel(guard);
+        return pred();
+    }
+
 } // namespace
 
 TEST_CASE("decoders: format, length, seek") {
@@ -715,39 +746,7 @@ TEST_CASE("Player gapless splicing transitions cleanly, cancels on clear_next, a
     player.set_volume(0.f);
 
     auto run_until = [&](auto pred, std::chrono::milliseconds limit = std::chrono::milliseconds(4000)) {
-        if (pred()) {
-            return true;
-        }
-        bool timed_out = false;
-        const auto guard = loop.after(limit, [&] {
-            timed_out = true;
-            loop.quit();
-        });
-        const auto poll = loop.after(std::chrono::milliseconds(15), [&] {
-            if (pred()) {
-                loop.quit();
-            }
-        });
-        auto prev_change = std::move(player.on_change);
-        player.on_change = [&] {
-            if (prev_change) {
-                prev_change();
-            }
-            if (pred()) {
-                loop.quit();
-            }
-        };
-        while (!pred() && !timed_out) {
-            const auto tick = loop.after(std::chrono::milliseconds(20), [&] {
-                loop.quit();
-            });
-            loop.run();
-            loop.cancel(tick);
-        }
-        player.on_change = std::move(prev_change);
-        loop.cancel(poll);
-        loop.cancel(guard);
-        return pred();
+        return wait_until(loop, player, std::move(pred), limit);
     };
 
     SUBCASE("same-format queued track splices seamlessly and invokes on_gapless_advance") {
@@ -1647,4 +1646,91 @@ TEST_CASE("WSOLA Tempo bypasses at 1x, scales duration accurately, and preserves
         CHECK(saw_boundary);
         CHECK(before_boundary == a_frames / 2);
     }
+}
+
+TEST_CASE("Player exclusive mode releases on pause, supports paused seek, and falls back when sink is busy") {
+    lyren::Loop loop;
+    lyren::net::Http http;
+    Player player(loop, http);
+    player.set_volume(0.f);
+    player.set_output("", false, true);
+    CHECK(player.exclusive_state() == ExclusiveState::standby);
+
+    auto wait = [&](auto pred, std::chrono::milliseconds limit = std::chrono::milliseconds(4000)) {
+        return wait_until(loop, player, std::move(pred), limit);
+    };
+
+    // Opening paused keeps the exclusive stream unreleased, and seeking while paused still completes.
+    player.open_file(LYREN_TEST_DATA "/tone.flac", false);
+    REQUIRE(wait([&] {
+        return player.state() == Player::State::paused || player.state() == Player::State::failed;
+    }));
+    if (player.state() == Player::State::failed && player.error() == "PipeWire is not running") {
+        return;
+    }
+    REQUIRE(player.state() == Player::State::paused);
+    CHECK(player.exclusive_state() == ExclusiveState::standby);
+
+    bool seeked = false;
+    player.on_seeked = [&](double) {
+        seeked = true;
+        loop.quit();
+    };
+    player.seek(0.2);
+    REQUIRE(wait([&] {
+        return seeked || player.state() == Player::State::failed;
+    }));
+    CHECK(seeked);
+    CHECK(player.exclusive_state() == ExclusiveState::standby);
+
+    // Playing opens the stream, pausing releases it back to standby, and resuming plays cleanly to EOF.
+    player.play();
+    REQUIRE(wait([&] {
+        return player.graph_rate() > 0 || player.state() == Player::State::ended || player.state() == Player::State::failed;
+    }));
+    REQUIRE(player.state() != Player::State::failed);
+    if (player.state() == Player::State::playing) {
+        player.pause();
+        REQUIRE(wait([&] {
+            return player.exclusive_state() == ExclusiveState::standby;
+        }));
+        CHECK(player.state() == Player::State::paused);
+        player.play();
+    }
+    REQUIRE(wait([&] {
+        return player.state() == Player::State::ended || player.state() == Player::State::failed;
+    }));
+    CHECK(player.state() == Player::State::ended);
+    CHECK(player.exclusive_state() == ExclusiveState::standby);
+    player.stop();
+
+    // When another PipeWire stream already occupies the target sink, exclusive mode falls back to shared playback.
+    std::atomic<uint32_t> blocker_wake{0};
+    Output blocker(blocker_wake, {});
+    blocker.set_volume(0.f);
+    blocker.set_active(true);
+    const auto blocker_started = blocker.start({48000, 2}, 1);
+    REQUIRE(blocker_started.has_value());
+    if (wait(
+            [&] {
+                return blocker.graph_rate() > 0;
+            },
+            std::chrono::milliseconds(1500))) {
+        int fallbacks = 0;
+        ExclusiveState fallback_state = ExclusiveState::off;
+        player.on_exclusive_fallback = [&] {
+            ++fallbacks;
+            fallback_state = player.exclusive_state();
+        };
+        player.open_file(LYREN_TEST_DATA "/tone.flac", true);
+        REQUIRE(wait([&] {
+            return player.state() == Player::State::ended || player.state() == Player::State::failed;
+        }));
+        CHECK(player.state() == Player::State::ended);
+        CHECK(fallbacks == 1);
+        CHECK(fallback_state == ExclusiveState::fallback);
+        CHECK(player.exclusive_state() == ExclusiveState::standby);
+        player.stop();
+    }
+    blocker.release();
 }

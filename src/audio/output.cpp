@@ -74,16 +74,27 @@ namespace lyren::audio {
         static void state_changed(void *ud, pw_stream_state, pw_stream_state state, const char *err) {
             auto *o = self(ud);
             if (state == PW_STREAM_STATE_ERROR) {
-                o->stream_error_.store(true, std::memory_order_release);
-                o->wake_.fetch_add(1, std::memory_order_release);
-                o->wake_.notify_one();
-                if (o->ev_.error) {
-                    o->ev_.error(o->generation_, err && *err ? err : "PipeWire stream error");
+                if (o->exclusive_phase_ == Output::ExclusivePhase::connecting && o->fallback_event_) {
+                    log::info("pipewire exclusive stream rejected ({}), falling back to shared mode", err && *err ? err : "device busy");
+                    o->fallback_stream_id_ = o->stream_id_;
+                    pw_loop_signal_event(pw_thread_loop_get_loop(o->loop_), o->fallback_event_);
+                    return;
                 }
+                o->fail_stream_locked(err && *err ? err : "PipeWire stream error");
                 return;
             }
             if (state != PW_STREAM_STATE_PAUSED && state != PW_STREAM_STATE_STREAMING) {
                 return;
+            }
+            if (state == PW_STREAM_STATE_STREAMING) {
+                if (o->exclusive_phase_ == Output::ExclusivePhase::connecting) {
+                    o->exclusive_phase_ = Output::ExclusivePhase::established;
+                } else if (o->exclusive_phase_ == Output::ExclusivePhase::fallback_pending) {
+                    o->exclusive_phase_ = Output::ExclusivePhase::fallback;
+                    if (o->ev_.exclusive_fallback) {
+                        o->ev_.exclusive_fallback(o->generation_);
+                    }
+                }
             }
             if (state == PW_STREAM_STATE_PAUSED) {
                 // Once PipeWire enters PAUSED, RT process() is no longer executing, so any pending flush can complete safely.
@@ -95,6 +106,14 @@ namespace lyren::audio {
             }
             o->apply_volume();
             o->volume_ready_.store(true, std::memory_order_release);
+        }
+
+        static void fallback_to_shared(void *ud, uint64_t) {
+            auto *o = self(ud);
+            if (!o->stream_ || o->fallback_stream_id_ != o->stream_id_ || o->exclusive_phase_ != Output::ExclusivePhase::connecting) {
+                return;
+            }
+            o->reconnect_stream_locked(false);
         }
 
         static void control_info(void *ud, uint32_t id, const pw_stream_control *c) {
@@ -141,10 +160,7 @@ namespace lyren::audio {
             DeactivateMsg msg{};
             std::memcpy(&msg, data, sizeof msg);
             if (o->stream_ && msg.stream_id == o->stream_id_ && !o->active_.load(std::memory_order_acquire) && o->pause_ramp_.load(std::memory_order_acquire)) {
-                o->pause_ramp_.store(false, std::memory_order_release);
-                o->stream_active_.store(false, std::memory_order_release);
-                pw_stream_set_active(o->stream_, false);
-                o->invalidate_timing();
+                o->suspend_stream_locked();
             }
             return 0;
         }
@@ -289,10 +305,78 @@ namespace lyren::audio {
             pw_stream_destroy(stream_);
             stream_ = nullptr;
         }
+        exclusive_phase_ = ExclusivePhase::none;
     }
 
-    Result<void> Output::create_stream_locked() {
-        const std::string latency = rate_passthrough_ ? std::format("{}/{}", std::max<uint32_t>(1024, fmt_.rate / 24), fmt_.rate) : std::string("2048/48000");
+    void Output::update_exclusive_state_locked() {
+        ExclusiveState st = ExclusiveState::off;
+        if (exclusive_) {
+            switch (exclusive_phase_) {
+                case ExclusivePhase::none:
+                    st = ExclusiveState::standby;
+                    break;
+                case ExclusivePhase::connecting:
+                case ExclusivePhase::established:
+                    st = ExclusiveState::active;
+                    break;
+                case ExclusivePhase::fallback_pending:
+                case ExclusivePhase::fallback:
+                    st = ExclusiveState::fallback;
+                    break;
+            }
+        }
+        exclusive_state_.store(st, std::memory_order_release);
+    }
+
+    void Output::teardown_stream_locked() {
+        destroy_stream_locked();
+        stream_active_.store(false, std::memory_order_release);
+        pause_ramp_.store(false, std::memory_order_release);
+        volume_ready_.store(false, std::memory_order_release);
+        invalidate_timing();
+        ramp_.value = 0.f;
+        std::ranges::fill(last_frame_, 0.f);
+        eq_.reset();
+        // If the previous stream had started draining without yet delivering `drained`, let the recreated stream re-trigger it once.
+        if (draining_ && !drain_delivered_.load(std::memory_order_acquire)) {
+            draining_ = false;
+            drained_state_.store(false, std::memory_order_release);
+        }
+    }
+
+    void Output::suspend_stream_locked() {
+        if (exclusive_) {
+            teardown_stream_locked();
+            if (const uint32_t s = flush_seq_.load(std::memory_order_acquire); s != flush_applied_.load(std::memory_order_acquire)) {
+                apply_flush_state(s);
+                wake_if_waiting();
+            }
+            update_exclusive_state_locked();
+            return;
+        }
+        pause_ramp_.store(false, std::memory_order_release);
+        stream_active_.store(false, std::memory_order_release);
+        if (stream_) {
+            pw_stream_set_active(stream_, false);
+        }
+        invalidate_timing();
+    }
+
+    void Output::fail_stream_locked(std::string err) {
+        exclusive_phase_ = ExclusivePhase::none;
+        update_exclusive_state_locked();
+        stream_error_.store(true, std::memory_order_release);
+        wake_.fetch_add(1, std::memory_order_release);
+        wake_.notify_one();
+        if (ev_.error) {
+            ev_.error(generation_, std::move(err));
+        }
+    }
+
+    Result<void> Output::create_stream_locked(bool allow_exclusive) {
+        const bool match_rate = rate_passthrough_ || exclusive_;
+        const bool want_exclusive = exclusive_ && allow_exclusive;
+        const std::string latency = match_rate ? std::format("{}/{}", std::max<uint32_t>(1024, fmt_.rate / 24), fmt_.rate) : std::string("2048/48000");
         // state.restore-props/target=false keeps WirePlumber from restoring an old volume or mixer sink over ours.
         pw_properties *props = pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE, "Music", PW_KEY_APP_NAME, "Lyren",
                                                  PW_KEY_APP_ICON_NAME, "lyren", PW_KEY_NODE_NAME, "lyren", PW_KEY_NODE_LATENCY, latency.c_str(), "state.restore-props", "false",
@@ -300,13 +384,15 @@ namespace lyren::audio {
         if (!target_device_.empty()) {
             pw_properties_set(props, PW_KEY_TARGET_OBJECT, target_device_.c_str());
         }
-        if (rate_passthrough_ && fmt_.rate > 0) {
+        if (match_rate && fmt_.rate > 0) {
             const std::string rate_prop = std::format("1/{}", fmt_.rate);
             pw_properties_set(props, PW_KEY_NODE_RATE, rate_prop.c_str());
             pw_properties_set(props, PW_KEY_NODE_FORCE_RATE, "0");
         }
         stream_ = pw_stream_new(core_, "Lyren", props);
         if (!stream_) {
+            exclusive_phase_ = ExclusivePhase::none;
+            update_exclusive_state_locked();
             return std::unexpected("Could not create PipeWire audio stream");
         }
         pw_stream_add_listener(stream_, &listener_, &StreamEvents::events, this);
@@ -331,45 +417,38 @@ namespace lyren::audio {
         }
         std::array<const spa_pod *, 1> params = {spa_format_audio_raw_build(&b, SPA_PARAM_EnumFormat, &info)};
         auto flags = PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS;
+        if (want_exclusive) {
+            flags = flags | PW_STREAM_FLAG_EXCLUSIVE;
+        }
         const bool want_active = active_.load(std::memory_order_acquire);
         stream_active_.store(want_active, std::memory_order_release);
         if (!want_active) {
             flags = flags | PW_STREAM_FLAG_INACTIVE;
         }
+        exclusive_phase_ = want_exclusive ? ExclusivePhase::connecting : exclusive_ ? ExclusivePhase::fallback_pending : ExclusivePhase::none;
         if (pw_stream_connect(stream_, PW_DIRECTION_OUTPUT, PW_ID_ANY, pw_stream_flags(flags), params.data(), static_cast<uint32_t>(params.size())) < 0) {
-            spa_hook_remove(&listener_);
-            pw_stream_destroy(stream_);
-            stream_ = nullptr;
+            destroy_stream_locked();
             stream_active_.store(false, std::memory_order_release);
+            if (want_exclusive) {
+                return create_stream_locked(false);
+            }
+            update_exclusive_state_locked();
             return std::unexpected("Could not connect PipeWire audio stream");
         }
+        update_exclusive_state_locked();
+        log::debug("pipewire stream: {} Hz, {} ch{}{}{}", fmt_.rate, fmt_.channels, target_device_.empty() ? "" : " -> " + target_device_, match_rate ? " (rate passthrough)" : "",
+                   want_exclusive ? " (exclusive)" : "");
         return {};
     }
 
-    void Output::reconnect_stream_locked() {
+    void Output::reconnect_stream_locked(bool allow_exclusive) {
         if (!stream_) {
             return;
         }
-        destroy_stream_locked();
-        invalidate_timing();
-        volume_ready_ = false;
-        pause_ramp_ = false;
-        ramp_.value = 0.f;
-        std::ranges::fill(last_frame_, 0.f);
-        eq_.reset();
-        // If the previous stream had started draining without yet delivering `drained`, let the recreated stream re-trigger it once.
-        if (draining_ && !drain_delivered_.load(std::memory_order_acquire)) {
-            draining_ = false;
-            drained_state_.store(false, std::memory_order_release);
-        }
-        if (auto r = create_stream_locked(); !r) {
+        teardown_stream_locked();
+        if (auto r = create_stream_locked(allow_exclusive); !r) {
             log::warn("pipewire reconnect failed: {}", r.error());
-            stream_error_.store(true, std::memory_order_release);
-            wake_.fetch_add(1, std::memory_order_release);
-            wake_.notify_one();
-            if (ev_.error) {
-                ev_.error(generation_, r.error());
-            }
+            fail_stream_locked(std::move(r.error()));
         }
     }
 
@@ -380,6 +459,7 @@ namespace lyren::audio {
         loop_ = pw_thread_loop_new("lyren-pw", nullptr);
         pw_thread_loop_start(loop_);
         PwLock lk(loop_);
+        fallback_event_ = pw_loop_add_event(pw_thread_loop_get_loop(loop_), StreamEvents::fallback_to_shared, this);
         ensure_core_locked();
     }
 
@@ -388,6 +468,10 @@ namespace lyren::audio {
             PwLock lk(loop_);
             session_id_.fetch_add(1, std::memory_order_acq_rel);
             destroy_stream_locked();
+            if (fallback_event_) {
+                pw_loop_destroy_source(pw_thread_loop_get_loop(loop_), fallback_event_);
+                fallback_event_ = nullptr;
+            }
             disconnect_core_locked();
         }
         pw_thread_loop_stop(loop_);
@@ -446,6 +530,7 @@ namespace lyren::audio {
         stream_active_.store(false, std::memory_order_release);
         pause_ramp_.store(false, std::memory_order_release);
         volume_ready_.store(false, std::memory_order_release);
+        update_exclusive_state_locked();
         invalidate_timing();
         ring_.reset();
         cap_ = 0;
@@ -466,7 +551,8 @@ namespace lyren::audio {
         }
         {
             PwLock lk(loop_);
-            if (stream_ && !stream_error_.load(std::memory_order_acquire) && f == fmt_) {
+            const bool stream_exclusive = exclusive_phase_ == ExclusivePhase::connecting || exclusive_phase_ == ExclusivePhase::established;
+            if (stream_ && !stream_error_.load(std::memory_order_acquire) && f == fmt_ && (!exclusive_ || stream_exclusive)) {
                 generation_ = generation;
                 ++stream_id_;
                 active_stream_id_.store(stream_id_, std::memory_order_release);
@@ -481,6 +567,7 @@ namespace lyren::audio {
             }
             if (!ensure_core_locked()) {
                 log::error("cannot connect to PipeWire");
+                update_exclusive_state_locked();
                 return std::unexpected("PipeWire is not running");
             }
             generation_ = generation;
@@ -509,12 +596,14 @@ namespace lyren::audio {
             publish({});
             invalidate_timing();
 
-            if (auto r = create_stream_locked(); !r) {
-                return r;
+            // In exclusive mode, defer stream creation until playback becomes active so paused tracks do not lock the sink.
+            if (exclusive_ && !active_.load(std::memory_order_acquire)) {
+                stream_active_.store(false, std::memory_order_release);
+                update_exclusive_state_locked();
+                return {};
             }
-            log::debug("pipewire stream: {} Hz, {} ch{}{}", f.rate, f.channels, target_device_.empty() ? "" : " -> " + target_device_,
-                       rate_passthrough_ ? " (rate passthrough)" : "");
-            return {};
+
+            return create_stream_locked();
         }
     reuse_stream:
         flush(0);
@@ -561,17 +650,26 @@ namespace lyren::audio {
         flush_base_.store(first_frame, std::memory_order_relaxed);
         const uint32_t seq = flush_seq_.fetch_add(1, std::memory_order_release) + 1;
         PwLock lk(loop_);
-        if (stream_) {
-            // Only mutate RT-owned flush state on the control thread once PipeWire has left STREAMING,
-            // guaranteeing no RT process() callback is executing concurrently.
-            const bool stopped = pw_stream_get_state(stream_, nullptr) != PW_STREAM_STATE_STREAMING;
-            if (stopped || drained_state_.load(std::memory_order_acquire)) {
-                if (stopped && flush_applied_.load(std::memory_order_acquire) != seq) {
-                    apply_flush_state(seq);
-                }
-                drained_state_.store(false, std::memory_order_release);
+        if (!stream_) {
+            if (flush_applied_.load(std::memory_order_acquire) != seq) {
+                apply_flush_state(seq);
+                wake_if_waiting();
+            }
+            return;
+        }
+        // Only mutate RT-owned flush state on the control thread once PipeWire has left STREAMING,
+        // guaranteeing no RT process() callback is executing concurrently.
+        const bool stopped = pw_stream_get_state(stream_, nullptr) != PW_STREAM_STATE_STREAMING;
+        if (stopped || drained_state_.load(std::memory_order_acquire)) {
+            if (stopped && flush_applied_.load(std::memory_order_acquire) != seq) {
+                apply_flush_state(seq);
+            }
+            drained_state_.store(false, std::memory_order_release);
+            const bool want = active_.load(std::memory_order_acquire);
+            if (exclusive_ && !want) {
+                suspend_stream_locked();
+            } else {
                 pw_stream_flush(stream_, false);
-                const bool want = active_.load(std::memory_order_acquire);
                 pause_ramp_.store(false, std::memory_order_release);
                 stream_active_.store(want, std::memory_order_release);
                 pw_stream_set_active(stream_, want);
@@ -860,19 +958,21 @@ namespace lyren::audio {
             PwLock lk(loop_);
             if (on) {
                 pause_ramp_.store(false, std::memory_order_release);
-                if (stream_ && !stream_active_.load(std::memory_order_acquire)) {
+                if (!stream_ && fmt_.rate > 0 && !stream_error_.load(std::memory_order_acquire)) {
+                    if (!ensure_core_locked()) {
+                        fail_stream_locked("PipeWire is not running");
+                    } else if (auto r = create_stream_locked(); !r) {
+                        log::warn("pipewire stream start failed: {}", r.error());
+                        fail_stream_locked(std::move(r.error()));
+                    }
+                } else if (stream_ && !stream_active_.load(std::memory_order_acquire)) {
                     stream_active_.store(true, std::memory_order_release);
                     pw_stream_set_active(stream_, true);
                 }
             } else {
                 if (!stream_ || immediate || !stream_active_.load(std::memory_order_acquire) || !volume_ready_.load(std::memory_order_acquire) ||
                     drained_state_.load(std::memory_order_acquire)) {
-                    pause_ramp_.store(false, std::memory_order_release);
-                    stream_active_.store(false, std::memory_order_release);
-                    if (stream_) {
-                        pw_stream_set_active(stream_, false);
-                    }
-                    invalidate_timing();
+                    suspend_stream_locked();
                 } else {
                     // Keep the stream running for ~10 ms while process() fades the audio down to silence.
                     pause_ramp_.store(true, std::memory_order_release);
@@ -906,14 +1006,23 @@ namespace lyren::audio {
         eq_ver_.fetch_add(1, std::memory_order_release);
     }
 
-    void Output::set_output(std::string_view node_name, bool rate_passthrough) {
+    void Output::set_output(std::string_view node_name, bool rate_passthrough, bool exclusive) {
         PwLock lk(loop_);
-        if (target_device_ != node_name || rate_passthrough_ != rate_passthrough) {
-            target_device_ = node_name;
-            rate_passthrough_ = rate_passthrough;
-            if (stream_ && !stream_error_.load(std::memory_order_acquire)) {
+        const bool reconnect_needed = target_device_ != node_name || exclusive_ != exclusive || (rate_passthrough_ || exclusive_) != (rate_passthrough || exclusive);
+        target_device_ = node_name;
+        rate_passthrough_ = rate_passthrough;
+        exclusive_ = exclusive;
+        if (!reconnect_needed) {
+            return;
+        }
+        if (stream_ && !stream_error_.load(std::memory_order_acquire)) {
+            if (exclusive_ && !active_.load(std::memory_order_acquire)) {
+                suspend_stream_locked();
+            } else {
                 reconnect_stream_locked();
             }
+        } else {
+            update_exclusive_state_locked();
         }
     }
 

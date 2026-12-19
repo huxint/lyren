@@ -65,6 +65,7 @@ namespace lyren {
             bool auto_fallback = false;    // match and play from another platform when unavailable
             bool lyric_fallback = true;    // match and load lyrics from another platform when missing or lacking word timing
             std::string output_device;     // PipeWire Audio/Sink node.name; empty follows the system default
+            bool exclusive = false;        // request exclusive PipeWire sink access while playing (also matches sample rate)
             bool rate_passthrough = false; // request PipeWire to match the track sample rate
             int crossfade = 0;             // crossfade duration in seconds (0 = gapless, 1..12)
             double speed = 1.0;            // pitch-preserving playback speed (0.5..2.0)

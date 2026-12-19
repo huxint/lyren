@@ -102,6 +102,17 @@ namespace lyren::audio {
                                changed();
                            });
                        },
+                   .exclusive_fallback =
+                       [this](uint64_t gen) {
+                           post([this, gen] {
+                               if ((gen != gen_ && gen != next_gen_) || state_ != State::playing) {
+                                   return;
+                               }
+                               if (on_exclusive_fallback) {
+                                   on_exclusive_fallback();
+                               }
+                           });
+                       },
                    .devices_changed =
                        [this] {
                            post([this] {

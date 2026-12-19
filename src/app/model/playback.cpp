@@ -50,6 +50,10 @@ namespace lyren {
         player_.on_gapless_advance = [this] {
             on_gapless_advance();
         };
+        player_.on_exclusive_fallback = [this] {
+            env_.notify_keyed("exclusive-fallback", std::string(lyren::tr("Output device is in use; playing in shared mode")), "headphones");
+            env_.redraw();
+        };
         audio_devices_ = player_.devices();
         player_.on_devices_changed = [this] {
             audio_devices_ = player_.devices();
@@ -67,6 +71,7 @@ namespace lyren {
         player_.on_change = nullptr;
         player_.on_seeked = nullptr;
         player_.on_gapless_advance = nullptr;
+        player_.on_exclusive_fallback = nullptr;
         player_.on_devices_changed = nullptr;
     }
 
@@ -197,8 +202,8 @@ namespace lyren {
         if (!silent_ && (!previous || pb.cache_size != previous->cache_size)) {
             audio::Spool::set_cache_limit(static_cast<uint64_t>(std::max(0, pb.cache_size)) << 20);
         }
-        if (!previous || pb.output_device != previous->output_device || pb.rate_passthrough != previous->rate_passthrough) {
-            player_.set_output(pb.output_device, pb.rate_passthrough);
+        if (!previous || pb.output_device != previous->output_device || pb.rate_passthrough != previous->rate_passthrough || pb.exclusive != previous->exclusive) {
+            player_.set_output(pb.output_device, pb.rate_passthrough, pb.exclusive);
         }
         if (!previous || pb.eq != previous->eq) {
             player_.set_eq(pb.eq.to_settings());

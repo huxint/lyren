@@ -21,6 +21,7 @@ TEST_CASE("embedded default config parses to the built-in defaults") {
     CHECK(c->playback.quality == d.playback.quality);
     CHECK(c->playback.lyric_fallback == d.playback.lyric_fallback);
     CHECK(c->playback.output_device == d.playback.output_device);
+    CHECK(c->playback.exclusive == d.playback.exclusive);
     CHECK(c->playback.rate_passthrough == d.playback.rate_passthrough);
     CHECK(c->playback.crossfade == d.playback.crossfade);
     CHECK(c->playback.speed == doctest::Approx(d.playback.speed));
@@ -76,6 +77,7 @@ TEST_CASE("settings are written into the config text in place") {
     d = set_config_value(d, "playback", "quality", "\"exhigh\"");
     d = set_config_value(d, "playback", "normalize", "true");
     d = set_config_value(d, "playback", "output_device", "\"alsa_output.usb-dac\"");
+    d = set_config_value(d, "playback", "exclusive", "true");
     d = set_config_value(d, "playback", "rate_passthrough", "true");
     d = set_config_value(d, "playback", "crossfade", "4");
     d = set_config_value(d, "playback", "speed", "1.25");
@@ -112,6 +114,7 @@ TEST_CASE("settings are written into the config text in place") {
     CHECK(c->playback.quality == Quality::exhigh);
     CHECK(c->playback.normalize);
     CHECK(c->playback.output_device == "alsa_output.usb-dac");
+    CHECK(c->playback.exclusive);
     CHECK(c->playback.rate_passthrough);
     CHECK(c->playback.crossfade == 4);
     CHECK(c->playback.speed == doctest::Approx(1.25));

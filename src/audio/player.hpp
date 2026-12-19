@@ -39,10 +39,11 @@ namespace lyren::audio {
         Player(const Player &) = delete;
         Player &operator=(const Player &) = delete;
 
-        std::move_only_function<void()> on_change;          // state, duration, volume or error changed
-        std::move_only_function<void(double)> on_seeked;    // confirmed file position, in seconds
-        std::move_only_function<void()> on_gapless_advance; // seamless transition into queued next track occurred
-        std::move_only_function<void()> on_devices_changed; // PipeWire Audio/Sink list changed
+        std::move_only_function<void()> on_change;             // state, duration, volume or error changed
+        std::move_only_function<void(double)> on_seeked;       // confirmed file position, in seconds
+        std::move_only_function<void()> on_gapless_advance;    // seamless transition into queued next track occurred
+        std::move_only_function<void()> on_exclusive_fallback; // exclusive request fell back to shared mode
+        std::move_only_function<void()> on_devices_changed;    // PipeWire Audio/Sink list changed
 
         struct NextTrack {
             std::shared_ptr<Spool> spool;
@@ -77,8 +78,11 @@ namespace lyren::audio {
         void set_eq(const EqSettings &eq) {
             out_.set_eq(eq);
         }
-        void set_output(std::string_view node_name, bool rate_passthrough) {
-            out_.set_output(node_name, rate_passthrough);
+        void set_output(std::string_view node_name, bool rate_passthrough, bool exclusive = false) {
+            out_.set_output(node_name, rate_passthrough, exclusive);
+        }
+        ExclusiveState exclusive_state() const {
+            return out_.exclusive_state();
         }
         void set_title(std::string title) {
             out_.set_name(std::move(title));

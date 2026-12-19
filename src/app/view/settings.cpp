@@ -1210,8 +1210,12 @@ namespace lyren {
                 ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
             }
         }
-        rows.bool_setting("rate-passthrough", lyren::tr("Match track sample rate"), lyren::tr("Request PipeWire to follow each track's sample rate"),
-                          env_.config.playback.rate_passthrough, "playback", "rate_passthrough", false, false);
+        const bool exclusive_now = env_.config.playback.exclusive;
+        rows.bool_setting("exclusive-mode", lyren::tr("Exclusive mode"), lyren::tr("Use the output sink exclusively while playing; releases on pause"), exclusive_now, "playback",
+                          "exclusive", false, false);
+        rows.bool_setting("rate-passthrough", lyren::tr("Match track sample rate"),
+                          exclusive_now ? lyren::tr("Included with exclusive mode") : lyren::tr("Request PipeWire to follow each track's sample rate"),
+                          exclusive_now || env_.config.playback.rate_passthrough, "playback", "rate_passthrough", false, false, !exclusive_now);
         {
             const std::array<std::string_view, 5> cf_labels{lyren::tr("Off"), "2s", "4s", "6s", "8s"};
             int cf_idx = static_cast<int>(std::ranges::find(crossfade_seconds, env_.config.playback.crossfade) - crossfade_seconds.begin());

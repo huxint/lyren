@@ -37,6 +37,8 @@ auto_fallback = false
 lyric_fallback = true
 # Preferred PipeWire audio output node.name; empty follows the system default.
 output_device = ""
+# Claim the PipeWire output sink exclusively while playing (also enables sample rate matching; released on pause).
+exclusive = false
 # Request PipeWire to switch graph sample rate to match the playing track (for external DACs).
 rate_passthrough = false
 # Crossfade duration in seconds between non-album tracks (0 = off / gapless, up to 12).

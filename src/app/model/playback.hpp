@@ -174,6 +174,9 @@ namespace lyren {
         uint32_t graph_rate() {
             return player_.graph_rate();
         }
+        audio::ExclusiveState exclusive_state() const {
+            return player_.exclusive_state();
+        }
         uint64_t random();
 
         // Sleep timer: pauses after a duration or once the current song finishes.

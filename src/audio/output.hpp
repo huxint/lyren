@@ -21,8 +21,16 @@ struct pw_context;
 struct pw_core;
 struct pw_registry;
 struct pw_stream;
+struct spa_source;
 
 namespace lyren::audio {
+
+    enum class ExclusiveState : uint8_t {
+        off,      // exclusive mode disabled
+        standby,  // exclusive mode enabled, stream released while paused or idle
+        active,   // stream connected with PW_STREAM_FLAG_EXCLUSIVE
+        fallback, // exclusive request rejected (sink busy), playing in shared mode
+    };
 
     struct AudioDevice {
         uint32_t id = 0;
@@ -97,6 +105,7 @@ namespace lyren::audio {
             std::move_only_function<void(uint64_t)> transitioned;       // gapless boundary into generation was reached
             std::move_only_function<void(float)> volume;                // linear volume changed elsewhere (desktop mixer)
             std::move_only_function<void(uint64_t, std::string)> error; // PipeWire stream entered error state
+            std::move_only_function<void(uint64_t)> exclusive_fallback; // exclusive request fell back to shared mode
             std::move_only_function<void()> devices_changed;            // PipeWire Audio/Sink list changed
         };
 
@@ -142,7 +151,10 @@ namespace lyren::audio {
         } // loudness, from the next cycle
         void set_speed(float speed); // timeline rate multiplier (0.5..2.0)
         void set_eq(const EqSettings &eq);
-        void set_output(std::string_view node_name, bool rate_passthrough); // empty name follows the default sink
+        void set_output(std::string_view node_name, bool rate_passthrough, bool exclusive = false); // empty name follows the default sink
+        ExclusiveState exclusive_state() const {
+            return exclusive_state_.load(std::memory_order_acquire);
+        }
         std::vector<AudioDevice> devices() const;
         uint32_t graph_rate();           // negotiated PipeWire graph rate in Hz, 0 when unavailable
         void set_name(std::string name); // media.name, what mixers show for the stream
@@ -192,13 +204,24 @@ namespace lyren::audio {
         };
         static constexpr size_t boundary_slots = 4;
 
+        enum class ExclusivePhase : uint8_t {
+            none,
+            connecting,
+            established,
+            fallback_pending,
+            fallback,
+        };
         friend struct StreamEvents;
         friend struct RegistryEvents;
         bool ensure_core_locked();
         void disconnect_core_locked();
         void destroy_stream_locked();
-        Result<void> create_stream_locked();
-        void reconnect_stream_locked();
+        void teardown_stream_locked();
+        void suspend_stream_locked();
+        void fail_stream_locked(std::string err);
+        void update_exclusive_state_locked();
+        Result<void> create_stream_locked(bool allow_exclusive = true);
+        void reconnect_stream_locked(bool allow_exclusive = true);
         void publish_timing(const TimingSnapshot &snap);
         void invalidate_timing() {
             timing_epoch_.fetch_add(1, std::memory_order_release);
@@ -222,6 +245,7 @@ namespace lyren::audio {
         pw_core *core_ = nullptr;
         pw_registry *registry_ = nullptr;
         pw_stream *stream_ = nullptr;
+        spa_source *fallback_event_ = nullptr;
         spa_hook listener_{};
         spa_hook registry_listener_{};
         Format fmt_;
@@ -232,6 +256,10 @@ namespace lyren::audio {
         std::string name_ = "Lyren";
         std::string target_device_;
         bool rate_passthrough_ = false;
+        bool exclusive_ = false;
+        ExclusivePhase exclusive_phase_ = ExclusivePhase::none;
+        uint64_t fallback_stream_id_ = 0;
+        std::atomic<ExclusiveState> exclusive_state_{ExclusiveState::off};
         mutable std::mutex devices_mutex_;
         std::vector<AudioDevice> devices_;
         std::chrono::steady_clock::time_point volume_set_;
