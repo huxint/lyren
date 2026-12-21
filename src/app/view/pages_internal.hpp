@@ -190,7 +190,7 @@ namespace lyren::pages_detail {
                 st.last_wrap_w = w;
                 st.content_h = measure_prose(u.painter(), u.theme(), w, st.sections, st.wrapped, st.ends, 0);
             }
-            const float off = u.begin_scroll(u.id("list-notes"), area, st.content_h, 12.f, 16.f);
+            const float off = u.begin_scroll(u.id("list-notes"), area, st.content_h);
             draw_prose(u, area.x, area.y - off, w, st.sections, st.wrapped, st.ends);
             u.end_scroll();
         });

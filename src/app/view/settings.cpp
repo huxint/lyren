@@ -493,7 +493,7 @@ namespace lyren {
                 st.kbd_idx = -1;
             }
 
-            float off = u.begin_scroll(list_id, view, content_h, 12.f, 12.f);
+            float off = u.begin_scroll(list_id, view, content_h);
             if (std::exchange(st.scroll_to_current, false)) {
                 float target = 0.f;
                 if (!st.draft.empty()) {
@@ -906,7 +906,7 @@ namespace lyren {
         const Rect viewport = mix(narrow_vp, wide_vp, rail_k);
 
         const float known_h = heights_[static_cast<size_t>(tab_)];
-        const float off = ui.begin_scroll(pane_scroll, viewport, std::max(known_h, viewport.h), 14.f, 14.f);
+        const float off = ui.begin_scroll(pane_scroll, viewport, std::max(known_h, viewport.h));
         const double entered_at = std::max(browser_.entered, tab_since_);
         const float enter = ui.progress(entered_at, pace::arrive);
 

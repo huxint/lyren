@@ -55,7 +55,7 @@ namespace lyren {
         }
         const float err_banner_h = (!is_empty && !res.error.empty()) ? 32.f : 0.f;
         const float total_h = is_empty ? r.h : std::max(r.h, content_top_rel + tab_body_h + err_banner_h + 8.f);
-        const float off = ui.begin_scroll(page_scroll, r, total_h, 0.f, 14.f);
+        const float off = ui.begin_scroll(page_scroll, r, total_h);
         const Rect scroll_clip = ui.clip();
         const float pinned = !is_empty ? smooth01((off - (hero_bottom_rel - 44.f)) / 44.f) : 0.f;
 
@@ -636,7 +636,7 @@ namespace lyren {
                 tracks_h = 42.f + (shown_n > 0 ? static_cast<float>(shown_n) * 56.f + 16.f : 188.f);
                 total_h = std::max(r.h, body_top_rel + err_banner_h + tracks_h);
             }
-            off = ui.begin_scroll(tracks_scroll, r, total_h, 0.f, 14.f);
+            off = ui.begin_scroll(tracks_scroll, r, total_h);
             scroll_clip = ui.clip();
             pinned = !tracks.empty() ? smooth01((off - (hero_bottom_rel - 44.f)) / 44.f) : 0.f;
             sticky_mark = p.mark();

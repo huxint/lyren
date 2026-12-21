@@ -207,7 +207,7 @@ namespace lyren {
         }
 
         scroll_ = scroll_id(ui, "profile");
-        const float off = ui.begin_scroll(scroll_, r, std::max(content_h_, r.h), 0.f, 14.f);
+        const float off = ui.begin_scroll(scroll_, r, std::max(content_h_, r.h));
         // Their background washes the top of the page with gentle parallax; without one, the colour of their picture.
         // Anchored to the viewport's top edge with matching corner radii so scrolling never pokes square corners outside
         // the rounded page sheet.

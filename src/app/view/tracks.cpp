@@ -570,7 +570,7 @@ namespace lyren {
             return false;
         }
 
-        float off = host ? host->offset : ui.begin_scroll(id, r, static_cast<float>(shown.size()) * track_row_h + 8, 12.f, 14.f);
+        float off = host ? host->offset : ui.begin_scroll(id, r, static_cast<float>(shown.size()) * track_row_h + 8);
         float rows_origin_y = host ? r.y : (r.y - off);
         const float vis_top = host ? (pin_head ? head.bottom() + 2.f : host->viewport.y + host->sticky_top) : r.y;
         const float vis_bottom = host ? host->viewport.bottom() : r.bottom();

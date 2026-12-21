@@ -546,7 +546,7 @@ namespace lyren {
                 }
                 const float tail = f.loading || !f.more || !f.error.empty() ? 56.f : C::padding;
                 const float content = f.heights.total() + tail;
-                const float off = ui.begin_scroll(list_id, view, content, 12.f);
+                const float off = ui.begin_scroll(list_id, view, content);
                 const Rect clip = ui.clip();
                 const float origin = view.y - off;
 

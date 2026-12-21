@@ -176,7 +176,7 @@ namespace lyren {
             dragging_ = false;
         }
 
-        float off = ui.begin_scroll(scroll, view, static_cast<float>(songs.size()) * row_h, 12.f);
+        float off = ui.begin_scroll(scroll, view, static_cast<float>(songs.size()) * row_h);
         int remove = -1, jump = -1;
         bool just_moved = false;
 

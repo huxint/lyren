@@ -18,7 +18,7 @@ namespace lyren {
         const Listing &res = shelf().toplists;
         const Rect body = page_frame(r);
         const CardGrid g(ui, ui.id("top-cards"), body.w);
-        const float off = ui.begin_scroll(ui.id("toplists"), r, 28 + 82 + g.height(res.cards.size()) + 32, 12.f, 14.f);
+        const float off = ui.begin_scroll(ui.id("toplists"), r, 28 + 82 + g.height(res.cards.size()) + 32);
         const float y = r.y + 28 - off;
         page_title(ui, body, y, lyren::tr("Charts"), lyren::tr("Official charts, updated daily or weekly"));
         if (!page_status(ui, {body.x, y + 82, body.w, r.bottom() - y - 82}, res.loading, res.error, false, Placeholder::cards)) {
@@ -44,7 +44,7 @@ namespace lyren {
         const CardGrid g(ui, ui.id("square-cards"), body.w);
         constexpr float chips_y = 82, grid_y = chips_y + 52;
         const float content = 28 + grid_y + std::max(g.height(lib.square.cards.size()), 120.f) + (lib.square.more() ? 64 : 32);
-        const float off = ui.begin_scroll(ui.id("square"), r, content, 12.f, 14.f);
+        const float off = ui.begin_scroll(ui.id("square"), r, content);
         const float y = r.y + 28 - off;
         page_title(ui, body, y, lyren::tr("Browse"), lyren::tr("Explore playlists by category"));
 
@@ -535,8 +535,7 @@ namespace lyren {
             return;
         }
         constexpr float row_h = 68;
-        const float off =
-            ui.begin_scroll(ui::sub_id(ui.id("dislikes"), static_cast<uint64_t>(lib.dislike_tab)), content, row_h * static_cast<float>(list.items.size()), 12.f, 14.f);
+        const float off = ui.begin_scroll(ui::sub_id(ui.id("dislikes"), static_cast<uint64_t>(lib.dislike_tab)), content, row_h * static_cast<float>(list.items.size()));
         const size_t first = static_cast<size_t>(off / row_h);
         const size_t last = std::min(list.items.size(), static_cast<size_t>((off + content.h) / row_h) + 1);
         const float restore_w = ui.button_width(lyren::tr("Restore"), true);

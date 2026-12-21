@@ -76,7 +76,7 @@ namespace lyren {
             content_h += std::lerp(stacked_h, std::max(tracks_block_h, artists_block_h) + 28.f, split_k);
         }
 
-        const float off = ui.begin_scroll(ui.id("stats-scroll"), r, content_h, 0.f, 14.f);
+        const float off = ui.begin_scroll(ui.id("stats-scroll"), r, content_h);
         const Rect scroll_clip = ui.clip();
         const float corner = t.radius_l();
         if (const float wash_a = (1.f - smooth01(off / 180.f)) * ui.progress(browser_.entered, pace::glide); wash_a > 0.01f) {

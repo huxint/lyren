@@ -615,7 +615,7 @@ namespace lyren {
             const Rect view{r.x, r.y + 100, r.w, std::max(0.f, r.h - 100)};
             const bool scrolls = total_h + 4 > view.h;
             const float content_w = view.w - (scrolls ? 10.f : 0.f);
-            const float off = u.begin_scroll(u.id("shortcuts-scroll"), view, total_h + 4, 12.f, 18.f);
+            const float off = u.begin_scroll(u.id("shortcuts-scroll"), view, total_h + 4);
 
             const auto head_st = t.style(ui::type::caption, t.faint(), text::semibold);
             const auto desc_st = t.style(ui::type::label, t.text);

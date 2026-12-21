@@ -77,7 +77,7 @@ namespace lyren {
         constexpr float row_h = 64, step = 72;
         const Rect view{r.x, r.y + 70, r.w, r.h - 100};
         const float content_h = entries.empty() ? 0.f : step * static_cast<float>(entries.size()) - (step - row_h);
-        const float off = ui.begin_scroll(ui.id("accounts-list"), view, content_h, 12.f, 18.f);
+        const float off = ui.begin_scroll(ui.id("accounts-list"), view, content_h);
         std::optional<SourceKey> begin_key, sign_out_key;
         std::optional<std::pair<std::string, std::string>> remove_subsonic;
         for (size_t i = 0; i < entries.size(); ++i) {

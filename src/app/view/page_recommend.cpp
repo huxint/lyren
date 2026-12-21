@@ -910,7 +910,7 @@ namespace lyren {
         const float heroes_h = hero_count ? bento_h + after_heroes : 0.f;
         const float daily_h = lib.daily_lists.empty() ? 0.f : 42.f + daily_grid.height(lib.daily_lists.size()) + 36.f;
         const float content = top_pad + title_h + heroes_h + daily_h + 42.f + std::max(g.height(lib.recommended.cards.size()), 120.f) + 32.f;
-        const float off = ui.begin_scroll(ui.id("recommend"), r, content, 14.f, 14.f);
+        const float off = ui.begin_scroll(ui.id("recommend"), r, content);
         const Rect clip = ui.clip();
 
         if (const float wash_a = 1.f - smooth01(off / 220.f); wash_a > 0.01f) {

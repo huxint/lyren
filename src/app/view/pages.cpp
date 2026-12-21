@@ -337,7 +337,7 @@ namespace lyren {
         const Rect inner = r.inset(12, 0);
         const CardGrid g(ui, id, inner.w, round ? CardGrid::round_min_w : CardGrid::min_w);
         const float h = 12 + g.height(cards.size()) + (loading ? 64 : 20);
-        const float off = ui.begin_scroll(id, r, h, 12.f, 14.f);
+        const float off = ui.begin_scroll(id, r, h);
         const Rect grid_r{inner.x, r.y + 12 - off, inner.w, 0};
         const int i = card_grid(ui, grid_r, id, cards, round, since, play_clicked);
         if (i >= 0 && !(play_clicked && *play_clicked)) {
@@ -471,7 +471,7 @@ namespace lyren {
             return y;
         };
         ui.push_id(ui.id("all-categories"));
-        const float offset = ui.begin_scroll(ui.id("scroll"), viewport, layout(0, false), 12.f, 16.f);
+        const float offset = ui.begin_scroll(ui.id("scroll"), viewport, layout(0, false));
         layout(viewport.y - offset, true);
         ui.end_scroll();
         ui.pop_id();

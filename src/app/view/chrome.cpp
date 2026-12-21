@@ -689,7 +689,7 @@ namespace lyren {
         const float online_block = show_online_lists ? (head_h + (playlists.empty() ? 36.f : step * static_cast<float>(playlists.size()))) : 0.f;
         const float content = y_local + local_block + online_block + 8.f;
         const ui::Id sidebar_scroll_id = ui::sub_id(ui.id("sidebar"), std::to_underlying(browser_.active()) ^ (std::hash<std::string_view>{}(browser_.active_key().instance) << 4));
-        const float off = ui.begin_scroll(sidebar_scroll_id, r, content, 12.f);
+        const float off = ui.begin_scroll(sidebar_scroll_id, r, content);
         const Rect row0{r.x + 8, 0, r.w - 16, item_h};
 
         // One highlight glides to the selected entry and fades out in place when leaving sidebar routes.
