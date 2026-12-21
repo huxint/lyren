@@ -449,33 +449,10 @@ namespace lyren {
             const bool likes = provider(song).capabilities.likes;
             const bool stage_more = under > 0.5f && playback_.index() >= 0;
             const float right_reserve = (likes ? 36.f : 0.f) + (stage_more ? 34.f * f : 0.f);
-            // Compact lossless/Hi-Res micro-badge in the player bar when space allows.
-            std::string_view bar_badge;
-            if (live && np < 0.1f) {
-                const std::string_view lvl = playback_.level();
-                const std::string_view codec = !player.codec().empty() ? player.codec() : std::string_view(stream_spec.format);
-                if (lvl == "hires" || lvl == "jymaster" || lvl == "sky" || lvl == "jyeffect" || stream_spec.bit_depth >= 24) {
-                    bar_badge = "Hi-Res";
-                } else if (lvl == "lossless" || ascii_lower(codec) == "flac") {
-                    bar_badge = "FLAC";
-                }
-            }
-            const auto bar_badge_st = t.style(type::micro - 1.f, t.accent, text::semibold);
-            const float bar_badge_w = !bar_badge.empty() ? std::ceil(p.measure(bar_badge, bar_badge_st)) + 10.f : 0.f;
-            const float title_max_w = std::max(0.f, cap.w - right_reserve);
-            const float title_w = line(x, y, song.title, cap.title, t.fs(type::display), t.text, title_max_w, f > 0.5f ? text::semibold : text::medium);
-            float title_row_w = title_w;
-            if (!bar_badge.empty() && title_w + 6.f + bar_badge_w <= title_max_w) {
-                const float badge_h = std::round(bar_badge_st.size * 1.4f);
-                const Rect br{x + title_w + 6.f, std::round(cap_center_y(y, cap.title) - badge_h * 0.5f), bar_badge_w, badge_h};
-                Fade bf(p, 1.f - np / 0.1f);
-                p.rect(br, t.accent.with_alpha(t.dark ? 0.18f : 0.12f), 4.f);
-                ui.label(br, bar_badge, bar_badge_st, Align::center);
-                title_row_w = title_w + 6.f + bar_badge_w;
-            }
+            const float title_w = line(x, y, song.title, cap.title, t.fs(type::display), t.text, std::max(0.f, cap.w - right_reserve), f > 0.5f ? text::semibold : text::medium);
             const float artist_w = line(x, y + cap.gap, song.artist, cap.sub, t.fs(type::lead), t.text_dim, cap.w - (likes ? 36.f * (1.f - f) : 0.f));
             if (live) {
-                text_w = std::max(title_row_w, artist_w);
+                text_w = std::max(title_w, artist_w);
             }
             if (detail > 0 && under > 0 && !song.album.empty()) {
                 Fade more(p, detail * under);
@@ -507,47 +484,42 @@ namespace lyren {
                 if (const float spd = playback_.speed(); std::abs(spd - 1.f) > 1e-3f) {
                     append(small_format<16>("{:g}x", spd));
                 }
-                const float format_y = y + cap.gap + std::lerp(beside_fgap, 28.f * k, under);
+                const float format_y = y + cap.gap + std::lerp(beside_fgap, 24.f * k, under);
                 const float fs = std::lerp(beside_fmt_sz, t.fs(type::caption) * k, under);
-                const float pad_l = std::lerp(13.f, 18.f, under), pad_r = std::lerp(7.f, 10.f, under);
-                const float pill_h = std::round(std::lerp(fs + 5.f, fs + 9.f, under));
-                const float max_txt_w = std::max(0.f, cap.w - pad_l - pad_r);
-                const float est_w = std::min(std::ceil(p.measure(format, {.size = fs})), max_txt_w);
-                const float pill_w = est_w > 0 ? std::min(cap.w, est_w + pad_l + pad_r) : 0.f;
-                const Rect pill{x, std::round(cap_center_y(format_y, fs) - pill_h * 0.5f), pill_w, pill_h};
+                const float est_w = std::min(p.measure(format, {.size = fs}), cap.w);
                 float fhot = 0;
-                if (settled && np >= 1 && pill_w > 0 && (!fullscreen_ || chrome_ > 0.01f)) {
+                if (settled && np >= 1 && est_w > 0 && (!fullscreen_ || chrome_ > 0.01f)) {
                     const ui::Id fid = ui.id("stage-audio-info");
-                    const auto fit = ui.interact(fid, pill);
+                    const Rect fr{x, std::round(format_y - p.ascent(fs) - 2), est_w, std::round(fs + 6)};
+                    const auto fit = ui.interact(fid, fr);
                     fhot = ui.anim(fid, fit.hovered ? 1.f : 0.f, ui::pace::quick);
                     if (fit.hovered) {
                         ui.cursor = wl::Cursor::pointer;
                         if (!fit.held) {
-                            ui.tooltip(fid, pill, lyren::tr("Audio info"));
+                            ui.tooltip(fid, fr, lyren::tr("Audio info"));
                         }
                     }
                     if (fit.clicked) {
                         show_audio_info(ui);
                     }
                 }
-                if (pill_w > 0) {
-                    p.rect(pill, t.fill(0.75f + 0.65f * fhot), pill.h * 0.5f, t.surface_edge(1.1f + 0.5f * fhot), 1.f);
-                    const float dot_d = std::lerp(4.f, 5.f, under);
-                    p.rect({pill.x + std::lerp(5.f, 7.f, under), pill.y + (pill.h - dot_d) * 0.5f, dot_d, dot_d}, t.accent.with_alpha(0.85f + 0.15f * fhot), dot_d * 0.5f);
+                const ui::Color ink = t.faint().mix(t.text.with_alpha(0.86f), fhot);
+                const float fw = line(x, format_y, format, fs, t.fs(type::caption), ink, cap.w);
+                if (fhot > 0.01f && fw > 0) {
+                    p.rect({x, std::round(format_y + 3), fw, 1}, ink.with_alpha(0.6f * fhot));
                 }
-                const ui::Color ink = t.text_dim.mix(t.text, 0.25f + 0.75f * fhot);
-                line(x + pad_l, format_y, format, fs, t.fs(type::caption), ink, max_txt_w);
             }
             if (extras <= 0.01f) {
                 return;
             }
             Fade calm(p, extras);
             const float hy = std::lerp(small.y + (small.h - 32) * 0.5f, cap_center_y(y, cap.title) - 16, f);
-            float stage_next_x = x + std::min(title_w + 6.f, std::max(0.f, cap.w - (stage_more ? 66.f : 32.f)));
+            const float stage_actions_w = (likes ? 32.f : 0.f) + (stage_more ? (likes ? 34.f : 32.f) : 0.f);
+            float stage_next_x = x + std::min(title_w + 6.f, std::max(0.f, cap.w - stage_actions_w));
             if (likes) {
                 const float heart_px = std::lerp(16.f, 20.f, f);
                 const float max_hx_console = std::max(0.f, cap.w - 32.f);
-                const float hx_console = cap.x + std::min(std::max(title_row_w, artist_w) + 10.f, max_hx_console);
+                const float hx_console = cap.x + std::min(std::max(title_w, artist_w) + 10.f, max_hx_console);
                 const float hx = std::lerp(hx_console, stage_next_x, f);
                 const Rect at{hx, hy, 32, 32};
                 if (live && settled && (!fullscreen_ || chrome_ > 0.01f)) {
@@ -1206,13 +1178,14 @@ namespace lyren {
         const float time_gutter = centered < 0.5f ? 52.f : 0.f;
         const bool idle_hidden = fullscreen_ && chrome_ <= 0.01f;
 
-        // Per-pixel GPU shader clip feathering dissolves lyrics smoothly across top and bottom edges without block popping.
-        const float fade_band = std::clamp(r.h * 0.16f, 24.f, 76.f);
+        // Per-pixel GPU shader clip feathering dissolves lyrics smoothly across top and bottom edges without block popping;
+        // selection mode narrows the feather band so edge lines remain readable while picking lines.
+        const float sel_mode = ui.anim(ui.id("lyric-sel-mode"), selecting_ ? 1.f : 0.f, ui::pace::steady);
+        const float fade_band = std::lerp(std::clamp(r.h * 0.16f, 24.f, 76.f), 20.f, sel_mode);
         ui.push_clip({r.x - 12, r.y, r.w + 24 + time_gutter, r.h}, fade_band, fade_band);
         ui.push_id(ui::sub_id(ui.id("lyrics"), layout_serial_));
 
         int shown = 0;
-        const float sel_mode = ui.anim(ui.id("lyric-sel-mode"), selecting_ ? 1.f : 0.f, ui::pace::steady);
         // Bound the visible range even while the runs move independently.
         const auto [lo, hi] = std::ranges::minmax_element(scrolls_, {}, [](const ScrollRun &run) {
             return run.scroll.value;

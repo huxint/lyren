@@ -27,6 +27,9 @@ namespace lyren {
         // The page the browser is on.
         void draw(ui::Ui &ui, ui::Rect r);
         void release_cache(Page active);
+        // Plays a playlist or album card directly (reusing Browser's cache when warm) without navigating to it.
+        void play_card(const Card &card);
+        bool is_card_loading(const Card &card) const;
         // The hue a page washes its top with, 0..1: its cover's; negative for the accent.
         float hue(ui::Ui &ui);
         float wash_scale(ui::Ui &ui) const;
@@ -52,7 +55,6 @@ namespace lyren {
         void capture_grid_card(ui::Ui &ui, ui::Rect grid_r, ui::Id id, std::span<const Card> cards, int index, bool round);
         void open_captured_card(const Card &card);
         void open_grid_card(ui::Ui &ui, ui::Rect grid_r, ui::Id id, std::span<const Card> cards, int index, bool round, bool play = false);
-        void play_card(const Card &card);
         void recommend_page(ui::Ui &ui, ui::Rect r);
         void toplist_page(ui::Ui &ui, ui::Rect r);
         void square_page(ui::Ui &ui, ui::Rect r);
@@ -155,6 +157,15 @@ namespace lyren {
             std::vector<Track> pl_tracks;
         };
 
+        struct CardPending {
+            Source source = Source::netease;
+            std::string instance;
+            CardKind kind = CardKind::playlist;
+            std::string id;
+            uint64_t queue_version = 0;
+            uint64_t account_gen = 0;
+        };
+
         RecommendState rec_;
         StatsState stats_;
         DetailState detail_;
@@ -162,6 +173,7 @@ namespace lyren {
         LocalState local_st_;
         std::shared_ptr<LoopGate> cache_gate_;
         uint64_t card_play_gen_ = 0;
+        std::optional<CardPending> card_loading_;
         ui::Rect last_card_cov_{};
         bool last_card_round_ = false;
     };

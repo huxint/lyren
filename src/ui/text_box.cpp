@@ -390,8 +390,11 @@ namespace lyren::ui {
 
         float hot = anim_zero(id, it.hovered ? 1 : 0, pace::quick), f = anim_zero(sub_id(id, 0xf0), focused ? 1 : 0, pace::quick);
         Color fill = t.fill(1 + 0.5f * hot * (1 - f));
-        Color edge = t.surface_edge(1.1f + 0.5f * hot).mix(t.accent.with_alpha(0.75f), f);
-        p_->rect(r, fill, t.round(r.h), edge, 1);
+        if (f > 0.01f) {
+            p_->rect(r, fill, t.round(r.h), t.accent.with_alpha(0.75f * f), 1);
+        } else {
+            p_->rect(r, fill, t.round(r.h));
+        }
         if (!icon.empty()) {
             p_->icon(icon, {r.x + pad, r.y + (r.h - 16) / 2, 16, 16}, t.text_dim.mix(t.text, f));
         }

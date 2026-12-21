@@ -207,7 +207,7 @@ namespace lyren {
         }
 
         scroll_ = scroll_id(ui, "profile");
-        const float off = ui.begin_scroll(scroll_, r, std::max(content_h_, r.h));
+        const float off = ui.begin_scroll(scroll_, r, std::max(content_h_, r.h), 0.f, 14.f);
         // Their background washes the top of the page with gentle parallax; without one, the colour of their picture.
         // Anchored to the viewport's top edge with matching corner radii so scrolling never pokes square corners outside
         // the rounded page sheet.
@@ -971,7 +971,7 @@ namespace lyren {
             if (all_cards.empty()) {
                 return;
             }
-            const float min_w = round ? 130.f : 150.f;
+            const float min_w = round ? CardGrid::round_min_w : CardGrid::min_w;
             const auto limit = static_cast<size_t>(CardGrid::columns(col_w, min_w));
             const auto slice = all_cards.first(std::min(all_cards.size(), limit));
             section_heading(ui, r.x, y, col_w - 36, title, int_text(static_cast<int64_t>(total_count)));
@@ -979,8 +979,10 @@ namespace lyren {
                 on_all();
             }
             y += 38;
-            if (const int i = card_grid(ui, {r.x, y, col_w, 0}, ui.id(key), slice, round, since); i >= 0) {
-                browser_.open(slice[static_cast<size_t>(i)]);
+            bool play = false;
+            if (const int i = card_grid(ui, {r.x, y, col_w, 0}, ui.id(key), slice, round, since, &play); i >= 0) {
+                const Card &chosen = slice[static_cast<size_t>(i)];
+                play ? shell_.pages.play_card(chosen) : browser_.open(chosen);
             }
             y += CardGrid::settled_height(col_w, slice.size(), min_w) + 24;
             drew_any = true;
@@ -989,7 +991,7 @@ namespace lyren {
         // 4. Playlists preview (owned first, then saved; bounded to one row so we never copy the whole library).
         if (caps.library) {
             ensure_own_playlists(card.source);
-            const auto limit = std::min<size_t>(static_cast<size_t>(CardGrid::columns(col_w, 150.f)), 8);
+            const auto limit = std::min<size_t>(static_cast<size_t>(CardGrid::columns(col_w, CardGrid::min_w)), 8);
             const auto preview = std::span<const Card>(own_preview_).first(std::min(own_preview_.size(), limit));
             const size_t total_lists = lib.playlists.empty() ? preview.size() : lib.playlists.size();
             if (!preview.empty()) {
@@ -999,7 +1001,7 @@ namespace lyren {
             } else if (!lib.playlists_loaded && lib.error.empty()) {
                 section_heading(ui, r.x, y, col_w, lyren::tr("Playlists"));
                 y += 38;
-                const float h = CardGrid::settled_height(col_w, static_cast<size_t>(CardGrid::columns(col_w, 150)), 150);
+                const float h = CardGrid::settled_height(col_w, static_cast<size_t>(CardGrid::columns(col_w, CardGrid::min_w)), CardGrid::min_w);
                 page_status(ui, {r.x, y, col_w, h}, true, "", false, Placeholder::cards);
                 y += h + 24;
                 drew_any = true;
@@ -1483,21 +1485,24 @@ namespace lyren {
         }
         float y = r.y;
         std::optional<Card> picked;
+        bool picked_play = false;
         auto shelf = [&](std::string_view key, std::string_view title, std::span<const Card> cards) {
             if (cards.empty()) {
                 return;
             }
             section_heading(ui, r.x, y, r.w, title, int_text(static_cast<int64_t>(cards.size())));
             y += 42;
-            if (const int i = card_grid(ui, {r.x, y, r.w, 0}, ui.id(key), cards, false, since); i >= 0) {
+            bool play = false;
+            if (const int i = card_grid(ui, {r.x, y, r.w, 0}, ui.id(key), cards, false, since, &play); i >= 0) {
                 picked = cards[static_cast<size_t>(i)];
+                picked_play = play;
             }
             y += CardGrid::settled_height(r.w, cards.size()) + 32;
         };
         shelf("made", lyren::tr("Created playlists"), made);
         shelf("saved", lyren::tr("Saved playlists"), saved);
         if (picked) {
-            browser_.open(*picked);
+            picked_play ? shell_.pages.play_card(*picked) : browser_.open(*picked);
         }
         return y - r.y;
     }
@@ -1548,10 +1553,12 @@ namespace lyren {
             return top - r.y + room.h;
         }
         const double since = std::max(page->section_since, res.since);
-        if (const int i = card_grid(ui, {r.x, top, r.w, 0}, ui.id(artists ? "profile-artists" : "profile-albums"), res.cards, artists, since); i >= 0) {
-            browser_.open(res.cards[static_cast<size_t>(i)]);
+        bool play = false;
+        if (const int i = card_grid(ui, {r.x, top, r.w, 0}, ui.id(artists ? "profile-artists" : "profile-albums"), res.cards, artists, since, &play); i >= 0) {
+            const Card &chosen = res.cards[static_cast<size_t>(i)];
+            play ? shell_.pages.play_card(chosen) : browser_.open(chosen);
         }
-        return top - r.y + CardGrid::settled_height(r.w, res.cards.size(), artists ? 130.f : 150.f) + 8;
+        return top - r.y + CardGrid::settled_height(r.w, res.cards.size(), artists ? CardGrid::round_min_w : CardGrid::min_w) + 8;
     }
 
     float ProfileView::people(ui::Ui &ui, Rect r, const Listener &page, bool self) {

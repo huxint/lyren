@@ -246,6 +246,7 @@ namespace lyren {
             return peek_built_in(page, active_);
         }
         std::shared_ptr<TrackList> built_in(Page page, const SourceKey &source, bool create = true);
+        std::shared_ptr<TrackList> cached_list(const Card &card, Page page, bool create = false);
         Task<void> load_list(std::shared_ptr<TrackList> list, Page page, Card card, bool background = false, bool prefetch = true);
         void reload_list();
         // Asks again for an artist whose page did not load.
@@ -341,7 +342,6 @@ namespace lyren {
         }
         static void trim_history(std::vector<Route> &stack);
         void refresh_clock();
-        std::shared_ptr<TrackList> cached_list(const Card &card, Page page, bool create);
         std::shared_ptr<Artist> cached_artist(const Card &card);
         void enter(Route route, int direction, bool history_step = false);
         Task<void> warm_catalog(SourceKey source);

@@ -112,11 +112,6 @@ void main() {
             o = dither(mix(p.color, p.color2, clamp(local.y / p.rect.w + 0.5, 0.0, 1.0)) * cov, cov);
         } else if ((p.info.z & FLAG_HGRADIENT) != 0u) {
             o = dither(mix(p.color, p.color2, clamp(local.x / p.rect.z + 0.5, 0.0, 1.0)) * cov, cov);
-        } else if ((p.info.z & FLAG_RADIAL) != 0u) {
-            vec2 ctr = p.rect.xy + p.rect.zw * p.params.xy;
-            float t = clamp(length(v_pos - ctr) / max(p.params.z, 1.0), 0.0, 1.0);
-            float w = 1.0 - t * t * (3.0 - 2.0 * t);
-            o = dither(mix(p.color2, p.color, w) * cov, cov);
         } else if ((p.info.z & FLAG_SHIMMER) != 0u) {
             float t = 1.0 - clamp(abs(dot(v_pos, p.params.xy) - p.params.z), 0.0, 1.0);
             float sheen = t * t * t * (t * (6.0 * t - 15.0) + 10.0);
@@ -204,14 +199,16 @@ void main() {
         }
     }
     if (p.info.w != 0u) {
-        float ft = float(p.info.w & 0xffffu);
-        float fb = float(p.info.w >> 16u);
+        float ft = float(p.info.w & 0xffu);
+        float fb = float((p.info.w >> 16u) & 0xffu);
         float mask = 1.0;
         if (ft > 0.0) {
-            mask *= smoothstep(p.clip.y, p.clip.y + ft, v_pos.y);
+            float ot = float((p.info.w >> 8u) & 0xffu);
+            mask *= smoothstep(0.0, ft, v_pos.y - (p.clip.y - ot));
         }
         if (fb > 0.0) {
-            mask *= smoothstep(p.clip.w, p.clip.w - fb, v_pos.y);
+            float ob = float(p.info.w >> 24u);
+            mask *= smoothstep(0.0, fb, (p.clip.w + ob) - v_pos.y);
         }
         o *= mask;
     }

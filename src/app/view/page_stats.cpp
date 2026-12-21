@@ -193,7 +193,7 @@ namespace lyren {
             const Rect hero_card{body.x, y + (1.f - hero_in) * 10.f, body.w, hero_h};
             {
                 Fade hero_fade(p, hero_in);
-                p.rect(hero_card, t.card_bg(), t.radius_l(), t.surface_edge(1.f), 1.f);
+                p.rect(hero_card, t.card_bg(), t.radius_l());
                 ui.push_clip(hero_card);
 
                 const Rect dial_area =

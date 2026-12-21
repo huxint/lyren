@@ -71,7 +71,6 @@ namespace lyren {
         int card_index = 0;
         float card_dy = 0;
         float extra_dy = 0;
-        float card_top = 0;
 
         bool visible(Rect rr) const {
             const Rect clip = ui.clip();
@@ -89,19 +88,10 @@ namespace lyren {
                 card_dy = (1 - c_in) * 8;
             }
             const Rect rr{x, y + card_dy + extra_dy, w, h};
-            if (first) {
-                card_top = rr.y;
-            }
             if (visible(rr)) {
                 p.rect(rr, card_fill, {first ? radius : 0, first ? radius : 0, last ? radius : 0, last ? radius : 0});
                 if (!first) {
                     p.rect({x + 20, rr.y, w - 40, 1}, t.line(0.65f));
-                }
-            }
-            if (last) {
-                const Rect card{x, card_top, w, rr.bottom() - card_top};
-                if (visible(card)) {
-                    p.rect(card, {}, radius, t.surface_edge(1.f), 1.f);
                 }
             }
             y += h;

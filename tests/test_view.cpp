@@ -3748,8 +3748,11 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     REQUIRE_FALSE(scene.setting_changes.empty());
     CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "motion", "0.0"});
 
-    // 6. Direct card play triggers playback without leaving Recommend; track rows expose hover ellipsis and clickable artist/album links.
-    scene.service.on_tracks = [](Card) -> Task<Result<std::vector<Track>>> {
+    // 6. Direct card play populates Browser's cache and triggers playback without leaving Recommend (opening the card
+    // afterward reuses the cache with no second fetch); track rows expose hover ellipsis and clickable artist/album links.
+    int card_fetches = 0;
+    scene.service.on_tracks = [&card_fetches](Card) -> Task<Result<std::vector<Track>>> {
+        ++card_fetches;
         std::vector<Track> out;
         Track t0 = test::Service::song(0);
         t0.artist = "Solstice Duo";
@@ -3781,6 +3784,7 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     scene.click(*card_play, 1280, 800);
     scene.draw_dt(1280, 800, 1.0);
     CHECK(scene.shell.browser.route().page == Page::recommend);
+    CHECK(card_fetches == 1);
     REQUIRE(scene.shell.playback.queue().size() == 2);
     CHECK(scene.shell.playback.queue().front().id == "song-0");
 
@@ -3788,6 +3792,7 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     REQUIRE(scene.shell.browser.route().page == Page::playlist);
     scene.draw_dt(1280, 800, 0.01);
     scene.draw_dt(1280, 800, 1.0);
+    CHECK(card_fetches == 1);
     const auto *artist_run = scene.find("Solstice Duo");
     const auto *album_run = scene.find("Midnight Echoes");
     REQUIRE(artist_run != nullptr);

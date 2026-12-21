@@ -766,11 +766,11 @@ namespace lyren {
         }
         const bool show_more = !ordering && !picking && r.w >= 540.f;
         const float more_a = show_more ? hot : 0.f;
-        const float more_reserve = show_more ? 36.f * more_a : 0.f;
+        const float more_limit = show_more ? c.like.x - 36.f : c.like.x;
         const Rect art{c.title.x, r.y + (r.h - 40) / 2, 40, 40};
         cover(ui, art, track.cover, t.radius_s());
-        const float title_right_pad = c.album.w > 0 ? 8.f : 8.f + more_reserve;
-        const float tx = art.right() + 14, tw = std::max(0.f, c.title.right() - tx - title_right_pad);
+        const float tx = art.right() + 14;
+        const float tw = std::max(0.f, std::min(c.title.right() - 8.f, more_limit) - tx);
         const bool unplayable = track.entitlement == Entitlement::unplayable;
         const float row_dim = (unplayable && !on) ? 0.52f : 1.f;
         const auto title = t.style(type::body, t.text.mix(t.accent, on_k).with_alpha(row_dim), on ? text::medium : 0);
@@ -836,8 +836,9 @@ namespace lyren {
             sub_x += 15;
         }
         const float artist_lim = std::max(0.f, tx + tw - sub_x);
+        const bool row_input = pointed || hot > 0.01f || !ui.input().actions.empty();
         bool artist_clickable = false;
-        if (!picking && !ordering && !dragging_ && artist_lim > 4.f) {
+        if (row_input && !picking && !ordering && !dragging_ && artist_lim > 4.f) {
             for_each_track_artist(track, [&](std::string_view id, std::string_view) {
                 if (!id.empty()) {
                     artist_clickable = true;
@@ -845,7 +846,8 @@ namespace lyren {
             });
         }
         if (artist_clickable) {
-            const float artist_w = std::min(p.measure(track.artist, sub_style), artist_lim);
+            const auto &shaped_artist = p.shape(track.artist, sub_style);
+            const float artist_w = std::min(shaped_artist.width * sub_style.size, artist_lim);
             const Rect ar{sub_x, std::round(b2 - p.ascent(sub_style.size) - 1.f), artist_w, std::round(sub_style.size + 4.f)};
             const auto ait = ui.interact(artist_id, ar);
             if (ait.hovered) {
@@ -854,9 +856,9 @@ namespace lyren {
             const float ahot = ui.anim_zero(artist_id, ait.hovered ? 1.f : 0.f, pace::quick);
             auto ast = sub_style;
             ast.color = ast.color.mix(t.text.with_alpha(row_dim), ahot * 0.85f);
-            p.text(sub_x, b2, track.artist, ast, artist_lim);
-            if (ahot > 0.01f && artist_w > 0.f) {
-                p.rect({ar.x, std::round(b2 + 2.f), artist_w, 1.f}, ast.color.with_alpha(0.6f * ahot));
+            const float drawn_w = p.text_shaped(sub_x, b2, track.artist, shaped_artist, ast, artist_lim);
+            if (ahot > 0.01f && drawn_w > 0.f) {
+                p.rect({ar.x, std::round(b2 + 2.f), drawn_w, 1.f}, ast.color.with_alpha(0.6f * ahot));
             }
             if (ait.clicked) {
                 std::vector<ArtistRef> refs;
@@ -880,10 +882,11 @@ namespace lyren {
         if (c.album.w > 0) {
             if (const float album_a = smooth01((album_k - 0.15f) / 0.85f); album_a > 0.01f) {
                 Fade af(p, album_a);
-                const Rect alb_cell{c.album.x, c.album.y, std::max(0.f, c.album.w - more_reserve), c.album.h};
-                const auto alb_st = t.style(type::label, t.text_dim);
-                if (!picking && !ordering && !dragging_ && album_a >= 0.5f && !track.album.empty() && !track.album_id.empty() && alb_cell.w > 8.f) {
-                    const float alb_w = std::min(p.measure(track.album, alb_st), alb_cell.w);
+                const Rect alb_cell{c.album.x, c.album.y, std::max(0.f, std::min(c.album.right(), more_limit) - c.album.x), c.album.h};
+                const auto alb_st = t.style(type::label, t.text_dim.with_alpha(row_dim));
+                if (row_input && !picking && !ordering && !dragging_ && album_a >= 0.5f && !track.album.empty() && !track.album_id.empty() && alb_cell.w > 8.f) {
+                    const auto &shaped_album = p.shape(track.album, alb_st);
+                    const float alb_w = std::min(shaped_album.width * alb_st.size, alb_cell.w);
                     const float asc = p.ascent(alb_st.size), desc = p.descent(alb_st.size);
                     const float base_y = alb_cell.y + (alb_cell.h - asc - desc) * 0.5f + asc;
                     const Rect alr{alb_cell.x, std::round(base_y - asc - 2.f), alb_w, std::round(alb_st.size + 6.f)};
@@ -893,10 +896,10 @@ namespace lyren {
                     }
                     const float bhot = ui.anim_zero(album_id, bit.hovered ? 1.f : 0.f, pace::quick);
                     auto bst = alb_st;
-                    bst.color = bst.color.mix(t.text, bhot * 0.85f);
-                    ui.label(alb_cell, track.album, bst);
-                    if (bhot > 0.01f && alb_w > 0.f) {
-                        p.rect({alr.x, std::round(base_y + 2.f), alb_w, 1.f}, bst.color.with_alpha(0.6f * bhot));
+                    bst.color = bst.color.mix(t.text.with_alpha(row_dim), bhot * 0.85f);
+                    const float drawn_w = p.text_in_shaped(alb_cell, track.album, shaped_album, bst);
+                    if (bhot > 0.01f && drawn_w > 0.f) {
+                        p.rect({alr.x, std::round(base_y + 2.f), drawn_w, 1.f}, bst.color.with_alpha(0.6f * bhot));
                     }
                     if (bit.clicked) {
                         Card card{.kind = CardKind::album,

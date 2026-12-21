@@ -75,7 +75,7 @@ namespace lyren {
         }
         const auto [hot, down] = ui.feel(platform_id, picked);
         const Rect pill = selector.inset(down);
-        p.rect(pill, t.fill(1 + 0.85f * hot), t.round(pill.h), t.surface_edge(1.1f + 0.4f * hot), 1.f);
+        p.rect(pill, t.fill(1 + 0.85f * hot), t.round(pill.h));
         p.icon(platform(browser_.active()).logo, {pill.x + 9, pill.y + (pill.h - 16) / 2, 16, 16}, t.text_dim.mix(t.text, hot));
         ui.label({pill.x + 31, pill.y, platform_w + 1, pill.h}, active_short, name_style);
         p.icon("chevron-down", {pill.right() - 21, pill.y + (pill.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));

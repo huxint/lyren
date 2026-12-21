@@ -1539,31 +1539,32 @@ TEST_CASE("skeleton shimmer sweeps one shared light band across separate rects i
         CHECK(std::abs(logical_peak_s - px_a0) <= 3.0);
     }
 
-    // Radial gradient peaks at its focal center, decays smoothly with distance, and respects rounded corners;
-    // vertical clip-edge shader feathering smoothly attenuates top and bottom edges while keeping interior pixels opaque.
+    // Vertical clip-edge shader feathering smoothly attenuates top/bottom edges, preserves the exact parent ramp
+    // across nested clips inside a feather band, and culls feather flags from strictly interior primitives.
     auto px_rgba = [](const gfx::Readback &img, uint32_t x, uint32_t y) {
         const size_t i = (static_cast<size_t>(y) * img.w + x) * 4;
         return std::array<uint8_t, 4>{img.pixels()[i + 2], img.pixels()[i + 1], img.pixels()[i + 0], img.pixels()[i + 3]};
     };
     painter.begin(1.f, 0.f, 0.f);
-    painter.radial({20.f, 20.f, 200.f, 160.f}, {0.5f, 0.5f}, 100.f, {1.f, 0.4f, 0.2f, 1.f}, {0.f, 0.f, 0.f, 0.f}, 24.f);
-    const auto rad = g.renderer.render_offscreen(240, 200, painter.prims(), {0.f, 0.f, 0.f, 0.f});
-    REQUIRE(rad.data);
-    CHECK(px_rgba(rad, 120, 100)[3] >= 250);
-    CHECK(px_rgba(rad, 170, 100)[3] > 60);
-    CHECK(px_rgba(rad, 170, 100)[3] < 200);
-    CHECK(px_rgba(rad, 218, 178)[3] < 10);
-    CHECK(px_rgba(rad, 21, 21)[3] == 0);
-
-    painter.begin(1.f, 0.f, 0.f);
     painter.push_clip({20.f, 20.f, 160.f, 160.f}, 32.f, 32.f);
-    painter.rect({20.f, 20.f, 160.f, 160.f}, {1.f, 1.f, 1.f, 1.f});
+    painter.rect({20.f, 20.f, 70.f, 160.f}, {1.f, 1.f, 1.f, 1.f});
+    painter.rect({30.f, 70.f, 40.f, 40.f}, {1.f, 1.f, 1.f, 1.f}); // strictly interior: feather bits culled
+    painter.push_clip({100.f, 28.f, 70.f, 144.f});
+    painter.rect({100.f, 28.f, 70.f, 144.f}, {1.f, 1.f, 1.f, 1.f}); // nested inside top/bottom feather bands
     painter.pop_clip();
+    painter.pop_clip();
+    REQUIRE(painter.prims().size() == 3);
+    CHECK(painter.prims()[0].info[3] != 0u);
+    CHECK(painter.prims()[1].info[3] == 0u);
+    CHECK(painter.prims()[2].info[3] != 0u);
     const auto feath = g.renderer.render_offscreen(200, 200, painter.prims(), {0.f, 0.f, 0.f, 0.f});
     REQUIRE(feath.data);
-    CHECK(px_rgba(feath, 100, 24)[3] < px_rgba(feath, 100, 36)[3]);
-    CHECK(px_rgba(feath, 100, 36)[3] < px_rgba(feath, 100, 100)[3]);
-    CHECK(px_rgba(feath, 100, 100)[3] >= 250);
-    CHECK(px_rgba(feath, 100, 164)[3] < px_rgba(feath, 100, 100)[3]);
-    CHECK(px_rgba(feath, 100, 176)[3] < px_rgba(feath, 100, 164)[3]);
+    CHECK(px_rgba(feath, 55, 24)[3] < px_rgba(feath, 55, 36)[3]);
+    CHECK(px_rgba(feath, 55, 36)[3] < px_rgba(feath, 55, 100)[3]);
+    CHECK(px_rgba(feath, 55, 100)[3] >= 250);
+    CHECK(px_rgba(feath, 55, 164)[3] < px_rgba(feath, 55, 100)[3]);
+    CHECK(px_rgba(feath, 55, 176)[3] < px_rgba(feath, 55, 164)[3]);
+    // Nested clip inside the feather bands matches the un-nested outer ramp at identical y coordinates.
+    CHECK(std::abs(int(px_rgba(feath, 135, 36)[3]) - int(px_rgba(feath, 55, 36)[3])) <= 2);
+    CHECK(std::abs(int(px_rgba(feath, 135, 164)[3]) - int(px_rgba(feath, 55, 164)[3])) <= 2);
 }

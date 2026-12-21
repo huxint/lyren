@@ -79,7 +79,6 @@ namespace lyren::ui {
         void rect(Rect r, Color fill, const std::array<float, 4> &radii);
         void gradient(Rect r, Color top, Color bottom, float radius = 0, float angle = 0);
         void hgradient(Rect r, Color left, Color right, float radius = 0);
-        void radial(Rect r, std::pair<float, float> center_norm, float falloff_radius, Color inner, Color outer, float corner_radius = 0);
         void shimmer(Rect r, Color base, Color highlight, float radius, Shimmer band);
         void shadow(Rect r, float radius, float blur, Color color, bool cutout = false, std::optional<Rect> hole = std::nullopt, float angle = 0);
         void icon(std::string_view name, Rect r, Color color);
@@ -192,6 +191,9 @@ namespace lyren::ui {
         bool clipped_out(float x0, float y0, float x1, float y1, float pad = 1.f) const;
         bool clipped_out_rotated(float x0, float y0, float x1, float y1, float angle, float pad = 1.f) const;
         gfx::Prim &emit(gfx::Kind kind, float x0, float y0, float x1, float y1);
+        uint32_t clip_feather(float min_y, float max_y) const;
+        uint32_t clip_feather_rotated(float x0, float y0, float x1, float y1, float angle, float pad = 1.f) const;
+        void sync_feather_bounds();
         void emit_gradient(Rect r, Color a, Color b, float radius, uint32_t flag, float angle = 0);
         gfx::Prim &emit_zoomed(gfx::Kind kind, float x0, float y0, float w, float h);
         float snap(float v) const;
@@ -205,6 +207,7 @@ namespace lyren::ui {
         text::Fonts &fonts_;
         std::array<float, 4> clip_{};
         uint32_t feather_ = 0;
+        float feather_top_end_ = -1e9f, feather_bot_start_ = 1e9f;
         float scale_ = 1, ox_ = 0, oy_ = 0, alpha_ = 1;
         float zoom_ = 1, zx_ = 0, zy_ = 0; // zx_, zy_ in buffer pixels
         bool deferring_ = false;

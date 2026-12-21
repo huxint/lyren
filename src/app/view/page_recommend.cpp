@@ -17,9 +17,9 @@ namespace lyren {
     using namespace pages_detail;
 
     namespace {
-        // Unified tonal Bento card surface using Theme::card_bg + subtle 1px hairline.
+        // Shared borderless tonal Bento card surface using Theme::card_bg — zero box outlines or drop shadows.
         void draw_bento_surface(ui::Painter &p, const ui::Theme &t, Rect card, float radius, float hot) {
-            p.rect(card, t.card_bg(hot), radius, t.surface_edge(1.f + 0.35f * hot), 1.f);
+            p.rect(card, t.card_bg(hot), radius);
         }
 
         // Tactile pressed vinyl disc with fine concentric grooves, opposing lacquer specular arcs, and center label.
@@ -599,7 +599,7 @@ namespace lyren {
             draw_waveform_bars(p, {rcx + 26.f * sc, rcy - 10.f * sc, 28.f * sc, 20.f * sc}, wave_h, 1.8f, 2.2f * sc, t.text_dim.with_alpha(0.36f + 0.18f * hot));
 
             constexpr float sector = 0.78f;
-            const float gain = (t.dark ? 1.35f : 1.35f) * (1.f + 0.35f * hot);
+            const float gain = 1.35f * (1.f + 0.35f * hot);
             for (int b = 0; b < 7; ++b) {
                 const float r_out = (22.f + static_cast<float>(b) * 5.2f) * sc;
                 const float radial_fade = 1.f - static_cast<float>(b) * 0.10f;

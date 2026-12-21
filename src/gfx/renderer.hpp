@@ -23,8 +23,7 @@ namespace lyren::gfx {
         flag_gradient = 1,
         flag_cutout = 2,
         flag_hgradient = 4,
-        flag_shimmer = 8,
-        flag_radial = 16
+        flag_shimmer = 8
     };
 
     // One instanced quad; layout matches shaders/prim.glsl. Coordinates are buffer pixels, colours premultiplied.
@@ -33,7 +32,7 @@ namespace lyren::gfx {
         std::array<float, 4> rect;
         std::array<float, 4> clip;
         std::array<float, 4> uv;      // texture coordinates; wave: x played width
-        std::array<uint32_t, 4> info; // kind, texture, flags, clip feather (low16 top px, high16 bottom px)
+        std::array<uint32_t, 4> info; // kind, texture, flags, clip feather (bytes: ft, ot, fb, ob in buffer px)
         std::array<float, 4> color;
         std::array<float, 4> color2;
         std::array<float, 4> radii; // wave: the pluck, as its position from the left, its height and its width

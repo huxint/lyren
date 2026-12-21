@@ -264,11 +264,22 @@ namespace lyren {
         }
     }
 
+    bool Pages::is_card_loading(const Card &card) const {
+        if (!card_loading_) {
+            return false;
+        }
+        const auto &p = *card_loading_;
+        return p.source == card.source && p.instance == card.instance && p.kind == card.kind && p.id == card.id && playback_.queue_version() == p.queue_version &&
+               library_.shelf(card.source, card.instance).account_gen == p.account_gen;
+    }
+
     void Pages::play_card(const Card &card) {
         if (LocalPlaylists::is_local_playlist(card)) {
             auto tracks = local_playlists_.tracks(card.id);
             if (!tracks.empty()) {
                 playback_.play_all(tracks, false);
+            } else {
+                env_.notify(std::string(lyren::tr("No songs here yet")), "music");
             }
             return;
         }
@@ -277,19 +288,38 @@ namespace lyren {
             return;
         }
         const Page target = card.kind == CardKind::album ? Page::album : Page::playlist;
+        auto list = browser_.cached_list(card, target, true);
+        if (!list) {
+            return;
+        }
+        if (list->loaded && !list->stale && !list->tracks.empty()) {
+            card_loading_.reset();
+            playback_.play_all(list->tracks, false);
+            return;
+        }
         const uint64_t gen = ++card_play_gen_;
-        auto list = std::make_shared<Browser::TrackList>();
-        spawn([](Pages *self, std::weak_ptr<LoopGate> gate, std::shared_ptr<Browser::TrackList> list, Page page, Card c, uint64_t gen) -> Task<void> {
-            co_await self->browser_.load_list(list, page, std::move(c), false, false);
+        const uint64_t qv = playback_.queue_version();
+        const uint64_t agen = library_.shelf(card.source, card.instance).account_gen;
+        card_loading_ = CardPending{card.source, card.instance, card.kind, card.id, qv, agen};
+        env_.redraw();
+        spawn([](Pages *self, std::weak_ptr<LoopGate> gate, std::shared_ptr<Browser::TrackList> list, Page page, Card c, uint64_t gen, uint64_t qv, uint64_t agen) -> Task<void> {
+            co_await self->browser_.load_list(list, page, c, false, false);
             if (gate.expired() || gen != self->card_play_gen_) {
+                co_return;
+            }
+            self->card_loading_.reset();
+            if (qv != self->playback_.queue_version() || agen != self->library_.shelf(c.source, c.instance).account_gen) {
+                self->env_.redraw();
                 co_return;
             }
             if (!list->tracks.empty()) {
                 self->playback_.play_all(list->tracks, false);
             } else if (!list->error.empty()) {
                 self->env_.notify(lyren::trf("Playback failed: {}", lyren::tr(list->error)), "triangle-alert", true);
+            } else {
+                self->env_.notify(std::string(lyren::tr("No songs here yet")), "music");
             }
-        }(this, cache_gate_, std::move(list), target, card, gen));
+        }(this, cache_gate_, std::move(list), target, card, gen, qv, agen));
     }
 
     void Pages::open_grid_card(ui::Ui &ui, Rect grid_r, ui::Id id, std::span<const Card> cards, int index, bool round, bool play) {
