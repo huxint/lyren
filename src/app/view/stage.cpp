@@ -224,6 +224,65 @@ namespace lyren {
         ui.open_menu(anchor.x, anchor.y - 6, std::move(menu));
     }
 
+    void Stage::warm_covers(uint32_t warm_px, bool include_cur) {
+        const Track *track = playback_.current();
+        if (!track) {
+            return;
+        }
+        const Track *next = playback_.peek_next();
+        const Track *prev = playback_.peek_previous();
+        const std::string_view cur_cov = track->cover;
+        const std::string_view next_cov = next && next->cover != cur_cov ? std::string_view(next->cover) : std::string_view{};
+        const std::string_view prev_cov = prev && prev->cover != cur_cov && prev->cover != next_cov ? std::string_view(prev->cover) : std::string_view{};
+        const uint64_t evict_gen = images_.evict_gen();
+        if (warmed_px_ != warm_px || warmed_evict_ != evict_gen || warmed_cur_ != cur_cov || warmed_next_ != next_cov || warmed_prev_ != prev_cov) {
+            warmed_px_ = warm_px;
+            warmed_evict_ = evict_gen;
+            warmed_cur_.assign(cur_cov);
+            warmed_next_.assign(next_cov);
+            warmed_prev_.assign(prev_cov);
+            auto warm = [&](std::string_view url) {
+                if (url.empty()) {
+                    return;
+                }
+                images_.prefetch(url, warm_px, false, true);
+                images_.prefetch(url, 128, true, true);
+            };
+            if (include_cur) {
+                warm(cur_cov);
+            }
+            warm(next_cov);
+            warm(prev_cov);
+        } else {
+            auto keep = [&](std::string_view url) {
+                if (url.empty()) {
+                    return;
+                }
+                images_.touch(url, warm_px);
+                images_.touch(url, 128, true);
+            };
+            if (include_cur) {
+                keep(cur_cov);
+            }
+            keep(next_cov);
+            keep(prev_cov);
+        }
+    }
+
+    void Stage::warm_adjacent() {
+        const uint32_t px = warmed_px_ ? warmed_px_ : static_cast<uint32_t>(Images::tier(420.f * images_.scale()));
+        warm_covers(px, true);
+    }
+
+    void Stage::warm_cover(std::string_view url) {
+        if (url.empty()) {
+            return;
+        }
+        const uint32_t px = warmed_px_ ? warmed_px_ : static_cast<uint32_t>(Images::tier(420.f * images_.scale()));
+        images_.prefetch(url, px, false, true);
+        images_.prefetch(url, 128, true, true);
+    }
+
     float Stage::fit(ui::Ui &ui, Rect &page) {
         // The slack keeps resizing near the breakpoint from flipping the layout back and forth.
         if (page.w >= 912) {
@@ -296,6 +355,7 @@ namespace lyren {
         // On the stage the text sits under a large cover and beside a small one; it goes round the cover's corner
         // while the cover is small.
         Layout large = layout(page, true, fs_k_);
+        const float large_cover_w = large.cover.w;
         const Layout stacked = layout(page, false, fs_k_);
         const Rect narrow_body = page.inset(24, 16);
         const float presence = t.motion > 0 ? ui.spring(ui.id("cover-presence"), playback_.playing() ? 1.f : 0.f, 520) : 1.f;
@@ -339,7 +399,7 @@ namespace lyren {
 
         // The thumbnail stays through the move; the stage's larger picture fades in over it once it has loaded.
         const float change = ui.progress(playback_.changed_at(), 520);
-        const int preview_px = Images::tier(small.w * p.scale()), sharp_px = Images::tier((wide_ ? std::max(420.f, large.cover.w) : stacked.cover.w) * p.scale());
+        const int preview_px = Images::tier(small.w * p.scale()), sharp_px = Images::tier((wide_ ? std::max(420.f, large_cover_w) : stacked.cover.w) * p.scale());
         struct Artwork {
             const Images::Entry *sharp, *preview;
             float sharp_alpha, preview_alpha;
@@ -384,31 +444,9 @@ namespace lyren {
         }
         p.rect(cover, {}, radius, t.surface_edge(0.9f).mix(white.with_alpha(0.10f), depth), 1);
 
-        // Pre-cache current (for opening the stage) plus next/previous large covers and blurred backdrops only when
-        // the track or target resolution changes, so resting frames do not pin 6 large textures in VRAM indefinitely.
-        const uint32_t warm_px = static_cast<uint32_t>(std::max(sharp_px, preview_px));
-        const Track *next = playback_.peek_next();
-        const Track *prev = playback_.peek_previous();
-        const std::string_view next_cov = next && next->cover != track->cover ? std::string_view(next->cover) : std::string_view{};
-        const std::string_view prev_cov = prev && prev->cover != track->cover && prev->cover != next_cov ? std::string_view(prev->cover) : std::string_view{};
-        if (warmed_px_ != warm_px || warmed_cur_ != track->cover || warmed_next_ != next_cov || warmed_prev_ != prev_cov) {
-            warmed_px_ = warm_px;
-            warmed_cur_ = track->cover;
-            warmed_next_ = std::string(next_cov);
-            warmed_prev_ = std::string(prev_cov);
-            auto warm_cover = [&](std::string_view url) {
-                if (url.empty()) {
-                    return;
-                }
-                images_.prefetch(url, warm_px);
-                images_.prefetch(url, 128, true);
-            };
-            if (np == 0) {
-                warm_cover(track->cover);
-            }
-            warm_cover(next_cov);
-            warm_cover(prev_cov);
-        }
+        // Pre-cache current (for opening the stage) plus next/previous large covers and blurred backdrops, and touch
+        // them on active frames so browsing other pages does not evict the upcoming track before it plays.
+        warm_covers(static_cast<uint32_t>(std::max(sharp_px, preview_px)), np == 0);
 
         // While it moves, the text is scaled from glyphs at the stage's sizes instead of being rasterized at a new
         // size every frame. A line that does not fit fades out softly inside its clipped bounds so nothing ever

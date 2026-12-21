@@ -2280,16 +2280,88 @@ TEST_CASE("appearance settings switch schemes by polarity and open interactive f
         CHECK(scene.setting_changes.back() == Change{"theme.fonts", "numeric", "\"\""});
     }
 
-    SUBCASE("stage pre-caches next and previous large covers while playing") {
-        std::vector<Track> queue{test::Service::song(0), test::Service::song(1), test::Service::song(2)};
-        queue[0].cover = "https://example.invalid/stage-0.jpg";
-        queue[1].cover = "https://example.invalid/stage-1.jpg";
-        queue[2].cover = "https://example.invalid/stage-2.jpg";
-        Scene scene({.dark = true, .queue = queue, .current = 1});
+    SUBCASE("stage pre-caches next and previous large covers, survives browsing eviction, and re-warms after trim or full budget") {
+        static constexpr uint8_t webp_bytes[]{
+#embed "data/cover.webp"
+        };
+        test::TempDir dir;
+        auto write_cover = [&](std::string_view name) {
+            const auto path = dir.path / name;
+            std::ofstream out(path, std::ios::binary);
+            out.write(reinterpret_cast<const char *>(webp_bytes), sizeof(webp_bytes));
+            return path.string();
+        };
+        std::vector<Track> queue{test::Service::song(0), test::Service::song(1), test::Service::song(2), test::Service::song(3)};
+        for (size_t i = 0; i < queue.size(); ++i) {
+            queue[i].cover = write_cover(std::format("cover-{}.webp", i));
+        }
+
+        Scene scene({.signed_in = false, .dark = true, .queue = queue, .current = 1});
         scene.shell.stage.show(true);
         scene.draw(1180, 760);
-        // Each 512x512 cover reserves 1 MiB plus its 48x48 blurred backdrop; all three tracks (current, next, prev) are queued.
+        // Each 512x512 cover reserves 1 MiB plus its 64x64 blurred backdrop; all three tracks (current, next, prev) are queued.
         CHECK(scene.shell.images.bytes() >= 3u * 512u * 512u * 4u);
+        REQUIRE(scene.wait_until([&] {
+            return scene.shell.images.bytes() < 512u * 512u * 4u;
+        }));
+        // Off-screen preloaded cover is ready immediately (no 240ms fade-in over a blurry thumbnail).
+        {
+            const auto hit = scene.shell.images.cover(queue[2].cover, 512);
+            CHECK(hit.image.ready);
+            CHECK_FALSE(hit.loading);
+            CHECK(hit.image.ready_at <= scene.now - 1.0);
+        }
+
+        // Flood VRAM past the 24 MiB budget with unrelated covers while browsing; Stage keeps next-track art alive.
+        scene.shell.stage.show(false);
+        const gfx::Image big{1024, 1024, std::vector<uint8_t>(1024u * 1024u * 4u, 180)};
+        for (int i = 0; i < 7; ++i) {
+            scene.shell.images.put(std::format("https://example.invalid/browse-{}.jpg", i), 1024, big);
+        }
+        scene.draw(1180, 760);
+        scene.draw(1180, 760);
+        CHECK(scene.shell.images.bytes() <= (24u << 20));
+        {
+            const auto kept = scene.shell.images.cover(queue[2].cover, 512);
+            CHECK(kept.image.ready);
+            CHECK_FALSE(kept.loading);
+        }
+
+        // Trimming VRAM while hidden to tray evicts cached textures; the next frame re-warms adjacent covers.
+        const uint64_t before_trim = scene.shell.images.evict_gen();
+        scene.shell.images.trim_to(1);
+        CHECK(scene.shell.images.evict_gen() > before_trim);
+        CHECK(scene.shell.images.bytes() == 0);
+        scene.draw(1180, 760);
+        CHECK(scene.shell.images.bytes() >= 3u * 512u * 512u * 4u);
+        REQUIRE(scene.wait_until([&] {
+            return scene.shell.images.bytes() < 512u * 512u * 4u;
+        }));
+        {
+            const auto rewarmed = scene.shell.images.cover(queue[2].cover, 512);
+            CHECK(rewarmed.image.ready);
+            CHECK_FALSE(rewarmed.loading);
+        }
+
+        // Even when VRAM sits right at the 24 MiB budget, queueing a new next track urgently preloads it instead of dropping it.
+        for (int i = 0; i < 6; ++i) {
+            scene.shell.images.put(std::format("https://example.invalid/full-{}.jpg", i), 1024, big);
+        }
+        scene.draw(1180, 760);
+        const size_t full_bytes = scene.shell.images.bytes();
+        REQUIRE(full_bytes >= (24u << 20));
+        scene.shell.playback.play_next(std::span{&queue[3], 1});
+        CHECK(scene.shell.images.bytes() >= full_bytes + 512u * 512u * 4u);
+        scene.draw(1180, 760);
+        const size_t after_evict = scene.shell.images.bytes();
+        CHECK(after_evict <= (24u << 20));
+        REQUIRE(scene.wait_until([&] {
+            return scene.shell.images.bytes() + 512u * 512u * 2u < after_evict;
+        }));
+        const auto next3 = scene.shell.images.cover(queue[3].cover, 512);
+        CHECK(next3.image.ready);
+        CHECK_FALSE(next3.loading);
+        CHECK(next3.image.ready_at <= scene.now - 1.0);
     }
 
     SUBCASE("clearing queue resets cover accent instead of leaking previous track") {

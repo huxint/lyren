@@ -53,8 +53,14 @@ namespace lyren {
         const Entry &get(std::string_view url, uint32_t px, bool blurred = false);
         // A whole picture, not cropped, about px on its longer side (a tier, like covers).
         const Entry &picture(std::string_view url, uint32_t px);
-        // Best effort: queued pixels and entries must fit the cache budget.
-        void prefetch(std::string_view url, uint32_t px, bool blurred = false);
+        // Best effort unless urgent: urgent playback-adjacent covers jump ahead of bulk preloads and evict stale LRU entries.
+        void prefetch(std::string_view url, uint32_t px, bool blurred = false, bool urgent = false);
+        // Marks an existing cached/queued entry as active this frame so normal LRU eviction keeps it ahead of scrolled-off art.
+        void touch(std::string_view url, uint32_t px, bool blurred = false);
+        // Increments when idle/background eviction or a full clear removes entries from VRAM.
+        uint64_t evict_gen() const {
+            return evict_gen_;
+        }
         struct Lookup {
             const Entry &image; // may be a thumbnail while the requested size loads
             bool loading;
@@ -92,6 +98,7 @@ namespace lyren {
         enum class Priority : uint8_t {
             none,
             background,
+            warm,
             foreground
         };
         struct Cached : Entry {
@@ -101,6 +108,7 @@ namespace lyren {
             Priority queued = Priority::none;
             uint8_t retries = 0; // quick retries spent on dropped connections and server errors
             bool plain_http = false;
+            bool seen_foreground = false;
         };
         struct Loader;
         Cached &request(CacheKey::View key, Priority priority);
@@ -114,16 +122,16 @@ namespace lyren {
         void prune_disk_cache();
         void clear_disk_cache();
         void record_disk_file(const std::string &hash, uint32_t size);
-        void start_disk_load(CacheKey key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash, std::filesystem::path path);
-        void on_disk_miss(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash);
-        void start_http_load(Cached &e, CacheKey key, uint64_t ticket, bool background, bool upgraded, std::string url, std::string hash);
+        void start_disk_load(CacheKey key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash, std::filesystem::path path);
+        void on_disk_miss(CacheKey::View key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash);
+        void start_http_load(Cached &e, CacheKey key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash);
         void pump();
         void schedule_evict();
         void evict(bool idle_timer, size_t target_bytes = 0);
         size_t budget() const;
         void mark_tier(std::string_view url, uint32_t extra, bool present);
         // transient: the download failed in the network or on the server, not in the image itself.
-        void complete(CacheKey::View key, uint64_t ticket, bool background, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const gfx::Palette &palette,
+        void complete(CacheKey::View key, uint64_t ticket, Priority priority, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const gfx::Palette &palette,
                       const std::string &error, bool transient);
         void start_rgba_http(uint64_t id, std::string req_url, uint32_t px, bool upgraded);
         void complete_rgba(uint64_t id, gfx::Image image);
@@ -150,6 +158,7 @@ namespace lyren {
         uint64_t ticket_ = 0;
         uint64_t frame_ = 1;
         uint64_t touch_ = 0;
+        uint64_t evict_gen_ = 0;
         size_t bytes_ = 0;
         float scale_ = 1.f;
         std::string_view last_completed_;

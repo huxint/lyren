@@ -298,6 +298,10 @@ namespace lyren {
                                               window_->set_fullscreen(on);
                                           }
                                       },
+                                  .visible =
+                                      [this] {
+                                          return window_ != nullptr;
+                                      },
                                   .show =
                                       [this] {
                                           show_window("", lyrics_ ? lyrics_->surface() : nullptr);

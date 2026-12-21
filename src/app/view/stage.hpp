@@ -63,6 +63,10 @@ namespace lyren {
         // The cover, title, artist and heart of the current song, which move between the player (np 0) and the stage
         // (np 1). strip: the player's.
         void art(ui::Ui &ui, ui::Rect strip, ui::Rect page, float np, float wide);
+        // Pre-caches current/next/previous stage covers (e.g. after an occluded track change).
+        void warm_adjacent();
+        // Pre-caches one upcoming cover and its blurred backdrop at the active stage resolution.
+        void warm_cover(std::string_view url);
         // The player's cover in buffer pixels, the size the accent is taken from.
         float cover_px() const {
             return cover_px_;
@@ -97,6 +101,7 @@ namespace lyren {
 
         // centered: 0 lines start at the left, 1 they are centred. wrap_w: settled column width for lyric wrapping.
         void lyrics(ui::Ui &ui, ui::Rect r, float centered, float wrap_w, float stage_k);
+        void warm_covers(uint32_t warm_px, bool include_cur);
         void update_chrome(ui::Ui &ui, ui::Rect strip, float up);
         void show_audio_info(ui::Ui &ui);
         void show_lyric_card(ui::Ui &ui);
@@ -134,6 +139,7 @@ namespace lyren {
         float cover_px_ = 64;
         std::string warmed_cur_, warmed_next_, warmed_prev_;
         uint32_t warmed_px_ = 0;
+        uint64_t warmed_evict_ = 0;
         std::string audio_label_;
         std::vector<Block> layout_;
         std::vector<ScrollRun> scrolls_;

@@ -46,6 +46,7 @@ namespace lyren {
 
     struct WindowActions {
         std::move_only_function<void(bool)> set_fullscreen;
+        std::move_only_function<bool() const> visible;
         std::move_only_function<void()> show;
         std::move_only_function<void()> close;
         std::move_only_function<void()> quit;

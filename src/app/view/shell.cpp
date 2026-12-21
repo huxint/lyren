@@ -96,8 +96,15 @@ namespace lyren {
             if (!playback.current()) {
                 accent_hue_ = -2;
                 accent_to_ = {};
+            } else if (!window.visible || window.visible()) {
+                stage.warm_adjacent();
             }
             changed();
+        };
+        playback.on_prefetch = [this](const Track &next) {
+            if (!window.visible || window.visible()) {
+                stage.warm_cover(next.cover);
+            }
         };
         playback.connect(library);
         playback.connect(pins);

@@ -1474,7 +1474,13 @@ namespace lyren {
         const auto wait = std::chrono::duration<double>(std::max(0.0, (duration - lead - player_.position()) / spd));
         prefetch_timer_ = env_.loop.after(std::chrono::duration_cast<Clock::duration>(wait), [this] {
             prefetch_timer_ = 0;
-            if (mode_ == Mode::one || radio_ || sleep_mode_ == SleepMode::after_track) {
+            if (mode_ == Mode::one || sleep_mode_ == SleepMode::after_track) {
+                return;
+            }
+            if (const Track *next = peek_next(); next && on_prefetch) {
+                on_prefetch(*next);
+            }
+            if (radio_) {
                 return;
             }
             prefetch_.gen = play_gen_;
