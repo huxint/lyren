@@ -447,10 +447,35 @@ namespace lyren {
             Fade fade(p, alpha);
             const float x = cap.x + dx, y = cap.y + dy, k = cap.sub / t.fs(type::lead);
             const bool likes = provider(song).capabilities.likes;
-            const float title_w = line(x, y, song.title, cap.title, t.fs(type::display), t.text, cap.w - (likes ? 40 : 0), f > 0.5f ? text::semibold : text::medium);
-            const float artist_w = line(x, y + cap.gap, song.artist, cap.sub, t.fs(type::lead), t.text_dim, cap.w - (likes ? 40.f * (1.f - f) : 0.f));
+            const bool stage_more = under > 0.5f && playback_.index() >= 0;
+            const float right_reserve = (likes ? 36.f : 0.f) + (stage_more ? 34.f * f : 0.f);
+            // Compact lossless/Hi-Res micro-badge in the player bar when space allows.
+            std::string_view bar_badge;
+            if (live && np < 0.1f) {
+                const std::string_view lvl = playback_.level();
+                const std::string_view codec = !player.codec().empty() ? player.codec() : std::string_view(stream_spec.format);
+                if (lvl == "hires" || lvl == "jymaster" || lvl == "sky" || lvl == "jyeffect" || stream_spec.bit_depth >= 24) {
+                    bar_badge = "Hi-Res";
+                } else if (lvl == "lossless" || ascii_lower(codec) == "flac") {
+                    bar_badge = "FLAC";
+                }
+            }
+            const auto bar_badge_st = t.style(type::micro - 1.f, t.accent, text::semibold);
+            const float bar_badge_w = !bar_badge.empty() ? std::ceil(p.measure(bar_badge, bar_badge_st)) + 10.f : 0.f;
+            const float title_max_w = std::max(0.f, cap.w - right_reserve);
+            const float title_w = line(x, y, song.title, cap.title, t.fs(type::display), t.text, title_max_w, f > 0.5f ? text::semibold : text::medium);
+            float title_row_w = title_w;
+            if (!bar_badge.empty() && title_w + 6.f + bar_badge_w <= title_max_w) {
+                const float badge_h = std::round(bar_badge_st.size * 1.4f);
+                const Rect br{x + title_w + 6.f, std::round(cap_center_y(y, cap.title) - badge_h * 0.5f), bar_badge_w, badge_h};
+                Fade bf(p, 1.f - np / 0.1f);
+                p.rect(br, t.accent.with_alpha(t.dark ? 0.18f : 0.12f), 4.f);
+                ui.label(br, bar_badge, bar_badge_st, Align::center);
+                title_row_w = title_w + 6.f + bar_badge_w;
+            }
+            const float artist_w = line(x, y + cap.gap, song.artist, cap.sub, t.fs(type::lead), t.text_dim, cap.w - (likes ? 36.f * (1.f - f) : 0.f));
             if (live) {
-                text_w = std::max(title_w, artist_w);
+                text_w = std::max(title_row_w, artist_w);
             }
             if (detail > 0 && under > 0 && !song.album.empty()) {
                 Fade more(p, detail * under);
@@ -482,52 +507,65 @@ namespace lyren {
                 if (const float spd = playback_.speed(); std::abs(spd - 1.f) > 1e-3f) {
                     append(small_format<16>("{:g}x", spd));
                 }
-                const float format_y = y + cap.gap + std::lerp(beside_fgap, 24.f * k, under);
+                const float format_y = y + cap.gap + std::lerp(beside_fgap, 28.f * k, under);
                 const float fs = std::lerp(beside_fmt_sz, t.fs(type::caption) * k, under);
-                const float est_w = std::min(p.measure(format, {.size = fs}), cap.w);
+                const float pad_l = std::lerp(13.f, 18.f, under), pad_r = std::lerp(7.f, 10.f, under);
+                const float pill_h = std::round(std::lerp(fs + 5.f, fs + 9.f, under));
+                const float max_txt_w = std::max(0.f, cap.w - pad_l - pad_r);
+                const float est_w = std::min(std::ceil(p.measure(format, {.size = fs})), max_txt_w);
+                const float pill_w = est_w > 0 ? std::min(cap.w, est_w + pad_l + pad_r) : 0.f;
+                const Rect pill{x, std::round(cap_center_y(format_y, fs) - pill_h * 0.5f), pill_w, pill_h};
                 float fhot = 0;
-                if (settled && np >= 1 && est_w > 0 && (!fullscreen_ || chrome_ > 0.01f)) {
+                if (settled && np >= 1 && pill_w > 0 && (!fullscreen_ || chrome_ > 0.01f)) {
                     const ui::Id fid = ui.id("stage-audio-info");
-                    const Rect fr{x, std::round(format_y - p.ascent(fs) - 2), est_w, std::round(fs + 6)};
-                    const auto fit = ui.interact(fid, fr);
+                    const auto fit = ui.interact(fid, pill);
                     fhot = ui.anim(fid, fit.hovered ? 1.f : 0.f, ui::pace::quick);
                     if (fit.hovered) {
                         ui.cursor = wl::Cursor::pointer;
                         if (!fit.held) {
-                            ui.tooltip(fid, fr, lyren::tr("Audio info"));
+                            ui.tooltip(fid, pill, lyren::tr("Audio info"));
                         }
                     }
                     if (fit.clicked) {
                         show_audio_info(ui);
                     }
                 }
-                const ui::Color ink = t.faint().mix(t.text.with_alpha(0.86f), fhot);
-                const float fw = line(x, format_y, format, fs, t.fs(type::caption), ink, cap.w);
-                if (fhot > 0.01f && fw > 0) {
-                    p.rect({x, std::round(format_y + 3), fw, 1}, ink.with_alpha(0.6f * fhot));
+                if (pill_w > 0) {
+                    p.rect(pill, t.fill(0.75f + 0.65f * fhot), pill.h * 0.5f, t.surface_edge(1.1f + 0.5f * fhot), 1.f);
+                    const float dot_d = std::lerp(4.f, 5.f, under);
+                    p.rect({pill.x + std::lerp(5.f, 7.f, under), pill.y + (pill.h - dot_d) * 0.5f, dot_d, dot_d}, t.accent.with_alpha(0.85f + 0.15f * fhot), dot_d * 0.5f);
                 }
+                const ui::Color ink = t.text_dim.mix(t.text, 0.25f + 0.75f * fhot);
+                line(x + pad_l, format_y, format, fs, t.fs(type::caption), ink, max_txt_w);
             }
-            // In the console the heart locks vertically onto the player bar's centreline and tracks the text block with
-            // a calm minimum anchor so short titles are neither stranded in wide windows nor cramped in narrow ones.
-            if (!likes || extras <= 0.01f) {
+            if (extras <= 0.01f) {
                 return;
             }
             Fade calm(p, extras);
-            const float heart_px = std::lerp(16.f, 20.f, f);
-            const float max_hx = std::max(0.f, cap.w - 32.f);
-            const float hx_console = cap.x + std::clamp(std::max(title_w, artist_w) + 12.f, std::min(116.f, max_hx), max_hx);
-            const float hx_stage = x + std::min(title_w + 6.f, max_hx);
-            const float hx = std::lerp(hx_console, hx_stage, f);
             const float hy = std::lerp(small.y + (small.h - 32) * 0.5f, cap_center_y(y, cap.title) - 16, f);
-            const Rect at{hx, hy, 32, 32};
-            if (live && settled && (!fullscreen_ || chrome_ > 0.01f)) {
-                heart(ui, ui.id("np-like"), at, song, heart_px);
-                return;
+            float stage_next_x = x + std::min(title_w + 6.f, std::max(0.f, cap.w - (stage_more ? 66.f : 32.f)));
+            if (likes) {
+                const float heart_px = std::lerp(16.f, 20.f, f);
+                const float max_hx_console = std::max(0.f, cap.w - 32.f);
+                const float hx_console = cap.x + std::min(std::max(title_row_w, artist_w) + 10.f, max_hx_console);
+                const float hx = std::lerp(hx_console, stage_next_x, f);
+                const Rect at{hx, hy, 32, 32};
+                if (live && settled && (!fullscreen_ || chrome_ > 0.01f)) {
+                    heart(ui, ui.id("np-like"), at, song, heart_px);
+                } else {
+                    const bool liked = library_.liked(song);
+                    p.set_zoom(heart_size(ui, song, heart_px) / 20, at.x + 16, at.y + 16);
+                    p.icon(liked ? "heart-fill" : "heart", ui::center(at, 20, 20), liked ? t.accent : t.text_dim);
+                    p.set_zoom(1);
+                }
+                stage_next_x = at.right() + 2.f;
             }
-            const bool liked = library_.liked(song);
-            p.set_zoom(heart_size(ui, song, heart_px) / 20, at.x + 16, at.y + 16);
-            p.icon(liked ? "heart-fill" : "heart", ui::center(at, 20, 20), liked ? t.accent : t.text_dim);
-            p.set_zoom(1);
+            if (live && settled && np >= 1 && stage_more && (!fullscreen_ || chrome_ > 0.01f)) {
+                const Rect more_r{std::min(stage_next_x, x + cap.w - 32.f), hy, 32, 32};
+                if (ui.icon_button(ui.id("stage-more"), more_r, "ellipsis", 18, false, lyren::tr("More"))) {
+                    shell_.tracks.menu(ui, more_r.x, more_r.bottom() + 6.f, playback_.queue(), playback_.index());
+                }
+            }
         };
         // A new song's text glides in along the skip direction as the old one leaves.
         const float dir = static_cast<float>(playback_.switch_dir());
@@ -1168,15 +1206,12 @@ namespace lyren {
         const float time_gutter = centered < 0.5f ? 52.f : 0.f;
         const bool idle_hidden = fullscreen_ && chrome_ <= 0.01f;
 
-        ui.push_clip({r.x - 12, r.y, r.w + 24 + time_gutter, r.h});
+        // Per-pixel GPU shader clip feathering dissolves lyrics smoothly across top and bottom edges without block popping.
+        const float fade_band = std::clamp(r.h * 0.16f, 24.f, 76.f);
+        ui.push_clip({r.x - 12, r.y, r.w + 24 + time_gutter, r.h}, fade_band, fade_band);
         ui.push_id(ui::sub_id(ui.id("lyrics"), layout_serial_));
 
         int shown = 0;
-        // Lines fade out gently towards the top and the bottom of the view.
-        const float fade_band = std::clamp(r.h * 0.24f, 24.f, 92.f);
-        auto edge = [&](float top, float h) {
-            return smooth01(std::min(top - r.y, r.bottom() - top - h) / fade_band);
-        };
         const float sel_mode = ui.anim(ui.id("lyric-sel-mode"), selecting_ ? 1.f : 0.f, ui::pace::steady);
         // Bound the visible range even while the runs move independently.
         const auto [lo, hi] = std::ranges::minmax_element(scrolls_, {}, [](const ScrollRun &run) {
@@ -1204,7 +1239,7 @@ namespace lyren {
                     for (int dot = 0; dot < 3; ++dot) {
                         const float fill = smooth01(done * 3 - static_cast<float>(dot)), size = d * s;
                         const float cx = x0 + (static_cast<float>(dot) * step) * s + (1 - s) * (w / 2 - d / 2) * centered;
-                        p.rect({cx - size / 2, cy - size / 2, size, size}, t.text.with_alpha((0.3f + 0.65f * fill) * show * edge(cy - dots_h / 2, dots_h)), size / 2);
+                        p.rect({cx - size / 2, cy - size / 2, size, size}, t.text.with_alpha((0.3f + 0.65f * fill) * show), size / 2);
                     }
                 }
             }
@@ -1243,16 +1278,13 @@ namespace lyren {
             const float scale = ui.spring(ui::sub_id(id, 2), selecting_ || sung ? 1 : 0.94f, 480);
             // Lines fade with their distance from the current one; immersive fullscreen narrows the light onto it.
             const float base = std::max(0.2f - 0.06f * fs_k_, 0.5f - 0.1f * fs_k_ - 0.06f * (distance - 1));
-            const float draw_top = top + (block.h - vis_h) * 0.5f;
-            const float loose_fade = smooth01(std::min(draw_top - r.y + 12.f, r.bottom() - draw_top - vis_h + 12.f) / 24.f);
-            const float row_fade = std::lerp(std::max(edge(draw_top, vis_h), on * loose_fade), loose_fade, sel_mode);
             const float normal_a = base + (1 - base) * on;
             const float select_a = std::lerp(0.46f + 0.24f * hot, 1.f, picked_k);
-            const float alpha = std::lerp(normal_a, select_a, sel_mode) * row_fade * in;
+            const float alpha = std::lerp(normal_a, select_a, sel_mode) * in;
             // A word-timed current line lights up as it is sung, and each word rises a little as it starts.
             const LyricLine &l = lines[i];
             const bool wipe = on > 0.01f && !l.words.empty();
-            const ui::Color unsung = t.text.with_alpha((base + (1 - base) * 0.25f * on) * row_fade * in);
+            const ui::Color unsung = t.text.with_alpha((base + (1 - base) * 0.25f * on) * in);
             if (sel_mode > 0.01f) {
                 if (const float fill_k = std::max(picked_k * (1.35f + 0.35f * hot), hot); fill_k > 0.01f) {
                     // Join contiguous selected lyric lines seamlessly without pinched inner corners or seam hairlines.
@@ -1336,8 +1368,8 @@ namespace lyren {
                 row(wrapped_[j], main, main_lh, t.text.with_alpha(alpha), wipe);
             }
             const float roma_pad = (block.end > block.roma_end && trans_k > 0.01f) ? 0.f : gap - 4.f;
-            aux_rows(block.main_end, block.roma_end, roma, roma_lh, 0.62f, roma_k, roma_pad);
-            aux_rows(block.roma_end, block.end, sub, sub_lh, 0.78f, trans_k, gap - 4.f);
+            aux_rows(block.main_end, block.roma_end, roma, roma_lh, std::lerp(0.58f, 0.68f, on), roma_k, roma_pad);
+            aux_rows(block.roma_end, block.end, sub, sub_lh, std::lerp(0.72f, 0.84f, on), trans_k, gap - 4.f);
             p.set_zoom(1);
             if (it.clicked && !cancel_sel) {
                 if (selecting_) {

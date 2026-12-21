@@ -38,7 +38,9 @@ namespace lyren {
         // The floating card dissolves seamlessly as the stage container takes over the window.
         const float card_a = 1 - smooth01(stage / 0.3f);
         if (card_a > 0.005f) {
-            p.rect(l.card, t.surface.with_alpha(card_a), t.radius_sheet());
+            const std::optional<Rect> hole = card_a >= 0.999f ? std::optional<Rect>(l.card.inset(t.radius_sheet() + 1.f)) : std::nullopt;
+            p.shadow({l.card.x, l.card.y + 2.f, l.card.w, l.card.h}, t.radius_sheet(), 12.f, t.floating_shadow().with_alpha(card_a), false, hole);
+            p.rect(l.card, t.surface.with_alpha(card_a), t.radius_sheet(), t.surface_edge(1.15f * card_a), 1.f);
         }
         if (chrome <= 0.005f) {
             return;
@@ -591,6 +593,11 @@ namespace lyren {
         leaving(1.f, [&](Rect at) {
             play_mode_button(ui, ui.id("mode"), at, 16);
         });
+        if (const float ly_sep = keep * std::clamp(aux_present, 0.f, 1.f); ly_sep > 0.01f) {
+            const float sep_slot = 10.f * ly_sep;
+            p.rect({std::round(x - sep_slot * 0.5f), std::round(cy - 7), 1, 14}, t.line(0.65f * ly_sep));
+            x -= sep_slot;
+        }
         if (aux_present > 0.01f) {
             // The lyrics' translation and romanization, on the stage only: a click steps through them, a right click picks.
             Fade appear(p, std::clamp(aux_present, 0.f, 1.f));

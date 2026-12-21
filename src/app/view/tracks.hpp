@@ -59,7 +59,8 @@ namespace lyren {
         void sync_view(ui::Id id, const std::vector<Track> &tracks);
         TrackView displayed_tracks(const std::vector<Track> &tracks);
         void remove_from_local_playlist(ui::Ui &ui, std::string id, std::span<const Track> targets, bool single);
-        void row(ui::Ui &ui, ui::Rect r, ui::Id row_key, TrackView tracks, int i, int display_i, std::optional<Track> &toggled_like, bool draggable, float album_k);
+        void row(ui::Ui &ui, ui::Rect r, ui::Id row_key, TrackView tracks, int i, int display_i, std::optional<Track> &toggled_like, std::move_only_function<void()> &deferred_nav,
+                 bool draggable, float album_k);
 
         ui::Id view_id_ = 0;
         const std::vector<Track> *view_source_ = nullptr;

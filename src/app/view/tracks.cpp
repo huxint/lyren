@@ -12,6 +12,7 @@
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
+#include "ui/reorder.hpp"
 
 namespace lyren {
 
@@ -569,7 +570,7 @@ namespace lyren {
             return false;
         }
 
-        float off = host ? host->offset : ui.begin_scroll(id, r, static_cast<float>(shown.size()) * track_row_h + 8);
+        float off = host ? host->offset : ui.begin_scroll(id, r, static_cast<float>(shown.size()) * track_row_h + 8, 12.f, 14.f);
         float rows_origin_y = host ? r.y : (r.y - off);
         const float vis_top = host ? (pin_head ? head.bottom() + 2.f : host->viewport.y + host->sticky_top) : r.y;
         const float vis_bottom = host ? host->viewport.bottom() : r.bottom();
@@ -612,24 +613,10 @@ namespace lyren {
         // Keep visual order continuous across both active dragging and the release frame before move_track_op commits.
         const int order_from = dragging_ ? drag_from_ : (move_track_op ? move_track_op->first : -1);
         const int order_to = dragging_ ? drag_to_ : (move_track_op ? move_track_op->second : -1);
-        auto source_of = [&](int slot) {
-            if (order_from < 0 || order_to < 0) {
-                return slot;
-            }
-            if (slot == order_to) {
-                return order_from;
-            }
-            if (order_from < order_to && slot >= order_from && slot < order_to) {
-                return slot + 1;
-            }
-            if (order_to < order_from && slot > order_to && slot <= order_from) {
-                return slot - 1;
-            }
-            return slot;
-        };
         // Rows glide to a new place when the list changes under them; a list that arrives anew or re-sorts starts in place.
         const double row_since = std::max(since, sort_since_);
         std::optional<Track> toggled_like;
+        std::move_only_function<void()> deferred_nav;
         std::inplace_vector<ui::Id, 64> seen_rows;
         auto unique_row_key = [&](const Track &track) {
             const ui::Id base = item_id(ui, track);
@@ -650,7 +637,7 @@ namespace lyren {
         ui.push_id(ui::sub_id(id, std::bit_cast<uint64_t>(row_since)));
         const bool animate_rows = dragging_ || ui.now < drag_settle_until_;
         for (int slot = first; slot <= last && slot < count; ++slot) {
-            const int i = source_of(slot);
+            const int i = ui::ReorderMath::source_index(slot, order_from, order_to);
             if (dragging_ && i == drag_from_) {
                 continue;
             }
@@ -662,12 +649,12 @@ namespace lyren {
             float x_off = 0.f;
             if (animate_rows) {
                 const float dist = dragging_ ? (target_y - drag_content_y) / track_row_h : 0.f;
-                const float y_resp = dragging_ ? std::clamp(180.f + 22.f * std::abs(dist), 180.f, 280.f) : pace::glide;
+                const float y_resp = dragging_ ? ui::ReorderMath::neighbor_response_s(dist) * 1000.f : pace::glide;
                 y = ui.spring(ui::sub_id(item_base, 0x70), target_y, y_resp);
-                const float x_wave = dragging_ ? 5.f * std::exp(-0.22f * dist * dist) : 0.f;
+                const float x_wave = dragging_ ? 5.f * ui::ReorderMath::neighbor_bell(dist) : 0.f;
                 x_off = ui.spring_zero(ui::sub_id(item_base, 0x71), x_wave, 180.f);
             }
-            row(ui, {r.x + x_off, rows_origin_y + y + (1 - in) * 12, r.w - x_off, track_row_h}, item_base, shown, i, slot, toggled_like, draggable, album_k);
+            row(ui, {r.x + x_off, rows_origin_y + y + (1 - in) * 12, r.w - x_off, track_row_h}, item_base, shown, i, slot, toggled_like, deferred_nav, draggable, album_k);
         }
         if (dragging_ && drag_from_ >= 0 && drag_from_ < count) {
             // Keep the dragged track's spring anchored to its live position so release settles cleanly into the slot.
@@ -678,7 +665,7 @@ namespace lyren {
             p.shadow({ghost_r.x + 4, ghost_r.y + 6, ghost_r.w - 8, ghost_r.h - 4}, t.radius_s(), 16, t.shadow.with_alpha(0.32f));
             p.rect(ghost_r.inset(4, 2), t.elevated.with_alpha(0.96f), t.radius_s(), t.line(0.6f), 1);
             ui::Enabled inert(ui, false, 1);
-            row(ui, ghost_r, drag_item, shown, drag_from_, drag_to_, toggled_like, draggable, album_k);
+            row(ui, ghost_r, drag_item, shown, drag_from_, drag_to_, toggled_like, deferred_nav, draggable, album_k);
         }
         ui.pop_id();
         if (pin_head) {
@@ -694,7 +681,6 @@ namespace lyren {
             }
         }
         if (!host) {
-            scroll_fade(p, r, t.surface, off);
             ui.end_scroll();
         } else if (pin_head) {
             p.raise(head_mark, head_end);
@@ -702,10 +688,14 @@ namespace lyren {
         if (toggled_like) {
             library_.toggle_like(std::move(*toggled_like));
         }
+        if (deferred_nav) {
+            deferred_nav();
+        }
         return trim(filter_).empty() && sort_key_ == SortKey::none && last + 10 >= count;
     }
 
-    void Tracks::row(ui::Ui &ui, Rect r, ui::Id row_key, TrackView tracks, int i, int display_i, std::optional<Track> &toggled_like, bool draggable, float album_k) {
+    void Tracks::row(ui::Ui &ui, Rect r, ui::Id row_key, TrackView tracks, int i, int display_i, std::optional<Track> &toggled_like, std::move_only_function<void()> &deferred_nav,
+                     bool draggable, float album_k) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         auto &picked = browser_.selection();
@@ -713,8 +703,10 @@ namespace lyren {
         const Track &track = tracks[static_cast<size_t>(i)];
 
         ui.push_id(row_key);
-        const ui::Id row_id = ui.id("row"), play_id = ui.id("play"), like_id = ui.id("like");
-        const bool pointed = ui.hovering(r) || ui.is_active(row_id) || ui.is_active(play_id) || ui.is_active(like_id), on = playback_.is_active(track);
+        const ui::Id row_id = ui.id("row"), play_id = ui.id("play"), like_id = ui.id("like"), more_id = ui.id("more"), artist_id = ui.id("artist"), album_id = ui.id("album");
+        const bool pointed = ui.hovering(r) || ui.is_active(row_id) || ui.is_active(play_id) || ui.is_active(like_id) || ui.is_active(more_id) || ui.is_active(artist_id) ||
+                             ui.is_active(album_id),
+                   on = playback_.is_active(track);
         const bool chosen = picked.contains(track), selected = picked.choosing ? chosen : picked.selected == i;
         const float hot = ui.anim_zero(row_id, pointed ? 1 : 0, pace::quick), lit = ui.anim_zero(ui::sub_id(row_id, 0x5e), selected ? 1 : 0, pace::steady);
         const float on_k = ui.anim_zero(ui::sub_id(row_id, 0x5f), on ? 1.f : 0.f, pace::steady);
@@ -772,9 +764,13 @@ namespace lyren {
                 }
             }
         }
+        const bool show_more = !ordering && !picking && r.w >= 540.f;
+        const float more_a = show_more ? hot : 0.f;
+        const float more_reserve = show_more ? 36.f * more_a : 0.f;
         const Rect art{c.title.x, r.y + (r.h - 40) / 2, 40, 40};
         cover(ui, art, track.cover, t.radius_s());
-        const float tx = art.right() + 14, tw = std::max(0.f, c.title.right() - tx - 8);
+        const float title_right_pad = c.album.w > 0 ? 8.f : 8.f + more_reserve;
+        const float tx = art.right() + 14, tw = std::max(0.f, c.title.right() - tx - title_right_pad);
         const bool unplayable = track.entitlement == Entitlement::unplayable;
         const float row_dim = (unplayable && !on) ? 0.52f : 1.f;
         const auto title = t.style(type::body, t.text.mix(t.accent, on_k).with_alpha(row_dim), on ? text::medium : 0);
@@ -839,11 +835,87 @@ namespace lyren {
             p.icon("pin", {sub_x, std::round(cap_center_y(b2, sub_style.size) - 5.5f), 11, 11}, pins_.is_cached(track) ? t.accent.with_alpha(0.85f) : t.faint());
             sub_x += 15;
         }
-        p.text(sub_x, b2, track.artist, sub_style, std::max(0.f, tx + tw - sub_x));
+        const float artist_lim = std::max(0.f, tx + tw - sub_x);
+        bool artist_clickable = false;
+        if (!picking && !ordering && !dragging_ && artist_lim > 4.f) {
+            for_each_track_artist(track, [&](std::string_view id, std::string_view) {
+                if (!id.empty()) {
+                    artist_clickable = true;
+                }
+            });
+        }
+        if (artist_clickable) {
+            const float artist_w = std::min(p.measure(track.artist, sub_style), artist_lim);
+            const Rect ar{sub_x, std::round(b2 - p.ascent(sub_style.size) - 1.f), artist_w, std::round(sub_style.size + 4.f)};
+            const auto ait = ui.interact(artist_id, ar);
+            if (ait.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+            const float ahot = ui.anim_zero(artist_id, ait.hovered ? 1.f : 0.f, pace::quick);
+            auto ast = sub_style;
+            ast.color = ast.color.mix(t.text.with_alpha(row_dim), ahot * 0.85f);
+            p.text(sub_x, b2, track.artist, ast, artist_lim);
+            if (ahot > 0.01f && artist_w > 0.f) {
+                p.rect({ar.x, std::round(b2 + 2.f), artist_w, 1.f}, ast.color.with_alpha(0.6f * ahot));
+            }
+            if (ait.clicked) {
+                std::vector<ArtistRef> refs;
+                for_each_track_artist(track, [&](std::string_view id, std::string_view name) {
+                    if (!id.empty()) {
+                        refs.push_back({std::string(id), std::string(name)});
+                    }
+                });
+                if (!refs.empty()) {
+                    deferred_nav = [this, &ui, px = ait.px, py = ait.py, src = track.source, inst = track.instance, refs = std::move(refs)] {
+                        open_artist_menu(ui, px, py, src, inst, refs);
+                    };
+                }
+            } else if (ait.right_clicked) {
+                picked.selected = i;
+                menu(ui, ait.px, ait.py, tracks, i);
+            }
+        } else {
+            p.text(sub_x, b2, track.artist, sub_style, artist_lim);
+        }
         if (c.album.w > 0) {
             if (const float album_a = smooth01((album_k - 0.15f) / 0.85f); album_a > 0.01f) {
                 Fade af(p, album_a);
-                ui.label(c.album, track.album, t.style(type::label, t.text_dim));
+                const Rect alb_cell{c.album.x, c.album.y, std::max(0.f, c.album.w - more_reserve), c.album.h};
+                const auto alb_st = t.style(type::label, t.text_dim);
+                if (!picking && !ordering && !dragging_ && album_a >= 0.5f && !track.album.empty() && !track.album_id.empty() && alb_cell.w > 8.f) {
+                    const float alb_w = std::min(p.measure(track.album, alb_st), alb_cell.w);
+                    const float asc = p.ascent(alb_st.size), desc = p.descent(alb_st.size);
+                    const float base_y = alb_cell.y + (alb_cell.h - asc - desc) * 0.5f + asc;
+                    const Rect alr{alb_cell.x, std::round(base_y - asc - 2.f), alb_w, std::round(alb_st.size + 6.f)};
+                    const auto bit = ui.interact(album_id, alr);
+                    if (bit.hovered) {
+                        ui.cursor = wl::Cursor::pointer;
+                    }
+                    const float bhot = ui.anim_zero(album_id, bit.hovered ? 1.f : 0.f, pace::quick);
+                    auto bst = alb_st;
+                    bst.color = bst.color.mix(t.text, bhot * 0.85f);
+                    ui.label(alb_cell, track.album, bst);
+                    if (bhot > 0.01f && alb_w > 0.f) {
+                        p.rect({alr.x, std::round(base_y + 2.f), alb_w, 1.f}, bst.color.with_alpha(0.6f * bhot));
+                    }
+                    if (bit.clicked) {
+                        Card card{.kind = CardKind::album,
+                                  .source = track.source,
+                                  .instance = track.instance,
+                                  .id = track.album_id,
+                                  .title = track.album,
+                                  .subtitle = track.artist,
+                                  .cover = track.cover};
+                        deferred_nav = [this, card = std::move(card)] {
+                            browser_.open(Page::album, card);
+                        };
+                    } else if (bit.right_clicked) {
+                        picked.selected = i;
+                        menu(ui, bit.px, bit.py, tracks, i);
+                    }
+                } else {
+                    ui.label(alb_cell, track.album, alb_st);
+                }
             }
         }
         if (ordering) {
@@ -862,6 +934,15 @@ namespace lyren {
                 return;
             }
         } else {
+            if (more_a > 0.01f) {
+                Fade fade(p, more_a);
+                ui::Enabled live(ui, show_more && pointed, 1.f);
+                const Rect more_r{c.like.x - 32.f, r.y + (r.h - 30.f) * 0.5f, 30.f, 30.f};
+                if (ui.icon_button(more_id, more_r, "ellipsis", 15, false, lyren::tr("More"))) {
+                    picked.selected = i;
+                    menu(ui, more_r.x, more_r.bottom() + 4.f, tracks, i);
+                }
+            }
             const bool liked = library_.liked(track);
             const float heart_a = liked ? 1.f : hot;
             if (heart_a > 0.01f) {
