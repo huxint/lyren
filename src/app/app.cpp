@@ -8,14 +8,12 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <format>
 #include <fstream>
 #include <utility>
 
 #include "app/view/draw.hpp"
 #include "core/i18n.hpp"
 #include "core/log.hpp"
-#include "gfx/image.hpp"
 #include "sys/paths.hpp"
 #include "text/icons.hpp"
 #include "wl/clipboard.hpp"
@@ -432,11 +430,8 @@ namespace lyren {
                                                                      },
                                                              });
             shell_.global_shortcuts = global_shortcuts_.get();
-            notifier_ = std::make_unique<Notifier>(bus, [this](std::string_view token) {
-                show_window(token);
-            });
             shell_.playback.on_publish = [this] {
-                on_playback_publish();
+                update_tray();
             };
             bus.watch_color_scheme([this](bool dark) {
                 if (std::exchange(shell_.theme_env.system_dark, dark) != dark && config_.config.theme.mode == ThemeMode::system) {
@@ -507,9 +502,6 @@ namespace lyren {
                     if (!window_) {
                         return;
                     }
-                    if (window_->activated()) {
-                        cancel_pending_notification();
-                    }
                     note_input();
                     main_.frames.request();
                 },
@@ -530,10 +522,7 @@ namespace lyren {
                     on_key(e);
                 },
             .focus =
-                [this](bool focused) {
-                    if (focused) {
-                        cancel_pending_notification();
-                    }
+                [this](bool) {
                     request_redraw();
                 },
             .text_input =
@@ -644,97 +633,8 @@ namespace lyren {
         return t;
     }
 
-    bool App::can_notify_track(std::string_view expected_key) const {
-        if (!notifier_ || !config_.config.interface.track_notifications || shell_.desktop.visible()) {
-            return false;
-        }
-        if (window_ && window_->activated()) {
-            return false;
-        }
-        if (shell_.playback.player().state() != audio::Player::State::playing) {
-            return false;
-        }
-        const Track *t = shell_.playback.current();
-        return t && key(*t) == expected_key;
-    }
-
-    void App::cancel_pending_notification() {
-        ++notify_gen_;
-        if (notify_cover_req_) {
-            images_.cancel_rgba(std::exchange(notify_cover_req_, 0));
-        }
-        loop_.cancel(std::exchange(notify_timer_, 0));
-        if (notifier_) {
-            notifier_->cancel_pending();
-        }
-    }
-
-    void App::on_playback_publish() {
-        update_tray();
-        maybe_notify_track();
-    }
-
-    void App::maybe_notify_track() {
-        const Track *t = shell_.playback.current();
-        if (!t) {
-            last_notified_track_.clear();
-            cancel_pending_notification();
-            return;
-        }
-        if (shell_.playback.player().state() != audio::Player::State::playing) {
-            cancel_pending_notification();
-            return;
-        }
-        const std::string tk = key(*t);
-        if (tk == last_notified_track_) {
-            return;
-        }
-        last_notified_track_ = tk;
-
-        cancel_pending_notification();
-        if (!can_notify_track(tk)) {
-            return;
-        }
-
-        const std::string title = t->title;
-        const std::string body = t->artist.empty() ? t->album : t->album.empty() ? t->artist : std::format("{} · {}", t->artist, t->album);
-        if (t->cover.empty()) {
-            notifier_->notify(title, body);
-            return;
-        }
-
-        const uint64_t gen = ++notify_gen_;
-        notify_timer_ = loop_.after(1500ms, [this, gen, tk, title, body] {
-            notify_timer_ = 0;
-            if (gen != notify_gen_) {
-                return;
-            }
-            // Claim exclusive send ownership so any late cover decode callback cannot also notify.
-            ++notify_gen_;
-            if (notify_cover_req_) {
-                images_.cancel_rgba(std::exchange(notify_cover_req_, 0));
-            }
-            if (can_notify_track(tk)) {
-                notifier_->notify(title, body);
-            }
-        });
-        notify_cover_req_ = images_.fetch_rgba(t->cover, 128, [this, gen, tk, title, body](gfx::Image img) {
-            if (gen != notify_gen_) {
-                return;
-            }
-            ++notify_gen_;
-            notify_cover_req_ = 0;
-            loop_.cancel(std::exchange(notify_timer_, 0));
-            if (can_notify_track(tk)) {
-                gfx::unpremultiply_rgba(img.px);
-                notifier_->notify(title, body, {.width = img.w, .height = img.h, .rgba = std::move(img.px)});
-            }
-        });
-    }
-
     App::~App() {
         closing_ = true;
-        cancel_pending_notification();
         shell_.global_shortcuts = nullptr;
         shell_.save(window_ ? std::optional{window_->normal_size()} : std::optional{std::pair{saved_w_, saved_h_}}, true);
         if (lyrics_) {
@@ -810,9 +710,6 @@ namespace lyren {
             toast(errors.substr(0, errors.find('\n')));
         }
         sync_desktop_lyrics();
-        if (!config_.config.interface.track_notifications) {
-            cancel_pending_notification();
-        }
         request_redraw();
     }
 
@@ -1110,9 +1007,6 @@ namespace lyren {
 
     void App::sync_desktop_lyrics() {
         bool want = shell_.desktop.enabled();
-        if (shell_.desktop.visible()) {
-            cancel_pending_notification();
-        }
         if (want && !display_.layer_shell) {
             shell_.desktop.set_enabled(false);
             return toast(std::string(tr("Desktop lyrics require a compositor with layer-shell support")));

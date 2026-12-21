@@ -48,7 +48,6 @@ namespace lyren {
             Language language = Language::zh;
             ProgressStyle progress = ProgressStyle::wave;
             bool close_to_background = false;
-            bool track_notifications = false;
             bool check_updates = true;
         } interface;
         struct Gpu {

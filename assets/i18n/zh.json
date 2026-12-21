@@ -822,8 +822,6 @@
   "Lyren v{} is available": "Lyren v{} 已发布",
   "Could not check for updates": "检查更新失败",
   "View release": "查看更新",
-  "Track notifications": "切歌桌面通知",
-  "Silent desktop notification on track change when in the background": "后台播放且未显示桌面歌词时发送静默切歌通知",
   "Single-key shortcuts": "单键快捷键",
   "Click a shortcut to rebind, Backspace to clear": "点击按键可重新绑定, Backspace 清除",
   "Press keys...": "请按键…",

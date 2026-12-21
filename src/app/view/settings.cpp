@@ -1814,8 +1814,6 @@ namespace lyren {
         }
         rows.bool_setting("close-to-background", lyren::tr("Close to background"), lyren::tr("Keep playing in the background when the window closes"),
                           env_.config.interface.close_to_background, "interface", "close_to_background", false, false);
-        rows.bool_setting("track-notifications", lyren::tr("Track notifications"), lyren::tr("Silent desktop notification on track change when in the background"),
-                          env_.config.interface.track_notifications, "interface", "track_notifications", false, false);
         rows.bool_setting("check-updates", lyren::tr("Automatic update checks"), lyren::tr("Check GitHub Releases for new versions on startup"),
                           env_.config.interface.check_updates, "interface", "check_updates", false, true);
 

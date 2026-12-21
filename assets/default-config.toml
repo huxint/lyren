@@ -8,8 +8,6 @@ language = "zh"
 progress = "wave"
 # Keep playing in the background when the window is closed; relaunching brings it back.
 close_to_background = false
-# Show silent desktop notifications on track change while in the background and desktop lyrics are off.
-track_notifications = false
 # Check GitHub Releases for new versions on startup.
 check_updates = true
 

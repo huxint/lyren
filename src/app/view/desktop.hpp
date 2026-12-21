@@ -22,8 +22,6 @@ namespace lyren {
         bool is_island() const {
             return is_island_;
         }
-        // True when desktop lyrics are actually visible on screen (accounting for floating auto-hide).
-        bool visible() const;
         // True once disabled and the exit fade has finished.
         bool overlay_closed() const {
             return !enabled_ && !overlay_closing_;

@@ -62,7 +62,7 @@
 
 ### 深度 Wayland 桌面集成
 - 原生 Wayland 客户端，支持 `fractional-scale`、`text-input-v3`、`xdg-decoration` 及 `wlr-layer-shell` 独立桌面歌词表面 (支持浮窗 / 灵动岛、位置吸附与防误触锁定)。
-- 完整集成 MPRIS 媒体控制、StatusNotifier 系统托盘弹窗、XDG `GlobalShortcuts` 全局快捷键、静默后台切歌通知与 `systemd` 用户凭据加密保存。
+- 完整集成 MPRIS 媒体控制、StatusNotifier 系统托盘弹窗、XDG `GlobalShortcuts` 全局快捷键与 `systemd` 用户凭据加密保存。
 
 ---
 

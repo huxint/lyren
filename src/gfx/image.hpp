@@ -1,5 +1,4 @@
 #pragma once
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -14,27 +13,6 @@ namespace lyren::gfx {
         uint32_t w = 0, h = 0;
         std::vector<uint8_t> px;
     };
-
-    // Convert complete premultiplied pixels to straight RGBA8 in place for external consumers.
-    inline void unpremultiply_rgba(std::span<uint8_t> rgba) {
-        static constexpr auto recip = [] {
-            std::array<uint32_t, 256> t{};
-            for (uint32_t a = 1; a < 255; ++a) {
-                t[a] = ((255u << 16) + a - 1) / a;
-            }
-            return t;
-        }();
-        uint8_t *__restrict p = rgba.data();
-        const size_t n = rgba.size() & ~size_t{3};
-        for (size_t i = 0; i < n; i += 4) {
-            if (const uint32_t a = p[i + 3]; a > 0 && a < 255) {
-                const uint32_t k = recip[a];
-                p[i + 0] = static_cast<uint8_t>(std::min<uint32_t>(255u, (p[i + 0] * k + 0x8000u) >> 16));
-                p[i + 1] = static_cast<uint8_t>(std::min<uint32_t>(255u, (p[i + 1] * k + 0x8000u) >> 16));
-                p[i + 2] = static_cast<uint8_t>(std::min<uint32_t>(255u, (p[i + 2] * k + 0x8000u) >> 16));
-            }
-        }
-    }
 
     // Decodes JPEG, PNG, WebP or GIF (its first frame) into a square of at most size×size: the centre is cropped, JPEGs are
     // scaled while decoding.

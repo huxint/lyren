@@ -156,7 +156,6 @@ add_library(
     src/sys/mpris.cpp
     src/sys/tray.cpp
     src/sys/portal_shortcuts.cpp
-    src/sys/notifications.cpp
     src/local/local.cpp
     src/app/state.cpp
     src/app/store.cpp

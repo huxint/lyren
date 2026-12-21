@@ -2654,16 +2654,9 @@ TEST_CASE("stage lyric card selection previews and exports PNG to clipboard and 
     CHECK_FALSE(scene.shell.stage.selecting());
 }
 
-TEST_CASE("customizable shortcuts, single-key toggle, CLI copy, and track notifications setting") {
+TEST_CASE("customizable shortcuts, single-key toggle, and CLI copy") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene({.queue = {test::Service::song(0), test::Service::song(1)}, .current = 0});
-    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
-        co_return Stream{.url = "", .level = "lossless"};
-    };
-    scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
-        co_return std::vector<LyricLine>{{0.0, "Sample lyric line", "", ""}};
-    };
-    scene.shell.playback.jump(0);
     scene.draw();
 
     // 1. Shortcuts modal shows CLI remote commands with one-click copy and supports interactive keybinding & conflict resolution.
@@ -2774,40 +2767,6 @@ TEST_CASE("customizable shortcuts, single-key toggle, CLI copy, and track notifi
     CHECK_FALSE(scene.fullscreen);
     scene.key(XKB_KEY_q, wl::mod_ctrl);
     CHECK(scene.quit_calls == 2);
-
-    // 4. DesktopLyrics::visible() reflects floating auto-hide when no lyrics are active.
-    scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
-        co_return std::vector<LyricLine>{};
-    };
-    scene.shell.playback.jump(1);
-    scene.shell.desktop.set_island(false);
-    scene.shell.desktop.set_enabled(true);
-    scene.config().desktop_lyrics.auto_hide = true;
-    CHECK_FALSE(scene.shell.desktop.visible());
-    scene.config().desktop_lyrics.auto_hide = false;
-    CHECK(scene.shell.desktop.visible());
-    scene.config().desktop_lyrics.auto_hide = true;
-    scene.shell.desktop.set_island(true);
-    CHECK(scene.shell.desktop.visible());
-    scene.shell.desktop.set_enabled(false);
-
-    // 5. Settings -> General exposes Track notifications toggle and persists interface.track_notifications.
-    scene.shell.panel.show(SidePanel::Kind::none);
-    scene.shell.browser.open(Page::settings);
-    scene.draw();
-    const auto *gen = scene.find("General");
-    REQUIRE(gen != nullptr);
-    const auto gen_runs = scene.click(*gen);
-    CHECK(drew(gen_runs, "Track notifications"));
-    const auto *notif_lbl = scene.find("Track notifications");
-    const auto *clear_btn = scene.find("Clear");
-    REQUIRE(notif_lbl != nullptr);
-    REQUIRE(clear_btn != nullptr);
-    scene.setting_changes.clear();
-    // Toggle sits right-aligned to the same card right edge as the Clear button below it.
-    scene.click(clear_btn->box.right() - 12.f, notif_lbl->box.y + 12.f);
-    REQUIRE_FALSE(scene.setting_changes.empty());
-    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"interface", "track_notifications", "true"});
 }
 
 TEST_CASE("tray popup anchors cleanly around screen edges, controls playback, and dismisses on Esc or outside press") {

@@ -68,9 +68,6 @@ namespace lyren {
         Lookup cover(std::string_view url, uint32_t px);
         void put(std::string_view key, uint32_t px, const gfx::Image &image); // generated images, such as the login QR code
         void erase(std::string_view key);
-        // Fetches and decodes a square RGBA cover on the image worker pool (never blocking the loop or HTTP thread).
-        uint64_t fetch_rgba(std::string_view url, uint32_t px, std::move_only_function<void(gfx::Image)> done);
-        void cancel_rgba(uint64_t id);
         size_t bytes() const {
             return bytes_;
         }
@@ -90,11 +87,6 @@ namespace lyren {
         void end_frame();
 
     private:
-        struct RgbaReq {
-            uint64_t id = 0;
-            net::Http::Id http = 0;
-            std::move_only_function<void(gfx::Image)> done;
-        };
         enum class Priority : uint8_t {
             none,
             background,
@@ -133,8 +125,6 @@ namespace lyren {
         // transient: the download failed in the network or on the server, not in the image itself.
         void complete(CacheKey::View key, uint64_t ticket, Priority priority, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const gfx::Palette &palette,
                       const std::string &error, bool transient);
-        void start_rgba_http(uint64_t id, std::string req_url, uint32_t px, bool upgraded);
-        void complete_rgba(uint64_t id, gfx::Image image);
 
         Loop &loop_;
         net::Http &http_;
@@ -146,8 +136,6 @@ namespace lyren {
         StringHashSet http_only_hosts_;       // hosts whose opportunistic http->https upgrade failed TLS
         std::deque<CacheKey> queue_;          // visible covers in paint order (stale frames dropped in pump)
         std::deque<CacheKey> preloads_;
-        std::vector<RgbaReq> rgba_reqs_;
-        uint64_t rgba_seq_ = 0;
         std::shared_ptr<Loader> loader_;
         std::filesystem::path cache_dir_;
         StringHashMap<uint32_t> disk_files_;

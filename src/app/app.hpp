@@ -21,7 +21,6 @@
 #include "net/http.hpp"
 #include "core/loop.hpp"
 #include "sys/bus.hpp"
-#include "sys/notifications.hpp"
 #include "sys/portal_shortcuts.hpp"
 #include "sys/tray.hpp"
 #include "gfx/renderer.hpp"
@@ -86,10 +85,6 @@ namespace lyren {
         void toggle_window();
         void update_tray();
         ui::Theme resolve_theme(double now, bool &accent_moving);
-        void on_playback_publish();
-        bool can_notify_track(std::string_view expected_key) const;
-        void maybe_notify_track();
-        void cancel_pending_notification();
         void request_redraw();
         template <class Prepare>
         void present(Surface &surf, uint32_t bw, uint32_t bh, bool force, Prepare &&prepare);
@@ -172,11 +167,6 @@ namespace lyren {
         bool tray_anchored_ = false;
         bool tray_focused_ = false;
         std::unique_ptr<GlobalShortcuts> global_shortcuts_;
-        std::unique_ptr<Notifier> notifier_;
-        std::string last_notified_track_;
-        uint64_t notify_cover_req_ = 0;
-        uint64_t notify_gen_ = 0;
-        Loop::TimerId notify_timer_ = 0;
         wl_output *lyrics_output_ = nullptr;
         std::string lyrics_output_name_;
 
