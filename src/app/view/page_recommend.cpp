@@ -258,21 +258,32 @@ namespace lyren {
         return rec_.daily_preview;
     }
 
-    // Rotated album sleeve without a drop shadow; gradient fallback uses a single edge hairline.
+    // Rotated album sleeve without a drop shadow; keeps the opaque tonal sleeve underneath while art loads or fades in.
     void Pages::draw_bento_sleeve(ui::Ui &ui, std::pair<float, float> center, float size, float angle, std::string_view url, ui::Color top_c, ui::Color bot_c, bool ring) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const Rect sr{center.first - size * 0.5f, center.second - size * 0.5f, size, size};
         const float rad = std::min(ring ? t.radius : t.radius_s(), size * 0.10f);
+        const Images::Entry *img = nullptr;
+        float shown = 0.f;
         if (!url.empty()) {
-            cover(ui, sr, url, rad, {}, angle);
-            return;
+            img = &images_.get(url, static_cast<uint32_t>(Images::tier(sr.w * p.scale())));
+            if (img->ready) {
+                shown = ui.progress(img->ready_at, 320, ease::standard);
+            }
         }
-        p.gradient(sr, top_c, bot_c, rad, angle);
-        p.rect(sr, {}, rad, t.surface_edge(t.dark ? 1.8f : 1.5f), 1.f, angle);
-        if (ring) {
-            const Rect inner = sr.inset(size * 0.22f);
-            p.rect(inner, {}, inner.w * 0.5f, white.with_alpha(t.dark ? 0.08f : 0.22f), 1.f, angle);
+        if (shown < 1.f) {
+            p.gradient(sr, top_c, bot_c, rad, angle);
+            p.rect(sr, {}, rad, t.surface_edge(t.dark ? 1.8f : 1.5f), 1.f, angle);
+            if (ring) {
+                const Rect inner = sr.inset(size * 0.22f);
+                p.rect(inner, {}, inner.w * 0.5f, white.with_alpha(t.dark ? 0.08f : 0.22f), 1.f, angle);
+            }
+        }
+        if (img && img->ready) {
+            Fade fade(p, shown);
+            p.image(sr, img->tex, rad, white, {0, 0, 1, 1}, false, angle);
+            p.rect(sr, {}, rad, t.surface_edge(0.85f), 1.f, angle);
         }
     }
 
@@ -937,21 +948,13 @@ namespace lyren {
         if (hero_count && y + bento_h > clip.y && y < clip.bottom()) {
             const auto *daily_list = features.daily.songs ? browser_.peek_built_in(Page::daily) : nullptr;
             std::inplace_vector<std::string_view, 3> daily_covers;
-            auto add_daily_cover = [&](std::string_view url) {
-                if (!url.empty() && daily_covers.size() < daily_covers.capacity() && !std::ranges::contains(daily_covers, url)) {
-                    daily_covers.push_back(url);
-                }
-            };
             if (daily_list) {
-                for (size_t i = 0; i < daily_list->tracks.size() && i < 24 && daily_covers.size() < 3; ++i) {
-                    add_daily_cover(daily_list->tracks[i].cover);
+                for (size_t i = 0; i < daily_list->tracks.size() && i < 24 && daily_covers.size() < daily_covers.capacity(); ++i) {
+                    const std::string_view url = daily_list->tracks[i].cover;
+                    if (!url.empty() && !std::ranges::contains(daily_covers, url)) {
+                        daily_covers.push_back(url);
+                    }
                 }
-            }
-            for (size_t i = 0; i < lib.daily_lists.size() && daily_covers.size() < 3; ++i) {
-                add_daily_cover(lib.daily_lists[i].cover);
-            }
-            for (size_t i = 0; i < lib.recommended.cards.size() && daily_covers.size() < 3; ++i) {
-                add_daily_cover(lib.recommended.cards[i].cover);
             }
 
             std::inplace_vector<std::string_view, 2> release_covers;

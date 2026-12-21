@@ -831,6 +831,68 @@ TEST_CASE("recommend Bento cards split direct playback from navigation and displ
     CHECK(wide_end[1].y < wide_end[2].y);
     CHECK_FALSE(anim.ui.animating());
 
+    // 6. Daily mix sleeves stay on opaque tonal placeholders until Page::daily arrives (never flashing recommended or
+    // daily-playlist covers) and keep opaque tonal backing underneath while cover art downloads and cross-fades in.
+    gfx::Image cover_img{.w = 128, .h = 128, .px = std::vector<uint8_t>(128 * 128 * 4, 210)};
+    auto &anim_lib = anim.shell.library.shelf(Source::netease);
+    anim_lib.recommended.cards = {
+        {.kind = CardKind::playlist, .source = Source::netease, .id = "rec-0", .title = "Rec 0", .cover = "https://cdn.example/rec-0.jpg"},
+        {.kind = CardKind::playlist, .source = Source::netease, .id = "rec-1", .title = "Rec 1", .cover = "https://cdn.example/rec-1.jpg"},
+        {.kind = CardKind::playlist, .source = Source::netease, .id = "rec-2", .title = "Rec 2", .cover = "https://cdn.example/rec-2.jpg"},
+    };
+    anim_lib.daily_lists = {
+        {.kind = CardKind::playlist, .source = Source::netease, .id = "dl-0", .title = "Daily List 0", .cover = "https://cdn.example/dl-0.jpg"},
+        {.kind = CardKind::playlist, .source = Source::netease, .id = "dl-1", .title = "Daily List 1", .cover = "https://cdn.example/dl-1.jpg"},
+        {.kind = CardKind::playlist, .source = Source::netease, .id = "dl-2", .title = "Daily List 2", .cover = "https://cdn.example/dl-2.jpg"},
+    };
+    for (const auto &c : anim_lib.recommended.cards) {
+        anim.shell.images.put(c.cover, 128, cover_img);
+    }
+    for (const auto &c : anim_lib.daily_lists) {
+        anim.shell.images.put(c.cover, 128, cover_img);
+    }
+    auto count_daily_sleeves = [&](float min_img_a, float max_img_a) {
+        size_t opaque_grad = 0, images = 0;
+        for (const auto &pr : anim.painter.prims()) {
+            if (pr.params[3] == 0.f || pr.rect[0] < 220.f || pr.rect[0] > 760.f || pr.rect[1] < 80.f || pr.rect[1] > 420.f || pr.rect[2] < 50.f) {
+                continue;
+            }
+            const auto kind = static_cast<gfx::Kind>(pr.info[0]);
+            if (kind == gfx::Kind::rect && pr.info[2] == gfx::flag_gradient && pr.color[3] >= 0.99f && pr.color2[3] >= 0.99f) {
+                ++opaque_grad;
+            } else if (kind == gfx::Kind::image && pr.color[3] >= min_img_a && pr.color[3] <= max_img_a) {
+                ++images;
+            }
+        }
+        return std::pair{opaque_grad, images};
+    };
+
+    anim.draw_dt(1280, 800, 0.016);
+    CHECK(count_daily_sleeves(0.01f, 1.01f) == std::pair<size_t, size_t>{3, 0});
+
+    anim.service.features.daily.songs = []() -> Task<Result<std::vector<Track>>> {
+        std::vector<Track> out;
+        for (int i = 0; i < 3; ++i) {
+            Track t = test::Service::song(i);
+            t.cover = std::format("https://cdn.example/daily-{}.jpg", i);
+            out.push_back(std::move(t));
+        }
+        co_return out;
+    };
+    auto anim_daily = anim.shell.browser.built_in(Page::daily, Source::netease, true);
+    spawn(anim.shell.browser.load_list(anim_daily, Page::daily, {.source = Source::netease}, false, false));
+    anim.draw_dt(1280, 800, 0.016);
+    CHECK(count_daily_sleeves(0.01f, 1.01f) == std::pair<size_t, size_t>{3, 0});
+
+    for (int i = 0; i < 3; ++i) {
+        anim.shell.images.put(std::format("https://cdn.example/daily-{}.jpg", i), 128, cover_img);
+    }
+    anim.draw_dt(1280, 800, 0.08);
+    CHECK(count_daily_sleeves(0.05f, 0.95f) == std::pair<size_t, size_t>{3, 3});
+
+    anim.draw_dt(1280, 800, 0.5);
+    CHECK(count_daily_sleeves(0.99f, 1.01f) == std::pair<size_t, size_t>{0, 3});
+
     // The underlying page is still drawn while the stage rises; clicks over the rising stage must not hit it.
     const float sx = wide_end[0].x + wide_end[0].w * 0.5f, sy = wide_end[0].y + wide_end[0].h * 0.5f;
     anim.shell.stage.show(true);
