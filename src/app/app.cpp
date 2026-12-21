@@ -1031,7 +1031,7 @@ namespace lyren {
             ui::cut_left(r, side_w);
             ui::cut_right(r, metrics::shell_gap);
         }
-        shell_.chrome.top_bar(ui, r, bar.w / 2);
+        shell_.chrome.top_bar(ui, r, side_w + (bar.w - side_w - metrics::shell_gap) * 0.5f);
         ui.use_theme(saved);
     }
 

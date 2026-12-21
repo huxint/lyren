@@ -71,6 +71,7 @@ namespace lyren {
         int card_index = 0;
         float card_dy = 0;
         float extra_dy = 0;
+        float card_top = 0;
 
         bool visible(Rect rr) const {
             const Rect clip = ui.clip();
@@ -88,10 +89,19 @@ namespace lyren {
                 card_dy = (1 - c_in) * 8;
             }
             const Rect rr{x, y + card_dy + extra_dy, w, h};
+            if (first) {
+                card_top = rr.y;
+            }
             if (visible(rr)) {
                 p.rect(rr, card_fill, {first ? radius : 0, first ? radius : 0, last ? radius : 0, last ? radius : 0});
                 if (!first) {
                     p.rect({x + 20, rr.y, w - 40, 1}, t.line(0.65f));
+                }
+            }
+            if (last) {
+                const Rect card{x, card_top, w, rr.bottom() - card_top};
+                if (visible(card)) {
+                    p.rect(card, {}, radius, t.surface_edge(1.f), 1.f);
                 }
             }
             y += h;
@@ -493,7 +503,7 @@ namespace lyren {
                 st.kbd_idx = -1;
             }
 
-            float off = u.begin_scroll(list_id, view, content_h);
+            float off = u.begin_scroll(list_id, view, content_h, 12.f, 12.f);
             if (std::exchange(st.scroll_to_current, false)) {
                 float target = 0.f;
                 if (!st.draft.empty()) {
@@ -612,9 +622,6 @@ namespace lyren {
                 u.label({view.x, view.y + 40.f, view.w, 28.f}, lyren::tr("No matching fonts"), t.style(type::label, t.faint()), Align::center);
             }
             u.pop_id();
-            const ui::Color list_bg = t.elevated.mix(t.text, (t.dark ? 0.06f : 0.045f) * 0.45f);
-            scroll_fade(p, view, list_bg, off, 12.f, 0.95f);
-            scroll_fade(p, view, list_bg, content_h - (off + view.h), 12.f, 0.95f, true);
             u.end_scroll();
 
             // Resolve which font to showcase in the live specimen card: keyboard > hovered > staged draft.
@@ -890,7 +897,6 @@ namespace lyren {
                     select_tab(static_cast<int>(i));
                 }
             }
-            p.rect({nav.right() + rail_gap / 2, r.y + 28, 1, r.h - 56}, t.line(0.55f));
         }
 
         if (rail_k < 0.99f) {
@@ -910,7 +916,7 @@ namespace lyren {
         const Rect viewport = mix(narrow_vp, wide_vp, rail_k);
 
         const float known_h = heights_[static_cast<size_t>(tab_)];
-        const float off = ui.begin_scroll(pane_scroll, viewport, std::max(known_h, viewport.h));
+        const float off = ui.begin_scroll(pane_scroll, viewport, std::max(known_h, viewport.h), 14.f, 14.f);
         const double entered_at = std::max(browser_.entered, tab_since_);
         const float enter = ui.progress(entered_at, pace::arrive);
 
@@ -924,16 +930,16 @@ namespace lyren {
             .x = content_x + slide_x,
             .y = start_y,
             .w = content_w,
-            .radius = t.radius_sheet(),
+            .radius = t.radius_l(),
             .entered_at = entered_at,
-            .card_fill = t.dark ? t.surface.mix(t.elevated, 0.55f) : t.bg.mix(t.surface, 0.35f),
+            .card_fill = t.card_bg(),
         };
         const float page_alpha = p.alpha();
         Fade tab_fade(p, enter);
 
         if (rail_k > 0.01f) {
             Fade fade(p, rail_k);
-            ui.label({rows.x, rows.y, rows.w, 38}, lyren::tr(categories[static_cast<size_t>(tab_)].title), t.style(type::title, t.text, text::semibold));
+            ui.label({rows.x, rows.y, rows.w, 38}, lyren::tr(categories[static_cast<size_t>(tab_)].title), t.style(type::title + 2.f, t.text, text::semibold));
             rows.y += 56.f * rail_k;
         }
 
@@ -965,7 +971,6 @@ namespace lyren {
             stored = total_h;
             ui.redraw();
         }
-        scroll_fade(p, viewport, t.surface, off, 14.f, 0.95f);
         ui.end_scroll();
     }
 

@@ -383,7 +383,7 @@ namespace lyren {
                 if (it.clicked) {
                     browser_.open_profile(source, quoted.author.id, quoted.author.name, quoted.author.avatar);
                 }
-                auto marks = quoted.text.find_first_of("#@") != std::string::npos ? highlights(text) : std::vector<std::pair<size_t, size_t>>{};
+                auto marks = quoted.text.find_first_of("#@") != std::string::npos ? highlights(text) : HighlightList{};
                 std::erase_if(marks, [&](const auto &m) {
                     return m.first < name.size();
                 });
@@ -518,7 +518,7 @@ namespace lyren {
             p.text(day_x + (timeline->day_box_w - month_w) / 2, base + timeline->month_offset, month, timeline->month_style);
             p.text(cx, base, small_format<8>("{:%R}", when.time), quiet, std::max(0.f, inner - 40));
         }
-        std::vector<std::pair<size_t, size_t>> marks;
+        HighlightList marks;
         if (post.text.find_first_of("#@") != std::string::npos) {
             marks = highlights(post.text);
         }

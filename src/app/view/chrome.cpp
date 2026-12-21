@@ -40,7 +40,7 @@ namespace lyren {
         const Rect nav = ui::cut_left(r, 70);
         {
             const bool can = browser_.can_go_back() || shell_.stage.open();
-            Fade fade(p, ui.anim(ui.id("back-en"), can ? 1.f : 0.28f, pace::quick));
+            Fade fade(p, ui.anim(ui.id("back-en"), can ? 1.f : 0.42f, pace::quick));
             ui::Enabled possible(ui, can, 1.f);
             if (ui.icon_button(ui.id("back"), {nav.x, bar.y + (bar.h - ctl_h) / 2, ctl_h, ctl_h}, "chevron-left", 16, false, lyren::tr("Back"))) {
                 shell_.back();
@@ -48,7 +48,7 @@ namespace lyren {
         }
         {
             const bool can = browser_.can_go_forward() && !shell_.stage.open();
-            Fade fade(p, ui.anim(ui.id("forward-en"), can ? 1.f : 0.28f, pace::quick));
+            Fade fade(p, ui.anim(ui.id("forward-en"), can ? 1.f : 0.42f, pace::quick));
             ui::Enabled possible(ui, can, 1.f);
             if (ui.icon_button(ui.id("forward"), {nav.x + 32, bar.y + (bar.h - ctl_h) / 2, ctl_h, ctl_h}, "chevron-right", 16, false, lyren::tr("Forward"))) {
                 shell_.forward();
@@ -75,7 +75,7 @@ namespace lyren {
         }
         const auto [hot, down] = ui.feel(platform_id, picked);
         const Rect pill = selector.inset(down);
-        p.rect(pill, t.fill(1 + 0.85f * hot), t.round(pill.h));
+        p.rect(pill, t.fill(1 + 0.85f * hot), t.round(pill.h), t.surface_edge(1.1f + 0.4f * hot), 1.f);
         p.icon(platform(browser_.active()).logo, {pill.x + 9, pill.y + (pill.h - 16) / 2, 16, 16}, t.text_dim.mix(t.text, hot));
         ui.label({pill.x + 31, pill.y, platform_w + 1, pill.h}, active_short, name_style);
         p.icon("chevron-down", {pill.right() - 21, pill.y + (pill.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
@@ -689,7 +689,7 @@ namespace lyren {
         const float online_block = show_online_lists ? (head_h + (playlists.empty() ? 36.f : step * static_cast<float>(playlists.size()))) : 0.f;
         const float content = y_local + local_block + online_block + 8.f;
         const ui::Id sidebar_scroll_id = ui::sub_id(ui.id("sidebar"), std::to_underlying(browser_.active()) ^ (std::hash<std::string_view>{}(browser_.active_key().instance) << 4));
-        const float off = ui.begin_scroll(sidebar_scroll_id, r, content);
+        const float off = ui.begin_scroll(sidebar_scroll_id, r, content, 12.f);
         const Rect row0{r.x + 8, 0, r.w - 16, item_h};
 
         // One highlight glides to the selected entry and fades out in place when leaving sidebar routes.
@@ -799,7 +799,7 @@ namespace lyren {
 
         heading_at(y_discover, false, lyren::tr("Discover"));
         heading_at(y_mine, true, lyren::tr("My music"));
-        heading_at(y_local, true, lyren::tr("Local playlists"));
+        heading_at(y_local, !local_lists.empty(), lyren::tr("Local playlists"));
         const float action_a = smooth01((labels - 0.5f) / 0.5f);
         const float right_btn_x = r.x + metrics::sidebar_right_cx - 13;
         if (action_a > 0.01f) {
@@ -814,7 +814,7 @@ namespace lyren {
             }
         }
         if (show_online_lists) {
-            heading_at(y_online, true, lyren::tr("Playlists"));
+            heading_at(y_online, !playlists.empty(), lyren::tr("Playlists"));
             if (signed_in() && action_a > 0.01f && provider().capabilities.playlist_edit) {
                 Fade fade(p, action_a);
                 ui::Enabled reachable(ui, action_a > 0.5f, 1.f);
@@ -853,7 +853,6 @@ namespace lyren {
                          t.style(type::caption, t.faint().with_alpha(labels)));
             }
         }
-        scroll_fade(p, r, t.bg, off);
         ui.end_scroll();
     }
 

@@ -372,17 +372,15 @@ namespace lyren {
     }
 
     float Shell::sidebar_width(ui::Ui &ui, float total_w) {
-        // A small dead band keeps resizing near the breakpoint from repeatedly folding the sidebar.
-        if (total_w < 888) {
-            compact_ = true;
-        } else if (total_w > 912) {
-            compact_ = false;
-        }
+        // Dead-band hysteresis keeps resizing near the breakpoint from repeatedly folding the sidebar; Settings also
+        // folds the outer sidebar to an icon rail so its internal category rail never creates a double-sidebar tunnel.
+        const bool compact = compact_hyst_.update(total_w, 900.f, 12.f, true);
         const float target_panel_w = SidePanel::width(panel.kind(), ui.width);
         const float page_if_expanded = total_w - metrics::sidebar_w - metrics::shell_gap - target_panel_w;
-        if (compact_ || (target_panel_w > 0.f && page_if_expanded < 468.f)) {
+        const bool on_settings = browser.route().page == Page::settings;
+        if (compact || on_settings || (target_panel_w > 0.f && page_if_expanded < 468.f)) {
             side_compact_ = true;
-        } else if (!compact_ && (target_panel_w <= 0.f || page_if_expanded > 492.f)) {
+        } else if (!compact && !on_settings && (target_panel_w <= 0.f || page_if_expanded > 492.f)) {
             side_compact_ = false;
         }
         side_w_ = ui.spring(ui.id("side-w"), side_compact_ ? metrics::rail_w : metrics::sidebar_w, 280);
@@ -617,7 +615,7 @@ namespace lyren {
             const Rect view{r.x, r.y + 100, r.w, std::max(0.f, r.h - 100)};
             const bool scrolls = total_h + 4 > view.h;
             const float content_w = view.w - (scrolls ? 10.f : 0.f);
-            const float off = u.begin_scroll(u.id("shortcuts-scroll"), view, total_h + 4);
+            const float off = u.begin_scroll(u.id("shortcuts-scroll"), view, total_h + 4, 12.f, 18.f);
 
             const auto head_st = t.style(ui::type::caption, t.faint(), text::semibold);
             const auto desc_st = t.style(ui::type::label, t.text);
@@ -753,8 +751,6 @@ namespace lyren {
                 y += gap;
                 draw_global(view.x, y, content_w);
             }
-            scroll_fade(p, view, t.elevated, off);
-            scroll_fade(p, view, t.elevated, total_h + 4 - view.h - off, 18.f, 0.95f, true);
             u.end_scroll();
             recording_shortcut_ = st.recording.has_value() && u.modal_open();
         });

@@ -260,7 +260,7 @@ namespace lyren {
         const float list_h = local_h + online_h;
         ui.resize_modal(420, std::min(ui.height - 120, top + list_h + 48));
         const Rect view{r.x - 8, r.y + top, r.w + 24, r.h - top};
-        const float off = ui.begin_scroll(ui.id("picker"), view, list_h);
+        const float off = ui.begin_scroll(ui.id("picker"), view, list_h, 12.f, 18.f);
         const Rect clip = ui.clip();
 
         auto entry = [&](uint64_t key, float y, std::string_view title, std::string_view detail, const std::string *art, bool busy) {
@@ -330,8 +330,6 @@ namespace lyren {
             }
             ui.pop_id();
         }
-        scroll_fade(p, view, t.elevated, off);
-        scroll_fade(p, view, t.elevated, list_h - view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
 
         if (!ui.modal_open()) {
@@ -816,7 +814,7 @@ namespace lyren {
         const Rect list_view{r.x, list_top, r.w, std::max(80.f, r.bottom() - footer_h - list_top)};
         constexpr float row_h = 42.f;
         const float list_h = std::max(list_view.h, static_cast<float>(folders.size()) * row_h);
-        const float off = ui.begin_scroll(ui.id("local-folders-list"), list_view, list_h);
+        const float off = ui.begin_scroll(ui.id("local-folders-list"), list_view, list_h, 12.f, 18.f);
         if (folders.empty()) {
             empty(ui, list_view, "folder", lyren::tr("No folders added"));
         } else {
@@ -838,8 +836,6 @@ namespace lyren {
                 shell_.set_setting("local", "folders", toml_string_array(next));
             }
         }
-        scroll_fade(p, list_view, t.elevated, off);
-        scroll_fade(p, list_view, t.elevated, list_h - list_view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
 
         const float by = r.bottom() - ui::control::large;
@@ -1099,7 +1095,7 @@ namespace lyren {
         const Rect view{r.x - 6, r.y + top, r.w + 12, std::max(0.f, r.h - top)};
         const bool scrolls = list_h > view.h + 1;
         const float content_w = view.w - (scrolls ? 10.f : 0.f);
-        const float off = ui.begin_scroll(ui.id("alternatives-scroll"), view, list_h);
+        const float off = ui.begin_scroll(ui.id("alternatives-scroll"), view, list_h, 12.f, 18.f);
 
         std::optional<Track> play_now_track, play_next_track;
         ui.push_id(ui.id("alternatives-rows"));
@@ -1196,8 +1192,6 @@ namespace lyren {
             }
         }
         ui.pop_id();
-        scroll_fade(p, view, t.elevated, off);
-        scroll_fade(p, view, t.elevated, list_h - view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
 
         if (play_now_track) {
@@ -1292,7 +1286,7 @@ namespace lyren {
         const Rect view{r.x - 4, r.y + top, r.w + 8, std::max(0.f, r.h - top)};
         const bool scrolls = content_h > view.h + 1.f;
         const float cw = view.w - (scrolls ? 10.f : 0.f);
-        const float off = ui.begin_scroll(ui.id("song-info-scroll"), view, content_h);
+        const float off = ui.begin_scroll(ui.id("song-info-scroll"), view, content_h, 12.f, 18.f);
         const auto key_st = t.style(type::label, t.text_dim);
         const auto val_st = t.style(type::label, t.text, text::medium | text::tabular_nums);
 
@@ -1331,8 +1325,6 @@ namespace lyren {
                 ay += about_lh;
             }
         }
-        scroll_fade(p, view, t.elevated, off);
-        scroll_fade(p, view, t.elevated, content_h - view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
     }
 
@@ -1395,7 +1387,7 @@ namespace lyren {
         const Rect view{r.x - 6, r.y + top, r.w + 12, std::max(0.f, r.h - top)};
         const bool scrolls = list_h > view.h + 1;
         const float content_w = view.w - (scrolls ? 10.f : 0.f);
-        const float off = ui.begin_scroll(ui.id("lyric-cands-scroll"), view, list_h);
+        const float off = ui.begin_scroll(ui.id("lyric-cands-scroll"), view, list_h, 12.f, 18.f);
 
         std::optional<size_t> picked;
         ui.push_id(ui.id("lyric-cands-rows"));
@@ -1473,8 +1465,6 @@ namespace lyren {
             }
         }
         ui.pop_id();
-        scroll_fade(p, view, t.elevated, off);
-        scroll_fade(p, view, t.elevated, list_h - view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
 
         if (picked) {

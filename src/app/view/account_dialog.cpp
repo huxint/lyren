@@ -68,16 +68,16 @@ namespace lyren {
             accounts_.begin_add_subsonic();
             return;
         }
-        std::vector<const SourceEntry *> entries;
+        std::inplace_vector<const SourceEntry *, 16> entries;
         for (const auto &entry : env_.providers.entries()) {
-            if (entry.provider->capabilities.accounts) {
+            if (entry.provider->capabilities.accounts && entries.size() < entries.capacity()) {
                 entries.push_back(&entry);
             }
         }
         constexpr float row_h = 64, step = 72;
         const Rect view{r.x, r.y + 70, r.w, r.h - 100};
         const float content_h = entries.empty() ? 0.f : step * static_cast<float>(entries.size()) - (step - row_h);
-        const float off = ui.begin_scroll(ui.id("accounts-list"), view, content_h);
+        const float off = ui.begin_scroll(ui.id("accounts-list"), view, content_h, 12.f, 18.f);
         std::optional<SourceKey> begin_key, sign_out_key;
         std::optional<std::pair<std::string, std::string>> remove_subsonic;
         for (size_t i = 0; i < entries.size(); ++i) {
@@ -151,8 +151,6 @@ namespace lyren {
                                                                   : lyren::tr("Not signed in");
             p.text(tx, b2, status, t.style(type::caption, account || signer_only ? t.accent : t.text_dim), text_w);
         }
-        scroll_fade(p, view, t.elevated, off);
-        scroll_fade(p, view, t.elevated, content_h - view.h - off, 18.f, 0.95f, true);
         ui.end_scroll();
         if (remove_subsonic) {
             auto [inst, name] = std::move(*remove_subsonic);

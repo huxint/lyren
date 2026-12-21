@@ -546,7 +546,7 @@ namespace lyren {
                 }
                 const float tail = f.loading || !f.more || !f.error.empty() ? 56.f : C::padding;
                 const float content = f.heights.total() + tail;
-                const float off = ui.begin_scroll(list_id, view, content);
+                const float off = ui.begin_scroll(list_id, view, content, 12.f);
                 const Rect clip = ui.clip();
                 const float origin = view.y - off;
 
@@ -584,7 +584,6 @@ namespace lyren {
                 } else if (!f.more) {
                     ui.label({view.x, end_y + 12, view.w, 32}, lyren::tr("No more comments"), t.style(type::caption, t.faint()), Align::center);
                 }
-                scroll_fade(p, view, t.surface, off);
                 ui.end_scroll();
             }
         }
@@ -742,7 +741,7 @@ namespace lyren {
                 browser_.open_mention(source, std::string(token.substr(1)));
             }
         };
-        const auto marks = c.text.find_first_of("#@") != std::string::npos ? highlights(c.text) : std::vector<std::pair<size_t, size_t>>{};
+        const auto marks = c.text.find_first_of("#@") != std::string::npos ? highlights(c.text) : HighlightList{};
         float ly = body_y;
         for (size_t li = 0; li < lines.size(); ++li) {
             if (marks.empty()) {
@@ -755,7 +754,7 @@ namespace lyren {
         if (!quoted.empty()) {
             const Rect q{tx, quote_y, tw, quote_h};
             p.rect(q, t.fill(0.72f), t.radius_s());
-            const auto qmarks = replied.find_first_of("#@") != std::string::npos ? highlights(replied) : std::vector<std::pair<size_t, size_t>>{};
+            const auto qmarks = replied.find_first_of("#@") != std::string::npos ? highlights(replied) : HighlightList{};
             float qy = q.y + 7;
             for (size_t li = 0; li < quoted.size(); ++li) {
                 if (qmarks.empty()) {

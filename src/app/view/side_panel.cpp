@@ -6,6 +6,7 @@
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
+#include "ui/reorder.hpp"
 
 // The panel beside the page and the stage: the play queue, or the comments.
 namespace lyren {
@@ -175,24 +176,12 @@ namespace lyren {
             dragging_ = false;
         }
 
-        float off = ui.begin_scroll(scroll, view, static_cast<float>(songs.size()) * row_h);
+        float off = ui.begin_scroll(scroll, view, static_cast<float>(songs.size()) * row_h, 12.f);
         int remove = -1, jump = -1;
         bool just_moved = false;
 
         auto visual_slot = [&](int i) {
-            if (!dragging_ || drag_from_ < 0 || drag_slot_ < 0) {
-                return i;
-            }
-            if (i == drag_from_) {
-                return drag_slot_;
-            }
-            if (drag_from_ < drag_slot_ && i > drag_from_ && i <= drag_slot_) {
-                return i - 1;
-            }
-            if (drag_slot_ < drag_from_ && i >= drag_slot_ && i < drag_from_) {
-                return i + 1;
-            }
-            return i;
+            return dragging_ ? ui::ReorderMath::visual_slot(i, drag_from_, drag_slot_) : i;
         };
         auto motion = [&](int i) -> RowMotion & {
             auto pos = std::ranges::lower_bound(row_motion_, i, {}, &RowMotion::index);
@@ -325,8 +314,7 @@ namespace lyren {
                 continue;
             }
             const float dist = dragging_ ? (rm.y.value - drag_y_) / row_h : 0.f;
-            const float abs_d = std::abs(dist);
-            const float y_resp = (dragging_ ? std::clamp(0.17f + 0.022f * abs_d, 0.17f, 0.28f) : 0.22f) * t.motion;
+            const float y_resp = (dragging_ ? ui::ReorderMath::neighbor_response_s(dist) : 0.22f) * t.motion;
             if (dt > 0) {
                 if (ui.now < rm.delay_until) {
                     rm.y.advance(rm.held_y, dt, y_resp);
@@ -344,7 +332,7 @@ namespace lyren {
                 }
             }
             // Subtle Gaussian wave sweeps alongside the dragged row as it moves up and down the queue.
-            const float bell = dragging_ ? std::exp(-0.22f * dist * dist) : 0.f;
+            const float bell = dragging_ ? ui::ReorderMath::neighbor_bell(dist) : 0.f;
             const float tx = dragging_ ? (4.f + 4.5f * speed_k) * bell * lift : 0.f;
             const float x_resp = (dragging_ ? 0.16f : 0.22f) * t.motion;
             if (dt > 0) {
@@ -495,7 +483,6 @@ namespace lyren {
         if (animating) {
             ui.keep_animating();
         }
-        scroll_fade(p, view, t.surface, off);
         ui.end_scroll();
         if (row_motion_.empty() && (drag_from_ >= 0 || remove >= 0)) {
             sync_rows();

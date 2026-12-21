@@ -38,6 +38,7 @@
 #include "local/local.hpp"
 #include "sys/bus.hpp"
 #include "sys/portal_shortcuts.hpp"
+#include "ui/layout.hpp"
 #include "ui/shortcuts.hpp"
 #include "ui/ui.hpp"
 
@@ -103,7 +104,7 @@ namespace lyren {
         void back();
         void forward();
         bool compact() const {
-            return compact_;
+            return compact_hyst_.active;
         }
         float page_alpha() const {
             return page_alpha_;
@@ -208,7 +209,7 @@ namespace lyren {
         std::move_only_function<std::vector<std::pair<std::string, std::string>>()> list_outputs_;
         std::optional<PendingImport> pending_import_;
         const ui::Theme *stage_theme_ = nullptr;
-        bool compact_ = false;
+        ui::Hysteresis compact_hyst_;
         bool side_compact_ = false;
         bool side_w_ready_ = false;
         float side_w_ = 220.f;

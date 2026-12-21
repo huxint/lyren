@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <cstring>
 #include <format>
+#include <inplace_vector>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -410,10 +412,12 @@ namespace lyren {
         return small_format<16>("{}/{}/{}", int(a.date.year()), unsigned(a.date.month()), unsigned(a.date.day()));
     }
 
-    // Topics (#…#) and mentions (@…), as byte ranges of s.
-    inline std::vector<std::pair<size_t, size_t>> highlights(std::string_view s) {
-        std::vector<std::pair<size_t, size_t>> out;
-        for (size_t i = 0; i < s.size(); ++i) {
+    // Topics (#…#) and mentions (@…), as byte ranges of s (zero-allocation stack buffer).
+    using HighlightList = std::inplace_vector<std::pair<size_t, size_t>, 32>;
+
+    inline HighlightList highlights(std::string_view s) {
+        HighlightList out;
+        for (size_t i = 0; i < s.size() && out.size() < out.capacity(); ++i) {
             if (s[i] == '#') {
                 const size_t end = s.find('#', i + 1);
                 if (end != s.npos && end - i > 1 && end - i <= 96 && s.substr(i, end - i).find('\n') == s.npos) {
@@ -437,7 +441,7 @@ namespace lyren {
 
     // One wrapped line of s with clickable #topic# / @mention highlights; returns the full clicked token in s.
     inline std::string_view rich_line_hit(ui::Ui &ui, ui::Id line_id, float x, float y, float lh, std::string_view s, std::string_view line,
-                                          const std::vector<std::pair<size_t, size_t>> &marks, ui::TextStyle style, ui::Color mark) {
+                                          std::span<const std::pair<size_t, size_t>> marks, ui::TextStyle style, ui::Color mark) {
         auto &p = ui.painter();
         const float baseline = y + lh * 0.72f;
         const auto from = static_cast<size_t>(line.data() - s.data()), to = from + line.size();
@@ -502,16 +506,16 @@ namespace lyren {
     // Cards in as many columns as fit. Row and column changes are animated; ordinary resizing and scrolling stay under
     // the pointer.
     struct CardGrid {
-        static constexpr float gap = 20, caption = 54, reflow_ms = 280;
+        static constexpr float gap = 20, caption = 68, reflow_ms = 280, min_w = 156, round_min_w = 132;
         ui::Ui &ui;
         ui::Id id;
         int cols, prev_cols = 1;
         float cw, ch;
         bool reflowing = false;
-        CardGrid(ui::Ui &ui, ui::Id id, float width, float min_w = 150)
+        CardGrid(ui::Ui &ui, ui::Id id, float width, float cell_min_w = min_w)
         : ui(ui),
           id(id) {
-            cols = columns(width, min_w);
+            cols = columns(width, cell_min_w);
             const float prev = ui.spring_value(ui::sub_id(id, 0xc0), static_cast<float>(cols));
             prev_cols = std::max(1, static_cast<int>(std::lround(prev)));
             const float count = ui.spring(ui::sub_id(id, 0xc0), static_cast<float>(cols), reflow_ms);
@@ -519,15 +523,15 @@ namespace lyren {
             cw = (width + gap) / count - gap;
             ch = cw + caption;
         }
-        static int columns(float width, float min_w = 150) {
-            return std::max(1, static_cast<int>((width + gap) / (min_w + gap)));
+        static int columns(float width, float cell_min_w = min_w) {
+            return std::max(1, static_cast<int>((width + gap) / (cell_min_w + gap)));
         }
         // The height n cards take once they have settled, without animating anything.
-        static float settled_height(float width, size_t n, float min_w = 150) {
+        static float settled_height(float width, size_t n, float cell_min_w = min_w) {
             if (!n) {
                 return 0;
             }
-            const auto cols = static_cast<size_t>(columns(width, min_w));
+            const auto cols = static_cast<size_t>(columns(width, cell_min_w));
             const float cw = (width + gap) / static_cast<float>(cols) - gap;
             return static_cast<float>((n + cols - 1) / cols) * (cw + caption + gap) - gap;
         }
@@ -707,20 +711,6 @@ namespace lyren {
             p.rect({desktop_edge, coord(snap.y, surface_h) - 0.5f, surface_w - 2 * desktop_edge, 1}, color);
         }
         p.rect(panel.inset(-3), {}, radius, color.with_alpha(visible * 0.3f), 1);
-    }
-
-    // Subtle scroll-edge fade gradient when a scroll container has content scrolled past its edge.
-    inline void scroll_fade(ui::Painter &p, ui::Rect r, ui::Color bg, float off, float h = 12.f, float max_a = 0.9f, bool bottom = false) {
-        if (off <= 0.5f || bg.a <= 0.9f) {
-            return;
-        }
-        const float a = std::clamp(off / 16.f, 0.f, 1.f) * max_a;
-        const ui::Color solid = bg.with_alpha(a), clear = bg.with_alpha(0);
-        if (bottom) {
-            p.gradient({r.x, r.bottom() - h, r.w, h}, clear, solid);
-        } else {
-            p.gradient({r.x, r.y, r.w, h}, solid, clear);
-        }
     }
 
 } // namespace lyren
