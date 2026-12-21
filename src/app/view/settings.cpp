@@ -1657,70 +1657,49 @@ namespace lyren {
             const bool is_local = entry.source == Source::local;
             source_face(ui, face, entry.source, account ? std::optional<std::string_view>(account->avatar) : std::nullopt);
 
-            // Right-aligned actions.
+            // Right-aligned icon actions on a uniform grid.
             float right = rr.right() - 20;
+            auto slot = [&] {
+                const Rect r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
+                right = r.x - 6;
+                return r;
+            };
             if (is_local) {
-                const Rect scan_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
+                const Rect scan_r = slot();
                 if (local_ && local_->scanning()) {
                     ui.spinner(ui::center(scan_r, 16, 16), t.text_dim, 2);
                 } else if (local_ && ui.icon_button(ui::sub_id(rid, 6), scan_r, "refresh-cw", 15, false, lyren::tr("Rescan"))) {
                     local_->rescan();
                 }
-                right = scan_r.x - 8;
-                const auto flbl = lyren::tr("Folders");
-                const float fw = ui.button_width(flbl, true);
-                const Rect fr{right - fw, rr.y + (rr.h - control::medium) / 2, fw, control::medium};
-                if (ui.button(ui::sub_id(rid, 7), fr, flbl, ui::ButtonKind::secondary, "folder")) {
+                if (ui.icon_button(ui::sub_id(rid, 7), slot(), "folder", 16, false, lyren::tr("Folders"))) {
                     shell_.dialogs.manage_local_folders(ui);
                 }
-                right = fr.x - 10;
             } else if (has_acct) {
-                if (is_subsonic && accounts_.on_remove_subsonic) {
-                    const Rect del_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
-                    if (ui.icon_button(ui::sub_id(rid, 8), del_r, "trash", 15, false, lyren::tr("Remove server"))) {
-                        remove_subsonic = {entry.instance, entry.name};
-                    }
-                    right = del_r.x - 8;
+                if (is_subsonic && accounts_.on_remove_subsonic && ui.icon_button(ui::sub_id(rid, 8), slot(), "trash", 15, false, lyren::tr("Remove server"))) {
+                    remove_subsonic = {entry.instance, entry.name};
                 }
                 if (in) {
-                    const Rect out_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
-                    if (ui.icon_button(ui::sub_id(rid, 3), out_r, "log-out", 16, false, lyren::tr("Sign out"))) {
+                    if (ui.icon_button(ui::sub_id(rid, 3), slot(), "log-out", 16, false, lyren::tr("Sign out"))) {
                         sign_out_of = SourceKey{entry.source, entry.instance};
                     }
-                    right = out_r.x - 8;
-                    if (caps.session_import) {
-                        const Rect edit_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
-                        if (ui.icon_button(ui::sub_id(rid, 4), edit_r, "pencil", 15, false, lyren::tr("Edit connection"))) {
-                            sign_in_of = SourceKey{entry.source, entry.instance};
-                        }
-                        right = edit_r.x - 8;
-                    }
-                    if (account) {
-                        const auto prof_lbl = rr.w < 540 ? std::string_view{} : lyren::tr("My profile");
-                        const float pw = prof_lbl.empty() ? control::medium + 4 : ui.button_width(prof_lbl, true);
-                        const Rect prof_r{right - pw, rr.y + (rr.h - control::medium) / 2, pw, control::medium};
-                        if (ui.button(ui::sub_id(rid, 2), prof_r, prof_lbl, active ? ui::ButtonKind::tonal : ui::ButtonKind::secondary, "user",
-                                      prof_lbl.empty() ? lyren::tr("My profile") : std::string_view{})) {
-                            open_profile_of = SourceKey{entry.source, entry.instance};
-                        }
-                        right = prof_r.x - 10;
-                    }
-                } else {
-                    if (signer_only) {
-                        const Rect disc_r{right - control::medium, rr.y + (rr.h - control::medium) / 2, control::medium, control::medium};
-                        if (ui.icon_button(ui::sub_id(rid, 5), disc_r, "log-out", 16, false, lyren::tr("Disconnect signing service"))) {
-                            sign_out_of = SourceKey{entry.source, entry.instance};
-                        }
-                        right = disc_r.x - 8;
-                    }
-                    const auto label = lyren::tr(qr ? "Scan to sign in" : is_subsonic ? "Connect server" : "Connect account");
-                    const float bw = ui.button_width(label, true);
-                    const Rect btn{right - bw, rr.y + (rr.h - control::medium) / 2, bw, control::medium};
-                    if (ui.button(ui::sub_id(rid, 1), btn, label, ui::ButtonKind::tonal, qr ? "qr-code" : "link")) {
+                    if (caps.session_import && ui.icon_button(ui::sub_id(rid, 4), slot(), "pencil", 15, false, lyren::tr("Edit connection"))) {
                         sign_in_of = SourceKey{entry.source, entry.instance};
                     }
-                    right = btn.x - 10;
+                    if (account && ui.icon_button(ui::sub_id(rid, 2), slot(), "user", 16, false, lyren::tr("My profile"))) {
+                        open_profile_of = SourceKey{entry.source, entry.instance};
+                    }
+                } else {
+                    if (signer_only && ui.icon_button(ui::sub_id(rid, 5), slot(), "log-out", 16, false, lyren::tr("Disconnect signing service"))) {
+                        sign_out_of = SourceKey{entry.source, entry.instance};
+                    }
+                    const auto tip = lyren::tr(qr ? "Scan to sign in" : is_subsonic ? "Connect server" : "Connect account");
+                    if (ui.icon_button(ui::sub_id(rid, 1), slot(), qr ? "qr-code" : "link", 16, true, tip)) {
+                        sign_in_of = SourceKey{entry.source, entry.instance};
+                    }
                 }
+            }
+            if (right < rr.right() - 20) {
+                right -= 4;
             }
 
             const float tx = face.right() + 14, text_w = std::max(0.f, right - tx);
