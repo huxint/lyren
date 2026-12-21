@@ -2328,9 +2328,7 @@ TEST_CASE("appearance settings switch schemes by polarity and open interactive f
         }
 
         // Trimming VRAM while hidden to tray evicts cached textures; the next frame re-warms adjacent covers.
-        const uint64_t before_trim = scene.shell.images.evict_gen();
         scene.shell.images.trim_to(1);
-        CHECK(scene.shell.images.evict_gen() > before_trim);
         CHECK(scene.shell.images.bytes() == 0);
         scene.draw(1180, 760);
         CHECK(scene.shell.images.bytes() >= 3u * 512u * 512u * 4u);

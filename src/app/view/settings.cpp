@@ -1665,11 +1665,13 @@ namespace lyren {
                 return r;
             };
             if (is_local) {
-                const Rect scan_r = slot();
-                if (local_ && local_->scanning()) {
-                    ui.spinner(ui::center(scan_r, 16, 16), t.text_dim, 2);
-                } else if (local_ && ui.icon_button(ui::sub_id(rid, 6), scan_r, "refresh-cw", 15, false, lyren::tr("Rescan"))) {
-                    local_->rescan();
+                if (local_) {
+                    const Rect scan_r = slot();
+                    if (local_->scanning()) {
+                        ui.spinner(ui::center(scan_r, 16, 16), t.text_dim, 2);
+                    } else if (ui.icon_button(ui::sub_id(rid, 6), scan_r, "refresh-cw", 15, false, lyren::tr("Rescan"))) {
+                        local_->rescan();
+                    }
                 }
                 if (ui.icon_button(ui::sub_id(rid, 7), slot(), "folder", 16, false, lyren::tr("Folders"))) {
                     shell_.dialogs.manage_local_folders(ui);

@@ -55,12 +55,6 @@ namespace lyren {
         const Entry &picture(std::string_view url, uint32_t px);
         // Best effort unless urgent: urgent playback-adjacent covers jump ahead of bulk preloads and evict stale LRU entries.
         void prefetch(std::string_view url, uint32_t px, bool blurred = false, bool urgent = false);
-        // Marks an existing cached/queued entry as active this frame so normal LRU eviction keeps it ahead of scrolled-off art.
-        void touch(std::string_view url, uint32_t px, bool blurred = false);
-        // Increments when idle/background eviction or a full clear removes entries from VRAM.
-        uint64_t evict_gen() const {
-            return evict_gen_;
-        }
         struct Lookup {
             const Entry &image; // may be a thumbnail while the requested size loads
             bool loading;
@@ -103,6 +97,7 @@ namespace lyren {
             bool seen_foreground = false;
         };
         struct Loader;
+        void enqueue(CacheKey::View key, Cached &e, Priority priority);
         Cached &request(CacheKey::View key, Priority priority);
         // The entry for the key, a sharper or else a softer tier standing in while it loads (with tiers).
         Lookup lookup(std::string_view url, uint32_t px, uint32_t flags, bool tiers);
@@ -146,7 +141,6 @@ namespace lyren {
         uint64_t ticket_ = 0;
         uint64_t frame_ = 1;
         uint64_t touch_ = 0;
-        uint64_t evict_gen_ = 0;
         size_t bytes_ = 0;
         float scale_ = 1.f;
         std::string_view last_completed_;

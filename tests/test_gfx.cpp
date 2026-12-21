@@ -354,19 +354,27 @@ TEST_CASE("cover preloads finish without being drawn and survive page switches")
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
     net::Http http;
-    int completed = 0;
+    double now = 1.;
+    int completed = 0, target = 4;
     Images images(
         g.loop, http, g.renderer,
         [&] {
-            if (++completed == 4) {
+            if (!images.last_completed().empty() && ++completed == target) {
                 g.loop.quit();
             }
         },
-        [] {
-            return 1.;
+        [&] {
+            return now;
         });
-    std::atomic<int> requests{0};
-    test::Server server([&](std::string_view) {
+    std::atomic<int> requests{0}, retry_reqs{0}, gone_reqs{0};
+    test::Server server([&](std::string_view req) {
+        if (req.starts_with("GET /retry ")) {
+            return ++retry_reqs == 1 ? std::string("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") : test::ok(cover_body());
+        }
+        if (req.starts_with("GET /gone ")) {
+            ++gone_reqs;
+            return std::string("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
         ++requests;
         g.loop.post([&] {
             for (int i = 0; i < 20; ++i) {
@@ -375,6 +383,15 @@ TEST_CASE("cover preloads finish without being drawn and survive page switches")
         });
         return test::ok(cover_body());
     });
+    auto run_to = [&](int want) {
+        target = want;
+        auto timeout = g.loop.after(3s, [&] {
+            g.loop.quit();
+        });
+        g.loop.run();
+        g.loop.cancel(timeout);
+        REQUIRE(completed == want);
+    };
     // libcurl's scheme-less loopback URLs keep this HTTP fixture out of the CDN's HTTPS normalization.
     const std::string url = server.url().substr(7);
     for (int i = 0; i < 4; ++i) {
@@ -384,12 +401,7 @@ TEST_CASE("cover preloads finish without being drawn and survive page switches")
     for (int i = 0; i < 20; ++i) {
         images.end_frame();
     }
-    auto timeout = g.loop.after(3s, [&] {
-        g.loop.quit();
-    });
-    g.loop.run();
-    g.loop.cancel(timeout);
-    REQUIRE(completed == 4);
+    run_to(4);
     CHECK(requests == 4);
     for (int i = 0; i < 4; ++i) {
         const auto &image = images.get(url + '/' + std::to_string(i), 64);
@@ -397,6 +409,21 @@ TEST_CASE("cover preloads finish without being drawn and survive page switches")
         CHECK_FALSE(image.failed);
         CHECK(image.bytes == 16);
     }
+
+    // Urgent preload retries transient 5xx failures once the backoff passes, without re-requesting permanent 404s.
+    images.prefetch(url + "/retry", 64, false, true);
+    images.prefetch(url + "/gone", 64, false, true);
+    run_to(6);
+    now = 40.;
+    images.prefetch(url + "/retry", 64, false, true);
+    images.prefetch(url + "/gone", 64, false, true);
+    run_to(7);
+    CHECK(retry_reqs == 2);
+    CHECK(gone_reqs == 1);
+    const auto &retried = images.get(url + "/retry", 64);
+    CHECK(retried.ready);
+    CHECK_FALSE(retried.failed);
+    CHECK(retried.ready_at <= now - 1.0);
 }
 
 TEST_CASE("visible covers overtake preloads and promotion does not duplicate a download") {

@@ -223,6 +223,17 @@ namespace lyren {
         scale_ = std::max(1.f, scale);
     }
 
+    void Images::enqueue(CacheKey::View key, Cached &e, Priority priority) {
+        e.queued = priority;
+        if (priority == Priority::foreground) {
+            queue_.emplace_back(key);
+        } else if (priority == Priority::warm) {
+            preloads_.emplace_front(key);
+        } else {
+            preloads_.emplace_back(key);
+        }
+    }
+
     Images::Cached &Images::request(CacheKey::View key, Priority priority) {
         auto it = entries_.find(key);
         const bool inserted = it == entries_.end();
@@ -239,7 +250,6 @@ namespace lyren {
         }
         if (e.failed && now_() >= e.ready_at) {
             e.failed = false;
-            e.seen_foreground = priority == Priority::foreground;
         }
         if (!e.ready && !e.failed && !e.ticket && e.queued < priority) {
             if (e.queued == Priority::none) {
@@ -248,14 +258,7 @@ namespace lyren {
                 bytes_ += e.bytes;
                 e.seen_foreground = priority == Priority::foreground;
             }
-            e.queued = priority;
-            if (priority == Priority::foreground) {
-                queue_.emplace_back(key);
-            } else if (priority == Priority::warm) {
-                preloads_.emplace_front(key);
-            } else {
-                preloads_.emplace_back(key);
-            }
+            enqueue(key, e, priority);
             if (!pump_scheduled_) {
                 pump_scheduled_ = true;
                 loop_.defer([loader = loader_] {
@@ -372,10 +375,19 @@ namespace lyren {
             return;
         }
         const CacheKey::View key{url, blurred ? 0 : px};
-        if (auto it = entries_.find(key); it != entries_.end() && it->second.ready) {
-            it->second.used = frame_;
-            it->second.seq = ++touch_;
-            return;
+        if (auto it = entries_.find(key); it != entries_.end()) {
+            Cached &e = it->second;
+            if (e.ready) {
+                e.used = frame_;
+                e.seq = ++touch_;
+                return;
+            }
+            if (e.failed && e.retries == 0) {
+                if (!blurred) {
+                    other_tier(url, px, 0, true);
+                }
+                return;
+            }
         }
         if (!blurred && other_tier(url, px, 0, true)) {
             return;
@@ -387,21 +399,6 @@ namespace lyren {
         const uint32_t side = blurred ? blur_px : px;
         if (bytes_ + static_cast<size_t>(side) * side * 4 <= budget() && (entries_.size() < max_entries || entries_.contains(key))) {
             request(key, Priority::background);
-        }
-    }
-
-    void Images::touch(std::string_view url, uint32_t px, bool blurred) {
-        if (url.empty()) {
-            return;
-        }
-        const CacheKey::View key{url, blurred ? 0 : px};
-        if (auto it = entries_.find(key); it != entries_.end() && (it->second.ready || it->second.queued != Priority::none || it->second.ticket != 0)) {
-            it->second.used = frame_;
-            it->second.seq = ++touch_;
-            return;
-        }
-        if (!blurred) {
-            other_tier(url, px, 0, true);
         }
     }
 
@@ -451,7 +448,6 @@ namespace lyren {
         }
         ready_tiers_.clear();
         last_completed_ = {};
-        ++evict_gen_;
         clear_disk_cache();
         redraw_();
     }
@@ -841,14 +837,7 @@ namespace lyren {
                 e.retries = 0;
                 e.bytes = static_cast<size_t>(e.px) * e.px * 4;
                 bytes_ += e.bytes;
-                e.queued = priority;
-                if (priority == Priority::foreground) {
-                    queue_.emplace_back(key);
-                } else if (priority == Priority::warm) {
-                    preloads_.emplace_front(key);
-                } else {
-                    preloads_.emplace_back(key);
-                }
+                enqueue(key, e, priority);
                 log::debug("cover {}: TLS upgrade failed ({}), falling back to http", key.text.substr(0, 80), error);
             } else if (transient && e.retries < 2) {
                 // A reset stream or a busy server usually serves the image a moment later; the next frame that wants
@@ -929,16 +918,11 @@ namespace lyren {
         });
         const size_t goal_bytes = forced ? cap : cap * 7 / 8;
         const size_t goal_entries = max_entries * 7 / 8;
-        bool evicted = false;
         for (auto it : old) {
             if (bytes_ <= goal_bytes && entries_.size() <= goal_entries) {
                 break;
             }
             erase(it);
-            evicted = true;
-        }
-        if (evicted && idle_timer) {
-            ++evict_gen_;
         }
     }
 

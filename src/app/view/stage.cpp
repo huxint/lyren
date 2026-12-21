@@ -224,56 +224,6 @@ namespace lyren {
         ui.open_menu(anchor.x, anchor.y - 6, std::move(menu));
     }
 
-    void Stage::warm_covers(uint32_t warm_px, bool include_cur) {
-        const Track *track = playback_.current();
-        if (!track) {
-            return;
-        }
-        const Track *next = playback_.peek_next();
-        const Track *prev = playback_.peek_previous();
-        const std::string_view cur_cov = track->cover;
-        const std::string_view next_cov = next && next->cover != cur_cov ? std::string_view(next->cover) : std::string_view{};
-        const std::string_view prev_cov = prev && prev->cover != cur_cov && prev->cover != next_cov ? std::string_view(prev->cover) : std::string_view{};
-        const uint64_t evict_gen = images_.evict_gen();
-        if (warmed_px_ != warm_px || warmed_evict_ != evict_gen || warmed_cur_ != cur_cov || warmed_next_ != next_cov || warmed_prev_ != prev_cov) {
-            warmed_px_ = warm_px;
-            warmed_evict_ = evict_gen;
-            warmed_cur_.assign(cur_cov);
-            warmed_next_.assign(next_cov);
-            warmed_prev_.assign(prev_cov);
-            auto warm = [&](std::string_view url) {
-                if (url.empty()) {
-                    return;
-                }
-                images_.prefetch(url, warm_px, false, true);
-                images_.prefetch(url, 128, true, true);
-            };
-            if (include_cur) {
-                warm(cur_cov);
-            }
-            warm(next_cov);
-            warm(prev_cov);
-        } else {
-            auto keep = [&](std::string_view url) {
-                if (url.empty()) {
-                    return;
-                }
-                images_.touch(url, warm_px);
-                images_.touch(url, 128, true);
-            };
-            if (include_cur) {
-                keep(cur_cov);
-            }
-            keep(next_cov);
-            keep(prev_cov);
-        }
-    }
-
-    void Stage::warm_adjacent() {
-        const uint32_t px = warmed_px_ ? warmed_px_ : static_cast<uint32_t>(Images::tier(420.f * images_.scale()));
-        warm_covers(px, true);
-    }
-
     void Stage::warm_cover(std::string_view url) {
         if (url.empty()) {
             return;
@@ -281,6 +231,24 @@ namespace lyren {
         const uint32_t px = warmed_px_ ? warmed_px_ : static_cast<uint32_t>(Images::tier(420.f * images_.scale()));
         images_.prefetch(url, px, false, true);
         images_.prefetch(url, 128, true, true);
+    }
+
+    void Stage::warm_adjacent(bool include_cur) {
+        const Track *track = playback_.current();
+        if (!track) {
+            return;
+        }
+        const Track *next = playback_.peek_next();
+        const Track *prev = playback_.peek_previous();
+        if (include_cur) {
+            warm_cover(track->cover);
+        }
+        if (next && next->cover != track->cover) {
+            warm_cover(next->cover);
+        }
+        if (prev && prev->cover != track->cover && (!next || prev->cover != next->cover)) {
+            warm_cover(prev->cover);
+        }
     }
 
     float Stage::fit(ui::Ui &ui, Rect &page) {
@@ -444,9 +412,10 @@ namespace lyren {
         }
         p.rect(cover, {}, radius, t.surface_edge(0.9f).mix(white.with_alpha(0.10f), depth), 1);
 
-        // Pre-cache current (for opening the stage) plus next/previous large covers and blurred backdrops, and touch
-        // them on active frames so browsing other pages does not evict the upcoming track before it plays.
-        warm_covers(static_cast<uint32_t>(std::max(sharp_px, preview_px)), np == 0);
+        // Pre-cache current (for opening the stage) plus next/previous large covers and blurred backdrops, and keep
+        // them hot on active frames so browsing other pages does not evict the upcoming track before it plays.
+        warmed_px_ = static_cast<uint32_t>(std::max(sharp_px, preview_px));
+        warm_adjacent(np == 0);
 
         // While it moves, the text is scaled from glyphs at the stage's sizes instead of being rasterized at a new
         // size every frame. A line that does not fit fades out softly inside its clipped bounds so nothing ever
