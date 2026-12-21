@@ -3735,9 +3735,11 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     CHECK(restored[1].id == "song-1");
     CHECK(restored[2].id == "song-2");
 
-    // 5. Settings -> Appearance -> Motion includes Reduced (0.0) and persists it cleanly.
+    // 5. Settings -> Appearance -> Motion includes Reduced (0.0), auto-folds the outer sidebar to the icon rail, and restores it on leave.
     scene.shell.browser.open(Page::settings);
+    scene.draw_dt(1180, 1080, 0.01);
     const auto settings_runs = scene.draw_dt(1180, 1080, 1.0);
+    CHECK(scene.shell.sidebar_width(scene.ui, 1180.f) == doctest::Approx(metrics::rail_w));
     CHECK(drew(settings_runs, "Reduced"));
     const auto *reduced = scene.find("Reduced");
     REQUIRE(reduced != nullptr);
@@ -3745,6 +3747,77 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     scene.click(*reduced, 1180, 1080);
     REQUIRE_FALSE(scene.setting_changes.empty());
     CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "motion", "0.0"});
+
+    // 6. Direct card play triggers playback without leaving Recommend; track rows expose hover ellipsis and clickable artist/album links.
+    scene.service.on_tracks = [](Card) -> Task<Result<std::vector<Track>>> {
+        std::vector<Track> out;
+        Track t0 = test::Service::song(0);
+        t0.artist = "Solstice Duo";
+        t0.artist_id = "art-solstice";
+        t0.album = "Midnight Echoes";
+        t0.album_id = "alb-midnight";
+        out.push_back(std::move(t0));
+        out.push_back(test::Service::song(1));
+        co_return out;
+    };
+    scene.shell.browser.open(Page::recommend);
+    scene.draw_dt(1280, 800, 0.01);
+    scene.draw_dt(1280, 800, 1.0);
+    CHECK(scene.shell.sidebar_width(scene.ui, 1280.f) == doctest::Approx(metrics::sidebar_w));
+    const auto *rec_lbl = scene.find("Late Night Tape 2");
+    REQUIRE(rec_lbl != nullptr);
+    const float rec_x = rec_lbl->box.x + 40.f, rec_y = rec_lbl->box.y - 50.f;
+    scene.point(rec_x, rec_y);
+    scene.draw_dt(1280, 800, 0.01);
+    const auto rec_hover = scene.draw_dt(1280, 800, 1.0);
+    const ui::Painter::Run *card_play = nullptr;
+    for (const auto &run : rec_hover) {
+        if (run.icon && run.text == "play-fill" && run.box.y > 460.f && run.box.y < 700.f) {
+            card_play = &run;
+            break;
+        }
+    }
+    REQUIRE(card_play != nullptr);
+    scene.click(*card_play, 1280, 800);
+    scene.draw_dt(1280, 800, 1.0);
+    CHECK(scene.shell.browser.route().page == Page::recommend);
+    REQUIRE(scene.shell.playback.queue().size() == 2);
+    CHECK(scene.shell.playback.queue().front().id == "song-0");
+
+    scene.click(rec_x, rec_y, 1280, 800);
+    REQUIRE(scene.shell.browser.route().page == Page::playlist);
+    scene.draw_dt(1280, 800, 0.01);
+    scene.draw_dt(1280, 800, 1.0);
+    const auto *artist_run = scene.find("Solstice Duo");
+    const auto *album_run = scene.find("Midnight Echoes");
+    REQUIRE(artist_run != nullptr);
+    REQUIRE(album_run != nullptr);
+    scene.point(artist_run->box.x, artist_run->box.y - 8.f);
+    scene.draw_dt(1280, 800, 0.01);
+    const auto row_hover = scene.draw_dt(1280, 800, 1.0);
+    const ui::Painter::Run *row_more = nullptr;
+    for (const auto &run : row_hover) {
+        if (run.icon && run.text == "ellipsis" && std::abs(run.box.y - artist_run->box.y) < 36.f) {
+            row_more = &run;
+            break;
+        }
+    }
+    REQUIRE(row_more != nullptr);
+    const auto more_menu = scene.click(*row_more, 1280, 800);
+    CHECK(drew(more_menu, "Play next"));
+    scene.click(10.f, 10.f, 1280, 800);
+    scene.draw_dt(1280, 800, 1.0);
+    const auto *album_again = scene.find("Midnight Echoes");
+    REQUIRE(album_again != nullptr);
+    scene.click(*album_again, 1280, 800);
+    CHECK(scene.shell.browser.route().page == Page::album);
+    REQUIRE(scene.shell.browser.back());
+    scene.draw_dt(1280, 800, 0.01);
+    scene.draw_dt(1280, 800, 1.0);
+    const auto *artist_again = scene.find("Solstice Duo");
+    REQUIRE(artist_again != nullptr);
+    scene.click(*artist_again, 1280, 800);
+    CHECK(scene.shell.browser.route().page == Page::artist);
 }
 
 TEST_CASE("Settings displays version and update actions") {

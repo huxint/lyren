@@ -112,9 +112,10 @@ namespace lyren {
         void play_mode_button(ui::Ui &ui, ui::Id id, ui::Rect r, float icon_size);
         // Opens the artist page directly when a track has one linked artist, or a collaborator picker menu when multiple.
         void open_artist_menu(ui::Ui &ui, float x, float y, Source source, std::string_view instance, std::span<const ArtistRef> artists);
-        // Draws cards in responsive columns from r's top-left; returns the clicked index or -1.
-        int card_grid(ui::Ui &ui, ui::Rect r, ui::Id id, std::span<const Card> cards, bool round, double since);
-        bool card(ui::Ui &ui, ui::Id id, ui::Rect r, const Card &c, bool round);
+        // Draws cards in responsive columns from r's top-left; returns the clicked index or -1. When play_clicked is
+        // given, clicking a playable card's corner play button sets *play_clicked = true instead of opening the detail page.
+        int card_grid(ui::Ui &ui, ui::Rect r, ui::Id id, std::span<const Card> cards, bool round, double since, bool *play_clicked = nullptr);
+        bool card(ui::Ui &ui, ui::Id id, ui::Rect r, const Card &c, bool round, bool *play_clicked = nullptr);
 
         Shell &shell_;
         Env &env_;
@@ -128,6 +129,7 @@ namespace lyren {
         Accounts &accounts_;
         LocalPlaylists &local_playlists_;
         local::LocalProvider *local_ = nullptr;
+        std::vector<std::string_view> card_wrap_;
     };
 
 } // namespace lyren

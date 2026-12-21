@@ -40,7 +40,7 @@ namespace lyren {
 
         // Cards as the card grid lays them out from r's top-left; round ones are artists and listeners.
         void skeleton_cards(ui::Ui &ui, Rect r, bool round) {
-            const float min_w = round ? 130 : 150, gap = CardGrid::gap;
+            const float min_w = round ? CardGrid::round_min_w : CardGrid::min_w, gap = CardGrid::gap;
             const int cols = CardGrid::columns(r.w, min_w);
             const float cw = (r.w + gap) / static_cast<float>(cols) - gap, ch = cw + CardGrid::caption;
             for (int i = 0; r.y + static_cast<float>(i / cols) * (ch + gap) < r.bottom(); ++i) {
@@ -246,39 +246,77 @@ namespace lyren {
         }
     }
 
-    bool Part::card(ui::Ui &ui, ui::Id id, Rect r, const Card &c, bool round) {
+    bool Part::card(ui::Ui &ui, ui::Id id, Rect r, const Card &c, bool round, bool *play_clicked) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
+        const bool playable = !round && play_clicked != nullptr && (c.kind == CardKind::playlist || c.kind == CardKind::album);
+        const ui::Id play_id = ui::sub_id(id, 0x91);
+        const Rect play_base{r.x + r.w - 44.f, r.y + r.w - 44.f, 34.f, 34.f};
+        const ui::Interaction play_it = playable ? ui.interact(play_id, play_base) : ui::Interaction{};
         const auto it = ui.interact(id, r);
-        if (it.hovered) {
+        if (it.hovered || play_it.hovered) {
             ui.cursor = wl::Cursor::pointer;
         }
-        const auto [hot, down] = ui.feel(id, it, ui::pace::steady);
+        ui::Interaction visual_it = it;
+        visual_it.hovered |= play_it.hovered;
+        const auto [hot, down] = ui.feel(id, visual_it, ui::pace::steady);
         const Rect cov = Rect{r.x, r.y - 2 * hot, r.w, r.w}.inset(down * 1.5f);
         const float radius = round ? cov.w / 2 : t.radius;
         cover(ui, cov, c.cover, radius, round ? "user" : c.kind == CardKind::album ? "disc-album" : "list-music");
         if (hot > 0 && !round) {
-            // A quiet shade gathers under the play disc, which glides into place.
-            p.gradient({cov.x, cov.y + cov.h * 0.55f, cov.w, cov.h * 0.45f}, {0, 0, 0, 0}, {0, 0, 0, 0.24f * hot}, radius);
-            const Rect b{cov.right() - 42, cov.bottom() - 42 + 4 * (1 - hot), 32, 32};
-            p.rect(b, t.accent.with_alpha(hot), 16);
-            p.icon("play-fill", ui::center(b, 13, 13), t.on_accent().with_alpha(hot));
+            // A quiet shade gathers under the play disc, which glides into place and accepts direct playback clicks.
+            p.gradient({cov.x, cov.y + cov.h * 0.52f, cov.w, cov.h * 0.48f}, {0, 0, 0, 0}, {0, 0, 0, 0.28f * hot}, radius);
+            const auto [phot, pdown] = playable ? ui.feel(play_id, play_it) : ui::Feel{};
+            const Rect b = Rect{cov.right() - 44.f, cov.bottom() - 44.f + 5.f * (1.f - hot), 34.f, 34.f}.inset(-1.2f * phot + 1.5f * pdown);
+            p.rect(b, t.accent.mix(white, 0.08f * phot).with_alpha(hot), b.w * 0.5f);
+            p.icon("play-fill", ui::center(b, 14.f, 14.f), t.on_accent().with_alpha(hot));
+            if (playable && play_it.hovered && !play_it.held) {
+                ui.tooltip(play_id, b, lyren::tr("Play"));
+            }
+        }
+        const auto title_st = t.style(type::body, t.text, text::medium);
+        const auto sub_st = t.style(type::caption, t.text_dim);
+        const float title_y = r.y + r.w + 10.f;
+        float sub_y = title_y + 22.f;
+        if (round) {
+            ui.label({r.x, title_y, r.w, 20.f}, c.title, title_st, Align::center);
+        } else {
+            const float lh = std::max(19.f, std::ceil(title_st.size * 1.35f));
+            card_wrap_.clear();
+            p.wrap_into(card_wrap_, c.title, title_st.size, r.w, title_st.features);
+            if (card_wrap_.size() <= 1) {
+                ui.label({r.x, title_y, r.w, lh}, c.title, title_st, Align::left);
+                sub_y = title_y + lh + 2.f;
+            } else {
+                ui.label({r.x, title_y, r.w, lh}, card_wrap_[0], title_st, Align::left);
+                // Pass the remaining tail into line 2 so ui.label appends an ellipsis cleanly if the title spans 3+ lines.
+                const std::string_view line2 =
+                    card_wrap_.size() > 2 ? std::string_view(card_wrap_[1].data(), static_cast<size_t>((c.title.data() + c.title.size()) - card_wrap_[1].data())) : card_wrap_[1];
+                ui.label({r.x, title_y + lh, r.w, lh}, line2, title_st, Align::left);
+                sub_y = title_y + lh * 2.f + 2.f;
+            }
         }
         const Align align = round ? Align::center : Align::left;
-        ui.label({r.x, r.y + r.w + 10, r.w, 20}, c.title, t.style(type::body, t.text, text::medium), align);
         if (c.count_kind == Card::Count::none) {
-            ui.label({r.x, r.y + r.w + 31, r.w, 18}, c.subtitle, t.style(type::caption, t.text_dim), align);
+            ui.label({r.x, sub_y, r.w, 18.f}, c.subtitle, sub_st, align);
         } else {
-            ui.label({r.x, r.y + r.w + 31, r.w, 18}, card_subtitle_text(c), t.style(type::caption, t.text_dim), align);
+            ui.label({r.x, sub_y, r.w, 18.f}, card_subtitle_text(c), sub_st, align);
         }
-        if (it.right_clicked) {
-            shell_.dialogs.link_menu(ui, it.px, it.py, c);
+        if (it.right_clicked || play_it.right_clicked) {
+            shell_.dialogs.link_menu(ui, play_it.right_clicked ? play_it.px : it.px, play_it.right_clicked ? play_it.py : it.py, c);
+        }
+        if (playable && play_it.clicked) {
+            *play_clicked = true;
+            return true;
         }
         return it.clicked;
     }
 
-    int Part::card_grid(ui::Ui &ui, Rect r, ui::Id id, std::span<const Card> cards, bool round, double since) {
-        const CardGrid g(ui, id, r.w, round ? 130 : 150);
+    int Part::card_grid(ui::Ui &ui, Rect r, ui::Id id, std::span<const Card> cards, bool round, double since, bool *play_clicked) {
+        if (play_clicked) {
+            *play_clicked = false;
+        }
+        const CardGrid g(ui, id, r.w, round ? CardGrid::round_min_w : CardGrid::min_w);
         const Rect clip = ui.clip();
         const float step = g.ch + CardGrid::gap;
         const auto ucols = static_cast<size_t>(g.cols);
@@ -315,7 +353,7 @@ namespace lyren {
             const float a = ui.cascade(since, shown++, ui::pace::arrive);
             Fade fade(ui.painter(), a);
             c.y += (1 - a) * 8;
-            if (card(ui, item, c, cards[i], round)) {
+            if (card(ui, item, c, cards[i], round, play_clicked)) {
                 clicked = static_cast<int>(i);
             }
         }

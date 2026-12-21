@@ -183,6 +183,10 @@ add_library(
     src/app/view/shell.cpp
     src/app/view/chrome.cpp
     src/app/view/pages.cpp
+    src/app/view/page_recommend.cpp
+    src/app/view/page_discover.cpp
+    src/app/view/page_collection.cpp
+    src/app/view/page_stats.cpp
     src/app/view/tracks.cpp
     src/app/view/dialogs.cpp
     src/app/view/account_dialog.cpp
