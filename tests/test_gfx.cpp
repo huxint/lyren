@@ -1538,4 +1538,32 @@ TEST_CASE("skeleton shimmer sweeps one shared light band across separate rects i
         const double logical_peak_s = px_s / 1.5 - 20.0;
         CHECK(std::abs(logical_peak_s - px_a0) <= 3.0);
     }
+
+    // Radial gradient peaks at its focal center, decays smoothly with distance, and respects rounded corners;
+    // vertical clip-edge shader feathering smoothly attenuates top and bottom edges while keeping interior pixels opaque.
+    auto px_rgba = [](const gfx::Readback &img, uint32_t x, uint32_t y) {
+        const size_t i = (static_cast<size_t>(y) * img.w + x) * 4;
+        return std::array<uint8_t, 4>{img.pixels()[i + 2], img.pixels()[i + 1], img.pixels()[i + 0], img.pixels()[i + 3]};
+    };
+    painter.begin(1.f, 0.f, 0.f);
+    painter.radial({20.f, 20.f, 200.f, 160.f}, {0.5f, 0.5f}, 100.f, {1.f, 0.4f, 0.2f, 1.f}, {0.f, 0.f, 0.f, 0.f}, 24.f);
+    const auto rad = g.renderer.render_offscreen(240, 200, painter.prims(), {0.f, 0.f, 0.f, 0.f});
+    REQUIRE(rad.data);
+    CHECK(px_rgba(rad, 120, 100)[3] >= 250);
+    CHECK(px_rgba(rad, 170, 100)[3] > 60);
+    CHECK(px_rgba(rad, 170, 100)[3] < 200);
+    CHECK(px_rgba(rad, 218, 178)[3] < 10);
+    CHECK(px_rgba(rad, 21, 21)[3] == 0);
+
+    painter.begin(1.f, 0.f, 0.f);
+    painter.push_clip({20.f, 20.f, 160.f, 160.f}, 32.f, 32.f);
+    painter.rect({20.f, 20.f, 160.f, 160.f}, {1.f, 1.f, 1.f, 1.f});
+    painter.pop_clip();
+    const auto feath = g.renderer.render_offscreen(200, 200, painter.prims(), {0.f, 0.f, 0.f, 0.f});
+    REQUIRE(feath.data);
+    CHECK(px_rgba(feath, 100, 24)[3] < px_rgba(feath, 100, 36)[3]);
+    CHECK(px_rgba(feath, 100, 36)[3] < px_rgba(feath, 100, 100)[3]);
+    CHECK(px_rgba(feath, 100, 100)[3] >= 250);
+    CHECK(px_rgba(feath, 100, 164)[3] < px_rgba(feath, 100, 100)[3]);
+    CHECK(px_rgba(feath, 100, 176)[3] < px_rgba(feath, 100, 164)[3]);
 }

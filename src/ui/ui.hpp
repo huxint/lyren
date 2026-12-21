@@ -182,7 +182,7 @@ namespace lyren::ui {
             ids_.pop_back();
         }
 
-        void push_clip(Rect r);
+        void push_clip(Rect r, float feather_top = 0.f, float feather_bottom = 0.f);
         void pop_clip();
         Rect clip() const {
             return clips_.back();
@@ -300,7 +300,7 @@ namespace lyren::ui {
 
         // Scrollable viewport: draw the content shifted up by the returned offset, then call end_scroll(), which
         // draws the scrollbar. Wheel scrolling is smoothed, touchpad scrolling keeps its momentum.
-        float begin_scroll(Id id, Rect viewport, float content_height);
+        float begin_scroll(Id id, Rect viewport, float content_height, float feather_top = 0.f, float feather_bottom = 0.f);
         void end_scroll();
         // smooth: glide there like the wheel does.
         void scroll_to(Id id, float offset, bool smooth = false);

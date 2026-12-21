@@ -170,7 +170,19 @@ namespace lyren::ui {
         }
         // A quiet 1px structural edge around sheets, cards and floating consoles.
         Color surface_edge(float k = 1) const {
-            return text.with_alpha((dark ? 0.05f : 0.045f) * k);
+            return text.with_alpha((dark ? 0.055f : 0.06f) * k);
+        }
+        // Calibrated tonal card fill shared across Bento, Settings, Stats and Profile surfaces.
+        Color card_bg(float hot = 0.f) const {
+            return dark ? fill(0.92f + 0.42f * hot) : bg.mix(surface, 0.44f - 0.14f * hot);
+        }
+        // Opaque theme-matched backing for controls that sit over textured cards or artwork.
+        Color control_bg() const {
+            return dark ? surface.mix(text, 0.095f) : surface;
+        }
+        // Soft elevation shadow for floating consoles (PlayerBar) over the window canvas.
+        Color floating_shadow() const {
+            return dark ? shadow.with_alpha(0.55f) : shadow.with_alpha(0.58f);
         }
         // Readable on the accent: picks whichever foreground gives higher WCAG contrast (equal at Y ≈ 0.1925).
         Color on_accent() const {

@@ -79,6 +79,7 @@ namespace lyren::ui {
         void rect(Rect r, Color fill, const std::array<float, 4> &radii);
         void gradient(Rect r, Color top, Color bottom, float radius = 0, float angle = 0);
         void hgradient(Rect r, Color left, Color right, float radius = 0);
+        void radial(Rect r, std::pair<float, float> center_norm, float falloff_radius, Color inner, Color outer, float corner_radius = 0);
         void shimmer(Rect r, Color base, Color highlight, float radius, Shimmer band);
         void shadow(Rect r, float radius, float blur, Color color, bool cutout = false, std::optional<Rect> hole = std::nullopt, float angle = 0);
         void icon(std::string_view name, Rect r, Color color);
@@ -152,7 +153,7 @@ namespace lyren::ui {
             std::rotate(prims_.begin() + static_cast<std::ptrdiff_t>(from), prims_.begin() + static_cast<std::ptrdiff_t>(to), prims_.end());
         }
 
-        void push_clip(Rect r);
+        void push_clip(Rect r, float feather_top = 0.f, float feather_bottom = 0.f);
         void pop_clip();
         // Multiplies the alpha of everything drawn afterwards (fades of popups and toasts).
         void set_alpha(float a) {
@@ -203,12 +204,14 @@ namespace lyren::ui {
         text::Shaper &shaper_;
         text::Fonts &fonts_;
         std::array<float, 4> clip_{};
+        uint32_t feather_ = 0;
         float scale_ = 1, ox_ = 0, oy_ = 0, alpha_ = 1;
         float zoom_ = 1, zx_ = 0, zy_ = 0; // zx_, zy_ in buffer pixels
         bool deferring_ = false;
         bool recording_ = false;
         std::vector<gfx::Prim> prims_, deferred_;
         std::vector<std::array<float, 4>> clips_;
+        std::vector<uint32_t> feathers_;
         struct Wipe {
             float at, soft;
             Color rest;

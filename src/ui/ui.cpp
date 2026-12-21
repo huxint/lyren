@@ -207,9 +207,9 @@ namespace lyren::ui {
         return best;
     }
 
-    void Ui::push_clip(Rect r) {
+    void Ui::push_clip(Rect r, float feather_top, float feather_bottom) {
         clips_.push_back(intersect(r, clip()));
-        p_->push_clip(r);
+        p_->push_clip(r, feather_top, feather_bottom);
     }
 
     void Ui::pop_clip() {
@@ -387,7 +387,7 @@ namespace lyren::ui {
         return {view.right() - bar_hit, view.y + (view.h - h) * (max > 0 ? offset / max : 0), bar_hit, h};
     }
 
-    float Ui::begin_scroll(Id id, Rect view, float content) {
+    float Ui::begin_scroll(Id id, Rect view, float content, float feather_top, float feather_bottom) {
         Scroll &s = scrolls_[id];
         s.view = view, s.content = content, s.seen = now;
         scroll_stack_.push_back(id);
@@ -444,7 +444,10 @@ namespace lyren::ui {
                 s.grab = -1;
             }
         }
-        push_clip(view);
+        const float ft = feather_top > 0.f && s.motion.value > 0.5 ? std::clamp(static_cast<float>(s.motion.value) / 16.f, 0.f, 1.f) * feather_top : 0.f;
+        const float rem = std::max(0.f, static_cast<float>(max - s.motion.value));
+        const float fb = feather_bottom > 0.f && rem > 0.5f ? std::clamp(rem / 16.f, 0.f, 1.f) * feather_bottom : 0.f;
+        push_clip(view, ft, fb);
         return s.motion.value;
     }
 

@@ -43,7 +43,9 @@ namespace lyren::ui {
         deferred_.clear();
         deferring_ = false;
         clips_.clear();
+        feathers_.clear();
         clip_ = {0, 0, 1e9f, 1e9f};
+        feather_ = 0;
         scale_ = scale, ox_ = origin_x, oy_ = origin_y, alpha_ = 1;
         zoom_ = 1;
         wipe_.reset();
@@ -76,6 +78,7 @@ namespace lyren::ui {
         p.rect[0] = x0, p.rect[1] = y0, p.rect[2] = x1 - x0, p.rect[3] = y1 - y0;
         p.clip = clip_;
         p.info[0] = static_cast<uint32_t>(kind);
+        p.info[3] = feather_;
         return p;
     }
 
@@ -157,6 +160,22 @@ namespace lyren::ui {
         emit_gradient(r, left, right, radius, gfx::flag_hgradient);
     }
 
+    void Painter::radial(Rect r, std::pair<float, float> center_norm, float falloff_radius, Color inner, Color outer, float corner_radius) {
+        if (r.w <= 0 || r.h <= 0 || falloff_radius <= 0.f || std::max(inner.a, outer.a) * alpha_ <= 1.f / 512.f) {
+            return;
+        }
+        const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;
+        if (clipped_out(x0, y0, x1, y1)) {
+            return;
+        }
+        auto &p = emit(gfx::Kind::rect, x0, y0, x1, y1);
+        premul(p.color, inner);
+        premul(p.color2, outer);
+        p.radii.fill(corner_radius * scale_);
+        p.params = {center_norm.first, center_norm.second, falloff_radius * scale_, 0.f};
+        p.info[2] = gfx::flag_radial;
+    }
+
     void Painter::shimmer(Rect r, Color base, Color highlight, float radius, Shimmer band) {
         if (r.w <= 0 || r.h <= 0 || std::max(base.a, highlight.a) * alpha_ <= 1.f / 512.f || band.half_width <= 0.f) {
             return;
@@ -194,6 +213,14 @@ namespace lyren::ui {
             }
             auto &p = emit(gfx::Kind::shadow, x0, y0, x1, y1);
             p.clip = clip;
+            uint32_t f = feather_;
+            if (clip[1] != clip_[1]) {
+                f &= 0xffff0000u;
+            }
+            if (clip[3] != clip_[3]) {
+                f &= 0x0000ffffu;
+            }
+            p.info[3] = f;
             premul(p.color, color);
             p.radii.fill(rad);
             p.params[1] = sigma;
@@ -389,6 +416,7 @@ namespace lyren::ui {
                 p.uv = {e.x * cinv, e.y * cinv, (e.x + e.w) * cinv, (e.y + e.h) * cinv};
                 p.info[0] = static_cast<uint32_t>(gfx::Kind::image);
                 p.info[1] = atlas_->color_texture();
+                p.info[3] = feather_;
                 continue;
             }
             const float inv = atlas_->inv_size();
@@ -399,6 +427,7 @@ namespace lyren::ui {
             p.color = fg_premul;
             p.info[0] = static_cast<uint32_t>(gfx::Kind::glyph);
             p.info[1] = atlas_->texture();
+            p.info[3] = feather_;
             if (has_wipe) {
                 p.color2 = wipe_premul;
                 p.params[0] = wipe_x;
@@ -519,14 +548,25 @@ namespace lyren::ui {
         return shaper_.shape(s, style.features, style.face).width * style.size;
     }
 
-    void Painter::push_clip(Rect r) {
+    void Painter::push_clip(Rect r, float feather_top, float feather_bottom) {
         clips_.push_back(clip_);
-        clip_ = {std::max(clip_[0], snap(r.x + ox_)), std::max(clip_[1], snap(r.y + oy_)), std::min(clip_[2], snap(r.right() + ox_)), std::min(clip_[3], snap(r.bottom() + oy_))};
+        feathers_.push_back(feather_);
+        const std::array<float, 4> next{std::max(clip_[0], snap(r.x + ox_)), std::max(clip_[1], snap(r.y + oy_)), std::min(clip_[2], snap(r.right() + ox_)),
+                                        std::min(clip_[3], snap(r.bottom() + oy_))};
+        auto pack = [&](float logical) {
+            return static_cast<uint32_t>(std::clamp(std::lround(logical * scale_), 0l, 65535l));
+        };
+        const uint32_t top = feather_top > 0.f ? pack(feather_top) : (next[1] == clip_[1] ? (feather_ & 0xffffu) : 0u);
+        const uint32_t bot = feather_bottom > 0.f ? pack(feather_bottom) : (next[3] == clip_[3] ? (feather_ >> 16u) : 0u);
+        clip_ = next;
+        feather_ = top | (bot << 16u);
     }
 
     void Painter::pop_clip() {
         clip_ = clips_.back();
         clips_.pop_back();
+        feather_ = feathers_.back();
+        feathers_.pop_back();
     }
 
     // Line breaking at spaces and around CJK characters, from a single shaping pass. The lines point into s.
