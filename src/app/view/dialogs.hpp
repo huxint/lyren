@@ -11,7 +11,7 @@
 
 namespace lyren {
 
-    // The dialogs that edit playlists: naming a new one or an old one, deleting one, picking the one to add songs to.
+    // Modal dialogs and menus for playlists, sleep timer, local library folders, images, track info, and matching.
     class Dialogs : public Part {
     public:
         explicit Dialogs(Shell &shell)

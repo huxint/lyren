@@ -1805,7 +1805,6 @@ namespace lyren {
     }
 
     void SettingsPage::general_tab(ui::Ui &ui, Rows &rows) {
-        // General: language, frame rate, graphics, and config file.
         const std::array<std::string_view, 2> language_labels{"中文", "English"};
         int language = env_.config.interface.language == Language::zh ? 0 : 1;
         if (rows.segmented("language", lyren::tr("Language"), {}, language_labels, language, true, false)) {

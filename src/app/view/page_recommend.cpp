@@ -258,8 +258,7 @@ namespace lyren {
         return rec_.daily_preview;
     }
 
-    // Crisp rotated album sleeve with zero fuzzy halo: single clean edge hairline without blurred outer shadow or
-    // double-stroked backing bleed.
+    // Rotated album sleeve without a drop shadow; gradient fallback uses a single edge hairline.
     void Pages::draw_bento_sleeve(ui::Ui &ui, std::pair<float, float> center, float size, float angle, std::string_view url, ui::Color top_c, ui::Color bot_c, bool ring) {
         auto &p = ui.painter();
         const auto &t = ui.theme();

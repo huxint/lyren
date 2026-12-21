@@ -432,7 +432,7 @@ Cookie: <登录确认步骤设置的 Cookie>
 | `crypt` | integer | 是 | 内容编码选择；普通 LRC 可用 `0`，编码内容使用 `1` |
 | `qrc` | integer | 是 | `1` 请求逐字歌词，`0` 请求普通歌词 |
 | `trans` | integer | 是 | `1` 请求翻译 |
-| `roma` | integer | 是 | Lyren 传 `0`，省略音译请求 |
+| `roma` | integer | 是 | Lyren 传 `1`，请求音译 |
 | `lrc_t` | integer | 是 | LRC 版本时间戳，首次传 `0` |
 | `qrc_t` | integer | 是 | QRC 版本时间戳，首次传 `0` |
 | `trans_t` | integer | 是 | 翻译版本时间戳，首次传 `0` |
@@ -450,7 +450,7 @@ Cookie: <登录确认步骤设置的 Cookie>
       "crypt": 1,
       "qrc": 1,
       "trans": 1,
-      "roma": 0,
+      "roma": 1,
       "lrc_t": 0,
       "qrc_t": 0,
       "trans_t": 0,
@@ -1008,7 +1008,7 @@ Lyren 将 `GetAll` 返回的榜单 ID 作为 `topId`，传 `num: 300` 读取当�
 
 按以下层次处理结果：
 
-1. HTTP 状态、响应正文是否完整以及 JSON是否可解析。
+1. HTTP 状态、响应正文是否完整以及 JSON 是否可解析。
 2. RPC 顶层 `code`。
 3. 对应关联键下的 `code`。
 4. `data` 内的业务码、逐条 `result`、权益提示和必需的资源地址。

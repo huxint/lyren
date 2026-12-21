@@ -170,7 +170,6 @@ namespace lyren {
             y += transport_h + 10.f;
         }
 
-        // Hairline divider.
         p.rect({card.x + pad, y, inner_w, 1.f}, t.line());
         y += 1.f + 8.f;
 

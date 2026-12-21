@@ -1,10 +1,10 @@
 // Development CLI.
 //
-//   lyren-probe play <url|file> [step...]
-//   lyren-probe [ncm|qq|qishui|kugou|bodian] <command> [args...]
+//   lyren-probe [--debug] play <url|file> [step...]
+//   lyren-probe [ncm|qq|qishui|kugou|bodian|subsonic:<id>] <command> [args...]
 //
 // Common provider commands (default provider is ncm):
-//   smoke | search <query> [tracks|albums|artists|playlists] [offset]
+//   smoke | search <query> [tracks|albums|artists|playlists] [offset] | suggest <query>
 //   url <id> [standard|higher|exhigh|lossless|hires] | lyrics <id>
 //   album <id> | artist <id> | playlist <id> | top | recommend | guess
 //   new-songs [area] | new-albums [area] [offset] | saved-playlists | categories
@@ -21,6 +21,7 @@
 //   lyren-probe qq dislikes [songs|artists|styles|all] | dislike <songs|artists|styles> <id> on|off [name]
 //   lyren-probe qq reorder <dir:ID> <song id>...
 //   lyren-probe qishui check [signer_url|json] [cookie|cookie_file]
+//   lyren-probe subsonic[:<id>] check [url [user password | api_key]]
 //
 // Steps run in order: wait:MS  seek:SECONDS  pause  play  vol:0..1  open:URL|FILE  quit. Without steps it is interactive:
 // space pauses, ←/→ seek 10 s, ↑/↓ change the volume, q quits. Exits when the track fails, or ends after the last step.

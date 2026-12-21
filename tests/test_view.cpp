@@ -756,7 +756,7 @@ TEST_CASE("recommend Bento cards split direct playback from navigation and displ
     REQUIRE(scene.shell.playback.current() != nullptr);
     CHECK(scene.shell.playback.current()->id == test::Service::song(2).id);
 
-    // 4. Clicking the Daily mix card title navigates to Page::daily as before.
+    // 4. Clicking the Daily mix card title navigates to Page::daily.
     const auto *daily_title = scene.find("Daily mix");
     REQUIRE(daily_title != nullptr);
     scene.click(*daily_title, 1280, 800);
@@ -2673,7 +2673,7 @@ TEST_CASE("customizable shortcuts, single-key toggle, CLI copy, and track notifi
     scene.ui.close_modal();
     scene.draw();
 
-    // 3. Rebinding Mute to Ctrl+F while search stays "/" dispatches Mute instead of focusing search.
+    // 2. Rebinding Mute to Ctrl+F while search stays "/" dispatches Mute instead of focusing search.
     scene.config().shortcuts.mute = "Ctrl+F";
     scene.shell.reload_shortcuts();
     const bool muted_before = scene.shell.playback.muted();
@@ -2682,7 +2682,7 @@ TEST_CASE("customizable shortcuts, single-key toggle, CLI copy, and track notifi
     CHECK(scene.ui.focus != scene.ui.id("search"));
     scene.config().shortcuts.mute.clear();
 
-    // 4. Disabling single-key shortcuts suppresses single keys (D, L, /, ?) while keeping F11, Ctrl+F, Ctrl+Q, and rebound Ctrl+Shift+M.
+    // 3. Disabling single-key shortcuts suppresses single keys (D, L, /, ?) while keeping F11, Ctrl+F, Ctrl+Q, and rebound Ctrl+Shift+M.
     scene.config().shortcuts.single_key = false;
     scene.shell.reload_shortcuts();
     const auto no_single_runs = scene.draw();
@@ -2703,7 +2703,7 @@ TEST_CASE("customizable shortcuts, single-key toggle, CLI copy, and track notifi
     scene.key(XKB_KEY_q, wl::mod_ctrl);
     CHECK(scene.quit_calls == 2);
 
-    // 5. DesktopLyrics::visible() reflects floating auto-hide when no lyrics are active.
+    // 4. DesktopLyrics::visible() reflects floating auto-hide when no lyrics are active.
     scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
         co_return std::vector<LyricLine>{};
     };
@@ -2719,7 +2719,7 @@ TEST_CASE("customizable shortcuts, single-key toggle, CLI copy, and track notifi
     CHECK(scene.shell.desktop.visible());
     scene.shell.desktop.set_enabled(false);
 
-    // 7. Settings -> General exposes Track notifications toggle and persists interface.track_notifications.
+    // 5. Settings -> General exposes Track notifications toggle and persists interface.track_notifications.
     scene.shell.panel.show(SidePanel::Kind::none);
     scene.shell.browser.open(Page::settings);
     scene.draw();
@@ -4065,7 +4065,7 @@ TEST_CASE("play mode uses immediate tooltip without stacking toasts, fullscreen 
     CHECK(scene.shell.stage.aux() == LyricAux::romanization);
     scene.click(*aux_btn);
     CHECK(scene.shell.stage.aux() == LyricAux::both);
-    CHECK(scene.find("image", true) == nullptr); // share lyric card button removed from player bar
+    CHECK(scene.find("image", true) == nullptr); // player bar omits the share lyric card button
 
     const auto *lyric_run = scene.find("Original line");
     REQUIRE(lyric_run != nullptr);

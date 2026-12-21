@@ -63,7 +63,8 @@ Lyren 遵循 XDG Base Directory 规范，首次启动自动生成默认配置文
 | `~/.config/lyren/config.toml` | 主配置文件 (遵循 `XDG_CONFIG_HOME`，除 GPU 选择外即时生效) |
 | `~/.config/lyren/themes/*.toml` | 用户自定义主题配色目录 |
 | `~/.local/state/lyren/state.json` | 播放队列、进度与界面持久化状态 (遵循 `XDG_STATE_HOME`) |
-| `systemd` 用户凭据 | 各平台账号会话独立管理并加密存储 |
+| `~/.local/state/lyren/lyren.db` | SQLite 增量数据库 (搜索历史、听歌统计、离线缓存固定、本地歌单、本地文件元数据缓存与歌词偏移/候选绑定) |
+| `~/.local/state/lyren/credentials` | `systemd` 用户凭据加密保存的各平台账号会话 |
 
 ### 命令行选项
 

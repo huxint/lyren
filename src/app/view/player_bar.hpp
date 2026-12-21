@@ -8,9 +8,9 @@
 
 namespace lyren {
 
-    // The player: a console resting at the bottom of the window. What plays on its left, the transport over the song's
-    // string in the middle, and the lyrics on the desktop, the queue and the volume on its right. On the stage the
-    // right side also holds the lyrics' translation; immersive fullscreen keeps only that and the volume.
+    // Bottom playback console: track info (or active sleep timer on stage) on the left, transport and progress string
+    // in the middle, and playback/panel tools plus volume on the right. Immersive fullscreen keeps only secondary
+    // lyrics and volume on the right.
     class PlayerBar : public Part {
     public:
         // The strip the window gives it, and the margin the console keeps inside the strip.

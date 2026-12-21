@@ -310,7 +310,7 @@ namespace lyren {
         }
     };
 
-    // The original stage view (95b21a6) starts the highlight fade 200 ms before the lyric cue so it is visible when the vocal begins.
+    // Start the highlight fade 200 ms before the lyric cue so it is visible when the vocal begins.
     // The desktop island and comment quotes follow the same highlighted line.
     inline constexpr double lyric_lead = 0.2;
     inline constexpr double lyric_release = 0.32;

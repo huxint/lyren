@@ -821,7 +821,7 @@ TEST_CASE("route and shelf caches reuse data, preserve stale reads and retry aft
     CHECK(browser.route().list->error.empty());
     CHECK(browser.route().list->tracks.size() == 24);
 
-    // 8. Sign-out / account reset (Kind::left) flushes all cached lists, artists, and profiles.
+    // 7. Sign-out / account reset (Kind::left) flushes all cached lists, artists, and profiles.
     library.reset(Source::netease);
     browser.open(art1);
     CHECK(artist_fetches == 2);
@@ -2060,7 +2060,7 @@ TEST_CASE("Browser playlist load backfills share-link cards on fetch and cache h
     REQUIRE(rig.service.collected_playlist_calls.size() == 1);
     CHECK(rig.service.collected_playlist_calls[0] == std::pair<std::string, bool>{"p42", false});
 
-    // 3) Leave and re-open within 5 minutes via another bare share-link card -> cache hit still backfills route.card.
+    // 2) Leave and re-open within 5 minutes via another bare share-link card -> cache hit still backfills route.card.
     browser.open(Page::recommend);
     browser.open(Page::playlist, {.kind = CardKind::playlist, .source = Source::netease, .id = "p42", .commentable = false, .collectable = false});
     CHECK(browser.route().card.title == "Night Drive");
@@ -2068,7 +2068,7 @@ TEST_CASE("Browser playlist load backfills share-link cards on fetch and cache h
     CHECK(browser.route().card.collectable);
     CHECK(browser.route().card.commentable);
 
-    // 4) Remote rename / cover change updates non-empty card fields on manual refresh.
+    // 3) Remote rename / cover change updates non-empty card fields on manual refresh.
     rig.service.playlist_detail->title = "Night Drive v2";
     rig.service.playlist_detail->cover = "https://example.com/playlist-v2.jpg";
     browser.reload_list();
@@ -2084,7 +2084,7 @@ TEST_CASE("Browser playlist load backfills share-link cards on fetch and cache h
     CHECK(browser.route().card.count == 2);
     CHECK(browser.route().card.cover == "https://example.com/playlist-v2.jpg");
 
-    // 5) Liked songs page fetches PlaylistInfo, keeps built-in title, backfills shelf liked cover, and syncs count on like.
+    // 4) Liked songs page fetches PlaylistInfo, keeps built-in title, backfills shelf liked cover, and syncs count on like.
     rig.service.playlist_detail = PlaylistInfo{
         .title = "听友喜欢的音乐",
         .cover = "https://example.com/liked-cover.jpg",
