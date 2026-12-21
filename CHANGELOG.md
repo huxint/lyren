@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.1.10](https://github.com/huxint/lyren/compare/v0.1.9...v0.1.10) (2026-12-21)
+
+
+### Features
+
+* **audio,ui:** add PipeWire exclusive output mode ([42139ca](https://github.com/huxint/lyren/commit/42139ca33a9f0dc4cff5862c825b494d8a21674c))
+* **gfx,ui:** add GPU clip-edge feathering, radial primitive, and shared UI utilities ([0c68dc2](https://github.com/huxint/lyren/commit/0c68dc202d7c370ad02fd316130776bb8158b025))
+* **ui:** collapse sidebar in Settings, align chrome, and migrate scroll fades to shader feathering ([36925a2](https://github.com/huxint/lyren/commit/36925a2a283332195a997f4809d25e4bfa9c580e))
+* **ui:** polish player bar, track row links and actions, and stage lyric feathering ([2e2691a](https://github.com/huxint/lyren/commit/2e2691a1740fb7fbde2fd2bb015a8285470543d9))
+
+
+### Bug Fixes
+
+* **audio:** guard exclusive stream reuse and non-streaming pause ([9d2a095](https://github.com/huxint/lyren/commit/9d2a095f467063eaf0600506409a3cb58831742c))
+* **gfx,ui:** harden clip feathering, optimize hot paths, and strip decorative chrome ([d5ba587](https://github.com/huxint/lyren/commit/d5ba5874d61b7070f78ab52557202e3e43974c7e))
+* **images,stage:** keep preloaded adjacent covers hot and crisp on track switch ([29be394](https://github.com/huxint/lyren/commit/29be3944e290a9578a8979514bd3f59bfdc5a8f9))
+* **ui:** stop Bento sleeve cover flicker on startup ([9b7a6a6](https://github.com/huxint/lyren/commit/9b7a6a638df06dc04798c20851eee862b3358eac))
+
+
+### Refactoring
+
+* **images,stage:** simplify cover warming and retry transient preload failures ([217f306](https://github.com/huxint/lyren/commit/217f30656deb17e326d30b2f15c76008ff5b1bd8))
+* remove track change desktop notifications ([0166e3c](https://github.com/huxint/lyren/commit/0166e3c025654d67d0f82c0817a05fc5836cea90))
+* **ui:** modularize Pages by domain, add direct card playback, and refine Bento artwork ([893a9be](https://github.com/huxint/lyren/commit/893a9bef8b61729d6762aefab0cf3cf51e0a6e5c))
+* **ui:** remove scroll-edge feathering outside stage lyrics ([f485003](https://github.com/huxint/lyren/commit/f485003d00162a8880d43f3e1d983ecdfaa585f9))
+* **ui:** use bare icon actions in Services settings and isolate test XDG dirs ([c2d44c9](https://github.com/huxint/lyren/commit/c2d44c973f3ad06ba31d353f04f41ad5267ec20d))
+
 ## [0.1.9](https://github.com/huxint/lyren/compare/v0.1.8...v0.1.9) (2026-12-16)
 
 
