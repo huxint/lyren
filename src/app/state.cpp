@@ -94,7 +94,7 @@ namespace lyren {
             if (cached_ver == ver && !buf.empty()) {
                 return;
             }
-            buf.clear();
+            glz::resize_unfilled(buf, buf.capacity());
             static_cast<void>(json::write_to(tracks, buf));
             if (buf.capacity() > buf.size() * 2 + 16384) {
                 buf.shrink_to_fit();
@@ -132,7 +132,8 @@ namespace lyren {
                 .lyrics_aux = s.lyrics_aux,
                 .notified_version = s.notified_version,
             };
-            text.reserve(cache->queue_json.size() + cache->recent_json.size() + 384);
+            // Glaze checks the buffer's size before copying raw JSON. Allow space for scalar fields and write padding.
+            glz::resize_unfilled(text, cache->queue_json.size() + cache->recent_json.size() + 1024);
             static_cast<void>(json::write_to(raw, text));
             return text;
         }
