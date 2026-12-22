@@ -470,9 +470,10 @@ namespace lyren::net {
             std::lock_guard lk(m_);
             id = t->id = next_++;
             adds_.push_back(std::move(t));
-            pending_.store(true, std::memory_order_release);
         }
-        curl_multi_wakeup(multi_);
+        if (!pending_.exchange(true, std::memory_order_release)) {
+            curl_multi_wakeup(multi_);
+        }
         return id;
     }
 
@@ -480,21 +481,22 @@ namespace lyren::net {
         {
             std::lock_guard lk(m_);
             cancels_.push_back(id);
-            pending_.store(true, std::memory_order_release);
         }
-        curl_multi_wakeup(multi_);
+        if (!pending_.exchange(true, std::memory_order_release)) {
+            curl_multi_wakeup(multi_);
+        }
     }
 
     // Returns how long the next delayed request still waits.
     std::chrono::milliseconds Http::apply() {
         const auto now = std::chrono::steady_clock::now();
-        // Curl supplies transfer deadlines; idle waits end when add(), cancel() or shutdown wakes the poll.
-        auto wait = std::chrono::milliseconds(std::numeric_limits<int>::max());
+        // Curl supplies transfer deadlines. An idle worker only needs to wake for a command or a delayed transfer.
+        const auto wait = [&] {
+            constexpr auto idle = std::chrono::milliseconds(std::numeric_limits<int>::max());
+            return next_due_ == std::chrono::steady_clock::time_point::max() ? idle : std::min(idle, std::chrono::ceil<std::chrono::milliseconds>(next_due_ - now));
+        };
         if (!pending_.exchange(false, std::memory_order_acq_rel) && now < next_due_) {
-            if (next_due_ != std::chrono::steady_clock::time_point::max()) {
-                wait = std::chrono::ceil<std::chrono::milliseconds>(next_due_ - now);
-            }
-            return wait;
+            return wait();
         }
         std::vector<std::unique_ptr<Transfer>> due, dropped;
         std::vector<Id> cancels;
@@ -502,34 +504,18 @@ namespace lyren::net {
         {
             std::lock_guard lk(m_);
             cancels.swap(cancels_);
-            if (!cancels.empty() && !adds_.empty()) {
-                size_t keep = 0;
-                for (size_t i = 0; i < adds_.size(); ++i) {
-                    if (std::ranges::contains(cancels, adds_[i]->id)) {
-                        dropped.push_back(std::move(adds_[i]));
-                    } else {
-                        if (keep != i) {
-                            adds_[keep] = std::move(adds_[i]);
-                        }
-                        ++keep;
-                    }
-                }
-                adds_.resize(keep);
-            }
-            size_t keep = 0;
-            for (size_t i = 0; i < adds_.size(); ++i) {
-                if (adds_[i]->due <= now) {
-                    due.push_back(std::move(adds_[i]));
+            std::ranges::sort(cancels);
+            // Move callbacks out before destroying them: releasing a spool can itself cancel a transfer.
+            for (auto &t : adds_) {
+                if (std::ranges::binary_search(cancels, t->id)) {
+                    dropped.push_back(std::move(t));
+                } else if (t->due <= now) {
+                    due.push_back(std::move(t));
                 } else {
-                    next_due_ = std::min(next_due_, adds_[i]->due);
-                    wait = std::min(wait, std::chrono::ceil<std::chrono::milliseconds>(adds_[i]->due - now));
-                    if (keep != i) {
-                        adds_[keep] = std::move(adds_[i]);
-                    }
-                    ++keep;
+                    next_due_ = std::min(next_due_, t->due);
                 }
             }
-            adds_.resize(keep);
+            std::erase(adds_, nullptr);
         }
         dropped.clear();
         for (Id id : cancels) {
@@ -545,7 +531,7 @@ namespace lyren::net {
             curl_multi_add_handle(multi_, t->easy);
             live_.emplace(t->id, std::move(t));
         }
-        return wait;
+        return wait();
     }
 
     void Http::run() {

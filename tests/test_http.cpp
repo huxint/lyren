@@ -5,11 +5,13 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <charconv>
+#include <array>
 #include <atomic>
+#include <charconv>
 #include <format>
 #include <future>
 #include <memory>
+#include <ranges>
 #include <string_view>
 #include <thread>
 
@@ -47,6 +49,46 @@ TEST_CASE("network reads retry a dropped response with the original request body
     CHECK(response.status == 200);
     CHECK(response.body == body);
     CHECK(response.error.empty());
+}
+
+TEST_CASE("a burst of canceled transfers leaves the delayed stream and its deadline intact") {
+    std::atomic<int> unwanted = 0;
+    Server server([&](std::string_view request) {
+        if (request.contains("/cancel")) {
+            ++unwanted;
+        }
+        return ok("payload");
+    });
+    std::promise<long> completed;
+    auto result = completed.get_future();
+    net::Http http;
+    // Queue the batch from one network callback so cancellation precedes dispatch, independent of thread timing.
+    http.request({.url = server.url()}, [&](net::Response) {
+        auto stream = [&](bool keep) {
+            auto done = [&, keep](long status, std::string) {
+                if (keep) {
+                    completed.set_value(status);
+                } else {
+                    ++unwanted;
+                }
+            };
+            return http.stream({.url = server.url() + (keep ? "/keep" : "/cancel"), .delay = 10ms},
+                               {.head = [](uint64_t, uint64_t) {}, .data = [](uint64_t, std::span<const std::byte>) {}, .done = done});
+        };
+        std::array<net::Http::Id, 24> canceled;
+        for (auto [i, id] : std::views::enumerate(canceled)) {
+            id = stream(false);
+            if (i == 8) {
+                stream(true);
+            }
+        }
+        for (auto id : canceled | std::views::reverse) {
+            http.cancel(id);
+        }
+    });
+    REQUIRE(result.wait_for(3s) == std::future_status::ready);
+    CHECK(result.get() == 200);
+    CHECK(unwanted == 0);
 }
 
 TEST_CASE("fetch resumes on the loop thread and preserves cookies across redirects") {
