@@ -7,6 +7,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/string_map.hpp"
 #include "media/types.hpp"
 
 // The shapes of what the services send: something fetched once, a list that comes a page at a time.
@@ -120,6 +121,7 @@ namespace lyren {
         std::vector<Card> cards;
         int total = 0;
         int next_offset = 0; // negative once everything is here
+        StringHashSet seen;  // only retained while another page can overlap this one
 
         size_t size() const {
             return tracks.size() + cards.size();

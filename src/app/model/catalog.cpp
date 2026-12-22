@@ -24,39 +24,38 @@ namespace lyren {
             env_.prefetch(batch->cards);
         }
         listing.next_offset = batch->next_offset;
-        auto append_unique = [](auto &dst, auto &src, auto key_fn) {
+        auto append_unique = [&](auto &dst, auto &src) {
             if (src.empty()) {
                 return;
             }
-            if (dst.size() + src.size() <= 32) {
+            if (dst.empty() && !listing.more() && src.size() <= 32) {
+                dst.reserve(src.size());
                 for (auto &item : src) {
-                    const bool dup = std::ranges::any_of(dst, [&](const auto &existing) {
-                        return same(existing, item);
-                    });
-                    if (!dup) {
+                    if (std::ranges::none_of(dst, [&](const auto &row) {
+                            return same(row, item);
+                        })) {
                         dst.push_back(std::move(item));
                     }
                 }
                 return;
             }
-            StringHashSet seen;
-            seen.reserve(dst.size() + src.size());
-            for (const auto &existing : dst) {
-                seen.insert(key_fn(existing));
+            if (listing.seen.empty()) {
+                listing.seen.reserve(src.size());
             }
-            dst.reserve(dst.size() + src.size());
-            for (auto &item : src) {
-                if (seen.insert(key_fn(item)).second) {
-                    dst.push_back(std::move(item));
-                }
+            std::erase_if(src, [&](const auto &item) {
+                return !listing.seen.insert(key(item)).second;
+            });
+            if (dst.empty()) {
+                dst = std::move(src);
+            } else {
+                dst.append_range(std::views::as_rvalue(src));
             }
         };
-        append_unique(listing.tracks, batch->tracks, [](const Track &t) {
-            return key(t);
-        });
-        append_unique(listing.cards, batch->cards, [](const Card &c) {
-            return key(c);
-        });
+        append_unique(listing.tracks, batch->tracks);
+        append_unique(listing.cards, batch->cards);
+        if (!listing.more()) {
+            listing.seen = StringHashSet{};
+        }
         listing.total = listing.more() ? std::max(batch->total, static_cast<int>(listing.size())) : static_cast<int>(listing.size());
     }
 

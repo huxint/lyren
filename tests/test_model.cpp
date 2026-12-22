@@ -2217,6 +2217,20 @@ TEST_CASE("paginated listings deduplicate overlapping batches while preserving o
     CHECK(cards[0].id == "c1");
     CHECK(cards[1].id == "c2");
     CHECK(cards[2].id == "c3");
+
+    // A failed page can be retried. Keep the first metadata for duplicates across non-adjacent pages.
+    Listing listing;
+    Track home{.id = "archive:42", .title = "Original", .source = Source::subsonic, .instance = "home"};
+    Track work{.id = "42", .source = Source::subsonic, .instance = "home:archive"};
+    library.arrived(listing, Batch{.tracks = {home, home}, .next_offset = 2});
+    library.arrived(listing, std::unexpected("offline"));
+    library.arrived(listing, Batch{.tracks = {make_track("42")}, .next_offset = 3});
+    home.title = "Repeat";
+    library.arrived(listing, Batch{.tracks = {work, home}});
+    REQUIRE(listing.tracks.size() == 3);
+    CHECK(listing.tracks.front().title == "Original");
+    CHECK(same(listing.tracks.back(), work));
+    CHECK_FALSE(listing.more());
 }
 
 TEST_CASE("version comparison, release tag extraction, update checks, and state persistence") {
