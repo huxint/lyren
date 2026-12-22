@@ -11,7 +11,6 @@
 #include <cstring>
 #include <filesystem>
 #include <format>
-#include <numeric>
 #include <thread>
 
 #include "core/crypto.hpp"
@@ -26,11 +25,11 @@ namespace lyren::audio {
         std::mutex cache_prune_mutex;
         std::mutex cache_files_mutex;
         StringMap<int> pending_files; // completed downloads can be reopened while the worker syncs them
-        auto pinned_hashes = std::make_shared<const StringHashSet>();
+        StringHashSet pinned_hashes;
 
-        std::shared_ptr<const StringHashSet> pinned_snapshot() {
+        bool pinned_file(std::string_view hash) {
             std::lock_guard lock(cache_files_mutex);
-            return pinned_hashes;
+            return pinned_hashes.contains(hash);
         }
 
         std::filesystem::path audio_cache_dir() {
@@ -82,25 +81,24 @@ namespace lyren::audio {
 
         PruneStats prune_audio_cache(const std::filesystem::path &dir, uint64_t limit, const std::filesystem::path &keep = {}, bool include_pinned = false) {
             std::lock_guard lk(cache_prune_mutex);
-            const auto pinned = pinned_snapshot();
             std::error_code ec;
             struct Entry {
                 std::filesystem::file_time_type mtime;
                 uint64_t size;
                 std::filesystem::path path;
-                bool is_pinned;
             };
             std::vector<Entry> files;
-            uint64_t evictable_total = 0;
-            uint64_t pinned_total = 0;
+            uint64_t kept_size = 0;
+            PruneStats stats;
+            auto &remaining = stats.remaining;
             const auto now = std::filesystem::file_time_type::clock::now();
             for (const auto &de : std::filesystem::directory_iterator(dir, ec)) {
                 if (!de.is_regular_file(ec)) {
                     continue;
                 }
-                const auto name = de.path().filename().string();
-                const auto mtime = de.last_write_time(ec);
-                if (name.starts_with(".tmp.")) {
+                const auto name = de.path().filename();
+                if (name.native().starts_with(".tmp.")) {
+                    const auto mtime = de.last_write_time(ec);
                     if (!ec && now - mtime > std::chrono::hours(1)) {
                         std::filesystem::remove(de.path(), ec);
                     }
@@ -110,40 +108,44 @@ namespace lyren::audio {
                 if (ec) {
                     continue;
                 }
-                const bool is_pinned = pinned->contains(name);
-                if (is_pinned) {
-                    pinned_total += sz;
-                    if (!include_pinned) {
+                // A full clear needs neither modification times nor a sorted list of every path.
+                {
+                    std::lock_guard lock(cache_files_mutex);
+                    const bool pinned = pinned_hashes.contains(name.native());
+                    if (!limit && (!pinned || include_pinned) && std::filesystem::remove(de.path(), ec)) {
+                        stats.freed += sz;
+                        continue;
+                    }
+                    remaining.total += sz;
+                    if (pinned) {
+                        remaining.pinned += sz;
                         continue;
                     }
                 }
-                evictable_total += sz;
-                if (de.path() != keep) {
-                    files.push_back({mtime, sz, de.path(), is_pinned});
+                if (de.path() == keep) {
+                    kept_size = sz;
+                } else if (limit) {
+                    files.push_back({de.last_write_time(ec), sz, de.path()});
                 }
             }
-            uint64_t freed = 0;
-            if (evictable_total > limit) {
+            if (limit && remaining.total - remaining.pinned > limit) {
                 std::ranges::sort(files, {}, &Entry::mtime);
-                const uint64_t kept_size = evictable_total - std::accumulate(files.begin(), files.end(), uint64_t{0}, [](uint64_t a, const Entry &e) {
-                                               return a + e.size;
-                                           });
-                const uint64_t target = std::max(keep.empty() ? uint64_t{0} : kept_size, limit * 7 / 8);
+                const uint64_t target = std::max(kept_size, limit * 7 / 8);
                 for (const auto &f : files) {
-                    if (evictable_total <= target) {
+                    if (remaining.total - remaining.pinned <= target) {
                         break;
                     }
-                    if (std::filesystem::remove(f.path, ec)) {
-                        evictable_total -= std::min(evictable_total, f.size);
-                        if (f.is_pinned) {
-                            pinned_total -= std::min(pinned_total, f.size);
-                        }
-                        freed += f.size;
+                    // Pinning can race the directory scan.
+                    std::lock_guard lock(cache_files_mutex);
+                    if (pinned_hashes.contains(f.path.filename().native())) {
+                        remaining.pinned += f.size;
+                    } else if (std::filesystem::remove(f.path, ec)) {
+                        remaining.total -= f.size;
+                        stats.freed += f.size;
                     }
                 }
             }
-            const uint64_t total = include_pinned ? evictable_total : (evictable_total + pinned_total);
-            return {.freed = freed, .remaining = {.total = total, .pinned = pinned_total}};
+            return stats;
         }
 
         int open_cached(const std::string &path) {
@@ -160,14 +162,12 @@ namespace lyren::audio {
             std::string tmp, dst;
             uint64_t size;
             int fd;
-            bool pinned = false;
             std::move_only_function<void(bool ok)> on_complete;
 
-            CacheWrite(const std::string &path, uint64_t bytes, int source, bool is_pinned, std::move_only_function<void(bool ok)> done = {})
+            CacheWrite(const std::string &path, uint64_t bytes, int source, std::move_only_function<void(bool ok)> done = {})
             : dst(path),
               size(bytes),
               fd(::fcntl(source, F_DUPFD_CLOEXEC, 0)),
-              pinned(is_pinned),
               on_complete(std::move(done)) {}
             CacheWrite(const CacheWrite &) = delete;
             CacheWrite &operator=(const CacheWrite &) = delete;
@@ -191,20 +191,21 @@ namespace lyren::audio {
             }
 
             void persist() {
-                bool ok = false;
+                bool ok = false, pinned = false;
                 uint64_t limit = 0;
                 {
                     std::lock_guard lock(cache_files_mutex);
                     auto it = pending_files.find(dst);
                     limit = Spool::cache_limit();
-                    const bool keep_pinned = pinned || pinned_hashes->contains(std::filesystem::path(dst).filename().string());
-                    if (it != pending_files.end() && it->second == fd && (keep_pinned || size <= limit) && std::rename(tmp.c_str(), dst.c_str()) == 0) {
+                    pinned = pinned_hashes.contains(std::filesystem::path(dst).filename().native());
+                    if (it != pending_files.end() && it->second == fd && (pinned || size <= limit) && std::rename(tmp.c_str(), dst.c_str()) == 0) {
                         pending_files.erase(it);
                         tmp.clear();
                         ok = true;
                     }
                 }
-                if (ok) {
+                // Pinned files do not consume the LRU budget. Scanning the directory after each one makes a batch quadratic.
+                if (ok && !pinned) {
                     prune_audio_cache(std::filesystem::path(dst).parent_path(), limit, dst);
                 }
                 if (on_complete) {
@@ -229,13 +230,11 @@ namespace lyren::audio {
                 ready_.notify_one();
             }
 
-            void query_stats(std::move_only_function<void(Spool::CacheStats)> done) {
-                if (!done) {
-                    return;
-                }
+            void update_cache(Spool::CacheAction action, std::move_only_function<void(Spool::CacheStats)> done) {
                 {
                     std::lock_guard lock(mutex_);
                     ensure_started();
+                    clear_pending_ |= action == Spool::CacheAction::clear_unpinned;
                     stats_waiters_.push_back(std::move(done));
                 }
                 ready_.notify_one();
@@ -250,6 +249,7 @@ namespace lyren::audio {
                     }
                     queue_.clear();
                     stats_waiters_.clear();
+                    clear_pending_ = false;
                     t = std::move(worker_);
                 }
                 if (t.joinable()) {
@@ -272,6 +272,7 @@ namespace lyren::audio {
                 std::vector<std::unique_ptr<CacheWrite>> batch;
                 std::vector<std::move_only_function<void(Spool::CacheStats)>> stats_batch;
                 for (;;) {
+                    bool clear;
                     {
                         std::unique_lock lock(mutex_);
                         if (!ready_.wait(lock, stop, [this] {
@@ -281,6 +282,12 @@ namespace lyren::audio {
                         }
                         batch.swap(queue_);
                         stats_batch.swap(stats_waiters_);
+                        clear = std::exchange(clear_pending_, false);
+                    }
+                    // Clear before persisting any downloads queued after the request.
+                    Spool::CacheStats stats;
+                    if (clear) {
+                        stats = prune_audio_cache(audio_cache_dir(), 0).remaining;
                     }
                     for (auto &write : batch) {
                         if (stop.stop_requested()) {
@@ -295,9 +302,11 @@ namespace lyren::audio {
                         }
                         write.reset();
                     }
-                    batch.clear();
                     if (!stats_batch.empty() && !stop.stop_requested()) {
-                        const Spool::CacheStats stats = Spool::cache_stats();
+                        // A pending offline download can become durable in this same batch.
+                        if (!clear || !batch.empty()) {
+                            stats = Spool::cache_stats();
+                        }
                         for (auto &cb : stats_batch) {
                             if (stop.stop_requested()) {
                                 break;
@@ -305,6 +314,7 @@ namespace lyren::audio {
                             cb(stats);
                         }
                     }
+                    batch.clear();
                     stats_batch.clear();
                 }
             }
@@ -313,6 +323,7 @@ namespace lyren::audio {
             std::condition_variable_any ready_;
             std::vector<std::unique_ptr<CacheWrite>> queue_;
             std::vector<std::move_only_function<void(Spool::CacheStats)>> stats_waiters_;
+            bool clear_pending_ = false;
             std::jthread worker_;
         };
 
@@ -326,7 +337,7 @@ namespace lyren::audio {
                 pending_files.clear();
             } else {
                 std::erase_if(pending_files, [](const auto &kv) {
-                    return !pinned_hashes->contains(std::filesystem::path(kv.first).filename().string());
+                    return !pinned_hashes.contains(std::filesystem::path(kv.first).filename().native());
                 });
             }
         }
@@ -339,8 +350,7 @@ namespace lyren::audio {
     void Spool::set_cache_limit(uint64_t bytes) {
         max_cache_bytes.store(bytes, std::memory_order_relaxed);
         if (bytes == 0) {
-            drop_pending_files(false);
-            prune_audio_cache(audio_cache_dir(), 0);
+            clear_cache();
         }
     }
 
@@ -354,19 +364,26 @@ namespace lyren::audio {
 
     void Spool::set_pinned_hashes(StringHashSet hashes) {
         hashes.erase("");
-        auto next = std::make_shared<const StringHashSet>(std::move(hashes));
         std::lock_guard lock(cache_files_mutex);
-        pinned_hashes.swap(next);
+        pinned_hashes.swap(hashes);
+    }
+
+    void Spool::update_pinned_hash(std::string_view previous, const std::string &hash) {
+        std::lock_guard lock(cache_files_mutex);
+        if (!previous.empty()) {
+            pinned_hashes.erase(previous);
+        }
+        pinned_hashes.insert(hash);
     }
 
     bool Spool::is_hash_cached(std::string_view hash) {
         if (hash.empty()) {
             return false;
         }
-        const auto path = paths::cache_dir() / "audio" / hash;
+        const auto path = std::format("{}/audio/{}", paths::cache_dir().native(), hash);
         {
             std::lock_guard lock(cache_files_mutex);
-            if (pending_files.contains(path.string())) {
+            if (pending_files.contains(path)) {
                 return true;
             }
         }
@@ -374,33 +391,7 @@ namespace lyren::audio {
         return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
     }
 
-    StringHashSet Spool::cached_hashes() {
-        StringHashSet out;
-        const auto dir = paths::cache_dir() / "audio";
-        {
-            std::lock_guard lock(cache_files_mutex);
-            for (const auto &[path, _] : pending_files) {
-                auto name = std::filesystem::path(path).filename().string();
-                if (!name.empty()) {
-                    out.insert(std::move(name));
-                }
-            }
-        }
-        std::error_code ec;
-        for (const auto &de : std::filesystem::directory_iterator(dir, ec)) {
-            if (!de.is_regular_file(ec)) {
-                continue;
-            }
-            const auto name = de.path().filename().string();
-            if (!name.starts_with(".tmp.") && de.file_size(ec) > 0 && !ec) {
-                out.insert(name);
-            }
-        }
-        return out;
-    }
-
     Spool::CacheStats Spool::cache_stats() {
-        const auto pinned = pinned_snapshot();
         std::error_code ec;
         const auto dir = paths::cache_dir() / "audio";
         if (!std::filesystem::exists(dir, ec)) {
@@ -411,14 +402,14 @@ namespace lyren::audio {
             if (!de.is_regular_file(ec)) {
                 continue;
             }
-            const auto name = de.path().filename().string();
-            if (name.starts_with(".tmp.")) {
+            const auto name = de.path().filename();
+            if (name.native().starts_with(".tmp.")) {
                 continue;
             }
             const uint64_t sz = de.file_size(ec);
             if (!ec) {
                 out.total += sz;
-                if (pinned->contains(name)) {
+                if (pinned_file(name.native())) {
                     out.pinned += sz;
                 }
             }
@@ -426,42 +417,19 @@ namespace lyren::audio {
         return out;
     }
 
-    void Spool::query_cache_stats(std::move_only_function<void(CacheStats)> done) {
-        cache_writer().query_stats(std::move(done));
+    void Spool::update_cache(CacheAction action, std::move_only_function<void(CacheStats)> done) {
+        if (!done) {
+            return;
+        }
+        if (action == CacheAction::clear_unpinned) {
+            drop_pending_files(false);
+        }
+        cache_writer().update_cache(action, std::move(done));
     }
 
-    uint64_t Spool::cache_usage() {
-        return cache_stats().total;
-    }
-
-    uint64_t Spool::pinned_cache_usage() {
-        const auto pinned = pinned_snapshot();
-        if (pinned->empty()) {
-            return 0;
-        }
-        std::error_code ec;
-        const auto dir = paths::cache_dir() / "audio";
-        if (!std::filesystem::exists(dir, ec)) {
-            return 0;
-        }
-        uint64_t total = 0;
-        for (const auto &h : *pinned) {
-            const uint64_t sz = std::filesystem::file_size(dir / h, ec);
-            if (!ec) {
-                total += sz;
-            }
-            ec.clear();
-        }
-        return total;
-    }
-
-    uint64_t Spool::clear_cache(bool include_pinned, CacheStats *remaining) {
+    uint64_t Spool::clear_cache(bool include_pinned) {
         drop_pending_files(include_pinned);
-        const auto res = prune_audio_cache(audio_cache_dir(), 0, {}, include_pinned);
-        if (remaining) {
-            *remaining = res.remaining;
-        }
-        return res.freed;
+        return prune_audio_cache(audio_cache_dir(), 0, {}, include_pinned).freed;
     }
 
     void Ranges::add(uint64_t b, uint64_t e) {
@@ -570,11 +538,8 @@ namespace lyren::audio {
     std::shared_ptr<Spool> Spool::url(net::Http &http, std::string url, std::string cache_key, std::move_only_function<void(bool ok)> on_complete) {
         std::shared_ptr<Spool> s(new Spool);
         const std::string hash = cache_hash(cache_key);
-        const bool pinned = !hash.empty() && pinned_snapshot()->contains(hash);
-        const uint64_t limit = cache_limit();
-        const bool persist = !hash.empty() && (pinned || limit > 0);
+        const bool persist = !hash.empty() && (cache_limit() > 0 || pinned_file(hash));
         const auto dir = persist ? audio_cache_dir() : paths::cache_dir();
-        s->pinned_ = pinned;
         s->on_complete_ = std::move(on_complete);
         if (persist) {
             s->cache_path_ = (dir / hash).string();
@@ -699,15 +664,15 @@ namespace lyren::audio {
         std::unique_lock lk(m_);
         const bool new_bytes = have_.available(offset) < d.size();
         have_.add(offset, offset + d.size());
-        if (size_ != unknown && have_.available(0) == size_) {
-            complete_.store(true, std::memory_order_release);
-        }
         if (req == req_) {
             progressed_ |= new_bytes;
             pos_ = offset + d.size();
-            if (!closed_ && error_.empty() && !tmp_path_.empty() && size_ != unknown && have_.available(0) == size_) {
+        }
+        if (size_ != unknown && have_.available(0) == size_) {
+            if (req == req_ && !closed_ && error_.empty() && !tmp_path_.empty()) {
                 return finish_cached_download(std::move(lk));
             }
+            complete_.store(true, std::memory_order_release);
         }
         if (waiting_.load(std::memory_order_relaxed)) {
             cv_.notify_all();
@@ -725,27 +690,27 @@ namespace lyren::audio {
                 cb(ok);
             }
         };
-        const bool keep_pinned = pinned_ || (!cache_path_.empty() && pinned_snapshot()->contains(std::filesystem::path(cache_path_).filename().string()));
-        if (cache_path_.empty() || (!keep_pinned && size_ > cache_limit())) {
+        if (cache_path_.empty()) {
             return notify_done(false);
         }
         try {
-            auto write = std::make_unique<CacheWrite>(cache_path_, size_, fd_, keep_pinned, std::move(on_complete_));
+            auto write = std::make_unique<CacheWrite>(cache_path_, size_, fd_, std::move(on_complete_));
             if (write->fd < 0) {
                 lock.unlock();
                 return;
             }
             bool over_limit = false;
             {
-                // A reader that sees the last byte can immediately reopen the finished download.
                 std::lock_guard files(cache_files_mutex);
-                if (!keep_pinned && size_ > cache_limit()) {
+                if (size_ > cache_limit() && !pinned_hashes.contains(std::filesystem::path(cache_path_).filename().native())) {
                     over_limit = true;
                 } else {
                     pending_files.insert_or_assign(cache_path_, write->fd);
                     write->tmp.swap(tmp_path_);
                 }
             }
+            // Publish the lock-free read path only after readers can also reopen the pending file.
+            complete_.store(true, std::memory_order_release);
             lock.unlock();
             if (over_limit) {
                 return;
@@ -808,9 +773,6 @@ namespace lyren::audio {
         if (size_ == unknown && status != 206 && start_ == 0 && end_ == unknown) {
             size_ = pos_; // a full non-range response without Content-Length ran to the end
             known_size_.store(size_, std::memory_order_release);
-            if (have_.available(0) == size_) {
-                complete_.store(true, std::memory_order_release);
-            }
         }
         auto g = have_.gap(read_pos_, size_);
         if (g.first >= g.second) {
@@ -820,8 +782,11 @@ namespace lyren::audio {
             fetch(g.first);
         } else {
             log::debug("download complete: {} bytes", size_);
-            if (!tmp_path_.empty() && error_.empty() && size_ > 0 && size_ != unknown && have_.available(0) == size_) {
-                return finish_cached_download(std::move(lk));
+            if (size_ != unknown && have_.available(0) == size_) {
+                if (!tmp_path_.empty() && size_ > 0) {
+                    return finish_cached_download(std::move(lk));
+                }
+                complete_.store(true, std::memory_order_release);
             }
             if (on_complete_) {
                 auto cb = std::move(on_complete_);

@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -631,9 +632,9 @@ TEST_CASE("Player reports the position after a load failure and Spool reuses per
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         REQUIRE(evicted());
-        CHECK(Spool::cache_usage() >= audio_bytes.size());
+        CHECK(Spool::cache_stats().total >= audio_bytes.size());
         CHECK(Spool::clear_cache() >= audio_bytes.size());
-        CHECK(Spool::cache_usage() == 0);
+        CHECK(Spool::cache_stats().total == 0);
         fetch_all("test:cache:song-1");
         CHECK(hits == 3);
         Spool::set_cache_limit(0);
@@ -682,10 +683,32 @@ TEST_CASE("Player reports the position after a load failure and Spool reuses per
         }
         CHECK(Spool::is_hash_cached(pin_hash));
         CHECK_FALSE(Spool::is_hash_cached(unpin2_hash));
-        CHECK(Spool::pinned_cache_usage() >= audio_bytes.size());
+        CHECK(Spool::cache_stats().pinned >= audio_bytes.size());
 
-        // Default clear_cache preserves pinned entries while removing unpinned files.
-        Spool::clear_cache(false);
+        // Keep one offline write and one ordinary write pending across a clear.
+        std::promise<void> blocked, resume;
+        auto ready = blocked.get_future();
+        Spool::update_cache(Spool::CacheAction::inspect, [start = std::move(blocked), wait = resume.get_future()](Spool::CacheStats) mutable {
+            start.set_value();
+            wait.wait();
+        });
+        REQUIRE(ready.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+        const auto extra = Spool::cache_hash("pin:song-4");
+        Spool::update_pinned_hash({}, extra);
+        fetch("pin:song-4");
+        fetch("unpin:song-5");
+        std::promise<Spool::CacheStats> cleared;
+        auto result = cleared.get_future();
+        Spool::update_cache(Spool::CacheAction::clear_unpinned, [done = std::move(cleared)](Spool::CacheStats stats) mutable {
+            done.set_value(stats);
+        });
+        resume.set_value();
+        REQUIRE(result.wait_for(std::chrono::seconds(3)) == std::future_status::ready);
+        const auto remaining = result.get();
+        CHECK(remaining.total == 2 * audio_bytes.size());
+        CHECK(remaining.pinned == remaining.total);
+        CHECK(Spool::is_hash_cached(extra));
+        CHECK_FALSE(Spool::is_hash_cached(Spool::cache_hash("unpin:song-5")));
         CHECK(Spool::is_hash_cached(pin_hash));
         CHECK_FALSE(Spool::is_hash_cached(unpin3_hash));
 

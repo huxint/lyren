@@ -1,15 +1,10 @@
 #include "app/model/pins.hpp"
 
-#include <algorithm>
-#include <array>
-#include <charconv>
 #include <format>
-#include <ranges>
 #include <utility>
 
 #include "core/encoding.hpp"
 #include "core/i18n.hpp"
-#include "core/log.hpp"
 
 namespace lyren {
 
@@ -26,44 +21,41 @@ namespace lyren {
     : env_(env),
       silent_(silent) {
         reload();
-        if (!silent_) {
-            enqueue_missing();
-        }
     }
 
     Pins::~Pins() {
+        cancel();
+    }
+
+    void Pins::cancel() {
         ++gen_;
+        fetching_ = {};
         if (active_spool_) {
             active_spool_->close();
             active_spool_.reset();
         }
+        active_key_.clear();
     }
 
     void Pins::reload() {
         tracks_.clear();
-        pinned_keys_.clear();
-        cached_keys_.clear();
+        pins_.clear();
         pinned_list_keys_.clear();
-        cache_hashes_.clear();
         if (!env_.store) {
-            sync_spool();
+            audio::Spool::set_pinned_hashes({});
             return;
         }
         auto pinned = env_.store->pinned_tracks();
-        const bool has_hashes = std::ranges::any_of(pinned, [](const auto &pt) {
-            return !pt.cache_hash.empty();
-        });
-        const auto cached_files = has_hashes ? audio::Spool::cached_hashes() : StringHashSet{};
+        StringHashSet hashes;
+        hashes.reserve(pinned.size());
         tracks_.reserve(pinned.size());
+        pins_.reserve(pinned.size());
         for (auto &pt : pinned) {
-            const std::string k = key(pt.track);
-            pinned_keys_.insert(k);
             if (!pt.cache_hash.empty()) {
-                if (cached_files.contains(pt.cache_hash)) {
-                    cached_keys_.insert(k);
-                }
-                cache_hashes_.insert_or_assign(k, std::move(pt.cache_hash));
+                hashes.insert(pt.cache_hash);
             }
+            const bool cached = audio::Spool::is_hash_cached(pt.cache_hash);
+            pins_.emplace(key(pt.track), Pin{std::move(pt.cache_hash), cached});
             tracks_.push_back(std::move(pt.track));
         }
         for (auto &pl : env_.store->pinned_lists()) {
@@ -71,22 +63,24 @@ namespace lyren {
                 pinned_list_keys_.insert(key(Card{.kind = pl.kind, .source = source->source, .instance = std::move(source->instance), .id = std::move(pl.list_id)}));
             }
         }
-        sync_spool();
-    }
-
-    void Pins::sync_spool() {
-        audio::Spool::set_pinned_hashes(std::ranges::to<StringHashSet>(cache_hashes_ | std::views::values));
+        audio::Spool::set_pinned_hashes(std::move(hashes));
+        if (caching() && !pins_.contains(active_key_)) {
+            cancel();
+        }
+        next_ = 0;
+        pump();
     }
 
     bool Pins::is_pinned(const Track &track) const {
-        return !pinned_keys_.empty() && with_key(track, [this](std::string_view k) {
-            return pinned_keys_.contains(k);
+        return !pins_.empty() && with_key(track, [this](std::string_view k) {
+            return pins_.contains(k);
         });
     }
 
     bool Pins::is_cached(const Track &track) const {
-        return !cached_keys_.empty() && with_key(track, [this](std::string_view k) {
-            return cached_keys_.contains(k);
+        return !pins_.empty() && with_key(track, [this](std::string_view k) {
+            const auto it = pins_.find(k);
+            return it != pins_.end() && it->second.cached;
         });
     }
 
@@ -97,189 +91,125 @@ namespace lyren {
     }
 
     std::optional<std::string> Pins::cached_hash(const Track &track) const {
-        if (cache_hashes_.empty()) {
+        if (pins_.empty()) {
             return std::nullopt;
         }
         return with_key(track, [this](std::string_view k) -> std::optional<std::string> {
-            const auto it = cache_hashes_.find(k);
-            if (it != cache_hashes_.end() && audio::Spool::is_hash_cached(it->second)) {
-                return it->second;
+            const auto it = pins_.find(k);
+            if (it != pins_.end() && audio::Spool::is_hash_cached(it->second.hash)) {
+                return it->second.hash;
             }
             return std::nullopt;
         });
     }
 
+    void Pins::apply_change(uint64_t version, bool pinned, bool list) {
+        if (env_.store->pins_serial() == version) {
+            return env_.notify(std::string(lyren::tr("Could not update offline songs")), "triangle-alert", true);
+        }
+        const size_t before = pins_.size();
+        reload();
+        const bool kept = !pinned && !list && pins_.size() == before;
+        const auto label = pinned ? "Added to offline songs" : kept ? "Kept by an offline playlist or album" : "Removed offline cache";
+        env_.notify_keyed("offline", std::string(lyren::tr(label)), pinned || kept ? "pin" : "pin-off");
+    }
+
     void Pins::toggle_pin(const Track &track) {
-        if (!env_.store || track.id.empty()) {
-            return;
+        if (!track.id.empty() && track.source != Source::local) {
+            set_tracks({&track, 1}, !is_pinned(track));
         }
-        const bool next = !is_pinned(track);
-        env_.store->set_track_pin(track, next);
-        reload();
-        if (next && !silent_) {
-            enqueue_missing();
-        }
-        env_.notify_keyed("offline", std::string(lyren::tr(next ? "Cached for offline playback" : "Removed offline cache")), next ? "pin" : "pin-off");
     }
 
-    void Pins::pin_tracks(std::span<const Track> tracks) {
-        if (!env_.store || tracks.empty()) {
-            return;
+    void Pins::set_tracks(std::span<const Track> tracks, bool pinned) {
+        if (env_.store && !tracks.empty()) {
+            const auto version = env_.store->pins_serial();
+            env_.store->set_track_pins(tracks, pinned);
+            apply_change(version, pinned, false);
         }
-        env_.store->set_track_pins(tracks, true);
-        reload();
-        if (!silent_) {
-            enqueue_missing();
-        }
-        env_.notify_keyed("offline", std::string(lyren::tr("Cached for offline playback")), "pin");
-    }
-
-    void Pins::unpin_tracks(std::span<const Track> tracks) {
-        if (!env_.store || tracks.empty()) {
-            return;
-        }
-        env_.store->set_track_pins(tracks, false);
-        reload();
-        env_.notify_keyed("offline", std::string(lyren::tr("Removed offline cache")), "pin-off");
     }
 
     void Pins::toggle_pin_list(const Card &list, std::span<const Track> tracks) {
-        if (!env_.store || list.id.empty()) {
-            return;
-        }
-        const bool next = !is_list_pinned(list);
-        env_.store->set_list_pin(list, tracks, next);
-        reload();
-        if (next && !silent_) {
-            enqueue_missing();
-        }
-        env_.notify_keyed("offline", std::string(lyren::tr(next ? "Cached for offline playback" : "Removed offline cache")), next ? "pin" : "pin-off");
-    }
-
-    void Pins::note_cached(const Track &track, std::string_view cache_key) {
-        if (!env_.store || cache_key.empty() || !is_pinned(track)) {
-            return;
-        }
-        const std::string hash = audio::Spool::cache_hash(cache_key);
-        if (hash.empty()) {
-            return;
-        }
-        const std::string k = key(track);
-        const auto it = cache_hashes_.find(k);
-        const bool same_hash = it != cache_hashes_.end() && it->second == hash;
-        if (!same_hash) {
-            env_.store->update_pinned_cache(track, cache_key, hash);
-            cache_hashes_.insert_or_assign(k, hash);
-        }
-        if (audio::Spool::is_hash_cached(hash)) {
-            cached_keys_.insert(k);
-        }
-        if (!same_hash) {
-            sync_spool();
+        if (env_.store && !list.id.empty() && list.source != Source::local) {
+            const auto version = env_.store->pins_serial();
+            const bool next = !is_list_pinned(list);
+            env_.store->set_list_pin(list, tracks, next);
+            apply_change(version, next, true);
         }
     }
 
     std::move_only_function<void(bool)> Pins::on_stream_download(const Track &track, std::string_view cache_key) {
-        if (cache_key.empty() || !is_pinned(track)) {
+        return completion(track, cache_key, 0);
+    }
+
+    std::move_only_function<void(bool)> Pins::completion(const Track &track, std::string_view cache_key, uint64_t job) {
+        if (cache_key.empty() || pins_.empty()) {
             return {};
         }
-        note_cached(track, cache_key);
-        const std::string hash = audio::Spool::cache_hash(cache_key);
-        if (hash.empty()) {
+        auto id = key(track);
+        auto it = pins_.find(id);
+        if (it == pins_.end()) {
             return {};
+        }
+        auto &pin = it->second;
+        auto hash = audio::Spool::cache_hash(cache_key);
+        if (pin.hash != hash) {
+            env_.store->update_pinned_cache(track, cache_key, hash);
+            audio::Spool::update_pinned_hash(pin.hash, hash);
+            pin = {hash, audio::Spool::is_hash_cached(hash)};
         }
         Loop *loop = &env_.loop;
         std::weak_ptr<int> weak = alive_;
-        std::string track_key = key(track);
-        return [this, loop, weak, track_key = std::move(track_key), hash](bool ok) mutable {
-            if (!ok || weak.expired()) {
+        return [this, loop, weak, job, id = std::move(id), hash = std::move(hash)](bool ok) mutable {
+            if (weak.expired() || (!ok && !job)) {
                 return;
             }
-            loop->post([this, weak, track_key = std::move(track_key), hash = std::move(hash)] {
-                if (weak.expired() || !pinned_keys_.contains(track_key)) {
+            loop->post([this, weak, job, id = std::move(id), hash = std::move(hash), ok] {
+                if (weak.expired() || (job && job != gen_)) {
                     return;
                 }
-                if (audio::Spool::is_hash_cached(hash) && cached_keys_.insert(track_key).second) {
-                    env_.redraw();
+                // A newer quality request or an unpin may have superseded this download.
+                auto pin = pins_.find(id);
+                if (ok && pin != pins_.end() && pin->second.hash == hash) {
+                    pin->second.cached = audio::Spool::is_hash_cached(hash);
                 }
+                if (job) {
+                    active_spool_.reset();
+                    active_key_.clear();
+                    pump();
+                }
+                env_.redraw();
             });
         };
     }
 
-    void Pins::enqueue_missing() {
-        if (silent_) {
-            return;
-        }
-        for (const auto &t : tracks_) {
-            if (is_cached(t) || !env_.providers.contains(t.source, t.instance)) {
-                continue;
-            }
-            const bool already = with_key(t, [this](std::string_view k) {
-                return queued_keys_.contains(k);
-            });
-            if (!already) {
-                queued_keys_.insert(key(t));
-                pending_.push_back(t);
-            }
-        }
-        pump();
-    }
-
     void Pins::pump() {
-        if (silent_ || fetching_ || active_spool_ || pending_.empty()) {
+        if (silent_ || caching() || next_ >= tracks_.size()) {
             return;
         }
-        while (!pending_.empty()) {
-            Track next = std::move(pending_.front());
-            pending_.pop_front();
-            const std::string k = key(next);
-            queued_keys_.erase(k);
-            if (!is_pinned(next) || is_cached(next) || !env_.providers.contains(next.source, next.instance)) {
-                continue;
-            }
-            fetching_ = true;
-            spawn(cache_one(++gen_, std::move(next)));
-            return;
-        }
+        fetching_ = cache_missing();
+        fetching_.await_suspend({}).resume();
     }
 
-    Task<void> Pins::cache_one(uint64_t gen, Track track) {
-        std::weak_ptr<int> weak = alive_;
-        const Quality quality = env_.config.playback.quality;
-        auto r = co_await env_.provider(track).stream(track, quality);
-        if (weak.expired() || gen != gen_) {
-            co_return;
-        }
-        fetching_ = false;
-        if (!r || r->url.empty() || r->url.starts_with("file://") || (r->trial && env_.config.playback.trial == TrialMode::skip) || r->decrypt_key || !is_pinned(track)) {
-            pump();
-            co_return;
-        }
-        const std::string ckey = stream_cache_key(track, *r);
-        const std::string hash = audio::Spool::cache_hash(ckey);
-        if (env_.store && !hash.empty()) {
-            env_.store->update_pinned_cache(track, ckey, hash);
-            cache_hashes_.insert_or_assign(key(track), hash);
-            sync_spool();
-        }
-        Loop *loop = &env_.loop;
-        const std::string track_key = key(track);
-        active_spool_ = audio::Spool::url(env_.http, r->url, ckey, [this, loop, weak, gen, track_key, hash](bool ok) {
-            if (weak.expired()) {
-                return;
+    // Walk the current library by index. Only the in-flight song must survive a reload across co_await.
+    Task<void> Pins::cache_missing() {
+        while (next_ < tracks_.size()) {
+            const auto &next = tracks_[next_++];
+            if (is_cached(next) || !env_.providers.contains(next.source, next.instance)) {
+                continue;
             }
-            loop->post([this, weak, gen, track_key, hash, ok] {
-                if (weak.expired() || gen != gen_) {
-                    return;
-                }
-                if (ok && !hash.empty() && audio::Spool::is_hash_cached(hash)) {
-                    cached_keys_.insert(track_key);
-                }
-                active_spool_.reset();
-                env_.redraw();
-                pump();
-            });
-        });
+            Track track = next;
+            active_key_ = key(track);
+            auto r = co_await env_.provider(track).stream(track, env_.config.playback.quality);
+            if (!r || r->url.empty() || r->url.starts_with("file://") || (r->trial && env_.config.playback.trial == TrialMode::skip) || r->decrypt_key) {
+                continue;
+            }
+            auto cache_key = stream_cache_key(track, *r);
+            auto done = completion(track, cache_key, ++gen_);
+            active_spool_ = audio::Spool::url(env_.http, std::move(r->url), std::move(cache_key), std::move(done));
+            co_return;
+        }
+        active_key_.clear();
+        env_.redraw();
     }
 
 } // namespace lyren

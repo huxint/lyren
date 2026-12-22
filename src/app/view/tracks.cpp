@@ -1024,11 +1024,7 @@ namespace lyren {
                     return tr.source == Source::local || pins_.is_pinned(tr);
                 });
                 add(all_pinned ? "pin-off" : "pin", all_pinned ? "Remove offline cache" : "Cache offline", [this, songs, all_pinned] {
-                    if (all_pinned) {
-                        pins_.unpin_tracks(*songs);
-                    } else {
-                        pins_.pin_tracks(*songs);
-                    }
+                    pins_.set_tracks(*songs, !all_pinned);
                 });
             }
             items.push_back({});

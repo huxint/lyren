@@ -677,7 +677,7 @@ namespace lyren {
             ok = static_cast<bool>(up);
             std::string json_buf;
             for (const auto &track : tracks) {
-                if (!ok || track.id.empty()) {
+                if (!ok || track.id.empty() || track.source == Source::local) {
                     continue;
                 }
                 const std::string sid = source_id(track.source, track.instance);
@@ -689,7 +689,7 @@ namespace lyren {
                             "AND NOT EXISTS (SELECT 1 FROM pinned_list_tracks WHERE track_source_id = ?1 AND track_id = ?2);");
             ok = clr && prune;
             for (const auto &track : tracks) {
-                if (!ok || track.id.empty()) {
+                if (!ok || track.id.empty() || track.source == Source::local) {
                     continue;
                 }
                 const std::string sid = source_id(track.source, track.instance);
@@ -751,9 +751,7 @@ namespace lyren {
         }
         Stmt st(db_, "UPDATE pinned_tracks SET cache_key = ?1, cache_hash = ?2 WHERE source_id = ?3 AND track_id = ?4;");
         const std::string sid = source_id(track.source, track.instance);
-        if (st.run(cache_key, cache_hash, std::string_view(sid), std::string_view(track.id)) && sqlite3_changes(db_) > 0) {
-            ++pins_serial_;
-        }
+        st.run(cache_key, cache_hash, sid, track.id);
     }
 
     std::vector<Store::PinnedTrack> Store::pinned_tracks() const {

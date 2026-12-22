@@ -1,5 +1,4 @@
 #pragma once
-#include <deque>
 #include <memory>
 #include <optional>
 #include <span>
@@ -34,41 +33,38 @@ namespace lyren {
             return tracks_.size();
         }
         bool caching() const {
-            return active_spool_ != nullptr || fetching_;
-        }
-        size_t pending_count() const {
-            return pending_.size() + (caching() ? 1 : 0);
+            return !active_key_.empty();
         }
 
         void toggle_pin(const Track &track);
-        void pin_tracks(std::span<const Track> tracks);
-        void unpin_tracks(std::span<const Track> tracks);
+        void set_tracks(std::span<const Track> tracks, bool pinned);
         void toggle_pin_list(const Card &list, std::span<const Track> tracks);
-        // Records a newly computed stream cache key for a track (when played or pre-cached).
-        void note_cached(const Track &track, std::string_view cache_key);
         // Prepares a Spool completion callback when track is pinned so UI cached status updates on download finish.
         std::move_only_function<void(bool)> on_stream_download(const Track &track, std::string_view cache_key);
 
         static std::string stream_cache_key(const Track &t, const Stream &s);
 
     private:
+        struct Pin {
+            std::string hash;
+            bool cached;
+        };
         void reload();
-        void sync_spool();
-        void enqueue_missing();
+        void apply_change(uint64_t version, bool pinned, bool list);
+        void cancel();
         void pump();
-        Task<void> cache_one(uint64_t gen, Track track);
+        Task<void> cache_missing();
+        std::move_only_function<void(bool)> completion(const Track &track, std::string_view cache_key, uint64_t job);
 
         Env &env_;
         bool silent_ = false;
         std::vector<Track> tracks_;
-        StringHashSet pinned_keys_;
-        StringHashSet cached_keys_;
+        StringHashMap<Pin> pins_;
         StringHashSet pinned_list_keys_;
-        StringMap<std::string> cache_hashes_; // key(track) -> md5 cache filename
-        std::deque<Track> pending_;
-        StringHashSet queued_keys_;
+        size_t next_ = 0;
+        std::string active_key_;
+        Task<void> fetching_;
         std::shared_ptr<audio::Spool> active_spool_;
-        bool fetching_ = false;
         uint64_t gen_ = 0;
         std::shared_ptr<int> alive_ = std::make_shared<int>(0);
     };

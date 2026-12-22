@@ -413,6 +413,9 @@ namespace lyren {
 
         std::inplace_vector<ActionSpec, 6> actions;
         auto add_pin = [&](std::string_view id, const Card &card_ref) {
+            if (card_ref.source == Source::local) {
+                return;
+            }
             const bool pinned = pins_.is_list_pinned(card_ref);
             actions.push_back({id, pinned ? "pin-off" : "pin", lyren::tr(pinned ? "Remove offline cache" : "Cache offline"),
                                [this, card = card_ref, list](Rect) {
@@ -872,7 +875,7 @@ namespace lyren {
                             detail_.pinned_cache_checked = ui.now;
                             detail_.pinned_cache_count = tracks.size();
                             detail_.pinned_was_caching = caching;
-                            audio::Spool::query_cache_stats([this, gate = cache_gate_](audio::Spool::CacheStats stats) {
+                            audio::Spool::update_cache(audio::Spool::CacheAction::inspect, [this, gate = cache_gate_](audio::Spool::CacheStats stats) {
                                 gate->post([this, stats] {
                                     detail_.pinned_cache_pending = false;
                                     if (detail_.pinned_cache_bytes != stats.pinned) {

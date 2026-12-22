@@ -844,6 +844,64 @@ TEST_CASE("a heartbeat response arriving after the listener chooses a song prese
     CHECK(playback.queue().front().id == "chosen");
 }
 
+TEST_CASE("unpinning cancels a suspended stream request and immediately advances the offline queue") {
+    ModelRig rig;
+    Store store(":memory:");
+    rig.env.store = &store;
+    test::Gate first, second;
+    rig.service.on_stream = [&](Track track, Quality) -> Task<Result<Stream>> {
+        if (track.id == "a") {
+            co_await first;
+        } else {
+            co_await second;
+        }
+        co_return std::unexpected("Unavailable");
+    };
+    const auto a = make_track("a"), b = make_track("b");
+    {
+        Pins pins(rig.env, false);
+        pins.toggle_pin(a);
+        pins.toggle_pin(b);
+        REQUIRE(first.waiting());
+        CHECK_FALSE(second.waiting());
+        pins.toggle_pin(a);
+        CHECK_FALSE(first.waiting());
+        CHECK(second.waiting());
+    }
+    CHECK_FALSE(second.waiting());
+}
+
+TEST_CASE("a completed playback download only marks the currently pinned audio quality as cached") {
+    test::TempDir dir;
+    test::ScopedEnv cache_home("XDG_CACHE_HOME", dir.path.c_str());
+    ModelRig rig;
+    Store store(":memory:");
+    rig.env.store = &store;
+    Pins pins(rig.env, true);
+    const auto song = make_track("quality");
+    pins.toggle_pin(song);
+    auto old = pins.on_stream_download(song, "low");
+    auto current = pins.on_stream_download(song, "high");
+    REQUIRE(old);
+    REQUIRE(current);
+    const auto cache = paths::cache_dir() / "audio";
+    std::filesystem::create_directories(cache);
+    auto finish = [&](std::string_view quality, auto &done) {
+        std::ofstream(cache / audio::Spool::cache_hash(quality)).put('x');
+        done(true);
+        rig.loop.post([&] {
+            rig.loop.quit();
+        });
+        rig.loop.run();
+    };
+    finish("low", old);
+    CHECK_FALSE(pins.is_cached(song));
+    finish("high", current);
+    CHECK(pins.is_cached(song));
+    CHECK(pins.cached_hash(song) == audio::Spool::cache_hash("high"));
+    pins.toggle_pin(song);
+}
+
 TEST_CASE("Store persists search history, cross-platform listening stats, and reference-counted offline pins") {
     Store store(":memory:");
     REQUIRE(store.open());

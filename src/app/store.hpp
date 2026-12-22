@@ -129,6 +129,7 @@ namespace lyren {
         uint64_t search_serial() const {
             return search_serial_;
         }
+        // Changes to the displayed pins, independent of download progress.
         uint64_t pins_serial() const {
             return pins_serial_;
         }

@@ -1820,12 +1820,25 @@ namespace lyren {
         rows.bool_setting("check-updates", lyren::tr("Automatic update checks"), lyren::tr("Check GitHub Releases for new versions on startup"),
                           env_.config.interface.check_updates, "interface", "check_updates", false, true);
 
-        if (!cache_query_pending_ && (cache_checked_ < 0 || ui.now - cache_checked_ >= 5.0)) {
+        const auto audio_bytes = format_bytes(audio_cache_bytes_);
+        const auto image_bytes = format_bytes(images_.bytes() + images_.disk_bytes());
+        const auto cache_hint = pinned_cache_bytes_ > 0 ? small_trf<128>("Audio {} (Offline {}), Images {}", std::string_view(audio_bytes),
+                                                                         std::string_view(format_bytes(pinned_cache_bytes_)), std::string_view(image_bytes))
+                                                        : small_trf<128>("Audio {}, Images {}", std::string_view(audio_bytes), std::string_view(image_bytes));
+        const bool clear = rows.button("clear-cache", lyren::tr("Cache"), cache_hint, lyren::tr("Clear"), "trash", true, false);
+        if (clear) {
+            images_.clear();
+        }
+        if (clear || (!cache_query_pending_ && (cache_checked_ < 0 || ui.now - cache_checked_ >= 5.0))) {
             cache_query_pending_ = true;
             cache_checked_ = ui.now;
-            audio::Spool::query_cache_stats([this, gate = cache_gate_](audio::Spool::CacheStats stats) {
-                gate->post([this, stats] {
+            using enum audio::Spool::CacheAction;
+            audio::Spool::update_cache(clear ? clear_unpinned : inspect, [this, gate = cache_gate_, clear](audio::Spool::CacheStats stats) {
+                gate->post([this, stats, clear] {
                     cache_query_pending_ = false;
+                    if (clear) {
+                        env_.notify_keyed("cache", std::string(lyren::tr(stats.pinned ? "Cache cleared (offline songs kept)" : "Cache cleared")), "trash");
+                    }
                     if (audio_cache_bytes_ != stats.total || pinned_cache_bytes_ != stats.pinned) {
                         audio_cache_bytes_ = stats.total;
                         pinned_cache_bytes_ = stats.pinned;
@@ -1833,21 +1846,6 @@ namespace lyren {
                     }
                 });
             });
-        }
-        const size_t image_cache_bytes = images_.bytes() + images_.disk_bytes();
-        const std::string cache_hint =
-            pinned_cache_bytes_ > 0 ? lyren::trf("Audio {} (Offline {}), Images {}", std::string_view(format_bytes(audio_cache_bytes_)),
-                                                 std::string_view(format_bytes(pinned_cache_bytes_)), std::string_view(format_bytes(image_cache_bytes)))
-                                    : lyren::trf("Audio {}, Images {}", std::string_view(format_bytes(audio_cache_bytes_)), std::string_view(format_bytes(image_cache_bytes)));
-        if (rows.button("clear-cache", lyren::tr("Cache"), cache_hint, lyren::tr("Clear"), "trash", true, false)) {
-            audio::Spool::CacheStats remaining;
-            audio::Spool::clear_cache(false, &remaining);
-            images_.clear();
-            audio_cache_bytes_ = remaining.total;
-            pinned_cache_bytes_ = remaining.pinned;
-            cache_checked_ = ui.now;
-            ui.toast(std::string(lyren::tr(remaining.pinned > 0 ? "Cache cleared (offline songs kept)" : "Cache cleared")), "trash");
-            ui.redraw();
         }
         if (rows.button("shortcuts", lyren::tr("Keyboard shortcuts"), lyren::tr("Customize bindings, single-key toggle, and CLI commands"), lyren::tr("Open"), "keyboard", false,
                         false)) {

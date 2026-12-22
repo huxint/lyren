@@ -10,6 +10,7 @@
 #include "gfx/image.hpp"
 #include "http_server.hpp"
 #include "scene.hpp"
+#include "sys/paths.hpp"
 #include "temp_dir.hpp"
 
 using namespace lyren;
@@ -1464,8 +1465,16 @@ TEST_CASE("stage lyric menu, audio info modal, comment mentions/copy, and settin
     scene.click(*gen_tab);
     const auto *clear_cache = scene.find("Clear");
     REQUIRE(clear_cache != nullptr);
-    const auto cleared = scene.click(*clear_cache);
-    CHECK(drew(cleared, "Cache cleared"));
+    const auto cached_file = paths::cache_dir() / "audio" / audio::Spool::cache_hash("settings-clear");
+    std::filesystem::create_directories(cached_file.parent_path());
+    std::ofstream(cached_file) << "cached audio";
+    REQUIRE(std::filesystem::exists(cached_file));
+    scene.click(*clear_cache);
+    REQUIRE(scene.wait_until([&] {
+        return std::ranges::contains(scene.shell.env.notices, std::string_view("cache"), &Env::Notice::key);
+    }));
+    CHECK_FALSE(std::filesystem::exists(cached_file));
+    CHECK(drew(scene.draw(), "Cache cleared"));
     scene.draw();
     CHECK_FALSE(scene.ui.animating());
 }
