@@ -418,18 +418,17 @@ namespace lyren {
             }
             const bool pinned = pins_.is_list_pinned(card_ref);
             actions.push_back({id, pinned ? "pin-off" : "pin", lyren::tr(pinned ? "Remove offline cache" : "Cache offline"),
-                               [this, card = card_ref, list](Rect) {
-                                   if (list) {
-                                       pins_.toggle_pin_list(card, list->tracks);
+                               [this](Rect) {
+                                   const auto &route = browser_.route();
+                                   if (route.list) {
+                                       pins_.toggle_pin_list(route.page == Page::liked ? shelf().liked : route.card, route.list->tracks);
                                    }
                                },
                                pinned ? ui::ButtonKind::tonal : ui::ButtonKind::secondary});
         };
-        auto add_refresh = [&](std::string_view id, Page target_page) {
-            actions.push_back({id, "refresh-cw", lyren::tr("Refresh"), [this, list, c, target_page](Rect) {
-                                   if (list) {
-                                       spawn(browser_.load_list(list, target_page, c));
-                                   }
+        auto add_refresh = [&](std::string_view id) {
+            actions.push_back({id, "refresh-cw", lyren::tr("Refresh"), [this](Rect) {
+                                   browser_.reload_list();
                                }});
         };
         bool album_collect = false;
@@ -451,22 +450,26 @@ namespace lyren {
                 if (provider(c).capabilities.comments[1]) {
                     const bool active = shell_.comments_open(c.source, Subject::album, list->album.thread);
                     actions.push_back({"album-comments", "message-square", lyren::tr("Comments"),
-                                       [this, c, thread = list->album.thread](Rect) {
-                                           shell_.toggle_comments(c.source, Subject::album, thread, c.title, c.cover);
+                                       [this](Rect) {
+                                           const auto &route = browser_.route();
+                                           if (route.list) {
+                                               shell_.toggle_comments(route.card.source, Subject::album, route.list->album.thread, route.card.title, route.card.cover);
+                                           }
                                        },
                                        active ? ui::ButtonKind::tonal : ui::ButtonKind::secondary});
                 }
             }
         } else if (page == Page::radar) {
             if (list && !list->loading) {
-                add_refresh("radar-refresh", Page::radar);
+                add_refresh("radar-refresh");
             }
         } else if (page == Page::liked) {
             const auto &liked_card = shelf().liked;
             const auto &caps = provider().capabilities;
             if (provider().features.heartbeat && signed_in() && !liked_card.id.empty() && list && !list->tracks.empty()) {
                 actions.push_back({"heartbeat", "heart-pulse", lyren::tr("Heartbeat"),
-                                   [this, list](Rect) {
+                                   [this](Rect) {
+                                       const auto &list = browser_.route().list;
                                        if (!list || list->tracks.empty()) {
                                            return;
                                        }
@@ -480,11 +483,14 @@ namespace lyren {
             }
             if (signed_in() && caps.comments[2] && liked_card.commentable && !(liked_card.thread.empty() && liked_card.id.empty())) {
                 const std::string &thread = liked_card.thread.empty() ? liked_card.id : liked_card.thread;
-                const std::string art = playlist && !playlist->cover.empty() ? playlist->cover : liked_card.cover;
                 const bool active = shell_.comments_open(c.source, Subject::playlist, thread);
                 actions.push_back({"liked-comments", "message-square", lyren::tr("Comments"),
-                                   [this, src = c.source, thread, art](Rect) {
-                                       shell_.toggle_comments(src, Subject::playlist, thread, std::string(lyren::tr("Liked songs")), art);
+                                   [this](Rect) {
+                                       const auto &liked = shelf().liked;
+                                       const auto &list = browser_.route().list;
+                                       const auto *info = list ? list->playlist.get() : nullptr;
+                                       shell_.toggle_comments(liked.source, Subject::playlist, liked.thread.empty() ? liked.id : liked.thread,
+                                                              std::string(lyren::tr("Liked songs")), info && !info->cover.empty() ? info->cover : liked.cover);
                                    },
                                    active ? ui::ButtonKind::tonal : ui::ButtonKind::secondary});
             }
@@ -492,13 +498,13 @@ namespace lyren {
                 add_pin("liked-pin", liked_card);
             }
             if (signed_in() && list && !list->loading) {
-                add_refresh("liked-refresh", Page::liked);
+                add_refresh("liked-refresh");
             }
             has_builtin_more = signed_in() && ((playlist && !playlist->about.empty()) || (list && !list->tracks.empty()));
             more_id = "liked-more";
         } else if (page == Page::cloud) {
             if (signed_in() && list && !list->loading) {
-                add_refresh("cloud-refresh", Page::cloud);
+                add_refresh("cloud-refresh");
             }
         } else if (page == Page::recent) {
             has_recent_tabs = provider().features.recent_plays && signed_in();
@@ -506,9 +512,7 @@ namespace lyren {
                 const auto seg_st = t.style(type::label, {}, text::medium);
                 recent_tabs_w = std::max(160.f, std::ceil(p.measure(lyren::tr("This device"), seg_st)) + std::ceil(p.measure(lyren::tr("Cloud"), seg_st)) + 48.f);
                 if (shelf().recent_tab == 1 && !shelf().recent_plays.loading) {
-                    actions.push_back({"recent-refresh", "refresh-cw", lyren::tr("Refresh"), [this, src = browser_.active()](Rect) {
-                                           spawn(library_.load_recent_plays(src, true));
-                                       }});
+                    add_refresh("recent-refresh");
                 }
             }
             const auto stats_lbl = lyren::tr("Listening stats");
@@ -520,13 +524,12 @@ namespace lyren {
         } else if (page == Page::local_playlist) {
             if (!local_st_.pl_tracks.empty()) {
                 actions.push_back({"local-pl-export", "download", lyren::tr("Export"),
-                                   [this, &ui, title = c.title, id = c.id](Rect anchor) {
-                                       shell_.dialogs.export_playlist_menu(ui, anchor.x, anchor.bottom() + 6.f, title,
-                                                                           local_st_.pl_id == id ? local_st_.pl_tracks : local_playlists_.tracks(id));
+                                   [this, &ui](Rect anchor) {
+                                       shell_.dialogs.export_playlist_menu(ui, anchor.x, anchor.bottom() + 6.f, browser_.route().card.title, local_st_.pl_tracks);
                                    },
                                    ui::ButtonKind::secondary, 0.f, true});
-                actions.push_back({"local-pl-migrate", "arrow-left-right", lyren::tr("Migrate to platform"), [this, &ui, title = c.title, id = c.id](Rect) {
-                                       shell_.dialogs.migrate_playlist(ui, title, local_st_.pl_id == id ? local_st_.pl_tracks : local_playlists_.tracks(id));
+                actions.push_back({"local-pl-migrate", "arrow-left-right", lyren::tr("Migrate to platform"), [this, &ui](Rect) {
+                                       shell_.dialogs.migrate_playlist(ui, browser_.route().card.title, local_st_.pl_tracks);
                                    }});
             }
             has_builtin_more = true;
@@ -538,17 +541,18 @@ namespace lyren {
                 const bool collected = library_.kept({c.source, c.instance}, Library::Preference::playlist, c.id, playlist ? playlist->collected : std::nullopt).value_or(false);
                 const float w = std::max(ui.button_width(lyren::tr("Saved"), true), ui.button_width(lyren::tr("Save"), true));
                 actions.push_back({"collect-playlist", collected ? "star-fill" : "star", collected ? lyren::tr("Saved") : lyren::tr("Save"),
-                                   [this, c, collected](Rect) {
-                                       library_.set_collected(c, !collected);
+                                   [this, collected](Rect) {
+                                       library_.set_collected(browser_.route().card, !collected);
                                    },
                                    ui::ButtonKind::secondary, w});
             }
             if (caps.comments[2] && c.commentable) {
-                const std::string thread = c.thread.empty() ? c.id : c.thread;
+                const auto &thread = c.thread.empty() ? c.id : c.thread;
                 const bool active = shell_.comments_open(c.source, Subject::playlist, thread);
                 actions.push_back({"playlist-comments", "message-square", lyren::tr("Comments"),
-                                   [this, c, thread](Rect) {
-                                       shell_.toggle_comments(c.source, Subject::playlist, thread, c.title, c.cover);
+                                   [this](Rect) {
+                                       const auto &card = browser_.route().card;
+                                       shell_.toggle_comments(card.source, Subject::playlist, card.thread.empty() ? card.id : card.thread, card.title, card.cover);
                                    },
                                    active ? ui::ButtonKind::tonal : ui::ButtonKind::secondary});
             }
@@ -556,7 +560,7 @@ namespace lyren {
                 add_pin("playlist-pin", c);
             }
             if (!editable && list && !list->loading) {
-                add_refresh("playlist-refresh", Page::playlist);
+                add_refresh("playlist-refresh");
             }
             has_builtin_more = editable || (list && !list->tracks.empty()) || (playlist && !playlist->about.empty());
             more_id = "playlist-more";
@@ -990,8 +994,8 @@ namespace lyren {
                         for (size_t i = visible_n; i < actions.size(); ++i) {
                             auto &a = actions[i];
                             items.push_back({std::string(a.icon), std::string(a.label),
-                                             [fn = std::move(a.run), more_r]() mutable {
-                                                 if (fn) {
+                                             [this, visit, fn = std::move(a.run), more_r]() mutable {
+                                                 if (browser_.route().serial == visit) {
                                                      fn(more_r);
                                                  }
                                              },

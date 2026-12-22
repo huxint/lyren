@@ -994,20 +994,21 @@ namespace lyren {
     }
 
     void Tracks::menu(ui::Ui &ui, float x, float y, TrackView tracks, int i, bool in_queue) {
-        const Track track = tracks[static_cast<size_t>(i)];
+        const auto &track = tracks[static_cast<size_t>(i)];
+        const bool on_page = has_list() && &active_tracks_->source == &tracks.source;
         const auto &picked = browser_.selection();
         const auto &route = browser_.route();
         const auto &caps = provider(track).capabilities;
-        const bool removable_local = !in_queue && route.page == Page::local_playlist;
-        const bool removable_online = !in_queue && route.page == Page::playlist && route.card.owned && caps.playlist_edit && route.list && &tracks.source == &route.list->tracks;
-        const bool removable_cloud =
-            !in_queue && route.page == Page::cloud && route.list && &tracks.source == &route.list->tracks && bool(provider(route.card).features.cloud.remove);
+        const bool removable_local = on_page && route.page == Page::local_playlist;
+        const bool removable_online = on_page && route.page == Page::playlist && route.card.owned && caps.playlist_edit && route.list;
+        const bool removable_cloud = on_page && route.page == Page::cloud && route.list && provider(route.card).features.cloud.remove;
         const bool removable = removable_local || removable_online || removable_cloud;
         std::vector<ui::MenuItem> items;
+        items.reserve(18);
         auto add = [&](std::string_view icon, std::string_view label, std::move_only_function<void()> action, bool danger = false) {
             items.push_back({std::string(icon), std::string(lyren::tr(label)), std::move(action), danger});
         };
-        if (!in_queue && picked.choosing && picked.list == &tracks.source && picked.chosen.size() > 1 && picked.contains(track)) {
+        if (on_page && picked.choosing && picked.chosen.size() > 1 && picked.contains(track)) {
             auto songs = std::make_shared<std::vector<Track>>(picked.of(tracks));
             add("play", "Play selected", [this, songs] {
                 playback_.play(std::move(*songs), 0);
@@ -1058,94 +1059,76 @@ namespace lyren {
             }
             return ui.open_menu(x, y, std::move(items));
         }
-        if (in_queue) {
-            add("play", "Play", [this, i] {
-                playback_.jump(i);
+        // Menu actions share one stable song. Only starting playback needs a copy of the displayed list.
+        const auto song = std::make_shared<const Track>(track);
+        if (&tracks.source == &playback_.queue()) {
+            add("play", "Play", [this, i, song] {
+                const auto &queue = playback_.queue();
+                if (static_cast<size_t>(i) < queue.size() && same(queue[i], *song)) {
+                    playback_.jump(i);
+                } else {
+                    playback_.play_now(*song);
+                }
             });
+        } else if (on_page) {
+            add("play", "Play", [this, serial = view_route_serial_, song, i] {
+                if (has_list() && view_route_serial_ == serial && static_cast<size_t>(i) < active_tracks_->size() && same((*active_tracks_)[i], *song)) {
+                    playback_.play(active_tracks_->copy(), i);
+                } else {
+                    playback_.play_now(*song);
+                }
+            });
+        } else {
+            add("play", "Play", [this, songs = tracks.copy(), i]() mutable {
+                playback_.play(std::move(songs), i);
+            });
+        }
+        if (in_queue) {
+            const auto version = playback_.queue_version();
             if (i > 0) {
-                add("arrow-up-to-line", "Move to top", [this, i] {
-                    playback_.move(i, 0);
+                add("arrow-up-to-line", "Move to top", [this, i, version] {
+                    if (playback_.queue_version() == version) {
+                        playback_.move(i, 0);
+                    }
                 });
             }
             if (i + 1 < static_cast<int>(tracks.size())) {
-                add("arrow-down-to-line", "Move to bottom", [this, i, last = static_cast<int>(tracks.size()) - 1] {
-                    playback_.move(i, last);
+                add("arrow-down-to-line", "Move to bottom", [this, i, version] {
+                    if (playback_.queue_version() == version) {
+                        playback_.move(i, static_cast<int>(playback_.queue().size()) - 1);
+                    }
                 });
             }
         } else {
-            if (tracks.order) {
-                add("play", "Play", [this, serial = view_route_serial_, track, i] {
-                    if (browser_.route().serial == serial && active_tracks_ && i >= 0 && i < static_cast<int>(active_tracks_->size()) &&
-                        same((*active_tracks_)[static_cast<size_t>(i)], track)) {
-                        playback_.play(active_tracks_->copy(), i);
-                    } else {
-                        playback_.play_now(track);
-                    }
-                });
-            } else if (&tracks.source == &playback_.queue()) {
-                add("play", "Play", [this, i] {
-                    playback_.jump(i);
-                });
-            } else if (route.list && &tracks.source == &route.list->tracks) {
-                add("play", "Play", [this, list = route.list, track, i] {
-                    if (i >= 0 && i < static_cast<int>(list->tracks.size()) && same(list->tracks[static_cast<size_t>(i)], track)) {
-                        playback_.play(list->tracks, i);
-                    } else {
-                        playback_.play_now(track);
-                    }
-                });
-            } else if (route.artist && &tracks.source == &route.artist->songs.tracks) {
-                add("play", "Play", [this, artist = route.artist, track, i] {
-                    if (i >= 0 && i < static_cast<int>(artist->songs.tracks.size()) && same(artist->songs.tracks[static_cast<size_t>(i)], track)) {
-                        playback_.play(artist->songs.tracks, i);
-                    } else {
-                        playback_.play_now(track);
-                    }
-                });
-            } else if (route.page == Page::local_playlist) {
-                add("play", "Play", [this, id = route.card.id, track, i] {
-                    auto list = local_playlists_.tracks(id);
-                    if (i >= 0 && i < static_cast<int>(list.size()) && same(list[static_cast<size_t>(i)], track)) {
-                        playback_.play(std::move(list), i);
-                    } else {
-                        playback_.play_now(track);
-                    }
-                });
-            } else {
-                add("play", "Play", [this, songs = tracks.copy(), i]() mutable {
-                    playback_.play(std::move(songs), i);
-                });
-            }
-            add("list-start", "Play next", [this, &ui, track] {
-                playback_.play_next(track);
+            add("list-start", "Play next", [this, &ui, song] {
+                playback_.play_next(*song);
                 ui.toast(std::string(lyren::tr("Added to play next")), "list-start");
             });
-            add("list-plus", "Add to queue", [this, &ui, track] {
-                playback_.enqueue(track);
+            add("list-plus", "Add to queue", [this, &ui, song] {
+                playback_.enqueue(*song);
                 ui.toast(std::string(lyren::tr("Added to queue")), "list-plus");
             });
         }
         items.push_back({});
         if (!track.album_id.empty()) {
-            add("disc-album", "View album", [this, track] {
+            add("disc-album", "View album", [this, song] {
                 browser_.open(Page::album, {.kind = CardKind::album,
-                                            .source = track.source,
-                                            .instance = track.instance,
-                                            .id = track.album_id,
-                                            .title = track.album,
-                                            .subtitle = track.artist,
-                                            .cover = track.cover});
+                                            .source = song->source,
+                                            .instance = song->instance,
+                                            .id = song->album_id,
+                                            .title = song->album,
+                                            .subtitle = song->artist,
+                                            .cover = song->cover});
             });
         }
         {
-            std::inplace_vector<ArtistRef, 6> linked;
-            for (const auto &a : track_artists(track)) {
-                if (!a.id.empty() && linked.size() < linked.capacity()) {
-                    linked.push_back(a);
+            std::vector<ArtistRef> list;
+            for_each_track_artist(track, [&](std::string_view id, std::string_view name) {
+                if (!id.empty()) {
+                    list.emplace_back(std::string(id), std::string(name));
                 }
-            }
-            if (!linked.empty()) {
-                std::vector<ArtistRef> list(linked.begin(), linked.end());
+            });
+            if (!list.empty()) {
                 const bool multi = list.size() > 1;
                 items.push_back({"mic-vocal", std::string(lyren::tr("View artist")),
                                  [this, &ui, x, y, source = track.source, inst = track.instance, list = std::move(list)] {
@@ -1155,51 +1138,52 @@ namespace lyren {
             }
         }
         if (env_.providers.entries().size() > 1) {
-            add("arrow-left-right", "Find on other platforms", [this, &ui, track] {
-                shell_.dialogs.find_alternatives(ui, track);
+            add("arrow-left-right", "Find on other platforms", [this, &ui, song] {
+                shell_.dialogs.find_alternatives(ui, *song);
             });
         }
-        add("info", "Song info", [this, &ui, track] {
-            shell_.dialogs.song_info(ui, track);
+        add("info", "Song info", [this, &ui, song] {
+            shell_.dialogs.song_info(ui, *song);
         });
         if (playback_.is_current(track)) {
-            add("captions", "Switch lyrics", [this, &ui, track] {
-                shell_.dialogs.lyric_candidates(ui, track);
+            add("captions", "Switch lyrics", [this, &ui, song] {
+                shell_.dialogs.lyric_candidates(ui, *song);
             });
         }
         if (caps.similar) {
-            add("audio-lines", "Similar songs", [this, track] {
-                browser_.open(Page::similar, {.source = track.source, .id = track.id, .title = track.title, .subtitle = track.artist, .cover = track.cover});
+            add("audio-lines", "Similar songs", [this, song] {
+                browser_.open(Page::similar,
+                              {.source = song->source, .instance = song->instance, .id = song->id, .title = song->title, .subtitle = song->artist, .cover = song->cover});
             });
         }
         if (caps.comments[0]) {
-            add("message-square", "Comments", [this, track] {
-                shell_.open_comments(track.source, Subject::song, track.id, track.title + " · " + track.artist, track.cover);
+            add("message-square", "Comments", [this, song] {
+                shell_.open_comments(song->source, Subject::song, song->id, song->title + " · " + song->artist, song->cover);
             });
         }
         if (caps.post_write) {
-            add("square-pen", "Share in a post", [this, &ui, track] {
-                shell_.feed.compose(ui, track.source, track);
+            add("square-pen", "Share in a post", [this, &ui, song] {
+                shell_.feed.compose(ui, song->source, *song);
             });
         }
         items.push_back({});
         if (caps.likes) {
             const bool liked = library_.liked(track);
-            add(liked ? "heart-off" : "heart", liked ? "Unlike" : "Like", [this, track] {
-                library_.toggle_like(track);
+            add(liked ? "heart-off" : "heart", liked ? "Unlike" : "Like", [this, song] {
+                library_.toggle_like(*song);
             });
         }
-        add("folder-plus", "Add to playlist", [this, &ui, track] {
-            shell_.dialogs.pick_playlist(ui, {track});
+        add("folder-plus", "Add to playlist", [this, &ui, song] {
+            shell_.dialogs.pick_playlist(ui, {*song});
         });
         if (track.source != Source::local) {
             const bool pinned = pins_.is_pinned(track);
-            add(pinned ? "pin-off" : "pin", pinned ? "Remove offline cache" : "Cache offline", [this, track] {
-                pins_.toggle_pin(track);
+            add(pinned ? "pin-off" : "pin", pinned ? "Remove offline cache" : "Cache offline", [this, song] {
+                pins_.toggle_pin(*song);
             });
         }
-        add("copy", "Copy title and artist", [&ui, track] {
-            ui.copy = track.title + " - " + track.artist;
+        add("copy", "Copy title and artist", [&ui, song] {
+            ui.copy = song->title + " - " + song->artist;
             ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
         });
         if (auto link = share_url(track); !link.empty()) {
@@ -1208,40 +1192,39 @@ namespace lyren {
                 ui.toast(std::string(lyren::tr("Link copied")), "link");
             });
         }
-        const bool daily_dislike = !in_queue && route.page == Page::daily && route.list && &tracks.source == &route.list->tracks && provider(track).features.daily.dislike;
+        const bool daily_dislike = on_page && route.page == Page::daily && route.list && provider(track).features.daily.dislike;
         const bool can_exclude = !daily_dislike && provider(track).features.exclusions.set;
         if (daily_dislike || can_exclude || removable) {
             items.push_back({});
         }
         if (daily_dislike) {
-            add("thumbs-down", "Not interested", [this, list = route.list, track] {
-                browser_.dislike_daily(list, track);
+            add("thumbs-down", "Not interested", [this, list = route.list, song] {
+                browser_.dislike_daily(list, *song);
             });
         } else if (can_exclude) {
-            add("thumbs-down", "Dislike this song", [this, track] {
-                library_.set_dislike({.id = track.id, .name = track.title, .cover = track.cover, .source = track.source}, true);
+            add("thumbs-down", "Dislike this song", [this, song] {
+                library_.set_dislike({.id = song->id, .name = song->title, .cover = song->cover, .source = song->source}, true);
             });
         }
         if (removable_local) {
             add(
                 "list-minus", "Remove from playlist",
-                [this, &ui, id = route.card.id, track] {
-                    const Track one = track;
-                    remove_from_local_playlist(ui, id, {&one, 1}, true);
+                [this, &ui, id = route.card.id, song] {
+                    remove_from_local_playlist(ui, id, {song.get(), 1}, true);
                 },
                 true);
         } else if (removable_online) {
             add(
                 "list-minus", "Remove from playlist",
-                [this, playlist = route.card, track] {
-                    spawn(library_.edit_playlist(playlist, {track}, false));
+                [this, playlist = route.card, song] {
+                    spawn(library_.edit_playlist(playlist, {*song}, false));
                 },
                 true);
         } else if (removable_cloud) {
             add(
                 "trash", "Delete from cloud",
-                [this, list = route.list, track] {
-                    browser_.remove_cloud_tracks(list, {track});
+                [this, list = route.list, song] {
+                    browser_.remove_cloud_tracks(list, {*song});
                 },
                 true);
         }

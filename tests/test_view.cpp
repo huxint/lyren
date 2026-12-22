@@ -148,6 +148,29 @@ TEST_CASE("player bar context menu ignores page multi-selection") {
     }));
 }
 
+TEST_CASE("player menu keeps the song's server and stays independent of the open local playlist") {
+    struct Server : test::Service {
+        Task<Result<std::vector<Track>>> similar(std::string id) override {
+            co_return std::vector<Track>{{.id = "other", .title = std::format("Related to {}", id), .source = Source::subsonic, .instance = "work"}};
+        }
+    } server;
+    server.capabilities.similar = true;
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {{.id = "42", .title = "Original", .source = Source::subsonic, .instance = "work"}}, .current = 0});
+    scene.shell.env.providers.add({.source = Source::subsonic, .instance = "work", .provider = &server});
+    auto &local = scene.shell.local_playlists;
+    const auto id = local.create("Mix", std::array{test::Service::song(0)});
+    scene.shell.browser.open(*local.card(id));
+    scene.draw();
+    const auto menu = scene.click(40, 720, 1180, 760, BTN_RIGHT);
+    CHECK_FALSE(drew(menu, "Remove from playlist"));
+    const auto *similar = scene.find("Similar songs");
+    REQUIRE(similar);
+    const auto related = scene.click(*similar);
+    CHECK(drew(related, "Related to 42"));
+    CHECK(scene.shell.browser.active_key().instance == "work");
+}
+
 TEST_CASE("browser history restores previous search query and results") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene;

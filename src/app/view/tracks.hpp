@@ -33,7 +33,7 @@ namespace lyren {
 
         // Keyboard navigation on the track list drawn this frame.
         bool has_list() const {
-            return active_tracks_ && !active_tracks_->empty();
+            return active_tracks_ && browser_.route().serial == view_route_serial_ && !active_tracks_->empty();
         }
         bool has_selected() const;
         void move_selection(ui::Ui &ui, int delta);
