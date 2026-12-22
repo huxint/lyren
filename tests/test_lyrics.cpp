@@ -126,6 +126,18 @@ TEST_CASE("adjacent lyric lines reserve a translation for its exact timestamp") 
     CHECK(lines.back().translation == "translation");
 }
 
+TEST_CASE("word-timing upgrades align sparse auxiliary fields without consuming the source or replacing existing translations") {
+    auto target = parse_lyrics("[00:01]One\n[00:01.030]Two\n[00:02]Three", "[00:01]Existing");
+    const std::vector<LyricLine> source{{.time = 1, .translation = "Different"}, {.time = 1.03, .romanization = "Second"}, {.time = 2, .romanization = "//"}};
+    merge_lyric_aux(target, source);
+    REQUIRE(target.size() == 3);
+    CHECK(target[0].translation == "Existing");
+    CHECK(target[0].romanization.empty());
+    CHECK(target[1].romanization == "Second");
+    CHECK(target[2].romanization.empty());
+    CHECK(source[1].romanization == "Second");
+}
+
 TEST_CASE("format_lyrics_text and format_lrc preserve text, translations, romanization, and rounded timestamps") {
     const std::vector<LyricLine> lines{
         {.time = 0.0, .text = "Intro"},

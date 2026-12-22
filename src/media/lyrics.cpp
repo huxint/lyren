@@ -115,6 +115,12 @@ namespace lyren {
             return milliseconds;
         }
 
+        void sort_lines(std::vector<LyricLine> &lines) {
+            if (!std::ranges::is_sorted(lines, {}, &LyricLine::time)) {
+                std::ranges::stable_sort(lines, {}, &LyricLine::time);
+            }
+        }
+
         // A positive offset shows lyrics earlier. Clip both ends of a word crossing the start of the song.
         void apply_offset(std::span<LyricLine> lines, int32_t offset) {
             for (auto &line : lines) {
@@ -130,8 +136,11 @@ namespace lyren {
 
         // The two leading numbers of "[start,duration]" or "(start,duration,0)" at the front of s, in ms; s moves past it.
         std::optional<std::pair<uint32_t, uint32_t>> timing(std::string_view &s, char open, char close) {
-            auto end = s.find(close);
-            if (!s.starts_with(open) || end == s.npos) {
+            if (!s.starts_with(open)) {
+                return std::nullopt;
+            }
+            const auto end = s.find(close);
+            if (end == s.npos) {
                 return std::nullopt;
             }
             const char *p = s.data() + 1, *e = s.data() + end;
@@ -226,7 +235,7 @@ namespace lyren {
                     }
                 }
             }
-            std::ranges::stable_sort(out, {}, &LyricLine::time);
+            sort_lines(out);
             return out;
         }
 
@@ -258,7 +267,7 @@ namespace lyren {
                     out.push_back(std::move(*parsed));
                 }
             }
-            std::ranges::stable_sort(out, {}, &LyricLine::time);
+            sort_lines(out);
             apply_offset(out, offset);
             return out;
         }
@@ -336,7 +345,7 @@ namespace lyren {
                 sanitize_words(l);
                 out.push_back(std::move(l));
             }
-            std::ranges::stable_sort(out, {}, &LyricLine::time);
+            sort_lines(out);
             apply_offset(out, offset);
             return out;
         }
@@ -368,31 +377,36 @@ namespace lyren {
             return parse_lrc(text);
         }
 
-        void attach_secondary(std::vector<LyricLine> &lines, std::vector<LyricLine> extra, std::string LyricLine::*field) {
-            // QQ Music marks the lines it leaves untranslated with "//".
-            std::erase_if(extra, [](const LyricLine &l) {
-                return l.text == "//";
-            });
+        // Parsed auxiliary lines own their text. When upgrading existing lyrics, borrow only the requested field.
+        void attach_secondary(std::vector<LyricLine> &lines, auto extra, std::string LyricLine::*field, std::string LyricLine::*source = &LyricLine::text) {
             size_t next = 0;
-            for (size_t i = 0; i < lines.size(); ++i) {
+            for (size_t i = 0; i < lines.size() && next < extra.size(); ++i) {
                 auto &line = lines[i];
                 double best = 0.05;
-                bool matched = false;
+                size_t match = extra.size();
                 while (next < extra.size() && extra[next].time <= line.time + 0.05) {
-                    auto &candidate = extra[next];
+                    const auto &candidate = extra[next];
+                    const auto &text = candidate.*source;
+                    // QQ Music uses "//" for untranslated lines.
+                    if (text.empty() || text == "//") {
+                        ++next;
+                        continue;
+                    }
                     const double distance = std::abs(candidate.time - line.time);
                     if (i + 1 < lines.size()) {
                         const double next_dist = std::abs(candidate.time - lines[i + 1].time);
-                        if (next_dist < distance || (matched && next_dist <= distance)) {
+                        if (next_dist < distance || (match != extra.size() && next_dist <= distance)) {
                             break;
                         }
                     }
                     if (distance <= best) {
                         best = distance;
-                        matched = true;
-                        line.*field = candidate.text == line.text ? std::string{} : std::move(candidate.text);
+                        match = next;
                     }
                     ++next;
+                }
+                if (match != extra.size() && extra[match].*source != line.text) {
+                    line.*field = std::move(extra[match].*source);
                 }
             }
         }
@@ -457,7 +471,7 @@ namespace lyren {
                 lines.push_back(std::move(*parsed));
             }
         }
-        std::ranges::stable_sort(lines, {}, &LyricLine::time);
+        sort_lines(lines);
         std::vector<LyricLine> trans;
         std::vector<LyricLine> roma;
         for (const auto &entry : language.content) {
@@ -475,9 +489,9 @@ namespace lyren {
                 }
             }
         }
-        std::ranges::stable_sort(trans, {}, &LyricLine::time);
+        sort_lines(trans);
         attach_secondary(lines, std::move(trans), &LyricLine::translation);
-        std::ranges::stable_sort(roma, {}, &LyricLine::time);
+        sort_lines(roma);
         attach_secondary(lines, std::move(roma), &LyricLine::romanization);
         apply_offset(lines, offset);
         return lines;
@@ -599,21 +613,11 @@ namespace lyren {
         if (target.empty() || source.empty()) {
             return;
         }
-        auto copy_field = [&](std::string LyricLine::*field) {
-            std::vector<LyricLine> aux;
-            aux.reserve(source.size());
-            for (const auto &line : source) {
-                if (!(line.*field).empty()) {
-                    aux.push_back({line.time, line.*field, {}, {}});
-                }
-            }
-            attach_secondary(target, std::move(aux), field);
-        };
         if (!has_translation(target) && has_translation(source)) {
-            copy_field(&LyricLine::translation);
+            attach_secondary(target, source, &LyricLine::translation, &LyricLine::translation);
         }
         if (!has_romanization(target) && has_romanization(source)) {
-            copy_field(&LyricLine::romanization);
+            attach_secondary(target, source, &LyricLine::romanization, &LyricLine::romanization);
         }
     }
 
