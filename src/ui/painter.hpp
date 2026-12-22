@@ -87,7 +87,8 @@ namespace lyren::ui {
         // Arc inscribed in r; angles in radians, clockwise from 12 o'clock.
         void arc(Rect r, float thickness, float start, float sweep, Color color);
         // One progress stroke in r: a tapered sine in the played part and a flat tail. phase is in radians.
-        void wave(Rect r, float filled, float amplitude, float wavelength, float phase, Color color, Color rest, Pluck pluck = {});
+        // Optional [from, to) offsets from r.x restrict drawing to a sub-span along the same curve.
+        void wave(Rect r, float filled, float amplitude, float wavelength, float phase, Color color, Color rest, Pluck pluck = {}, float from = 0, float to = 0);
 
         // Draws one line with its baseline at y, ellipsized to max_width. Returns the drawn width.
         float text(float x, float baseline, std::string_view s, const TextStyle &style, float max_width = std::numeric_limits<float>::infinity());

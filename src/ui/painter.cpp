@@ -370,13 +370,25 @@ namespace lyren::ui {
         p.params[0] = thickness * scale_, p.params[1] = start, p.params[2] = sweep;
     }
 
-    void Painter::wave(Rect r, float filled, float amplitude, float wavelength, float phase, Color color, Color rest, Pluck pluck) {
-        float y = r.y + r.h / 2, h = amplitude + std::abs(pluck.lift) + r.h;
+    void Painter::wave(Rect r, float filled, float amplitude, float wavelength, float phase, Color color, Color rest, Pluck pluck, float from, float to) {
+        if (r.w <= 0 || r.h <= 0 || std::max(color.a, rest.a) * alpha_ <= 1.f / 512.f) {
+            return;
+        }
+        const float y = r.y + r.h / 2, h = amplitude + std::abs(pluck.lift) + r.h;
         const float x0 = (r.x + ox_) * scale_, y0 = (y + oy_ - h) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (y + oy_ + h) * scale_;
-        if (clipped_out(x0, y0, x1, y1)) {
+        const bool sub = to > from;
+        const float cx0 = sub ? std::max(clip_[0], x0 + from * scale_ - 1.f) : clip_[0];
+        const float cx1 = sub ? std::min(clip_[2], x0 + to * scale_ + 1.f) : clip_[2];
+        if (clipped_out(x0, y0, x1, y1) || (sub && cx1 <= cx0)) {
             return;
         }
         auto &p = emit(gfx::Kind::wave, x0, y0, x1, y1);
+        if (sub) {
+            p.clip[0] = cx0;
+            p.clip[2] = cx1;
+            p.uv[1] = from * scale_;
+            p.uv[2] = to * scale_;
+        }
         premul(p.color, color);
         premul(p.color2, rest);
         p.uv[0] = filled * scale_;

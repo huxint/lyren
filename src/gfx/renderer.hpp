@@ -32,7 +32,7 @@ namespace lyren::gfx {
     struct alignas(16) Prim {
         std::array<float, 4> rect;
         std::array<float, 4> clip;
-        std::array<float, 4> uv;      // texture coordinates; wave: x played width
+        std::array<float, 4> uv;      // texture coordinates; wave: x played width, optional yz [from, to) sub-span
         std::array<uint32_t, 4> info; // kind, texture, flags, clip feather (bytes: ft, ot, fb, ob in buffer px)
         std::array<float, 4> color;
         std::array<float, 4> color2;

@@ -4402,3 +4402,116 @@ TEST_CASE("stage backdrop respects floating window rounded corners across render
     CHECK(alpha_at(second, 639, 639) == 0);
     CHECK(alpha_at(second, 320, 320) == 255);
 }
+
+TEST_CASE("player bar string keeps light-mode bead legible, bends chorus with pluck, and hides guide while dragging") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.dark = false, .motion = 1, .queue = {test::Service::song(0)}, .current = 0});
+    scene.config().theme.accent = "amber";
+    scene.apply_theme();
+    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "", .level = "lossless", .highlight_from = 75.0, .highlight_to = 120.0};
+    };
+    scene.shell.playback.jump(0);
+    REQUIRE(scene.wait_until([&] {
+        return scene.shell.playback.highlight().second > 0.0;
+    }));
+    scene.shell.playback.seek(50.0);
+    scene.draw();
+
+    const ui::Rect strip{0, 760 - PlayerBar::height, 1180, PlayerBar::height};
+    const auto bar_l = PlayerBar::layout(strip);
+    const ui::Rect centre = ui::center(bar_l.centre, std::min(std::max(120.f, bar_l.centre.w - 16.f), 600.f), bar_l.centre.h);
+    const auto clock_st = scene.ui.theme().style(ui::type::micro, scene.ui.theme().faint(), text::tabular_nums);
+    const float clock_w = std::ceil(std::max(scene.painter.measure("3:20", clock_st), scene.painter.measure("0:00", clock_st))) + 2;
+    ui::Rect rail{centre.x + clock_w, bar_l.card.y + 46, centre.w - 2 * clock_w, 20};
+    rail = rail.inset(10, 0);
+    const float cy = rail.y + rail.h * 0.5f;
+
+    auto x_at = [&](double sec) {
+        return rail.x + rail.w * static_cast<float>(sec / 200.0);
+    };
+    auto count_guide_ticks = [&] {
+        int n = 0;
+        for (const auto &pr : scene.painter.prims()) {
+            if (pr.info[0] == std::to_underlying(gfx::Kind::rect) && pr.rect[2] <= 1.5f && pr.rect[3] >= 13.f && pr.rect[3] <= 15.f && pr.rect[1] >= cy - 9.f &&
+                pr.rect[1] <= cy - 5.f) {
+                ++n;
+            }
+        }
+        return n;
+    };
+
+    auto ring_contrast = [&](const gfx::Readback &img, float px, float py, int r_min, int r_max) {
+        const ui::Color surf = scene.theme().surface;
+        const int kx = static_cast<int>(std::lround(px));
+        const int ky = static_cast<int>(std::lround(py));
+        double max_diff = 0.0;
+        for (int dy = -r_max; dy <= r_max; ++dy) {
+            for (int dx = -r_max; dx <= r_max; ++dx) {
+                const int d2 = dx * dx + dy * dy;
+                if (d2 < r_min * r_min || d2 > r_max * r_max) {
+                    continue;
+                }
+                const size_t idx = (static_cast<size_t>(ky + dy) * img.w + static_cast<size_t>(kx + dx)) * 4;
+                const double r = img.pixels()[idx + 0] / 255.0;
+                const double g = img.pixels()[idx + 1] / 255.0;
+                const double b = img.pixels()[idx + 2] / 255.0;
+                max_diff = std::max(max_diff, std::abs(r - surf.r) + std::abs(g - surf.g) + std::abs(b - surf.b));
+            }
+        }
+        return max_diff;
+    };
+
+    // 1. Hovering far right of the bar swells the bead at 50s while keeping a visible accent ring against the light card.
+    scene.point(x_at(160.0), cy);
+    for (int i = 0; i < 20; ++i) {
+        scene.draw_dt(1180, 760, 0.02);
+    }
+    CHECK(count_guide_ticks() == 1);
+    {
+        const auto img = scene.g.renderer.render_offscreen(1180, 760, scene.painter.prims());
+        REQUIRE(img.data);
+        CHECK(ring_contrast(img, x_at(50.0), cy, 3, 6) > 0.5);
+    }
+
+    // 2. Dragging across the bar hides the vertical seek-preview guide tick so it never slices through the knob.
+    scene.button(x_at(50.0), cy, true, 1180, 760, 0.016);
+    for (int i = 0; i < 16; ++i) {
+        scene.move(x_at(65.0), cy, true, 1180, 760, 0.02);
+    }
+    CHECK(count_guide_ticks() == 0);
+
+    // 3. Releasing inside the chorus plucks the string; the unplayed chorus segment must be emitted as a plucked
+    // wave sub-span carrying the exact same pluck as the base string, not a detached flat rect.
+    scene.button(x_at(90.0), cy, false, 1180, 760, 0.016);
+    scene.draw_dt(1180, 760, 0.05);
+    const gfx::Prim *base_wave = nullptr;
+    const gfx::Prim *chorus_wave = nullptr;
+    for (const auto &pr : scene.painter.prims()) {
+        if (pr.info[0] != std::to_underlying(gfx::Kind::wave)) {
+            continue;
+        }
+        if (std::abs(pr.rect[0] - rail.x) < 1.f && std::abs(pr.rect[2] - rail.w) < 1.f) {
+            if (pr.uv[2] > pr.uv[1]) {
+                chorus_wave = &pr;
+            } else {
+                base_wave = &pr;
+            }
+        }
+    }
+    REQUIRE(base_wave != nullptr);
+    REQUIRE(chorus_wave != nullptr);
+    CHECK(std::abs(base_wave->radii[1]) > 2.f);
+    CHECK(chorus_wave->radii[0] == doctest::Approx(base_wave->radii[0]));
+    CHECK(chorus_wave->radii[1] == doctest::Approx(base_wave->radii[1]));
+    CHECK(chorus_wave->radii[2] == doctest::Approx(base_wave->radii[2]));
+
+    // 4. Snapping onto a played chorus pearl in light mode keeps contrast against the light card instead of fading to white.
+    scene.point(x_at(75.0), cy);
+    for (int i = 0; i < 20; ++i) {
+        scene.draw_dt(1180, 760, 0.02);
+    }
+    const auto played_img = scene.g.renderer.render_offscreen(1180, 760, scene.painter.prims());
+    REQUIRE(played_img.data);
+    CHECK(ring_contrast(played_img, x_at(75.0), cy, 0, 2) > 0.5);
+}

@@ -682,6 +682,62 @@ TEST_CASE("a plucked progress string stays continuous when both displacements re
     g.renderer.destroy_target(target);
 }
 
+TEST_CASE("wave sub-spans follow the plucked curve exactly and stay bounded when narrow") {
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    text::Atlas atlas(g.renderer, fonts);
+    ui::Painter painter(atlas, shaper, fonts);
+
+    const ui::Rect rail{20.f, 58.5f, 440.f, 3.f};
+    const ui::Pluck pluck{160.f, 12.f, 34.f};
+
+    auto column_centroid = [](const gfx::Readback &img, int x, int y0, int y1) -> std::pair<double, double> {
+        double sum_a = 0.0, sum_ay = 0.0;
+        for (int y = y0; y < y1; ++y) {
+            const double a = img.pixels()[(static_cast<size_t>(y) * img.w + static_cast<size_t>(x)) * 4 + 3] / 255.0;
+            sum_a += a;
+            sum_ay += a * y;
+        }
+        return {sum_a, sum_a > 0.0 ? sum_ay / sum_a : 0.0};
+    };
+
+    painter.begin(1.f, 0.f, 0.f);
+    painter.wave(rail, 140.f, 0.f, 42.f, 0.f, {1, 1, 1, 1}, {1, 1, 1, 1}, pluck);
+    const auto full = g.renderer.render_offscreen(480, 120, painter.prims(), {0, 0, 0, 0});
+    REQUIRE(full.data);
+
+    // Sub-span covering the plucked region right of the playhead must coincide vertically with the full string.
+    painter.begin(1.f, 0.f, 0.f);
+    painter.wave(rail, 0.f, 0.f, 42.f, 0.f, {1, 1, 1, 1}, {1, 1, 1, 1}, pluck, 140.f, 280.f);
+    const auto sub = g.renderer.render_offscreen(480, 120, painter.prims(), {0, 0, 0, 0});
+    REQUIRE(sub.data);
+
+    double max_lift = 0.0;
+    for (int x = 165; x <= 295; ++x) {
+        const auto [fa, fy] = column_centroid(full, x, 20, 100);
+        const auto [sa, sy] = column_centroid(sub, x, 20, 100);
+        CHECK(fa > 1.5);
+        CHECK(sa > 1.5);
+        CHECK(std::abs(fy - sy) < 0.25);
+        max_lift = std::max(max_lift, std::abs(60.0 - sy));
+    }
+    CHECK(max_lift > 6.0);
+    // Pixels outside [rail.x + 140, rail.x + 280] stay empty.
+    CHECK(column_centroid(sub, 158, 20, 100).first == 0.0);
+    CHECK(column_centroid(sub, 302, 20, 100).first == 0.0);
+
+    // A sub-span narrower than stroke thickness must shrink cleanly without overflowing its endpoints.
+    painter.begin(1.f, 0.f, 0.f);
+    painter.wave(rail, 0.f, 0.f, 42.f, 0.f, {1, 1, 1, 1}, {1, 1, 1, 1}, pluck, 200.f, 201.f);
+    const auto narrow = g.renderer.render_offscreen(480, 120, painter.prims(), {0, 0, 0, 0});
+    REQUIRE(narrow.data);
+    CHECK(column_centroid(narrow, 218, 20, 100).first == 0.0);
+    CHECK(column_centroid(narrow, 220, 20, 100).first > 0.5);
+    CHECK(column_centroid(narrow, 223, 20, 100).first == 0.0);
+}
+
 TEST_CASE("emoji are drawn in colour from their own sheet") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;

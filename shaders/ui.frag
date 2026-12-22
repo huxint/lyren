@@ -177,10 +177,16 @@ void main() {
         o = p.color * clamp(0.5 - d, 0.0, 1.0);
     } else if (kind == KIND_WAVE) {
         // A single stroke joins the played wave to the flat tail, including when paused.
+        // Optional uv.yz ([from, to) offsets from rect.x) restricts drawing to a sub-span on the same curve.
         float th = p.params.x, amp = p.params.y, k = 6.2831853 / p.params.z;
         float x0 = p.rect.x + th * 0.5, x1 = p.rect.x + p.rect.z - th * 0.5;
+        float seg_l = p.rect.x + p.uv.y, seg_r = p.rect.x + p.uv.z;
+        bool sub = p.uv.z > p.uv.y;
+        float cap = sub ? min(th, seg_r - seg_l) * 0.5 : th * 0.5;
+        float s0 = sub ? clamp(seg_l + cap, x0, x1) : x0;
+        float s1 = sub ? clamp(seg_r - cap, s0, x1) : x1;
         float at = p.rect.x + p.uv.x, end = clamp(at, x0, x1), span = end - x0;
-        float x = clamp(v_pos.x, x0, x1), y = p.rect.y + half_size.y, slope = 0.0;
+        float x = clamp(v_pos.x, s0, s1), y = p.rect.y + half_size.y, slope = 0.0;
         amp *= smoothstep(0.0, 2.0 * p.params.z, span);
         if (amp > 0.0 && x < end) {
             float taper = min(p.params.z, span * 0.5);
@@ -204,9 +210,12 @@ void main() {
             y -= bump * pin;
             slope += bump * (derivative - 2.0 * u * pin / p.radii.z);
         }
-        float d = x != v_pos.x ? length(v_pos - vec2(x, y)) : abs(v_pos.y - y) / sqrt(1.0 + slope * slope);
+        float d = (x != v_pos.x ? length(v_pos - vec2(x, y)) : abs(v_pos.y - y) / sqrt(1.0 + slope * slope)) - th * 0.5;
+        if (sub) {
+            d = max(d, max(seg_l - v_pos.x, v_pos.x - seg_r));
+        }
         float played = clamp(at - v_pos.x + 0.5, 0.0, 1.0);
-        o = mix(p.color2, p.color, played) * clamp(0.5 - (d - th * 0.5), 0.0, 1.0);
+        o = mix(p.color2, p.color, played) * clamp(0.5 - d, 0.0, 1.0);
     } else {
         float cov = clamp(0.5 - sd_rrect(local, half_size, p.radii), 0.0, 1.0);
         vec2 sz = max(p.rect.zw, vec2(1.0));

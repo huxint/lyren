@@ -371,17 +371,19 @@ namespace lyren {
         for (float x = sx + width + 4; x + 3 <= r.right(); x += 7) {
             p.rect({x, cy - 1, 3, 2}, t.text.with_alpha(0.12f), 1);
         }
-        p.wave({sx, cy - thickness / 2, width, thickness}, filled, std::max(0.f, amplitude), 42, phase, t.accent, t.text.with_alpha(0.15f), pluck);
+        const Rect rail{sx, cy - thickness / 2, width, thickness};
+        p.wave(rail, filled, std::max(0.f, amplitude), 42, phase, t.accent, t.text.with_alpha(0.15f), pluck);
         // What has been fetched ahead of the song.
         if (const audio::Spool *spool = playback_.player().spool(); spool && file_duration > 0) {
             const uint64_t size = spool->progress(&buffered_).second;
+            const ui::Color buf_col = t.text.with_alpha(0.14f);
             for (const auto [begin, end] : buffered_) {
                 auto x = [&](uint64_t byte) {
                     return r.x + r.w * clock.progress(file_duration * static_cast<double>(byte) / static_cast<double>(size));
                 };
                 const float left = std::max({x(begin), sx + filled, sx}), right = std::min(x(end), sx + width);
                 if (right > left) {
-                    p.rect({left, cy - thickness / 2, right - left, thickness}, t.text.with_alpha(0.14f), thickness / 2);
+                    p.wave(rail, 0, 0, 42, 0, buf_col, buf_col, pluck, left - sx, right - sx);
                 }
             }
         }
@@ -417,13 +419,15 @@ namespace lyren {
             return lift;
         };
 
+        const float light = smooth01((t.bg.luminance() - 0.18f) / 0.32f);
         // Chorus span integrated directly onto the rail: a subtle accent tint along the unplayed chorus segment and a
         // cue pearl riding the string's exact curve (fading out on an active idle wave so nothing bobs in the periphery).
         const float chorus_snap = ui.anim_zero(ui.id("chorus-snap"), has_chorus && snap_chorus && reaching ? 1.f : 0.f, pace::quick);
         if (has_chorus && chorus_right > chorus_left) {
             const float unplayed_l = std::max(chorus_left, sx + filled);
             if (chorus_right > unplayed_l) {
-                p.rect({unplayed_l, cy - thickness / 2, chorus_right - unplayed_l, thickness}, t.accent.with_alpha(0.28f + 0.22f * hot_clamped), thickness / 2);
+                const ui::Color chorus_col = t.accent.with_alpha(0.28f + 0.22f * hot_clamped);
+                p.wave(rail, 0, 0, 42, 0, chorus_col, chorus_col, pluck, unplayed_l - sx, chorus_right - sx);
             }
             const bool played = chorus_left < sx + filled;
             const float clear = seekable ? smooth01((std::abs(chorus_left - (sx + filled)) - (bead * 0.5f + 1.f)) / 3.5f) : 1.f;
@@ -433,8 +437,10 @@ namespace lyren {
                 const float dy = string_lift(chorus_left);
                 const Rect dot_r{chorus_left - dot / 2, cy - dy - dot / 2, dot, dot};
                 if (played) {
-                    p.rect(dot_r.inset(-1.f), t.bg.with_alpha(0.45f * vis), (dot + 2.f) / 2);
-                    p.rect(dot_r, t.accent.mix(white, 0.68f + 0.32f * chorus_snap).with_alpha(vis), dot / 2);
+                    const ui::Color halo = t.bg.mix(t.surface, light).with_alpha(std::lerp(0.45f, 0.92f, light) * vis);
+                    const ui::Color pearl = t.accent.mix(white, 0.68f + 0.32f * chorus_snap).mix(t.accent.mix(t.text, 0.25f * chorus_snap), light);
+                    p.rect(dot_r.inset(-1.f), halo, (dot + 2.f) / 2);
+                    p.rect(dot_r, pearl.with_alpha(vis), dot / 2);
                 } else {
                     p.rect(dot_r, t.accent.with_alpha((0.74f + 0.26f * hot_clamped) * vis), dot / 2);
                 }
@@ -447,7 +453,8 @@ namespace lyren {
             if (hot_clamped > 0.01f) {
                 p.shadow(knob, bead / 2, 8, t.shadow.with_alpha(hot_clamped));
             }
-            p.rect(knob, t.accent.mix(white, hot_clamped), bead / 2);
+            const ui::Color fill = t.accent.mix(white, hot_clamped);
+            p.rect(knob, fill, bead / 2, fill.mix(t.accent, light), light > 0.01f ? 1.8f : 0.f);
         }
         const double song = held ? active_v * duration : clock.to_song(position);
         ui.label(elapsed, mmss(song), t.style(type::micro, t.faint().mix(t.text, 0.5f * hot_clamped), text::tabular_nums));
@@ -465,7 +472,7 @@ namespace lyren {
             preview_prev_.clear();
             return;
         }
-        const double at = snap_chorus ? chorus_from : std::clamp(pointer, 0.f, 1.f) * duration;
+        const double at = snap_chorus ? chorus_from : std::clamp(pointer, from, to) * duration;
         const bool in_chorus = has_chorus && (snap_chorus || (at >= chorus_from - 0.5 && at <= chorus_to));
         const auto raw_time = mmss(at);
         SmallText<32> chorus_buf;
@@ -494,7 +501,7 @@ namespace lyren {
         const float h = ui.spring(ui.id("seek-preview-h"), target_h, glide_ms);
         preview_shown_ = true;
 
-        const float guide_x = snap_chorus ? chorus_left : std::clamp(ui.input().x, r.x, r.right());
+        const float guide_x = snap_chorus ? chorus_left : std::clamp(it.drag_x, sx, sx + width);
         const Rect bubble{std::clamp(guide_x - w * 0.5f, 16.f, std::max(16.f, ui.width - 16.f - w)), above - h + 4.f * (1.f - preview), w, h};
         ui.toast_bottom = std::lerp(ui.toast_bottom, std::max(ui.toast_bottom, ui.height - bubble.y + 8.f), preview);
         Fade fade(p, preview);
@@ -520,7 +527,10 @@ namespace lyren {
             }
             ui.pop_clip();
         }
-        p.rect({guide_x, cy - 7.f, 1.f, 14.f}, (in_chorus ? t.accent : t.text).with_alpha(0.35f));
+        const float guide_clear = smooth01((std::abs(guide_x - (sx + filled)) - (bead * 0.5f + 1.f)) / 3.5f);
+        if (const float guide_a = (1.f - std::clamp(press, 0.f, 1.f)) * guide_clear; guide_a > 0.01f) {
+            p.rect({guide_x - 0.5f, cy - 7.f, 1.f, 14.f}, (in_chorus ? t.accent : t.text).with_alpha(0.35f * guide_a));
+        }
     }
 
     void PlayerBar::tools(ui::Ui &ui, Rect r, float stage) {
