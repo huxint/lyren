@@ -87,6 +87,28 @@ TEST_CASE("coalesced pointer events retain their endpoints and interrupted motio
         ui.end();
         CHECK(value == 0);
     }
+    SUBCASE("a quick drag or Shift-click selects through the release even if the pointer and modifier have since moved on") {
+        std::string text = "Mix 中文";
+        for (bool multiline : {false, true}) {
+            for (bool shift : {false, true}) {
+                const float from = shift ? 130.f : 6.f;
+                input.actions = {{.x = from, .y = 17, .button = BTN_LEFT, .press = true, .mods = shift ? wl::mod_shift : 0},
+                                 {.x = 130, .y = 17, .button = BTN_LEFT, .press = false}};
+                input.keys = {{.keysym = XKB_KEY_c, .mods = wl::mod_ctrl, .pressed = true}};
+                begin(1 + multiline * 2 + shift);
+                const Id field = 10 + multiline * 2 + shift;
+                if (multiline) {
+                    ui.text_area(field, {0, 0, 180, 80}, text, "");
+                } else {
+                    ui.text_box(field, {0, 0, 180, 36}, text, "");
+                }
+                ui.end();
+                CHECK(ui.copy == text);
+                ui.copy.reset();
+                input.consumed();
+            }
+        }
+    }
     SUBCASE("an interrupted modal never brightens during dismissal") {
         float alpha = 0;
         begin(1);
@@ -642,7 +664,7 @@ TEST_CASE("same-frame button click keeps focus granted to a newly opened modal e
 
     std::string name;
     bool focus_pending = false;
-    Id field_id = 0;
+    Id field_id = 0, scroll_id = 0;
     const Rect trigger{40.f, 40.f, 26.f, 26.f};
 
     auto frame = [&](FrameInput &in) {
@@ -657,7 +679,10 @@ TEST_CASE("same-frame button click keeps focus granted to a newly opened modal e
                 if (std::exchange(focus_pending, false)) {
                     u.focus = field_id;
                 }
-                u.text_box(field_id, {r.x, r.y + 66.f, r.w, 38.f}, name, "Playlist name");
+                scroll_id = u.id("playlist-editor");
+                const float off = u.begin_scroll(scroll_id, r, 900);
+                u.text_box(field_id, {r.x, r.y + 66.f - off, r.w, 38.f}, name, "Playlist name");
+                u.end_scroll();
             });
         }
         ui.end();
@@ -683,6 +708,15 @@ TEST_CASE("same-frame button click keeps focus granted to a newly opened modal e
     CHECK(name == "Quick playlist");
     CHECK(ui.focus == field_id);
 
+    theme.motion = 0;
+    auto press = [&](uint32_t sym) {
+        FrameInput in{.keys = {key(sym)}};
+        frame(in);
+        return ui.scroll_offset(scroll_id);
+    };
+    // End belongs to the editor until the focus moves out.
+    CHECK(press(XKB_KEY_End) == 0);
+
     // Clicking empty space inside the modal panel still blurs the previously focused text box.
     {
         FrameInput in{.x = 320.f, .y = 160.f, .inside = true};
@@ -692,6 +726,10 @@ TEST_CASE("same-frame button click keeps focus granted to a newly opened modal e
     }
     CHECK(ui.modal_open());
     CHECK(ui.focus == 0);
+    const float page = press(XKB_KEY_Page_Down);
+    CHECK(page > 0);
+    CHECK(press(XKB_KEY_End) > page);
+    CHECK(press(XKB_KEY_Home) == 0);
 }
 
 TEST_CASE("skeletons share one window-space shimmer band invariant to origin and scale") {

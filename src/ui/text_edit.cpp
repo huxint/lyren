@@ -94,20 +94,23 @@ namespace lyren::ui {
 
     void TextEdit::insert(std::string &text, std::string_view s, bool multiline) {
         std::string clean;
-        clean.reserve(s.size());
-        for (size_t i = 0; i < s.size(); ++i) {
-            char c = s[i];
-            if (c == '\r') {
-                if (i + 1 < s.size() && s[i + 1] == '\n') {
-                    ++i;
+        if (multiline ? s.contains('\r') : s.find_first_of("\r\n\t") != s.npos) {
+            clean.reserve(s.size());
+            for (size_t i = 0; i < s.size(); ++i) {
+                char c = s[i];
+                if (c == '\r') {
+                    if (i + 1 < s.size() && s[i + 1] == '\n') {
+                        ++i;
+                    }
+                    c = '\n';
                 }
-                c = '\n';
+                clean += (c == '\t' || c == '\n') && !multiline ? ' ' : c;
             }
-            clean += (c == '\t' || c == '\n') && !multiline ? ' ' : c;
+            s = clean;
         }
         size_t at = lo();
-        text.replace(at, hi() - at, clean);
-        cursor = anchor = at + clean.size();
+        text.replace(at, hi() - at, s);
+        cursor = anchor = at + s.size();
     }
 
     void TextEdit::erase(std::string &text, size_t from, size_t to) {

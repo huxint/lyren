@@ -393,6 +393,28 @@ namespace lyren::ui {
         scroll_stack_.push_back(id);
         const double max = max_offset(s);
 
+        // A modal owns its scroll keys unless a text editor or popup is using them.
+        if (modal_running_ && !disabled && !focus && !menu_open() && max > 0) {
+            const size_t taken = std::erase_if(in_->keys, [&](const wl::KeyEvent &key) {
+                if (key.mods) {
+                    return false;
+                }
+                const float page = view.h * 0.9f;
+                if (key.keysym == XKB_KEY_Page_Up || key.keysym == XKB_KEY_KP_Page_Up) {
+                    scroll_to(id, s.target - page, true);
+                } else if (key.keysym == XKB_KEY_Page_Down || key.keysym == XKB_KEY_KP_Page_Down) {
+                    scroll_to(id, s.target + page, true);
+                } else if (key.keysym == XKB_KEY_Home || key.keysym == XKB_KEY_KP_Home) {
+                    scroll_to(id, 0, true);
+                } else if (key.keysym == XKB_KEY_End || key.keysym == XKB_KEY_KP_End) {
+                    scroll_to(id, max, true);
+                } else {
+                    return false;
+                }
+                return true;
+            });
+            consumed_ |= taken > 0;
+        }
         bool input = in_->scroll_y != 0 || in_->scroll_stop;
         if (input && !wheel_taken_ && hovering(view)) {
             wheel_taken_ = consumed_ = true;
@@ -444,7 +466,8 @@ namespace lyren::ui {
                 s.grab = -1;
             }
         }
-        push_clip(view);
+        const double fade = modal_running_ ? 14 : 0;
+        push_clip(view, std::min(fade, s.motion.value), std::min(fade, max - s.motion.value));
         return s.motion.value;
     }
 
@@ -489,10 +512,10 @@ namespace lyren::ui {
         bool dragging = is_active(sub_id(id, 0x5c));
         bool hot = hovering(track) || dragging;
         bool recent = now - s.last_move < 1.0;
-        if (recent) {
+        if (recent && !modal_running_) {
             wake(s.last_move + 1.0);
         }
-        float shown = anim_zero(sub_id(id, 0x5d), hot || recent ? 1 : 0, hot || recent ? 100 : 400);
+        const float shown = modal_running_ ? 1.f : anim_zero(sub_id(id, 0x5d), hot || recent ? 1 : 0, hot || recent ? 100 : 400);
         if (shown <= 0.01f) {
             return;
         }

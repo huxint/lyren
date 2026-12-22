@@ -237,6 +237,31 @@ namespace lyren::ui {
         };
     } // namespace
 
+    void Ui::edit_pointer(Id id, EditBox &box, std::string_view text, const Interaction &it, std::function_ref<size_t(float, float)> hit, bool secret) {
+        if (it.pressed) {
+            focus = id;
+            box.blink = now;
+            box.preferred_x = -1;
+            box.selecting = !it.double_clicked;
+            const size_t at = hit(it.px, it.py);
+            if (it.double_clicked) {
+                if (secret) {
+                    box.edit.select_all(text);
+                } else {
+                    box.edit.select_word(text, at);
+                }
+                box.line_end = false;
+            } else {
+                box.edit.move(at, it.mods & wl::mod_shift);
+            }
+        }
+        // A fast drag may start and finish between two frames. Only the release knows its final position.
+        if (box.selecting && focus == id && (it.held || it.released) && (!it.pressed || it.drag_x != it.px || it.drag_y != it.py)) {
+            box.edit.move(hit(it.drag_x, it.drag_y), true);
+            box.blink = now;
+        }
+    }
+
     void Ui::edit_input(Id id, EditBox &box, std::string &text, bool &submitted, float multiline_width, bool secret) {
         FrameInput &in = *in_;
         TextEdit &e = box.edit;
@@ -354,7 +379,7 @@ namespace lyren::ui {
             box.edit = {};
             focus = id;
         }
-        auto hit = [&](float px) {
+        auto hit = [&](float px, float) {
             if (secret) {
                 const MaskedView mv(text);
                 const size_t mb = offset_at(p_->shape(mv.view, st), mv.view.size(), (px - inner.x + box.scroll_x) / st.size);
@@ -362,30 +387,15 @@ namespace lyren::ui {
             }
             return offset_at(p_->shape(text, st), text.size(), (px - inner.x + box.scroll_x) / st.size);
         };
-        if (it.pressed) {
-            focus = id;
-            box.blink = now;
-            size_t at = hit(it.px);
-            if (it.double_clicked) {
-                if (secret) {
-                    box.edit.select_all(text);
-                } else {
-                    box.edit.select_word(text, at);
-                }
-            } else {
-                box.edit.move(at, in_->mods & wl::mod_shift);
-            }
-        } else if (it.held && focus == id) {
-            box.edit.move(hit(in_->x), true);
-        }
+        edit_pointer(id, box, text, it, hit, secret);
 
-        bool focused = focus == id, submitted = false;
+        bool focused = focus == id && !disabled, submitted = false;
         if (focused) {
             edit_input(id, box, text, submitted, 0, secret);
         } else {
             box.preedit.clear();
         }
-        focused = focus == id;
+        focused = focus == id && !disabled;
         box.edit.clamp(text);
 
         float hot = anim_zero(id, it.hovered ? 1 : 0, pace::quick), f = anim_zero(sub_id(id, 0xf0), focused ? 1 : 0, pace::quick);
@@ -507,21 +517,7 @@ namespace lyren::ui {
             box.line_end = at == lines[row].to;
             return at;
         };
-        if (it.pressed) {
-            focus = id;
-            box.blink = now;
-            box.preferred_x = -1;
-            size_t at = hit(it.px, it.py);
-            if (it.double_clicked) {
-                box.edit.select_word(text, at);
-                box.line_end = false;
-            } else {
-                box.edit.move(at, in_->mods & wl::mod_shift);
-            }
-        } else if (it.held && focus == id) {
-            box.edit.move(hit(in_->x, in_->y), true);
-            box.blink = now;
-        }
+        edit_pointer(id, box, text, it, hit);
 
         bool focused = focus == id && !disabled, submitted = false;
         if (focused) {

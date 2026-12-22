@@ -427,6 +427,7 @@ namespace lyren::ui {
             TextEdit edit;
             float scroll_x = 0, scroll_y = 0, preferred_x = -1;
             bool line_end = false; // at a soft wrap, the caret belongs to the preceding line
+            bool selecting = false;
             double blink = 0;
             uint64_t seen = 0;
             std::string preedit;
@@ -461,6 +462,7 @@ namespace lyren::ui {
         }
         void step_scroll(Scroll &s);
         const std::vector<EditLine> &edit_lines(EditBox &box, std::string_view text, float size, float width);
+        void edit_pointer(Id id, EditBox &box, std::string_view text, const Interaction &it, std::function_ref<size_t(float, float)> hit, bool secret = false);
         void edit_input(Id id, EditBox &box, std::string &text, bool &submitted, float multiline_width = 0, bool secret = false);
         void close_menu();
         void draw_menu();
