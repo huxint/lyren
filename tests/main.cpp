@@ -1,33 +1,36 @@
 #define DOCTEST_CONFIG_IMPLEMENT
 #include <doctest/doctest.h>
 
+#include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <print>
 #include <string>
+#include <utility>
 
 int main(int argc, char **argv) {
     // Isolate all test binaries from the user's live XDG config, cache, and state directories,
     // even when invoked directly outside ctest or test_gfx.sh.
     std::string pattern = (std::filesystem::temp_directory_path() / "lyren-tests-XXXXXX").string();
-    std::filesystem::path root;
-    if (::mkdtemp(pattern.data()) != nullptr) {
-        root = pattern;
-        const auto cfg = root / "config", cache = root / "cache", state = root / "state";
-        std::error_code ec;
-        std::filesystem::create_directories(cfg, ec);
-        std::filesystem::create_directories(cache, ec);
-        std::filesystem::create_directories(state, ec);
-        ::setenv("XDG_CONFIG_HOME", cfg.c_str(), 1);
-        ::setenv("XDG_CACHE_HOME", cache.c_str(), 1);
-        ::setenv("XDG_STATE_HOME", state.c_str(), 1);
+    if (!::mkdtemp(pattern.data())) {
+        std::println(stderr, "Could not create the temporary test directory");
+        return EXIT_FAILURE;
+    }
+    const std::filesystem::path root(pattern);
+    std::error_code ec;
+    constexpr std::array homes{std::pair{"XDG_CONFIG_HOME", "config"}, std::pair{"XDG_CACHE_HOME", "cache"}, std::pair{"XDG_STATE_HOME", "state"}};
+    for (const auto &[key, name] : homes) {
+        const auto dir = root / name;
+        if (!std::filesystem::create_directory(dir, ec) || ::setenv(key, dir.c_str(), 1) != 0) {
+            std::println(stderr, "Could not isolate {} for tests", key);
+            std::filesystem::remove_all(root, ec);
+            return EXIT_FAILURE;
+        }
     }
 
     doctest::Context context(argc, argv);
     const int res = context.run();
 
-    if (!root.empty()) {
-        std::error_code ec;
-        std::filesystem::remove_all(root, ec);
-    }
+    std::filesystem::remove_all(root, ec);
     return res;
 }

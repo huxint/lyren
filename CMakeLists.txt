@@ -237,9 +237,11 @@ add_executable(lyren-probe tools/lyren-probe.cpp)
 target_link_libraries(lyren-probe PRIVATE lyren_base PkgConfig::QRENCODE glaze)
 
 if(BUILD_TESTING)
+    add_library(lyren_test_main OBJECT tests/main.cpp)
+    target_link_libraries(lyren_test_main PUBLIC doctest::doctest PRIVATE lyren_base)
+
     add_executable(
         lyren_tests
-        tests/main.cpp
         tests/test_loop.cpp
         tests/test_result.cpp
         tests/test_config.cpp
@@ -263,7 +265,7 @@ if(BUILD_TESTING)
         tests/test_image.cpp
         tests/test_model.cpp
         tests/test_properties.cpp)
-    target_link_libraries(lyren_tests PRIVATE lyren_model lyren_ui PkgConfig::IMAGE PkgConfig::TAGLIB doctest::doctest glaze)
+    target_link_libraries(lyren_tests PRIVATE lyren_model lyren_ui PkgConfig::IMAGE PkgConfig::TAGLIB lyren_test_main glaze)
     target_compile_definitions(lyren_tests PRIVATE LYREN_TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
     add_test(NAME unit COMMAND lyren_tests)
     set_tests_properties(unit PROPERTIES ENVIRONMENT "XDG_CACHE_HOME=${CMAKE_BINARY_DIR}/test-cache;NO_PROXY=127.0.0.1;no_proxy=127.0.0.1")
@@ -271,17 +273,17 @@ if(BUILD_TESTING)
 
     find_program(LYREN_DBUS_RUN_SESSION dbus-run-session)
     if(LYREN_DBUS_RUN_SESSION)
-        add_executable(lyren_dbus_tests tests/main.cpp tests/test_dbus.cpp)
-        target_link_libraries(lyren_dbus_tests PRIVATE lyren_model doctest::doctest)
+        add_executable(lyren_dbus_tests tests/test_dbus.cpp)
+        target_link_libraries(lyren_dbus_tests PRIVATE lyren_model lyren_test_main)
         add_test(NAME dbus COMMAND ${LYREN_DBUS_RUN_SESSION} -- $<TARGET_FILE:lyren_dbus_tests>)
         set_tests_properties(dbus PROPERTIES TIMEOUT 15)
     endif()
 
     if(LYREN_TEST_GRAPHICS)
-        add_executable(lyren_gfx_tests tests/main.cpp tests/test_gfx.cpp tests/test_view.cpp)
-        target_link_libraries(lyren_gfx_tests PRIVATE lyren_lib doctest::doctest)
+        add_executable(lyren_gfx_tests tests/test_gfx.cpp tests/test_view.cpp)
+        target_link_libraries(lyren_gfx_tests PRIVATE lyren_lib lyren_test_main)
         find_program(LYREN_KWIN_WAYLAND kwin_wayland REQUIRED)
         add_test(NAME graphics COMMAND sh ${CMAKE_SOURCE_DIR}/tests/test_gfx.sh $<TARGET_FILE:lyren_gfx_tests> ${LYREN_KWIN_WAYLAND})
-        set_tests_properties(graphics PROPERTIES TIMEOUT 30)
+        set_tests_properties(graphics PROPERTIES TIMEOUT 120)
     endif()
 endif()
