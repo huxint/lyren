@@ -18,12 +18,6 @@
 
 namespace lyren {
 
-    namespace {
-        std::string stream_cache_key(const Track &t, const Stream &s) {
-            return Pins::stream_cache_key(t, s);
-        }
-    } // namespace
-
     Playback::Playback(Env &env, audio::Player &player, bool silent, SavedState &saved)
     : env_(env),
       player_(player),
@@ -257,8 +251,12 @@ namespace lyren {
         ++source_gen_[sid];
         if (current() && current()->source == source.source && current()->instance == source.instance) {
             ++queue_gen_;
+            if (fetching_) {
+                halt();
+                touch();
+            }
         }
-        if (prefetch_.source == source.source && prefetch_.key.starts_with(sid + ':')) {
+        if (prefetch_.source == source) {
             invalidate_gapless();
             prefetch_ = {};
         }
@@ -303,14 +301,6 @@ namespace lyren {
 
     float Playback::applied_gain() const {
         return gain_for(track_gain_, track_peak_);
-    }
-
-    std::shared_ptr<audio::Spool> Playback::make_spool(const Track &t, const Stream &s, std::move_only_function<void(bool)> on_cached) {
-        if (s.url.starts_with("file://")) {
-            return audio::Spool::file(paths::expand_user_path(s.url).string());
-        }
-        const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
-        return audio::Spool::url(env_.http, s.url, cache_key, std::move(on_cached));
     }
 
     double Playback::sleep_remaining() const {
@@ -771,6 +761,9 @@ namespace lyren {
 
     void Playback::halt() {
         ++play_gen_;
+        stream_task_ = {};
+        invalidate_gapless();
+        env_.loop.cancel(std::exchange(prefetch_timer_, 0));
         want_play_ = fetching_ = false;
         pending_song_seek_.reset();
         resume_at_ = last_pos_ = 0;
@@ -1199,7 +1192,7 @@ namespace lyren {
         if (!current()) {
             return;
         }
-        const uint64_t gen = ++play_gen_;
+        ++play_gen_;
         skip_direction_ = direction;
         retried_ = counted_ = false;
         want_play_ = play;
@@ -1211,36 +1204,40 @@ namespace lyren {
         last_pos_ = at;
         pending_song_seek_.reset();
         resume_at_ = 0;
-        if (prefetch_.key != key(*current())) {
+        if (!same_track_key(prefetch_.key, *current())) {
             invalidate_gapless();
             prefetch_ = {};
         } else if (prefetch_.gapless_queued) {
             invalidate_gapless();
         }
-        if (lyrics_id_ != key(*current())) {
+        if (!same_track_key(lyrics_id_, *current())) {
             drop_lyrics();
         }
         stop_player();
-        spawn(load_track(gen, *current()));
+        stream_task_ = load_track(*current());
+        stream_task_.await_suspend({}).resume();
         touch();
     }
 
-    std::shared_ptr<audio::Spool> Playback::open_stream_spool(const Track &t, const Stream &s) {
-        const std::string cache_key = silent_ ? std::string{} : stream_cache_key(t, s);
+    std::shared_ptr<audio::Spool> Playback::open_stream_spool(const Track &t, const Stream &s, bool pin) {
+        if (s.url.starts_with("file://")) {
+            return audio::Spool::file(paths::expand_user_path(s.url).string());
+        }
+        auto cache_key = silent_ ? std::string{} : Pins::stream_cache_key(t, s);
         std::move_only_function<void(bool)> on_cached;
-        if (pins_ && !cache_key.empty() && !s.trial && !s.decrypt_key && !s.url.starts_with("file://")) {
+        if (pin && pins_ && !cache_key.empty() && !s.trial && !s.decrypt_key) {
             on_cached = pins_->on_stream_download(t, cache_key);
         }
-        return make_spool(t, s, std::move(on_cached));
+        return audio::Spool::url(env_.http, s.url, std::move(cache_key), std::move(on_cached));
     }
 
-    Task<void> Playback::load_track(uint64_t gen, Track t) {
+    Task<void> Playback::load_track(Track t) {
         std::shared_ptr<audio::Spool> spool;
         Stream s;
         const Quality quality = env_.config.playback.quality;
         const std::string sid = source_id(t.source, t.instance);
-        if (prefetch_.spool && prefetch_.key == key(t) && prefetch_.source == t.source && prefetch_.source_gen == source_gen_[sid] &&
-            prefetch_.signed_in == env_.signed_in(t.source, t.instance) && prefetch_.quality == quality && !(prefetch_.stream.trial && skip_trials())) {
+        if (prefetch_.spool && same_track_key(prefetch_.key, t) && prefetch_.source_gen == source_gen_[sid] && prefetch_.signed_in == env_.signed_in(t.source, t.instance) &&
+            prefetch_.quality == quality && !(prefetch_.stream.trial && skip_trials())) {
             s = std::move(prefetch_.stream);
             if (!prefetch_.spool->closed()) {
                 spool = std::move(prefetch_.spool);
@@ -1251,9 +1248,6 @@ namespace lyren {
         } else {
             prefetch_ = {};
             auto r = co_await env_.provider(t).stream(t, quality);
-            if (gen != play_gen_) {
-                co_return;
-            }
             if (!r || (r->trial && skip_trials())) {
                 // Offline fallback: if this track is pinned and already cached on disk, play it directly.
                 if (pins_) {
@@ -1264,19 +1258,18 @@ namespace lyren {
                 // Cross-platform fallback: match and play from another platform while preserving original track identity.
                 if (!spool && env_.config.playback.auto_fallback) {
                     auto fallback = co_await find_fallback_stream(env_, t, quality, skip_trials());
-                    if (gen != play_gen_) {
-                        co_return;
-                    }
                     if (fallback) {
                         fallback_source_ = SourceKey{fallback->track.source, fallback->track.instance};
                         s = std::move(fallback->stream);
-                        spool = make_spool(fallback->track, s);
+                        spool = open_stream_spool(fallback->track, s, false);
                         const auto *entry = env_.providers.entry(fallback->track.source, fallback->track.instance);
                         const std::string_view name = entry ? lyren::tr(entry->short_name) : lyren::tr(platform(fallback->track.source).short_name);
                         env_.notify(lyren::trf("Playing from {}", name), "arrow-left-right");
                     }
                 }
                 if (!spool) {
+                    // Skipping can start another load synchronously. Retire this frame once it has returned.
+                    env_.loop.defer([finished = std::move(stream_task_)] {});
                     fetching_ = false;
                     failed_.push_back(current_);
                     ++failures_;
@@ -1311,14 +1304,14 @@ namespace lyren {
             seek_file(at);
         }
         player_.set_title(t.title + " - " + t.artist);
-        if (lyrics_.empty() && lyrics_id_ == key(t)) {
+        if (lyrics_.empty() && same_track_key(lyrics_id_, t)) {
             start_lyrics(t);
         }
         env_.redraw();
     }
 
     void Playback::invalidate_gapless() {
-        ++prefetch_request_;
+        prefetch_task_ = {};
         if (prefetch_.gapless_queued) {
             prefetch_.gapless_queued = false;
             player_.clear_next();
@@ -1330,7 +1323,7 @@ namespace lyren {
 
     void Playback::on_gapless_advance() {
         const int next_i = next_index();
-        if (next_i < 0 || next_i == current_ || key(queue_[static_cast<size_t>(next_i)]) != prefetch_.key) {
+        if (next_i < 0 || next_i == current_ || !same_track_key(prefetch_.key, queue_[static_cast<size_t>(next_i)])) {
             prefetch_ = {};
             stop_player();
             if (current()) {
@@ -1385,14 +1378,13 @@ namespace lyren {
     }
 
     Task<void> Playback::prefetch(Track t) {
-        const auto request = ++prefetch_request_;
         const uint64_t gen = play_gen_;
         const std::string sid = source_id(t.source, t.instance);
         const uint64_t sgen = source_gen_[sid];
         const bool signed_in = env_.signed_in(t.source, t.instance);
         const Quality quality = env_.config.playback.quality;
         auto p = co_await env_.provider(t).stream(t, quality);
-        if (request != prefetch_request_ || gen != play_gen_ || sgen != source_gen_[sid] || signed_in != env_.signed_in(t.source, t.instance)) {
+        if (gen != play_gen_ || sgen != source_gen_[sid] || signed_in != env_.signed_in(t.source, t.instance)) {
             co_return;
         }
         if (!p || (p->trial && skip_trials())) {
@@ -1405,7 +1397,7 @@ namespace lyren {
         auto spool = open_stream_spool(t, *p);
         prefetch_ = {
             .key = key(t),
-            .source = t.source,
+            .source = {t.source, t.instance},
             .source_gen = sgen,
             .signed_in = signed_in,
             .quality = quality,
@@ -1415,7 +1407,7 @@ namespace lyren {
             .gapless_queued = false,
         };
         if (sleep_mode_ != SleepMode::after_track && mode_ != Mode::one && !radio_) {
-            if (const int i = next_index(); i >= 0 && i != current_ && key(queue_[static_cast<size_t>(i)]) == prefetch_.key) {
+            if (const int i = next_index(); i >= 0 && i != current_ && same_track_key(prefetch_.key, queue_[static_cast<size_t>(i)])) {
                 player_.queue_next({
                     .spool = prefetch_.spool,
                     .key = prefetch_.stream.decrypt_key,
@@ -1452,8 +1444,10 @@ namespace lyren {
             }
             prefetch_.gen = play_gen_;
             if (int i = next_index(); i >= 0 && i != current_) {
-                prefetch_.source = queue_[static_cast<size_t>(i)].source;
-                spawn(prefetch(queue_[static_cast<size_t>(i)]));
+                const auto &next = queue_[static_cast<size_t>(i)];
+                prefetch_.source = {next.source, next.instance};
+                prefetch_task_ = prefetch(next);
+                prefetch_task_.await_suspend({}).resume();
             }
         });
     }

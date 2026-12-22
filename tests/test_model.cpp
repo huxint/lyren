@@ -509,9 +509,9 @@ TEST_CASE("shuffle skips unplayable tracks without repeating failed picks") {
     // Every failed track is tried at most once before reaching the playable one.
     std::unordered_set<std::string> unique(attempted.begin(), attempted.end());
     CHECK(unique.size() == attempted.size());
-    REQUIRE(pending.waiter);
+    REQUIRE(pending.waiting());
     playback.stop();
-    pending.release();
+    CHECK_FALSE(pending.waiting());
 }
 
 TEST_CASE("radio bounds consecutive skipped previews across asynchronous batches") {
@@ -614,6 +614,7 @@ TEST_CASE("radio waits for the next batch instead of replaying its last track") 
     CHECK(shelf.radio_pending);
     CHECK(started.size() == 1);
     CHECK_FALSE(playback.playing());
+    CHECK_FALSE(streams[0].waiting());
 
     // Once batch 2 arrives, the radio moves on and starts playing the new track automatically.
     pending_fm.release();
@@ -623,10 +624,9 @@ TEST_CASE("radio waits for the next batch instead of replaying its last track") 
     CHECK(playback.current()->id == "radio-1");
     REQUIRE(started.size() == 2);
     CHECK(started.back() == "radio-1");
+    REQUIRE(streams[1].waiting());
     playback.stop();
-    for (auto &gate : streams) {
-        gate.release();
-    }
+    CHECK_FALSE(streams[1].waiting());
 }
 
 TEST_CASE("route and shelf caches reuse data, preserve stale reads and retry after backoff") {
@@ -2493,6 +2493,26 @@ TEST_CASE("Multi-instance Subsonic sources isolate likes, playlists, releases, a
     CHECK_FALSE(library.liked(track_b));
     srv_a.write.release();
     pump();
+
+    test::Gate stream;
+    srv_a.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        co_await stream;
+        co_return std::unexpected("Stopped");
+    };
+    {
+        audio::Player player(rig.loop, rig.http);
+        SavedState saved;
+        Playback playback(rig.env, player, true, saved);
+        playback.play({track_a}, 0);
+        playback.forget(key_b);
+        REQUIRE(stream.waiting());
+        playback.forget(key_a);
+        CHECK_FALSE(stream.waiting());
+        CHECK_FALSE(playback.playing());
+        playback.toggle();
+        REQUIRE(stream.waiting());
+    }
+    CHECK_FALSE(stream.waiting());
 
     // An older artist detail must respect a pending follow on this server. A fresh read can then supersede it.
     const Card artist{.kind = CardKind::artist, .source = Source::subsonic, .instance = "home", .id = "singer"};

@@ -702,14 +702,11 @@ TEST_CASE("structured session-import account dialog unpacks JSON, diagnoses step
 
 TEST_CASE("recommend Bento cards split direct playback from navigation and display daily preview") {
     gfx::select_driver(GpuChoice::integrated);
-    std::array<test::Gate, 8> stream_gates;
-    size_t stream_idx = 0;
+    test::Gate stream;
     Scene scene;
     scene.service.release_categories[0] = {{"0", "All"}};
     scene.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
-        if (stream_idx < stream_gates.size()) {
-            co_await stream_gates[stream_idx++];
-        }
+        co_await stream;
         co_return std::unexpected("Stopped");
     };
     // Warm daily tracks into cache as Browser::warm_catalog does on startup.
@@ -756,6 +753,9 @@ TEST_CASE("recommend Bento cards split direct playback from navigation and displ
     CHECK_FALSE(scene.shell.playback.radio());
     REQUIRE(scene.shell.playback.current() != nullptr);
     CHECK(scene.shell.playback.current()->id == test::Service::song(2).id);
+    REQUIRE(stream.waiting());
+    scene.shell.playback.stop();
+    CHECK_FALSE(stream.waiting());
 
     // 4. Clicking the Daily mix card title navigates to Page::daily.
     const auto *daily_title = scene.find("Daily mix");

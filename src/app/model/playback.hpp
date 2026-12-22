@@ -300,7 +300,7 @@ namespace lyren {
         // A stream fetched ahead of its turn.
         struct Prefetched {
             std::string key;
-            Source source = Source::netease;
+            SourceKey source;
             uint64_t source_gen = 0;
             bool signed_in = false;
             Quality quality = Quality::exhigh;
@@ -326,7 +326,7 @@ namespace lyren {
         Task<void> report_start(Track track);
         void seek_file(double at);
         int next_index();
-        Task<void> load_track(uint64_t gen, Track t);
+        Task<void> load_track(Track t);
         Task<void> load_lyrics(Track t);
         void start_lyrics(Track t);
         void drop_lyrics();
@@ -339,8 +339,7 @@ namespace lyren {
         void apply_gain();
         float crossfade_for(int next_i) const;
         float gain_for(float track_gain, float track_peak) const;
-        std::shared_ptr<audio::Spool> make_spool(const Track &t, const Stream &s, std::move_only_function<void(bool)> on_cached = {});
-        std::shared_ptr<audio::Spool> open_stream_spool(const Track &t, const Stream &s);
+        std::shared_ptr<audio::Spool> open_stream_spool(const Track &t, const Stream &s, bool pin = true);
         void record_recent(const Track &track);
         void publish(); // the state the media controls show
         void touch();   // published and saved
@@ -409,7 +408,7 @@ namespace lyren {
         std::vector<Track> recent_; // newest first, at most 200 across all platforms
         SourceMap<std::vector<Track>> history_;
         std::vector<audio::AudioDevice> audio_devices_;
-        uint64_t prefetch_request_ = 0;
+        Task<void> stream_task_, prefetch_task_;
         Pins *pins_ = nullptr;
         audio::Follower levels_;
         double levels_at_ = -1.0;
