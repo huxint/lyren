@@ -254,11 +254,17 @@ namespace lyren {
     };
 
     // Widget ids for a track or a card, hashed from its identity without building its key string every frame.
-    inline ui::Id item_id(ui::Ui &ui, const Track &t) {
-        return ui::sub_id(ui.id(t.id), std::to_underlying(t.source));
-    }
-    inline ui::Id item_id(ui::Ui &ui, const Card &c) {
-        return ui::sub_id(ui.id(c.id), std::to_underlying(c.source) << 8 | std::to_underlying(c.kind));
+    template <MediaItem Item>
+    ui::Id item_id(ui::Ui &ui, const Item &item) {
+        ui::Id id = ui.id(item.id);
+        if (!item.instance.empty()) {
+            id = ui::sub_id(id, StringHash{}(item.instance));
+        }
+        uint64_t kind = std::to_underlying(item.source) << 8;
+        if constexpr (std::same_as<Item, Card>) {
+            kind |= 1 + std::to_underlying(item.kind);
+        }
+        return ui::sub_id(id, kind);
     }
 
     // Quintic smoothstep of t, clamped to 0..1.

@@ -59,7 +59,7 @@ namespace lyren {
                 if (!entry.provider) {
                     continue;
                 }
-                if (auto it = built_in_lists_.find(entry.id); it != built_in_lists_.end()) {
+                if (auto it = built_in_lists_.find(source_view(entry)); it != built_in_lists_.end()) {
                     if (auto &daily = it->second[static_cast<size_t>(page_meta(Page::daily).built_in_slot)]) {
                         daily->stale = true;
                     }
@@ -97,7 +97,7 @@ namespace lyren {
         if (slot < 0) {
             return nullptr;
         }
-        if (auto it = built_in_lists_.find(source.id()); it != built_in_lists_.end()) {
+        if (auto it = built_in_lists_.find(source_view(source)); it != built_in_lists_.end()) {
             return it->second[static_cast<size_t>(slot)].get();
         }
         return nullptr;
@@ -108,9 +108,8 @@ namespace lyren {
     }
 
     std::shared_ptr<Browser::TrackList> Browser::cached_list(const Card &card, Page page, bool create) {
-        const auto sid = source_id(card.source, card.instance);
         if (const int slot = page_meta(page).built_in_slot; slot >= 0) {
-            auto &entry = built_in_lists_[sid][static_cast<size_t>(slot)];
+            auto &entry = built_in_lists_[source_view(card)][static_cast<size_t>(slot)];
             if (!entry && create) {
                 entry = std::make_shared<TrackList>();
             }
@@ -119,6 +118,7 @@ namespace lyren {
         if (page != Page::playlist && page != Page::album && page != Page::similar) {
             return {};
         }
+        const auto sid = source_id(card.source, card.instance);
         if (auto *found = list_cache_.find([&](const CachedList &entry) {
                 return entry.source == sid && entry.page == page && entry.id == card.id;
             })) {
@@ -357,8 +357,8 @@ namespace lyren {
 
     void Browser::on_source_removed(const SourceKey &removed) {
         const std::string sid = removed.id();
-        warm_tasks_.erase(sid);
-        built_in_lists_.erase(sid);
+        warm_tasks_.erase(source_view(removed));
+        built_in_lists_.erase(source_view(removed));
         list_cache_.erase_if([&](const CachedList &entry) {
             return entry.source == sid;
         });
@@ -372,7 +372,7 @@ namespace lyren {
         std::erase_if(forward_, matches);
         each_route([&](Route &r) {
             if (r.search) {
-                r.search->results.erase(sid);
+                r.search->results.erase(source_view(removed));
                 if (r.search->source == removed && !env_.providers.empty()) {
                     const auto &first = env_.providers.entries().front();
                     r.search->source = {first.source, first.instance};
@@ -590,7 +590,7 @@ namespace lyren {
         if (source.source == Source::local || (source.source == Source::subsonic && !env_.signed_in(source))) {
             return;
         }
-        auto &task = warm_tasks_[source.id()];
+        auto &task = warm_tasks_[source_view(source)];
         if (task.done()) {
             task = warm_catalog(std::move(source));
             task.await_suspend({}).resume();
@@ -867,7 +867,7 @@ namespace lyren {
         if (serial != session->serial || account_gen != lib.account_gen) {
             co_return;
         }
-        Listing &listing = session->results[source.id()][static_cast<size_t>(tab)];
+        Listing &listing = session->results[source_view(source)][static_cast<size_t>(tab)];
         library_.arrived(listing, std::move(r));
         if (!listing.more()) {
             listing.total = static_cast<int>(listing.size());
@@ -1067,7 +1067,7 @@ namespace lyren {
         if (r) {
             page->info = std::move(*r);
             if (page->info->followed) {
-                page->info->followed = library_.reconcile(card.source, Library::Preference::artist, card.id, *page->info->followed, revision);
+                page->info->followed = library_.reconcile({card.source, card.instance}, Library::Preference::artist, card.id, *page->info->followed, revision);
             }
         } else {
             page->error = r.error();
@@ -1354,7 +1354,7 @@ namespace lyren {
         };
         switch (event.kind) {
             case Kind::liked: {
-                auto &list = built_in_lists_[sid][static_cast<size_t>(page_meta(Page::liked).built_in_slot)];
+                auto &list = built_in_lists_[source_view(sk)][static_cast<size_t>(page_meta(Page::liked).built_in_slot)];
                 if (!list || !list->loaded) {
                     break;
                 }
@@ -1379,7 +1379,7 @@ namespace lyren {
                 break;
             }
             case Kind::liked_stale: {
-                auto &list = built_in_lists_[sid][static_cast<size_t>(page_meta(Page::liked).built_in_slot)];
+                auto &list = built_in_lists_[source_view(sk)][static_cast<size_t>(page_meta(Page::liked).built_in_slot)];
                 if (list) {
                     list->stale = true;
                 }
@@ -1455,7 +1455,7 @@ namespace lyren {
                 break;
             }
             case Kind::loaded: {
-                auto &liked = built_in_lists_[sid][static_cast<size_t>(page_meta(Page::liked).built_in_slot)];
+                auto &liked = built_in_lists_[source_view(sk)][static_cast<size_t>(page_meta(Page::liked).built_in_slot)];
                 if (liked) {
                     liked->stale = true;
                 }
@@ -1473,7 +1473,7 @@ namespace lyren {
                 if (sk == active_) {
                     reset_selection();
                 }
-                built_in_lists_.erase(sid);
+                built_in_lists_.erase(source_view(sk));
                 list_cache_.erase_if([&](const CachedList &entry) {
                     return entry.source == sid;
                 });
@@ -1482,7 +1482,7 @@ namespace lyren {
                 });
                 each_route([&](Route &route) {
                     if (route.search) {
-                        route.search->results.erase(sid);
+                        route.search->results.erase(source_view(sk));
                     }
                     if (!card_matches(route.card)) {
                         return;
@@ -1542,7 +1542,7 @@ namespace lyren {
                         }
                         if (event.on) {
                             for (const auto &track : fresh) {
-                                with_track_key(track, [&](std::string_view k) {
+                                with_key(track, [&](std::string_view k) {
                                     s.chosen.erase(k);
                                 });
                             }

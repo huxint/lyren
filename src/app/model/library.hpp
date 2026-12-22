@@ -129,50 +129,17 @@ namespace lyren {
         }
 
         Shelf &shelf(Source source, std::string_view instance = {}) {
-            if (instance.empty()) {
-                auto &slot = builtin_shelves_[valid_source(source) ? static_cast<size_t>(source) : 0];
-                if (!slot) {
-                    slot = std::make_unique<Shelf>();
-                }
-                return *slot;
-            }
-            return shelf(source_id(source, instance));
+            return shelves_[std::pair{source, instance}];
         }
         const Shelf &shelf(Source source, std::string_view instance = {}) const {
-            if (instance.empty()) {
-                const auto &slot = builtin_shelves_[valid_source(source) ? static_cast<size_t>(source) : 0];
-                return slot ? *slot : empty_shelf();
-            }
-            return shelf(source_id(source, instance));
+            const auto it = shelves_.find(std::pair{source, instance});
+            return it == shelves_.end() ? empty_shelf() : it->second;
         }
         Shelf &shelf(const SourceKey &k) {
             return shelf(k.source, k.instance);
         }
         const Shelf &shelf(const SourceKey &k) const {
             return shelf(k.source, k.instance);
-        }
-        Shelf &shelf(std::string_view id) {
-            if (!id.contains(':')) {
-                if (const auto s = parse_source(id)) {
-                    return shelf(*s);
-                }
-            }
-            auto it = shelves_.find(id);
-            if (it == shelves_.end()) {
-                it = shelves_.emplace(std::string(id), std::make_unique<Shelf>()).first;
-            }
-            return *it->second;
-        }
-        const Shelf &shelf(std::string_view id) const {
-            if (!id.contains(':')) {
-                if (const auto s = parse_source(id)) {
-                    return shelf(*s);
-                }
-            }
-            if (auto it = shelves_.find(id); it != shelves_.end()) {
-                return *it->second;
-            }
-            return empty_shelf();
         }
         // The listener card is the signed-in account's own.
         bool own(const Card &listener) const {
@@ -268,8 +235,7 @@ namespace lyren {
         Task<void> fetch_releases(SourceKey source, int tab, uint64_t gen, std::string category, int offset, bool prefetch);
 
         Env &env_;
-        mutable std::array<std::unique_ptr<Shelf>, source_kinds.size()> builtin_shelves_;
-        mutable StringMap<std::unique_ptr<Shelf>> shelves_;
+        SourceMap<Shelf> shelves_;
         std::vector<std::move_only_function<void(const Event &)>> listeners_;
         std::optional<SourceKey> pop_key_; // the song liked last, and when
         std::string pop_id_;

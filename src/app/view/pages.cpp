@@ -39,7 +39,7 @@ namespace lyren {
         const Card &c = route.card;
         const bool artist = route.page == Page::artist;
         const auto reported = artist ? route.artist->info->followed : route.list->album.collected;
-        const SourceKey sk{c.source, c.instance};
+        const auto &sk = browser_.active_key();
         const auto kept = library_.kept(sk, artist ? Library::Preference::artist : Library::Preference::album, c.id, reported);
         const auto yes = lyren::tr(artist ? "Following" : "Saved"), no = lyren::tr(artist ? "Follow" : "Save");
         const float full_w = std::max(ui.button_width(yes, true), ui.button_width(no, true));

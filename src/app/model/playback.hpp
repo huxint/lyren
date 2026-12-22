@@ -289,7 +289,7 @@ namespace lyren {
 
         // What played on this device, newest first.
         const std::vector<Track> &history(Source source, std::string_view instance = {}) const {
-            if (auto it = history_.find(source_id(source, instance)); it != history_.end()) {
+            if (auto it = history_.find(std::pair{source, instance}); it != history_.end()) {
                 return it->second;
             }
             static const std::vector<Track> empty_history;
@@ -339,7 +339,6 @@ namespace lyren {
         float gain_for(float track_gain, float track_peak) const;
         std::shared_ptr<audio::Spool> make_spool(const Track &t, const Stream &s, std::move_only_function<void(bool)> on_cached = {});
         std::shared_ptr<audio::Spool> open_stream_spool(const Track &t, const Stream &s);
-        void sort_history();
         void record_recent(const Track &track);
         void publish(); // the state the media controls show
         void touch();   // published and saved
@@ -406,7 +405,7 @@ namespace lyren {
         Task<void> lyrics_task_;
 
         std::vector<Track> recent_; // newest first, at most 200 across all platforms
-        StringMap<std::vector<Track>> history_;
+        SourceMap<std::vector<Track>> history_;
         std::vector<audio::AudioDevice> audio_devices_;
         uint64_t prefetch_request_ = 0;
         Pins *pins_ = nullptr;

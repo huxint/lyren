@@ -3,9 +3,11 @@
 #include <concepts>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "app/store.hpp"
@@ -15,6 +17,14 @@
 #include "sys/config.hpp"
 
 namespace lyren {
+
+    // Map nodes keep references stable across asynchronous loads. Only new sources need to own an instance name.
+    template <class T>
+    using SourceMap = std::map<std::pair<Source, std::string>, T, std::less<>>;
+
+    inline auto source_view(const auto &item) {
+        return std::pair{item.source, std::string_view(item.instance)};
+    }
 
     // What every part of the app works with: the loop, the network, the platforms, the settings and the UI's
     // clock. Notes for the user gather here until the next frame shows them.

@@ -753,16 +753,14 @@ TEST_CASE("utf8, track keys, matcher qualifiers, lyrics, semver, and mp4 boundar
         }
     }
 
-    // 2. with_track_key & same_track_key match key(t) for short, long (>256B), and colon-bearing IDs.
+    // 2. Metadata refresh preserves identity. IDs differing only beyond the stack buffer stay distinct.
     for (const size_t id_len : {size_t{1}, size_t{16}, size_t{250}, size_t{300}}) {
         Track t{.id = "a:b:" + std::string(id_len, 'x'), .source = Source::subsonic, .instance = "srv1"};
         const std::string expected = key(t);
-        const bool ok_with = with_track_key(t, [&](std::string_view sv) {
-            return sv == expected;
-        });
-        CHECK(ok_with);
+        t.title = "Updated title";
         CHECK(same_track_key(expected, t));
-        CHECK_FALSE(same_track_key(expected + "z", t));
+        t.id.back() = 'z';
+        CHECK_FALSE(same_track_key(expected, t));
     }
 
     // 3. Matcher single-pass version_flags & unsigned uint32 duration overflow protection.

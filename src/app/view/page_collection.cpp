@@ -247,10 +247,8 @@ namespace lyren {
         const auto &t = ui.theme();
         const Rect body = page_frame(r);
         const auto &entries = env_.providers.entries();
-        SourceKey sk = browser_.search_source();
-        if (!env_.providers.contains(sk.source, sk.instance)) {
-            sk = browser_.active_key();
-        }
+        const auto &source = browser_.search_source();
+        const auto &sk = env_.providers.contains(source.source, source.instance) ? source : browser_.active_key();
         const auto &search_provider = env_.provider(sk.source, sk.instance);
         const std::string_view source_short = source_short_label(env_.providers, sk.source, sk.instance);
         const std::array<std::string_view, 5> tabs = {lyren::tr("Tracks"), lyren::tr("Albums"), lyren::tr("Artists"), lyren::tr("Playlists"), lyren::tr("Users")};

@@ -1626,6 +1626,10 @@ TEST_CASE("local playlists keep distinct instance and track IDs when appending o
     Store store(":memory:");
     const Track first{.id = "archive:17", .source = Source::subsonic, .instance = "home"};
     const Track second{.id = "17", .cover = "second.jpg", .source = Source::subsonic, .instance = "home:archive"};
+    Browser::Selection selection;
+    selection.chosen.insert(key(first));
+    CHECK(selection.contains(first));
+    CHECK_FALSE(selection.contains(second));
     const std::string id = store.create_local_playlist("Mix", std::array{first});
     auto duplicate = first;
     duplicate.cover = "duplicate.jpg";
@@ -2369,6 +2373,10 @@ TEST_CASE("Multi-instance Subsonic sources isolate likes, playlists, releases, a
         Task<Result<std::vector<std::string>>> liked_ids(std::string) override {
             co_return std::vector<std::string>{"shared-id-" + inst};
         }
+        Task<Result<void>> follow(std::string, bool) override {
+            co_await write;
+            co_return Result<void>{};
+        }
         Task<Result<std::vector<Card>>> recommended_playlists() override {
             co_return std::vector<Card>{Card{.kind = CardKind::album, .source = Source::subsonic, .instance = inst, .id = "al-1", .title = "Album " + inst}};
         }
@@ -2415,6 +2423,21 @@ TEST_CASE("Multi-instance Subsonic sources isolate likes, playlists, releases, a
     CHECK_FALSE(library.liked(track_b));
     srv_a.write.release();
     pump();
+
+    // An older artist detail must respect a pending follow on this server. A fresh read can then supersede it.
+    const Card artist{.kind = CardKind::artist, .source = Source::subsonic, .instance = "home", .id = "singer"};
+    srv_a.on_artist = [](std::string) -> Task<Result<ArtistInfo>> {
+        co_return ArtistInfo{.followed = false};
+    };
+    library.set_followed(artist, true);
+    REQUIRE(srv_a.write.waiting());
+    browser.open(artist);
+    REQUIRE(browser.route().artist->info);
+    CHECK(browser.route().artist->info->followed == true);
+    CHECK(library.kept(key_b, Library::Preference::artist, artist.id, false) == false);
+    srv_a.write.release();
+    browser.reload_artist();
+    CHECK(library.kept(key_a, Library::Preference::artist, artist.id, true) == false);
 
     // Albums-only release categories auto-select the Albums tab (tab 1) and load cleanly.
     browser.open(Page::releases);

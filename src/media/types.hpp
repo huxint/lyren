@@ -1,10 +1,11 @@
 #pragma once
 #include <algorithm>
 #include <array>
-#include <charconv>
+#include <concepts>
 #include <cstdint>
 #include <format>
 #include <functional>
+#include <iterator>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -164,47 +165,6 @@ namespace lyren {
         return a.source == b.source && a.instance == b.instance && a.id == b.id;
     }
 
-    inline std::string key(Source source, std::string_view id, std::string_view instance = {}) {
-        return std::format("{}:{}", source_id(source, instance), id);
-    }
-    inline std::string key(const Track &t) {
-        return key(t.source, t.id, t.instance);
-    }
-    // Calls fn with key(t) as a string_view, using a stack buffer when it fits.
-    template <class F>
-    auto with_track_key(const Track &t, F &&fn) {
-        const std::string_view base = platform(t.source).id;
-        const size_t need = base.size() + (t.instance.empty() ? 0 : 1 + t.instance.size()) + 1 + t.id.size();
-        if (need <= 256) {
-            std::array<char, 256> buf;
-            char *out = std::ranges::copy(base, buf.data()).out;
-            if (!t.instance.empty()) {
-                *out++ = ':';
-                out = std::ranges::copy(t.instance, out).out;
-            }
-            *out++ = ':';
-            out = std::ranges::copy(t.id, out).out;
-            return fn(std::string_view(buf.data(), static_cast<size_t>(out - buf.data())));
-        }
-        const std::string owned = key(t);
-        return fn(std::string_view(owned));
-    }
-    // Compares a stored key(track) string against track without allocating.
-    inline bool same_track_key(std::string_view k, const Track &t) {
-        const std::string_view base = platform(t.source).id;
-        if (!k.starts_with(base)) {
-            return false;
-        }
-        k.remove_prefix(base.size());
-        if (!t.instance.empty()) {
-            if (!k.starts_with(':') || !k.substr(1).starts_with(t.instance)) {
-                return false;
-            }
-            k.remove_prefix(1 + t.instance.size());
-        }
-        return k.starts_with(':') && k.substr(1) == t.id;
-    }
-
     // Normalizes cover/picture URLs to HTTPS and collapses interchangeable NetEase CDN shards (p1..p4 -> p1).
     std::string canonical_image_url(std::string url);
     // A cover, avatar or playlist picture at the service's size closest to px.
@@ -266,29 +226,46 @@ namespace lyren {
     inline bool same(const Card &a, const Card &b) {
         return a.source == b.source && a.instance == b.instance && a.kind == b.kind && a.id == b.id;
     }
-    inline std::string key(const Card &c) {
-        return std::format("{}:{}:{}", source_id(c.source, c.instance), c.id, static_cast<int>(c.kind));
-    }
-    // Calls fn with key(c) as a string_view, using a stack buffer when it fits.
-    template <class F>
-    auto with_card_key(const Card &c, F &&fn) {
-        const std::string_view base = platform(c.source).id;
-        const size_t need = base.size() + (c.instance.empty() ? 0 : 1 + c.instance.size()) + 1 + c.id.size() + 4;
-        if (need <= 256) {
-            std::array<char, 256> buf;
-            char *out = std::ranges::copy(base, buf.data()).out;
-            if (!c.instance.empty()) {
-                *out++ = ':';
-                out = std::ranges::copy(c.instance, out).out;
+
+    template <class T>
+    concept MediaItem = std::same_as<T, Track> || std::same_as<T, Card>;
+
+    // The instance and item ID may both contain ':'. Include the instance length so the boundary is unambiguous.
+    template <MediaItem Item, class F>
+    auto with_key(const Item &item, F &&fn) {
+        const auto base = platform(item.source).id;
+        auto write = [&](auto out) {
+            out = std::ranges::copy(base, out).out;
+            if (!item.instance.empty()) {
+                out = std::format_to(out, "[{}]{}", item.instance.size(), item.instance);
+            }
+            if constexpr (std::same_as<Item, Card>) {
+                out = std::format_to(out, "/{}", std::to_underlying(item.kind));
             }
             *out++ = ':';
-            out = std::ranges::copy(c.id, out).out;
-            *out++ = ':';
-            out = std::to_chars(out, buf.data() + buf.size(), std::to_underlying(c.kind)).ptr;
-            return fn(std::string_view(buf.data(), static_cast<size_t>(out - buf.data())));
+            return std::ranges::copy(item.id, out).out;
+        };
+        std::array<char, 256> buf;
+        const size_t size = base.size() + item.instance.size() + item.id.size();
+        if (size + 12 <= buf.size()) {
+            return fn(std::string_view(buf.data(), write(buf.data())));
         }
-        const std::string owned = key(c);
+        std::string owned;
+        owned.reserve(size + 24);
+        write(std::back_inserter(owned));
         return fn(std::string_view(owned));
+    }
+
+    inline std::string key(const MediaItem auto &item) {
+        return with_key(item, [](std::string_view id) {
+            return std::string(id);
+        });
+    }
+
+    inline bool same_track_key(std::string_view id, const Track &track) {
+        return with_key(track, [&](std::string_view candidate) {
+            return candidate == id;
+        });
     }
 
     enum class SearchKind : uint8_t {

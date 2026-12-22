@@ -101,7 +101,7 @@ namespace lyren {
             int tab = 0;
             uint64_t serial = 0;
             SourceKey source{};
-            StringMap<std::array<Listing, 5>> results;
+            SourceMap<std::array<Listing, 5>> results;
         };
         struct Suggestion {
             std::string text;
@@ -128,7 +128,7 @@ namespace lyren {
             uint64_t revision = 1;
 
             bool contains(const Track &track) const {
-                return !chosen.empty() && with_track_key(track, [this](std::string_view k) {
+                return !chosen.empty() && with_key(track, [this](std::string_view k) {
                     return chosen.contains(k);
                 });
             }
@@ -222,7 +222,7 @@ namespace lyren {
         }
         void switch_search_source(Source source, std::string instance = {});
         Listing &results(int tab) {
-            return route_.search ? route_.search->results[route_.search->source.id()][static_cast<size_t>(tab)] : empty_listing_;
+            return route_.search ? route_.search->results[source_view(route_.search->source)][static_cast<size_t>(tab)] : empty_listing_;
         }
         void search();
         void search_on(Source source, std::string term, int tab = 0);
@@ -363,7 +363,7 @@ namespace lyren {
         SourceKey active_;
         Route route_;
         std::vector<Route> history_, forward_;
-        StringMap<std::array<std::shared_ptr<TrackList>, 4>> built_in_lists_;
+        SourceMap<std::array<std::shared_ptr<TrackList>, 4>> built_in_lists_;
         LruCache<CachedList, 16> list_cache_;
         LruCache<CachedArtist, 12> artist_cache_;
         uint64_t serial_ = 0, navigations_ = 0;
@@ -382,7 +382,7 @@ namespace lyren {
         Selection selection_;
         std::optional<CoverOrigin> pending_origin_;
         CoverOrigin cover_origin_;
-        StringMap<Task<void>> warm_tasks_;
+        SourceMap<Task<void>> warm_tasks_;
     };
 
 } // namespace lyren

@@ -66,8 +66,10 @@ namespace lyren {
             }
             tracks_.push_back(std::move(pt.track));
         }
-        for (const auto &pl : env_.store->pinned_lists()) {
-            pinned_list_keys_.insert(std::format("{}:{}:{}", pl.source_id, pl.list_id, static_cast<int>(pl.kind)));
+        for (auto &pl : env_.store->pinned_lists()) {
+            if (auto source = parse_source_key(pl.source_id)) {
+                pinned_list_keys_.insert(key(Card{.kind = pl.kind, .source = source->source, .instance = std::move(source->instance), .id = std::move(pl.list_id)}));
+            }
         }
         sync_spool();
     }
@@ -77,19 +79,19 @@ namespace lyren {
     }
 
     bool Pins::is_pinned(const Track &track) const {
-        return !pinned_keys_.empty() && with_track_key(track, [this](std::string_view k) {
+        return !pinned_keys_.empty() && with_key(track, [this](std::string_view k) {
             return pinned_keys_.contains(k);
         });
     }
 
     bool Pins::is_cached(const Track &track) const {
-        return !cached_keys_.empty() && with_track_key(track, [this](std::string_view k) {
+        return !cached_keys_.empty() && with_key(track, [this](std::string_view k) {
             return cached_keys_.contains(k);
         });
     }
 
     bool Pins::is_list_pinned(const Card &list) const {
-        return !pinned_list_keys_.empty() && with_card_key(list, [this](std::string_view k) {
+        return !pinned_list_keys_.empty() && with_key(list, [this](std::string_view k) {
             return pinned_list_keys_.contains(k);
         });
     }
@@ -98,7 +100,7 @@ namespace lyren {
         if (cache_hashes_.empty()) {
             return std::nullopt;
         }
-        return with_track_key(track, [this](std::string_view k) -> std::optional<std::string> {
+        return with_key(track, [this](std::string_view k) -> std::optional<std::string> {
             const auto it = cache_hashes_.find(k);
             if (it != cache_hashes_.end() && audio::Spool::is_hash_cached(it->second)) {
                 return it->second;
@@ -212,7 +214,7 @@ namespace lyren {
             if (is_cached(t) || !env_.providers.contains(t.source, t.instance)) {
                 continue;
             }
-            const bool already = with_track_key(t, [this](std::string_view k) {
+            const bool already = with_key(t, [this](std::string_view k) {
                 return queued_keys_.contains(k);
             });
             if (!already) {

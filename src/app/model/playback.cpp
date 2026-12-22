@@ -37,7 +37,9 @@ namespace lyren {
       muted_(saved.muted),
       recent_(std::move(saved.recent)) {
         rng_ ^= static_cast<uint64_t>(unix_timestamp());
-        sort_history();
+        for (const auto &track : recent_) {
+            history_[source_view(track)].push_back(track);
+        }
         player_.on_change = [this] {
             on_player();
         };
@@ -1018,27 +1020,17 @@ namespace lyren {
             using S = MprisState::Status;
             const auto state = player_.state();
             s.status = playing() ? S::playing : state == State::idle && !fetching_ && resume_at_ == 0 ? S::stopped : S::paused;
-            // D-Bus object paths only allow [A-Za-z0-9_], so hash/sanitize non-alphanumeric IDs (such as local paths).
-            std::string safe_id;
-            safe_id.reserve(t->id.size());
-            for (unsigned char c : t->id) {
-                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_') {
-                    safe_id.push_back(static_cast<char>(c));
-                } else {
-                    std::format_to(std::back_inserter(safe_id), "_{:02x}", c);
-                }
-            }
-            if (safe_id.size() > 96) {
-                safe_id = std::format("{}_{:x}", safe_id.substr(0, 64), std::hash<std::string_view>{}(t->id));
-            }
-            s.track = std::format("/lyren/track/{}_{}", platform(t->source).id, safe_id);
+            // MPRIS SetPosition identifies an opaque track, including the server when two instances use the same ID.
+            s.track = with_key(*t, [](std::string_view id) {
+                return std::format("/lyren/track/t{:x}", StringHash{}(id));
+            });
             s.title = t->title;
             s.artist = t->artist;
-            for (const auto &a : track_artists(*t)) {
-                if (!a.name.empty()) {
-                    s.artists.push_back(a.name);
+            for_each_track_artist(*t, [&](std::string_view, std::string_view name) {
+                if (!name.empty()) {
+                    s.artists.emplace_back(name);
                 }
-            }
+            });
             s.album = t->album;
             if (t->cover.starts_with("subsonic://")) {
                 const auto dir = paths::cache_dir() / "covers";
@@ -1579,30 +1571,17 @@ namespace lyren {
         publish(std::move(primary));
     }
 
-    void Playback::sort_history() {
-        for (auto &[_, songs] : history_) {
-            songs.clear();
-        }
-        for (const auto &track : recent_) {
-            history_[source_id(track.source, track.instance)].push_back(track);
-        }
-    }
-
     void Playback::record_recent(const Track &track) {
         std::erase_if(recent_, [&](const Track &x) {
             return same(x, track);
         });
         recent_.insert(recent_.begin(), track);
         if (recent_.size() > 200) {
-            const Track dropped = std::move(recent_.back());
+            // The global tail is also the oldest song of its source.
+            history_.at(source_view(recent_.back())).pop_back();
             recent_.pop_back();
-            if (auto it = history_.find(source_id(dropped.source, dropped.instance)); it != history_.end()) {
-                std::erase_if(it->second, [&](const Track &x) {
-                    return same(x, dropped);
-                });
-            }
         }
-        auto &bucket = history_[source_id(track.source, track.instance)];
+        auto &bucket = history_[source_view(track)];
         std::erase_if(bucket, [&](const Track &x) {
             return same(x, track);
         });
