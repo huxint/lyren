@@ -1688,6 +1688,14 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     CHECK(page->tracks.front().title == "Demo Song");
     CHECK(page->total == 2);
     CHECK(page->next_offset == 1);
+    const auto take = test::run(loop, provider.search("dEmO T", SearchKind::tracks, 0, 1));
+    REQUIRE(take);
+    REQUIRE(take->tracks.size() == 1);
+    CHECK(take->tracks.front().title == "Demo Take A");
+    const auto back = test::run(loop, provider.search("dEmO", SearchKind::tracks, 1, 1));
+    REQUIRE(back);
+    CHECK(back->total == 2);
+    CHECK(back->next_offset == -1);
     const auto stream = test::run(loop, provider.stream(page->tracks.front(), Quality::lossless));
     REQUIRE(stream);
     CHECK(stream->url == paths::file_uri(single->id));
@@ -1712,6 +1720,16 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     wait_for_scan();
     REQUIRE(provider.all_tracks().size() == 1);
     CHECK(provider.all_tracks().front().cover == paths::file_uri(dir.path / "cover.jpg"));
+    // The previous result set shrank while the next page was on its way.
+    const auto stale = test::run(loop, provider.search("Demo", SearchKind::tracks, 2, 1));
+    REQUIRE(stale);
+    CHECK(stale->tracks.empty());
+    CHECK(stale->total == 1);
+    CHECK(stale->next_offset == -1);
+    const auto remaining = test::run(loop, provider.search("Demo", SearchKind::tracks, 0, 1));
+    REQUIRE(remaining);
+    REQUIRE(remaining->tracks.size() == 1);
+    CHECK(remaining->tracks.front().title == "Demo Take B");
 
     std::filesystem::remove(dir.path / "cover.jpg");
     provider.rescan();
@@ -1805,6 +1823,11 @@ TEST_CASE("Tagged local tracks and control characters survive state, SQLite play
     local::LocalProvider reloaded(loop, &store, dir.path / "covers");
     REQUIRE(reloaded.all_tracks().size() == 3);
     CHECK(reloaded.all_albums().size() == 3);
+    REQUIRE_FALSE(reloaded.all_artists().empty());
+    const auto past_end = test::run(loop, reloaded.artist_songs(reloaded.all_artists().front().id, 100));
+    REQUIRE(past_end);
+    CHECK(past_end->tracks.empty());
+    CHECK(past_end->next_offset == -1);
 
     // 3. Playlist JSON & M3U8 export/import round-trip.
     const auto from_json = parse_playlist_import(export_playlist_json("Export", queue), PlaylistFormat::json);
@@ -1904,17 +1927,18 @@ TEST_CASE("LocalProvider reads ReplayGain/R128 tags into Stream and auto-rescans
     Loop loop;
     Store store(":memory:");
     local::LocalProvider provider(loop, &store, dir.path / "covers");
-    auto wait_change = [&] {
+    auto wait_change = [&](std::chrono::milliseconds timeout = 3s) {
         bool fired = false;
         provider.on_change = [&] {
             fired = true;
             loop.quit();
         };
-        const auto guard = loop.after(3s, [&] {
+        const auto guard = loop.after(timeout, [&] {
             loop.quit();
         });
         loop.run();
         loop.cancel(guard);
+        provider.on_change = {};
         return fired;
     };
 
@@ -1927,6 +1951,11 @@ TEST_CASE("LocalProvider reads ReplayGain/R128 tags into Stream and auto-rescans
     REQUIRE(st);
     CHECK(st->gain == doctest::Approx(-6.5f));
     CHECK(st->peak == doctest::Approx(0.85f));
+
+    // Scanning a writable library and reading playback metadata must not start another scan after the watch debounce.
+    const auto embedded = test::run(loop, provider.lyrics({.id = flac_track.string(), .source = Source::local}));
+    REQUIRE(embedded);
+    CHECK_FALSE(wait_change(650ms));
 
     // Create a new subdirectory and drop an Opus file into it without calling rescan(): inotify updates automatically.
     const auto sub = dir.path / "New Album";

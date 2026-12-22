@@ -987,6 +987,11 @@ namespace lyren {
         return false;
     }
 
+    size_t Store::local_track_count() const {
+        Stmt st(db_, "SELECT COUNT(*) FROM local_tracks;");
+        return st && st.step_row() ? static_cast<size_t>(st.i64(0)) : 0;
+    }
+
     void Store::load_local_tracks(std::function_ref<void(Track, FileStamp)> add) const {
         Stmt st(db_, "SELECT track_json, mtime, size, path FROM local_tracks;");
         while (st && st.step_row()) {

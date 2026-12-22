@@ -333,13 +333,14 @@ namespace lyren {
         if (q.empty() || parse_share_url(q)) {
             return;
         }
+        const auto match = matches_query(q);
         for (size_t i = 0; i < page_targets.size() && search_jumps_.size() < search_jumps_.capacity(); ++i) {
             if (!(mask & (1u << i))) {
                 continue;
             }
             const auto &pt = page_targets[i];
             const std::string_view localized = lyren::tr(pt.key);
-            if (contains_ci(pt.key, q) || contains_ci(localized, q)) {
+            if (match(pt.key) || match(localized)) {
                 search_jumps_.push_back({.kind = JumpKind::page, .icon = pt.icon, .title = std::string(localized), .page = pt.page});
             }
         }
@@ -347,7 +348,7 @@ namespace lyren {
             if (search_jumps_.size() >= search_jumps_.capacity()) {
                 break;
             }
-            if (!c.title.empty() && contains_ci(c.title, q)) {
+            if (match(c.title)) {
                 search_jumps_.push_back({.kind = JumpKind::playlist, .icon = "list-music", .title = c.title, .card = c});
             }
         }
@@ -356,7 +357,7 @@ namespace lyren {
                 if (search_jumps_.size() >= search_jumps_.capacity()) {
                     break;
                 }
-                if (!c.title.empty() && contains_ci(c.title, q)) {
+                if (match(c.title)) {
                     search_jumps_.push_back({.kind = JumpKind::playlist, .icon = "list-music", .title = c.title, .card = c});
                 }
             }
@@ -364,7 +365,7 @@ namespace lyren {
         const auto &queue = playback_.queue();
         for (size_t i = 0; i < queue.size() && search_jumps_.size() < search_jumps_.capacity(); ++i) {
             const auto &tr = queue[i];
-            if ((!tr.title.empty() && contains_ci(tr.title, q)) || (!tr.artist.empty() && contains_ci(tr.artist, q))) {
+            if (match(tr.title) || match(tr.artist)) {
                 search_jumps_.push_back({.kind = JumpKind::queue, .icon = "play", .title = tr.title, .queue_index = static_cast<int>(i)});
             }
         }

@@ -161,6 +161,7 @@ namespace lyren {
         bool replace_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
 
         // Incremental metadata cache for local audio files.
+        size_t local_track_count() const;
         void load_local_tracks(std::function_ref<void(Track, FileStamp)> add) const;
         bool update_local_tracks(std::span<const LocalTrackCache> changed, std::span<const std::string> removed);
         void clear_local_tracks();

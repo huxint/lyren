@@ -136,6 +136,12 @@ namespace lyren::local {
         };
         StringHashMap<IndexedFile> track_by_id_;
 
+        struct Search {
+            std::string query;
+            SearchKind kind{};
+            std::vector<uint32_t> rows;
+        } search_;
+
         uint64_t serial_ = 1;
         uint64_t scan_gen_ = 0;
         bool scanning_ = false;

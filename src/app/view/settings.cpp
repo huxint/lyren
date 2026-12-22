@@ -442,8 +442,9 @@ namespace lyren {
                 if (q.empty()) {
                     st.matches.push_back(nullptr); // use the default family
                 }
+                const auto match = matches_query(q);
                 for (const auto &f : *system_fonts_) {
-                    if (contains_ci(f.family, q) && matches_tag(f, tag)) {
+                    if (match(f.family) && matches_tag(f, tag)) {
                         st.matches.push_back(&f);
                     }
                 }

@@ -49,8 +49,21 @@ namespace lyren {
         return out;
     }
 
+    // Prepare once per query. CJK, punctuation and numbers can use the library's byte search directly.
+    inline auto matches_query(std::string_view query) {
+        const bool fold = std::ranges::any_of(
+            query,
+            [](unsigned char c) {
+                return c >= 'a' && c <= 'z';
+            },
+            ascii_fold);
+        return [query, fold](std::string_view text) {
+            return text.size() >= query.size() && (fold ? std::ranges::contains_subrange(text, query, {}, ascii_fold, ascii_fold) : text.contains(query));
+        };
+    }
+
     inline bool contains_ci(std::string_view text, std::string_view query) {
-        return std::ranges::contains_subrange(text, query, {}, ascii_fold, ascii_fold);
+        return matches_query(query)(text);
     }
 
     inline std::string trimmed(std::string_view text) {

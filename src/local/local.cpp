@@ -7,6 +7,7 @@
 #include <taglib/fileref.h>
 #include <taglib/tag.h>
 #include <taglib/tbytevector.h>
+#include <taglib/tfilestream.h>
 #include <taglib/tpropertymap.h>
 #include <taglib/tvariant.h>
 #include <unistd.h>
@@ -24,7 +25,6 @@
 #include <ranges>
 #include <system_error>
 #include <tuple>
-#include <unordered_set>
 #include <utility>
 
 #include "core/crypto.hpp"
@@ -258,7 +258,9 @@ namespace lyren::local {
     }
 
     static std::optional<Track> read_tags(const std::filesystem::path &path, CoverLookup &covers) {
-        TagLib::FileRef ref(path.c_str(), true, TagLib::AudioProperties::Fast);
+        // FileRef(path) opens writable files for update. Closing one would trigger our own IN_CLOSE_WRITE watch.
+        TagLib::FileStream input(path.c_str(), true);
+        TagLib::FileRef ref(&input, true, TagLib::AudioProperties::Fast);
         if (ref.isNull() || !ref.file()) {
             return std::nullopt;
         }
@@ -320,7 +322,8 @@ namespace lyren::local {
     }
 
     ReplayGain read_local_replaygain(const std::filesystem::path &audio_path) {
-        TagLib::FileRef ref(audio_path.c_str(), false);
+        TagLib::FileStream input(audio_path.c_str(), true);
+        TagLib::FileRef ref(&input, false);
         if (ref.isNull() || !ref.file()) {
             return {};
         }
@@ -363,7 +366,8 @@ namespace lyren::local {
                 }
             }
         }
-        TagLib::FileRef ref(audio_path.c_str(), false);
+        TagLib::FileStream input(audio_path.c_str(), true);
+        TagLib::FileRef ref(&input, false);
         if (!ref.isNull() && ref.file()) {
             const TagLib::PropertyMap props = ref.file()->properties();
             for (const char *key : {"LYRICS", "UNSYNCEDLYRICS", "USLT"}) {
@@ -385,6 +389,9 @@ namespace lyren::local {
         capabilities.accounts = false;
         capabilities.search = {true, true, true, false, false};
         if (store_) {
+            const auto count = store_->local_track_count();
+            tracks_.reserve(count);
+            track_by_id_.reserve(count);
             store_->load_local_tracks([&](Track track, Store::FileStamp stamp) {
                 track_by_id_.emplace(track.id, IndexedFile{stamp, 0});
                 tracks_.push_back(std::move(track));
@@ -739,8 +746,8 @@ namespace lyren::local {
             sync_watches();
         }
         if (folders_.empty()) {
-            tracks_.clear();
-            track_by_id_.clear();
+            tracks_ = std::vector<Track>{};
+            track_by_id_ = StringHashMap<IndexedFile>{};
             rebuild_index();
             if (store_) {
                 store_->clear_local_tracks();
@@ -917,13 +924,17 @@ namespace lyren::local {
                     }
                 }
             }
-            loop_.post([this, gen = job.gen, full = job.full, changed = std::move(changed), removed = std::move(removed)]() mutable {
-                if (gen != scan_gen_) {
+            loop_.post([this, stop, gen = job.gen, full = job.full, changed = std::move(changed), removed = std::move(removed)]() mutable {
+                if (stop.stop_requested() || gen != scan_gen_) {
                     return;
                 }
                 scanning_ = false;
                 if (!changed.empty() || !removed.empty()) {
                     const bool saved = !store_ || store_->update_local_tracks(changed, removed);
+                    if (tracks_.empty()) {
+                        tracks_.reserve(changed.size());
+                        track_by_id_.reserve(changed.size());
+                    }
                     for (auto &[track, stamp] : changed) {
                         // Retry a failed transaction even when only the cover changed.
                         if (!saved) {
@@ -955,7 +966,7 @@ namespace lyren::local {
                 if ((full || !changed.empty() || !removed.empty()) && on_change) {
                     on_change();
                 }
-                if (gen == scan_gen_ && !watch_timer_) {
+                if (!stop.stop_requested() && gen == scan_gen_ && !watch_timer_) {
                     dispatch_watch_work();
                 }
             });
@@ -963,8 +974,35 @@ namespace lyren::local {
     }
 
     void LocalProvider::rebuild_index() {
-        std::ranges::sort(tracks_, [](const Track &a, const Track &b) {
-            return std::tie(a.artist, a.album, a.title, a.id) < std::tie(b.artist, b.album, b.title, b.id);
+        search_ = {};
+        // Sort inexpensive indices, then move each full row and its associated track list once per cycle.
+        auto sort_rows = [](auto &rows, auto key, auto &...related) {
+            if (std::ranges::is_sorted(rows, {}, key)) {
+                return;
+            }
+            std::vector<size_t> order(rows.size());
+            std::ranges::iota(order, 0uz);
+            std::ranges::sort(order, {}, [&](size_t i) {
+                return key(rows[i]);
+            });
+            for (size_t i = 0; i < order.size(); ++i) {
+                if (order[i] == i) {
+                    continue;
+                }
+                std::tuple saved{std::move(rows[i]), std::move(related[i])...};
+                size_t j = i;
+                while (order[j] != i) {
+                    const size_t from = std::exchange(order[j], j);
+                    rows[j] = std::move(rows[from]);
+                    ((related[j] = std::move(related[from])), ...);
+                    j = from;
+                }
+                std::tie(rows[j], related[j]...) = std::move(saved);
+                order[j] = j;
+            }
+        };
+        sort_rows(tracks_, [](const Track &t) {
+            return std::tie(t.artist, t.album, t.title, t.id);
         });
         albums_.clear();
         artists_.clear();
@@ -974,8 +1012,6 @@ namespace lyren::local {
         artist_tracks_.clear();
         artist_albums_.clear();
 
-        std::vector<std::vector<size_t>> raw_album_tracks;
-        std::vector<std::vector<size_t>> raw_artist_tracks;
         for (size_t i = 0; i < tracks_.size(); ++i) {
             const Track &t = tracks_[i];
             track_by_id_.at(t.id).index = i;
@@ -993,7 +1029,7 @@ namespace lyren::local {
                         .count = 0,
                         .count_kind = Card::Count::songs,
                     });
-                    raw_album_tracks.emplace_back();
+                    album_tracks_.emplace_back();
                 }
                 const size_t idx = it->second;
                 Card &alb = albums_[idx];
@@ -1001,7 +1037,7 @@ namespace lyren::local {
                 if (alb.cover.empty() && !t.cover.empty()) {
                     alb.cover = t.cover;
                 }
-                raw_album_tracks[idx].push_back(i);
+                album_tracks_[idx].push_back(i);
             }
 
             for_each_track_artist(t, [&](std::string_view id, std::string_view name) {
@@ -1020,7 +1056,7 @@ namespace lyren::local {
                         .count = 0,
                         .count_kind = Card::Count::songs,
                     });
-                    raw_artist_tracks.emplace_back();
+                    artist_tracks_.emplace_back();
                 }
                 const size_t idx = it->second;
                 Card &art = artists_[idx];
@@ -1028,41 +1064,30 @@ namespace lyren::local {
                 if (art.cover.empty() && !t.cover.empty()) {
                     art.cover = t.cover;
                 }
-                raw_artist_tracks[idx].push_back(i);
+                artist_tracks_[idx].push_back(i);
             });
         }
 
-        // Sort albums and artists by title, permuting their parallel track vectors to match.
-        auto reorder_by_title = [](std::vector<Card> &cards, std::vector<std::vector<size_t>> &raw_lists, std::vector<std::vector<size_t>> &out_lists,
-                                   StringHashMap<size_t> &index_map) {
-            std::vector<size_t> order(cards.size());
-            std::iota(order.begin(), order.end(), 0);
-            std::ranges::sort(order, [&](size_t a, size_t b) {
-                return cards[a].title < cards[b].title;
-            });
-            std::vector<Card> sorted_cards;
-            sorted_cards.reserve(cards.size());
-            out_lists.reserve(cards.size());
-            index_map.clear();
-            index_map.reserve(cards.size());
-            for (size_t new_i = 0; new_i < order.size(); ++new_i) {
-                const size_t old_i = order[new_i];
-                sorted_cards.push_back(std::move(cards[old_i]));
-                out_lists.push_back(std::move(raw_lists[old_i]));
-                index_map.emplace(sorted_cards.back().id, new_i);
+        auto order_cards = [&](auto &cards, auto &lists, auto &index) {
+            sort_rows(
+                cards,
+                [](const Card &card) {
+                    return std::tie(card.title, card.id);
+                },
+                lists);
+            for (auto &&[i, card] : std::views::enumerate(cards)) {
+                index.at(card.id) = static_cast<size_t>(i);
             }
-            cards = std::move(sorted_cards);
         };
-        reorder_by_title(albums_, raw_album_tracks, album_tracks_, album_idx_);
-        reorder_by_title(artists_, raw_artist_tracks, artist_tracks_, artist_idx_);
+        order_cards(albums_, album_tracks_, album_idx_);
+        order_cards(artists_, artist_tracks_, artist_idx_);
 
         artist_albums_.resize(artists_.size());
-        std::unordered_set<size_t> seen;
+        std::vector<size_t> last_artist(albums_.size(), artists_.size());
         for (size_t ai = 0; ai < artist_tracks_.size(); ++ai) {
             auto &albums = artist_albums_[ai];
-            seen.clear();
             for (size_t ti : artist_tracks_[ai]) {
-                if (const auto it = album_idx_.find(tracks_[ti].album_id); it != album_idx_.end() && seen.insert(it->second).second) {
+                if (const auto it = album_idx_.find(tracks_[ti].album_id); it != album_idx_.end() && std::exchange(last_artist[it->second], ai) != ai) {
                     albums.push_back(it->second);
                 }
             }
@@ -1116,36 +1141,57 @@ namespace lyren::local {
         });
     }
 
+    namespace {
+        template <class T>
+        int slice_indexed(const auto &idxs, const std::vector<T> &items, int offset, size_t page_size, std::vector<T> &out) {
+            const size_t start = std::min(idxs.size(), static_cast<size_t>(std::max(0, offset)));
+            const size_t end = std::min(idxs.size(), start + page_size);
+            out.reserve(end - start);
+            for (size_t i = start; i < end; ++i) {
+                out.push_back(items[idxs[i]]);
+            }
+            return end < idxs.size() ? static_cast<int>(end) : -1;
+        }
+    } // namespace
+
     Task<Result<Batch>> LocalProvider::search(std::string query, SearchKind kind, int offset, int limit) {
         Batch page;
         const std::string_view needle = trim(query);
         const int start = std::max(0, offset);
+        const int count = std::max(0, limit);
+        const auto match = matches_query(needle);
         const auto collect = [&](const auto &items, auto &rows, auto matches) {
             if (needle.empty()) {
                 page.total = static_cast<int>(items.size());
-                const auto slice = items | std::views::drop(start) | std::views::take(std::max(0, limit));
-                rows.assign_range(slice);
-            } else {
-                for (const auto &item : items) {
-                    if (!matches(item)) {
-                        continue;
-                    }
-                    if (page.total >= start && static_cast<int>(rows.size()) < limit) {
-                        rows.push_back(item);
-                    }
-                    ++page.total;
-                }
+                rows.assign_range(items | std::views::drop(start) | std::views::take(count));
+                const int end = start + static_cast<int>(rows.size());
+                page.next_offset = end < page.total ? end : -1;
+                return;
             }
-            const int end = start + static_cast<int>(rows.size());
-            page.next_offset = end < page.total ? end : -1;
+            // Scrolling through one search only scans the library once. Index rebuilds invalidate the row numbers.
+            if (search_.kind != kind || search_.query.empty() || !needle.starts_with(search_.query)) {
+                search_ = {.query = std::string(needle), .kind = kind};
+                for (auto &&[i, item] : std::views::enumerate(items)) {
+                    if (matches(item)) {
+                        search_.rows.push_back(static_cast<uint32_t>(i));
+                    }
+                }
+            } else if (needle.size() > search_.query.size()) {
+                std::erase_if(search_.rows, [&](uint32_t i) {
+                    return !matches(items[i]);
+                });
+                search_.query = needle;
+            }
+            page.total = static_cast<int>(search_.rows.size());
+            page.next_offset = slice_indexed(search_.rows, items, start, count, rows);
         };
         if (kind == SearchKind::tracks) {
             collect(tracks_, page.tracks, [&](const Track &t) {
-                return contains_ci(t.title, needle) || contains_ci(t.artist, needle) || contains_ci(t.album, needle);
+                return match(t.title) || match(t.artist) || match(t.album);
             });
         } else if (kind == SearchKind::albums || kind == SearchKind::artists) {
             collect(kind == SearchKind::albums ? albums_ : artists_, page.cards, [&](const Card &c) {
-                return contains_ci(c.title, needle) || contains_ci(c.subtitle, needle);
+                return match(c.title) || match(c.subtitle);
             });
         }
         co_return page;
@@ -1250,19 +1296,6 @@ namespace lyren::local {
             .albums = static_cast<int>(artist_albums_[it->second].size()),
         };
     }
-
-    namespace {
-        template <class T>
-        int slice_indexed(const std::vector<size_t> &idxs, const std::vector<T> &items, int offset, size_t page_size, std::vector<T> &out) {
-            const size_t start = static_cast<size_t>(std::max(0, offset));
-            const size_t end = std::min(idxs.size(), start + page_size);
-            out.reserve(end - start);
-            for (size_t i = start; i < end; ++i) {
-                out.push_back(items[idxs[i]]);
-            }
-            return end < idxs.size() ? static_cast<int>(end) : -1;
-        }
-    } // namespace
 
     Task<Result<Batch>> LocalProvider::artist_songs(std::string id, int offset, bool) {
         Batch b;
