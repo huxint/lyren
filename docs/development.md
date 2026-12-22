@@ -88,6 +88,10 @@ lyren [--toggle | --next | --prev | --lyrics | --open URL|PATH] [--debug] [--scr
 | 聚焦搜索栏 | `/` | 退出应用 | `Ctrl+Q` |
 | 快捷键面板 | `?` | | |
 
+点选曲目后，方向键 `↑` / `↓` 改为移动选中行。`Home` / `End` 跳到首尾，`Page Up` / `Page Down` 按页移动。按住 `Shift` 移动可扩展或收缩选区，`Ctrl+A` 选择当前筛选结果，`Enter` 播放所选歌曲。在列表筛选框中按 `↓` 或 `Enter` 可将焦点移到第一条匹配结果。
+
+可滚动的对话框也支持 `Page Up` / `Page Down` 翻页和 `Home` / `End` 跳到首尾。编辑文字或录制快捷键时，按键优先交给当前控件。
+
 ## 开发与诊断
 
 - `./build/lyren --debug` 启用调试日志。
