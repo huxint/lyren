@@ -33,6 +33,10 @@ namespace lyren {
     static constexpr size_t max_http_only_hosts = 64;
 
     namespace {
+        int subsonic_size(uint32_t px) {
+            return px <= 150 ? 150 : px <= 240 ? 240 : 480;
+        }
+
         std::string_view url_authority_view(std::string_view url) {
             const size_t scheme = url.find("://");
             if (scheme == url.npos) {
@@ -172,17 +176,17 @@ namespace lyren {
     struct Images::Loader {
         Loop &loop;
         Images *owner; // loop thread only
-        std::atomic<uint64_t> disk_gen{0};
+        std::atomic<uint64_t> generation{0};
         // Image jobs are coarse and sparse. Small queues and sleeping workers keep the idle footprint low.
         huxint::nexus::basic_pool<huxint::nexus::priority, huxint::nexus::queue_cap<64, 16>> pool{{.threads = 2, .spin_budget = 0us}};
     };
 
-    Images::Images(Loop &loop, net::Http &http, gfx::Renderer &renderer, std::move_only_function<void()> redraw, std::move_only_function<double()> now,
+    Images::Images(Loop &loop, net::Http &http, gfx::Renderer &renderer, std::move_only_function<void(Change)> changed, std::move_only_function<double()> now,
                    std::filesystem::path cache_dir)
     : loop_(loop),
       http_(http),
       renderer_(renderer),
-      redraw_(std::move(redraw)),
+      changed_(std::move(changed)),
       now_(std::move(now)),
       loader_(std::make_shared<Loader>(loop, this)),
       cache_dir_(std::move(cache_dir)) {
@@ -224,7 +228,7 @@ namespace lyren {
     }
 
     void Images::enqueue(CacheKey::View key, Cached &e, Priority priority) {
-        e.queued = priority;
+        e.priority = priority;
         if (priority == Priority::foreground) {
             queue_.emplace_back(key);
         } else if (priority == Priority::warm) {
@@ -251,8 +255,8 @@ namespace lyren {
         if (e.failed && now_() >= e.ready_at) {
             e.failed = false;
         }
-        if (!e.ready && !e.failed && !e.ticket && e.queued < priority) {
-            if (e.queued == Priority::none) {
+        if (!e.ready && !e.failed && !e.ticket && e.priority < priority) {
+            if (e.priority == Priority::none) {
                 e.px = key.variant ? key.variant & ~whole : blur_px;
                 e.bytes = static_cast<size_t>(e.px) * e.px * 4;
                 bytes_ += e.bytes;
@@ -402,7 +406,20 @@ namespace lyren {
         }
     }
 
+    Images::Priority Images::finish(Cached &e) {
+        --in_flight_;
+        background_in_flight_ -= e.priority == Priority::background;
+        e.ticket = e.request = 0;
+        return std::exchange(e.priority, Priority::none);
+    }
+
     void Images::erase(CacheMap<Cached>::iterator it) {
+        if (it->second.ticket) {
+            if (it->second.request) {
+                http_.cancel(it->second.request);
+            }
+            finish(it->second);
+        }
         if (it->second.ready) {
             mark_tier(it->first.text, it->first.variant, false);
             renderer_.destroy_texture(it->second.tex);
@@ -412,12 +429,16 @@ namespace lyren {
     }
 
     void Images::erase(std::string_view key) {
+        const int before = in_flight_;
         for (auto it = entries_.begin(); it != entries_.end();) {
             if (it->first.text == key) {
                 erase(it++);
             } else {
                 ++it;
             }
+        }
+        if (in_flight_ < before) {
+            pump();
         }
     }
 
@@ -442,24 +463,21 @@ namespace lyren {
         queue_.clear();
         preloads_.clear();
         for (auto it = entries_.begin(); it != entries_.end();) {
-            // Leave any in-flight HTTP request running so complete() decrements in_flight_, but remove the entry so
-            // its stale ticket is ignored and bytes_ drops to 0 cleanly.
             erase(it++);
         }
         ready_tiers_.clear();
-        last_completed_ = {};
         clear_disk_cache();
-        redraw_();
+        changed_({});
     }
 
     void Images::scan_disk_cache() {
         disk_ready_ = false;
-        const uint64_t gen = loader_->disk_gen.load(std::memory_order_acquire);
+        const uint64_t gen = loader_->generation.load(std::memory_order_acquire);
         using namespace huxint::nexus;
         auto submitted = loader_->pool.execute(task_priority::high, [loader = loader_, dir = cache_dir_, gen]() noexcept {
             auto scan = scan_and_prune_dir(dir, disk_budget);
             loader->loop.post([loader, gen, files = std::move(scan.files), bytes = scan.bytes]() mutable {
-                if (loader->owner && loader->disk_gen.load(std::memory_order_acquire) == gen) {
+                if (loader->owner && loader->generation.load(std::memory_order_acquire) == gen) {
                     loader->owner->disk_files_ = std::move(files);
                     loader->owner->disk_bytes_ = bytes;
                     loader->owner->disk_ready_ = true;
@@ -477,7 +495,7 @@ namespace lyren {
             return;
         }
         disk_pruning_ = true;
-        const uint64_t gen = loader_->disk_gen.load(std::memory_order_acquire);
+        const uint64_t gen = loader_->generation.load(std::memory_order_acquire);
         using namespace huxint::nexus;
         auto submitted = loader_->pool.execute(task_priority::low, [loader = loader_, dir = cache_dir_, gen]() noexcept {
             auto scan = scan_and_prune_dir(dir, disk_budget);
@@ -485,10 +503,10 @@ namespace lyren {
                 if (!loader->owner) {
                     return;
                 }
-                loader->owner->disk_pruning_ = false;
-                if (loader->disk_gen.load(std::memory_order_acquire) != gen) {
+                if (loader->generation.load(std::memory_order_acquire) != gen) {
                     return;
                 }
+                loader->owner->disk_pruning_ = false;
                 for (const auto &name : removed) {
                     if (auto it = loader->owner->disk_files_.find(name); it != loader->owner->disk_files_.end()) {
                         loader->owner->disk_bytes_ -= it->second;
@@ -503,10 +521,10 @@ namespace lyren {
     }
 
     void Images::clear_disk_cache() {
+        const uint64_t gen = loader_->generation.fetch_add(1, std::memory_order_acq_rel) + 1;
         if (cache_dir_.empty()) {
             return;
         }
-        const uint64_t gen = loader_->disk_gen.fetch_add(1, std::memory_order_acq_rel) + 1;
         disk_files_.clear();
         disk_bytes_ = 0;
         disk_pruning_ = false;
@@ -525,7 +543,7 @@ namespace lyren {
                 }
             }
             loader->loop.post([loader, gen] {
-                if (loader->owner && loader->disk_gen.load(std::memory_order_acquire) == gen) {
+                if (loader->owner && loader->generation.load(std::memory_order_acquire) == gen) {
                     loader->owner->disk_ready_ = true;
                     loader->owner->pump();
                 }
@@ -555,7 +573,11 @@ namespace lyren {
         }
         const CacheKey::View lookup{key, px};
         if (auto it = entries_.find(lookup); it != entries_.end()) {
+            const bool running = it->second.ticket != 0;
             erase(it);
+            if (running) {
+                pump();
+            }
         }
         auto &e = entries_.emplace(CacheKey(lookup), Cached{}).first->second;
         e.ready = true;
@@ -572,12 +594,16 @@ namespace lyren {
         schedule_evict();
     }
 
-    void Images::start_disk_load(CacheKey key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash, std::filesystem::path path) {
+    void Images::start_file_load(CacheKey key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash, std::filesystem::path path) {
         using namespace huxint::nexus;
+        const auto gen = loader_->generation.load(std::memory_order_acquire);
         CacheKey fallback_key = key;
         auto submitted = loader_->pool.execute(
             priority == Priority::background ? task_priority::low : task_priority::high,
-            [loader = loader_, key = std::move(key), ticket, priority, upgraded, url = std::move(url), hash = std::move(hash), path = std::move(path)]() mutable noexcept {
+            [loader = loader_, key = std::move(key), ticket, gen, upgraded, url = std::move(url), hash = std::move(hash), path = std::move(path)]() mutable noexcept {
+                if (loader->generation.load(std::memory_order_acquire) != gen) {
+                    return;
+                }
                 gfx::Image img;
                 std::string error;
                 float hue = -1;
@@ -585,66 +611,76 @@ namespace lyren {
                 if (auto bytes = read_image_file(path, error); !bytes.empty()) {
                     img = decode_cached_image(bytes, key.variant, hue, palette, error);
                 }
-                if (img.w) {
-                    touch_if_stale(path);
-                    loader->loop.post([loader, key = std::move(key), ticket, priority, upgraded, img = std::move(img), hue, palette] {
+                if (loader->generation.load(std::memory_order_acquire) != gen) {
+                    return;
+                }
+                // Only an encoded cache entry can be touched or removed. A user's local file is read-only.
+                if (img.w || hash.empty()) {
+                    if (!hash.empty()) {
+                        touch_if_stale(path);
+                    }
+                    loader->loop.post([loader, key = std::move(key), ticket, upgraded, img = std::move(img), hue, palette, error = std::move(error)] {
                         if (loader->owner) {
-                            loader->owner->complete(key, ticket, priority, upgraded, false, img, hue, palette, {}, false);
+                            loader->owner->complete(key, ticket, upgraded, false, img, hue, palette, error, false);
                         }
                     });
                     return;
                 }
                 std::error_code ec;
                 std::filesystem::remove(path, ec);
-                loader->loop.post([loader, key = std::move(key), ticket, priority, upgraded, url = std::move(url), hash = std::move(hash)]() mutable {
+                loader->loop.post([loader, key = std::move(key), ticket, upgraded, url = std::move(url), hash = std::move(hash)]() mutable {
                     if (loader->owner) {
-                        loader->owner->on_disk_miss(key, ticket, priority, upgraded, std::move(url), std::move(hash));
+                        loader->owner->on_disk_miss(std::move(key), ticket, upgraded, std::move(url), std::move(hash));
                     }
                 });
             });
         if (!submitted && submitted.error() != submit_error::stopped) {
-            loader_->loop.post([loader = loader_, key = std::move(fallback_key), ticket, priority, upgraded] {
+            loader_->loop.post([loader = loader_, key = std::move(fallback_key), ticket, upgraded] {
                 if (loader->owner) {
-                    loader->owner->complete(key, ticket, priority, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
+                    loader->owner->complete(key, ticket, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
                 }
             });
         }
     }
 
-    void Images::on_disk_miss(CacheKey::View key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash) {
+    void Images::on_disk_miss(CacheKey key, uint64_t ticket, bool upgraded, std::string url, std::string hash) {
+        auto it = entries_.find(key);
+        if (it == entries_.end() || it->second.ticket != ticket) {
+            return;
+        }
         if (auto dit = disk_files_.find(hash); dit != disk_files_.end()) {
             disk_bytes_ -= dit->second;
             disk_files_.erase(dit);
         }
-        auto it = entries_.find(key);
-        if (it != entries_.end() && it->second.ticket == ticket) {
-            start_http_load(it->second, CacheKey(key), ticket, priority, upgraded, std::move(url), std::move(hash));
-            return;
-        }
-        --in_flight_;
-        background_in_flight_ -= (priority == Priority::background);
-        pump();
+        start_http_load(it->second, std::move(key), upgraded, std::move(url), std::move(hash));
     }
 
-    void Images::start_http_load(Cached &e, CacheKey key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash) {
+    void Images::start_http_load(Cached &e, CacheKey key, bool upgraded, std::string url, std::string hash) {
+        const uint64_t ticket = e.ticket;
+        if (key.text.starts_with("subsonic://") && resolve_url) {
+            url = resolve_url(key.text, subsonic_size(e.px));
+        }
         if (url.empty()) {
-            loader_->loop.post([loader = loader_, key = std::move(key), ticket, priority] {
+            loader_->loop.post([loader = loader_, key = std::move(key), ticket] {
                 if (loader->owner) {
-                    loader->owner->complete(key, ticket, priority, false, false, {}, -1.f, {}, "Cover unavailable", false);
+                    loader->owner->complete(key, ticket, false, false, {}, -1.f, {}, "Cover unavailable", false);
                 }
             });
             return;
         }
-        const uint64_t gen = loader_->disk_gen.load(std::memory_order_acquire);
-        e.request = http_.request({.url = std::move(url), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, priority, upgraded, dir = cache_dir_,
-                                                                                    hash = std::move(hash), gen](net::Response r) mutable {
+        const uint64_t gen = loader_->generation.load(std::memory_order_acquire);
+        e.request = http_.request({.url = std::move(url), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, priority = e.priority, upgraded,
+                                                                                    dir = cache_dir_, hash = std::move(hash), gen](net::Response r) mutable {
+            if (loader->generation.load(std::memory_order_acquire) != gen) {
+                return;
+            }
             if (!r.error.empty() || r.status != 200) {
                 const bool transient = !r.error.empty() || r.status >= 500;
                 const bool tls_error = r.tls_error;
                 std::string error = r.error.empty() ? "HTTP " + std::to_string(r.status) : std::move(r.error);
-                loader->loop.post([loader, key = std::move(key), ticket, priority, upgraded, tls_error, error = std::move(error), transient] {
+                loader->loop.post([loader, key = std::move(key), ticket, upgraded, tls_error, error = std::move(error), transient] {
                     if (loader->owner) {
-                        loader->owner->complete(key, ticket, priority, upgraded, tls_error, {}, -1.f, {}, error, transient);
+                        loader->owner->complete(key, ticket, upgraded, tls_error, {}, -1.f, {}, error, transient);
                     }
                 });
                 return;
@@ -653,32 +689,35 @@ namespace lyren {
             CacheKey fallback_key = key;
             auto submitted = loader->pool.execute(
                 priority == Priority::background ? task_priority::low : task_priority::high,
-                [loader, key = std::move(key), ticket, priority, upgraded, dir = std::move(dir), hash = std::move(hash), gen, body = std::move(r.body)]() mutable noexcept {
+                [loader, key = std::move(key), ticket, upgraded, dir = std::move(dir), hash = std::move(hash), gen, body = std::move(r.body)]() mutable noexcept {
+                    if (loader->generation.load(std::memory_order_acquire) != gen) {
+                        return;
+                    }
                     std::string error;
                     float hue = -1;
                     gfx::Palette palette;
                     const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(body.data()), body.size()};
                     gfx::Image img = decode_cached_image(bytes, key.variant, hue, palette, error);
                     uint32_t saved_bytes = 0;
-                    if (img.w && !hash.empty() && body.size() <= max_disk_file && loader->disk_gen.load(std::memory_order_acquire) == gen) {
+                    if (img.w && !hash.empty() && body.size() <= max_disk_file && loader->generation.load(std::memory_order_acquire) == gen) {
                         if (paths::atomic_write_file(dir / hash, body).empty()) {
                             saved_bytes = static_cast<uint32_t>(body.size());
                         }
                     }
-                    loader->loop.post([loader, key = std::move(key), ticket, priority, upgraded, hash = std::move(hash), gen, saved_bytes, img = std::move(img), hue, palette,
-                                       error = std::move(error)] {
-                        if (loader->owner) {
-                            if (saved_bytes && loader->disk_gen.load(std::memory_order_acquire) == gen) {
-                                loader->owner->record_disk_file(hash, saved_bytes);
+                    loader->loop.post(
+                        [loader, key = std::move(key), ticket, upgraded, hash = std::move(hash), gen, saved_bytes, img = std::move(img), hue, palette, error = std::move(error)] {
+                            if (loader->owner) {
+                                if (saved_bytes && loader->generation.load(std::memory_order_acquire) == gen) {
+                                    loader->owner->record_disk_file(hash, saved_bytes);
+                                }
+                                loader->owner->complete(key, ticket, upgraded, false, img, hue, palette, error, false);
                             }
-                            loader->owner->complete(key, ticket, priority, upgraded, false, img, hue, palette, error, false);
-                        }
-                    });
+                        });
                 });
             if (!submitted && submitted.error() != submit_error::stopped) {
-                loader->loop.post([loader, key = std::move(fallback_key), ticket, priority, upgraded] {
+                loader->loop.post([loader, key = std::move(fallback_key), ticket, upgraded] {
                     if (loader->owner) {
-                        loader->owner->complete(key, ticket, priority, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
+                        loader->owner->complete(key, ticket, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
                     }
                 });
             }
@@ -690,177 +729,127 @@ namespace lyren {
         if (!disk_ready_) {
             return;
         }
-        while (in_flight_ < max_in_flight) {
-            std::optional<CacheKey> popped;
-            CacheMap<Cached>::iterator it = entries_.end();
-            Priority priority = Priority::none;
-            if (!queue_.empty()) {
-                popped.emplace(std::move(queue_.front()));
-                queue_.pop_front();
-                it = entries_.find(*popped);
-                if (it == entries_.end() || it->second.queued != Priority::foreground) {
-                    continue;
-                }
-                if (it->second.used + 1 < frame_) {
-                    erase(it);
-                    continue;
-                }
-                priority = Priority::foreground;
-            } else {
-                while (!preloads_.empty()) {
-                    auto cand = entries_.find(preloads_.front());
-                    if (cand == entries_.end() || (cand->second.queued != Priority::background && cand->second.queued != Priority::warm)) {
-                        preloads_.pop_front();
-                        continue;
-                    }
-                    if (cand->second.queued == Priority::background && background_in_flight_ == max_background) {
-                        break;
-                    }
-                    priority = cand->second.queued;
-                    popped.emplace(std::move(preloads_.front()));
-                    preloads_.pop_front();
-                    it = cand;
-                    break;
-                }
-                if (it == entries_.end()) {
-                    break;
-                }
+        while (in_flight_ < max_in_flight && (!queue_.empty() || !preloads_.empty())) {
+            const bool foreground = !queue_.empty();
+            auto &pending = foreground ? queue_ : preloads_;
+            auto it = entries_.find(pending.front());
+            // Promotion leaves an older queue entry. The cache owns exactly one ticket and one pixel reservation.
+            if (it == entries_.end() || it->second.ticket || it->second.priority == Priority::none || foreground != (it->second.priority == Priority::foreground)) {
+                pending.pop_front();
+                continue;
             }
-            CacheKey key = std::move(*popped);
             Cached &e = it->second;
-            e.queued = Priority::none;
+            const Priority priority = e.priority;
+            if (priority == Priority::background && background_in_flight_ == max_background) {
+                break;
+            }
+            CacheKey key = std::move(pending.front());
+            pending.pop_front();
+            if (foreground && e.used + 1 < frame_) {
+                erase(it);
+                continue;
+            }
             const uint64_t ticket = e.ticket = ++ticket_;
             ++in_flight_;
-            background_in_flight_ += (priority == Priority::background);
+            background_in_flight_ += priority == Priority::background;
             const uint32_t tier = key.variant & ~whole;
             if (key.text.starts_with("file://") || key.text.starts_with('/')) {
                 auto path = paths::expand_user_path(key.text);
-                using namespace huxint::nexus;
-                auto submitted =
-                    loader_->pool.execute(priority == Priority::background ? task_priority::low : task_priority::high,
-                                          [loader = loader_, key = std::move(key), path = std::move(path), ticket, priority]() mutable noexcept {
-                                              gfx::Image img;
-                                              std::string error;
-                                              float hue = -1;
-                                              gfx::Palette palette;
-                                              if (auto bytes = read_image_file(path, error); !bytes.empty()) {
-                                                  img = decode_cached_image(bytes, key.variant, hue, palette, error);
-                                              }
-                                              loader->loop.post([loader, key = std::move(key), ticket, priority, img = std::move(img), hue, palette, error = std::move(error)] {
-                                                  if (loader->owner) {
-                                                      loader->owner->complete(key, ticket, priority, false, false, img, hue, palette, error, false);
-                                                  }
-                                              });
-                                          });
-                if (!submitted && submitted.error() != submit_error::stopped) {
-                    loader_->loop.post([loader = loader_, key = CacheKey(it->first), ticket, priority] {
-                        if (loader->owner) {
-                            loader->owner->complete(key, ticket, priority, false, false, {}, -1.f, {}, "Image decode queue busy", true);
-                        }
-                    });
-                }
+                start_file_load(std::move(key), ticket, priority, false, {}, {}, std::move(path));
                 continue;
             }
-            const int req_px = static_cast<int>(key.variant ? tier : 128);
+            std::string url, hash;
+            bool upgraded = false;
             if (key.text.starts_with("subsonic://")) {
-                const int sub_px = req_px <= 150 ? 150 : req_px <= 240 ? 240 : 480;
-                std::string hash = cache_dir_.empty() ? std::string{} : crypto::md5_hex(std::format("{}?px={}", key.text, sub_px));
-                std::string resolved = resolve_url ? resolve_url(key.text, sub_px) : std::string{};
-                if (!cache_dir_.empty() && disk_files_.contains(hash)) {
-                    auto path = cache_dir_ / hash;
-                    start_disk_load(std::move(key), ticket, priority, false, std::move(resolved), std::move(hash), std::move(path));
-                    continue;
+                if (!cache_dir_.empty()) {
+                    hash = crypto::md5_hex(std::format("{}?px={}", key.text, subsonic_size(e.px)));
                 }
-                start_http_load(e, std::move(key), ticket, priority, false, std::move(resolved), std::move(hash));
-                continue;
-            }
-            std::string url = key.variant & whole ? picture_url(key.text, static_cast<int>(tier)) : cover_url(key.text, req_px);
-            bool upgraded = key.text.starts_with("http://") && url.starts_with("https://");
-            if (upgraded && (e.plain_http || contains_authority(http_only_hosts_, url))) {
-                url.erase(4, 1);
-                e.plain_http = true;
-                upgraded = false;
-            }
-            if (!cache_dir_.empty()) {
-                std::string hash = crypto::md5_hex(url);
-                if (disk_files_.contains(hash)) {
-                    auto path = cache_dir_ / hash;
-                    start_disk_load(std::move(key), ticket, priority, upgraded, std::move(url), std::move(hash), std::move(path));
-                    continue;
+            } else {
+                url = key.variant & whole ? picture_url(key.text, static_cast<int>(tier)) : cover_url(key.text, static_cast<int>(key.variant ? tier : 128));
+                upgraded = key.text.starts_with("http://") && url.starts_with("https://");
+                if (upgraded && (e.plain_http || contains_authority(http_only_hosts_, url))) {
+                    url.erase(4, 1);
+                    e.plain_http = true;
+                    upgraded = false;
                 }
-                start_http_load(e, std::move(key), ticket, priority, upgraded, std::move(url), std::move(hash));
-                continue;
+                if (!cache_dir_.empty()) {
+                    hash = crypto::md5_hex(url);
+                }
             }
-            start_http_load(e, std::move(key), ticket, priority, upgraded, std::move(url), {});
+            if (!hash.empty() && disk_files_.contains(hash)) {
+                auto path = cache_dir_ / hash;
+                start_file_load(std::move(key), ticket, priority, upgraded, std::move(url), std::move(hash), std::move(path));
+            } else {
+                start_http_load(e, std::move(key), upgraded, std::move(url), std::move(hash));
+            }
         }
     }
 
-    void Images::complete(CacheKey::View key, uint64_t ticket, Priority priority, bool upgraded, bool tls_error, const gfx::Image &img, float hue, const gfx::Palette &palette,
+    void Images::complete(CacheKey::View key, uint64_t ticket, bool upgraded, bool tls_error, const gfx::Image &img, float hue, const gfx::Palette &palette,
                           const std::string &error, bool transient) {
-        --in_flight_;
-        background_in_flight_ -= (priority == Priority::background);
         auto it = entries_.find(key);
-        if (it != entries_.end() && it->second.ticket == ticket) {
-            Cached &e = it->second;
-            e.ticket = 0;
-            e.request = 0;
-            bytes_ -= e.bytes;
-            e.bytes = img.px.size();
-            bytes_ += e.bytes;
-            if (img.w) {
-                // Swap in immediately when another tier is already on screen or when a preload finished before any
-                // visible frame asked for it, avoiding a fade over a placeholder or blurry thumbnail.
-                bool immediate = !e.seen_foreground;
-                if (!immediate && tier_bit(key.variant) != 0) {
-                    if (auto tit = ready_tiers_.find(key.text); tit != ready_tiers_.end()) {
-                        immediate = ((tit->second >> ((key.variant & whole) ? 5 : 0)) & 0x1fu) != 0;
-                    }
-                }
-                e.tex = renderer_.create_texture(img.w, img.h, VK_FORMAT_R8G8B8A8_UNORM, true);
-                renderer_.upload(e.tex, 0, 0, img.w, img.h, img.px.data(), img.w * 4);
-                e.ready = true;
-                e.ready_at = immediate ? now_() - 10.0 : now_();
-                e.used = frame_;
-                e.seq = ++touch_;
-                e.w = img.w, e.h = img.h;
-                e.hue = hue;
-                e.palette = palette;
-                e.retries = 0;
-                mark_tier(key.text, key.variant, true);
-            } else if (upgraded && tls_error) {
-                // Only fall back when the upstream service gave an http:// URL and our opportunistic HTTPS upgrade
-                // failed TLS verification or handshake (e.g. legacy avatar CDN nodes or LAN HTTP servers).
-                if (auto host = ascii_lower(url_authority_view(key.text)); !host.empty() && http_only_hosts_.size() < max_http_only_hosts) {
-                    http_only_hosts_.insert(std::move(host));
-                }
-                e.plain_http = true;
-                e.retries = 0;
-                e.bytes = static_cast<size_t>(e.px) * e.px * 4;
-                bytes_ += e.bytes;
-                enqueue(key, e, priority);
-                log::debug("cover {}: TLS upgrade failed ({}), falling back to http", key.text.substr(0, 80), error);
-            } else if (transient && e.retries < 2) {
-                // A reset stream or a busy server usually serves the image a moment later; the next frame that wants
-                // it asks again.
-                e.failed = true;
-                e.ready_at = now_() + 0.8 * ++e.retries;
-                log::debug("cover {}: {}, retrying", key.text.substr(0, 80), error);
-                loop_.after(std::chrono::milliseconds(800 * e.retries), [loader = loader_] {
-                    if (loader->owner) {
-                        loader->owner->last_completed_ = {};
-                        loader->owner->redraw_();
-                    }
-                });
-            } else {
-                log::warn("cover {}: {}", key.text.substr(0, 80), error);
-                e.failed = true;
-                e.retries = 0;
-                e.ready_at = now_() + 30;
-            }
-            last_completed_ = key.text;
-            redraw_();
-            last_completed_ = {};
+        if (it == entries_.end() || it->second.ticket != ticket) {
+            return;
         }
+        Cached &e = it->second;
+        const Priority priority = finish(e);
+        const bool visible = e.seen_foreground && e.used + 1 >= frame_;
+        bytes_ -= e.bytes;
+        e.bytes = img.px.size();
+        bytes_ += e.bytes;
+        if (img.w) {
+            // Swap in immediately when another tier is already on screen or when a preload finished before any
+            // visible frame asked for it, avoiding a fade over a placeholder or blurry thumbnail.
+            bool immediate = !e.seen_foreground;
+            if (!immediate && tier_bit(key.variant) != 0) {
+                if (auto tit = ready_tiers_.find(key.text); tit != ready_tiers_.end()) {
+                    immediate = ((tit->second >> ((key.variant & whole) ? 5 : 0)) & 0x1fu) != 0;
+                }
+            }
+            e.tex = renderer_.create_texture(img.w, img.h, VK_FORMAT_R8G8B8A8_UNORM, true);
+            renderer_.upload(e.tex, 0, 0, img.w, img.h, img.px.data(), img.w * 4);
+            e.ready = true;
+            e.ready_at = immediate ? now_() - 10.0 : now_();
+            e.used = frame_;
+            e.seq = ++touch_;
+            e.w = img.w, e.h = img.h;
+            e.hue = hue;
+            e.palette = palette;
+            e.retries = 0;
+            mark_tier(key.text, key.variant, true);
+        } else if (upgraded && tls_error) {
+            // Only fall back when the upstream service gave an http:// URL and our opportunistic HTTPS upgrade
+            // failed TLS verification or handshake (e.g. legacy avatar CDN nodes or LAN HTTP servers).
+            if (auto host = ascii_lower(url_authority_view(key.text)); !host.empty() && http_only_hosts_.size() < max_http_only_hosts) {
+                http_only_hosts_.insert(std::move(host));
+            }
+            e.plain_http = true;
+            e.retries = 0;
+            e.bytes = static_cast<size_t>(e.px) * e.px * 4;
+            bytes_ += e.bytes;
+            enqueue(key, e, priority);
+            log::debug("cover {}: TLS upgrade failed ({}), falling back to http", key.text.substr(0, 80), error);
+        } else if (transient && e.retries < 2) {
+            // A reset stream or a busy server usually serves the image a moment later; the next frame that wants
+            // it asks again.
+            e.failed = true;
+            e.ready_at = now_() + 0.8 * ++e.retries;
+            log::debug("cover {}: {}, retrying", key.text.substr(0, 80), error);
+            loop_.after(std::chrono::milliseconds(800 * e.retries), [loader = loader_, key = CacheKey(key), deadline = e.ready_at] {
+                if (auto *images = loader->owner) {
+                    const auto it = images->entries_.find(key);
+                    if (it != images->entries_.end() && it->second.failed && it->second.ready_at == deadline && it->second.seen_foreground) {
+                        images->changed_({key.text, it->second.used + 1 >= images->frame_});
+                    }
+                }
+            });
+        } else {
+            log::warn("cover {}: {}", key.text.substr(0, 80), error);
+            e.failed = true;
+            e.retries = 0;
+            e.ready_at = now_() + 30;
+        }
+        changed_({key.text, visible});
         schedule_evict();
         pump();
     }
@@ -899,10 +888,10 @@ namespace lyren {
         std::vector<decltype(entries_)::iterator> old;
         for (auto it = entries_.begin(); it != entries_.end(); ++it) {
             const Cached &e = it->second;
-            if (e.ticket != 0) {
+            if (e.ticket != 0 && !forced) {
                 continue;
             }
-            const bool evictable_state = e.ready || e.queued != Priority::none || (e.failed && (over_count || now >= e.ready_at));
+            const bool evictable_state = e.ready || e.priority != Priority::none || (e.failed && (over_count || now >= e.ready_at));
             if (!evictable_state) {
                 continue;
             }
@@ -918,11 +907,15 @@ namespace lyren {
         });
         const size_t goal_bytes = forced ? cap : cap * 7 / 8;
         const size_t goal_entries = max_entries * 7 / 8;
+        const int before = in_flight_;
         for (auto it : old) {
             if (bytes_ <= goal_bytes && entries_.size() <= goal_entries) {
                 break;
             }
             erase(it);
+        }
+        if (in_flight_ < before) {
+            pump();
         }
     }
 

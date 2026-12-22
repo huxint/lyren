@@ -64,7 +64,7 @@ namespace lyren::test {
         explicit Scene(Options options = {})
         : images_(
               g.loop, http_, g.renderer,
-              [this] {
+              [this](Images::Change) {
                   if (on_redraw_) {
                       on_redraw_();
                   }

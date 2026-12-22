@@ -211,15 +211,17 @@ namespace lyren {
       local_(loop, &store_),
       images_(
           loop, http_, renderer_,
-          [this] {
-              if (window_) {
+          [this](Images::Change change) {
+              if (window_ && change.visible) {
                   main_.frames.request();
               }
-              if (lyrics_) {
-                  const std::string_view url = images_.last_completed();
-                  const Track *cur = shell_.playback.current();
-                  if (url.empty() || !cur || cur->cover == url) {
+              const Track *cur = shell_.playback.current();
+              if (change.url.empty() || (cur && cur->cover == change.url)) {
+                  if (lyrics_) {
                       overlay_.frames.request();
+                  }
+                  if (tray_menu_) {
+                      tray_surface_.frames.request();
                   }
               }
           },

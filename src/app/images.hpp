@@ -31,8 +31,13 @@ namespace lyren {
             uint64_t used = 0;     // last frame it was asked for
         };
 
-        // redraw is called when an image arrives; now gives the UI clock. Optional cache_dir persists encoded covers.
-        Images(Loop &loop, net::Http &http, gfx::Renderer &renderer, std::move_only_function<void()> redraw, std::move_only_function<double()> now,
+        struct Change {
+            std::string_view url; // empty for a full invalidation
+            bool visible = true;
+        };
+
+        // The receiver decides which surfaces need a frame. Optional cache_dir persists encoded covers.
+        Images(Loop &loop, net::Http &http, gfx::Renderer &renderer, std::move_only_function<void(Change)> changed, std::move_only_function<double()> now,
                std::filesystem::path cache_dir = {});
         ~Images();
         Images(const Images &) = delete;
@@ -68,10 +73,6 @@ namespace lyren {
         size_t disk_bytes() const {
             return disk_bytes_;
         }
-        // Valid synchronously inside the redraw callback: URL that just finished loading, or empty on full invalidation.
-        std::string_view last_completed() const {
-            return last_completed_;
-        }
         gfx::Renderer &renderer() {
             return renderer_;
         }
@@ -91,8 +92,8 @@ namespace lyren {
             uint64_t seq = 0;
             net::Http::Id request = 0;
             uint64_t ticket = 0;
-            Priority queued = Priority::none;
-            uint8_t retries = 0; // quick retries spent on dropped connections and server errors
+            Priority priority = Priority::none; // queued or running until its ticket is released
+            uint8_t retries = 0;                // quick retries spent on dropped connections and server errors
             bool plain_http = false;
             bool seen_foreground = false;
         };
@@ -103,28 +104,29 @@ namespace lyren {
         Lookup lookup(std::string_view url, uint32_t px, uint32_t flags, bool tiers);
         // A sharper or a softer tier of the same image that is ready, or nullptr. flags mark pictures in the key.
         const Entry *other_tier(std::string_view url, uint32_t px, uint32_t flags, bool larger);
+        Priority finish(Cached &e);
         void erase(CacheMap<Cached>::iterator it);
         void clear_now();
         void scan_disk_cache();
         void prune_disk_cache();
         void clear_disk_cache();
         void record_disk_file(const std::string &hash, uint32_t size);
-        void start_disk_load(CacheKey key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash, std::filesystem::path path);
-        void on_disk_miss(CacheKey::View key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash);
-        void start_http_load(Cached &e, CacheKey key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash);
+        void start_file_load(CacheKey key, uint64_t ticket, Priority priority, bool upgraded, std::string url, std::string hash, std::filesystem::path path);
+        void on_disk_miss(CacheKey key, uint64_t ticket, bool upgraded, std::string url, std::string hash);
+        void start_http_load(Cached &e, CacheKey key, bool upgraded, std::string url, std::string hash);
         void pump();
         void schedule_evict();
         void evict(bool idle_timer, size_t target_bytes = 0);
         size_t budget() const;
         void mark_tier(std::string_view url, uint32_t extra, bool present);
         // transient: the download failed in the network or on the server, not in the image itself.
-        void complete(CacheKey::View key, uint64_t ticket, Priority priority, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const gfx::Palette &palette,
-                      const std::string &error, bool transient);
+        void complete(CacheKey::View key, uint64_t ticket, bool upgraded, bool tls_error, const gfx::Image &image, float hue, const gfx::Palette &palette, const std::string &error,
+                      bool transient);
 
         Loop &loop_;
         net::Http &http_;
         gfx::Renderer &renderer_;
-        std::move_only_function<void()> redraw_;
+        std::move_only_function<void(Change)> changed_;
         std::move_only_function<double()> now_;
         CacheMap<Cached> entries_;
         StringHashMap<uint16_t> ready_tiers_; // per-URL bitmask of ready square (bits 0..4) and picture (bits 5..9) tiers
@@ -143,7 +145,6 @@ namespace lyren {
         uint64_t touch_ = 0;
         size_t bytes_ = 0;
         float scale_ = 1.f;
-        std::string_view last_completed_;
     };
 
 } // namespace lyren

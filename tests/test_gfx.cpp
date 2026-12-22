@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <fstream>
+#include <latch>
 #include <mutex>
 #include <optional>
 
@@ -118,7 +119,7 @@ TEST_CASE("previous and next keep their direction through unavailable songs and 
             net::Http http;
             audio::Player player(g.loop, http);
             Images images(
-                g.loop, http, g.renderer, [] {},
+                g.loop, http, g.renderer, [](Images::Change) {},
                 [] {
                     return 1.;
                 });
@@ -321,7 +322,7 @@ TEST_CASE("cover cache sweeps over-budget textures on a timer when the main wind
     Graphics g;
     net::Http http;
     Images images(
-        g.loop, http, g.renderer, [] {},
+        g.loop, http, g.renderer, [](Images::Change) {},
         [] {
             return 0.;
         });
@@ -358,9 +359,12 @@ TEST_CASE("cover preloads finish without being drawn and survive page switches")
     int completed = 0, target = 4;
     Images images(
         g.loop, http, g.renderer,
-        [&] {
-            if (!images.last_completed().empty() && ++completed == target) {
-                g.loop.quit();
+        [&](Images::Change change) {
+            if (!change.url.empty()) {
+                CHECK_FALSE(change.visible);
+                if (++completed == target) {
+                    g.loop.quit();
+                }
             }
         },
         [&] {
@@ -440,7 +444,8 @@ TEST_CASE("visible covers overtake preloads and promotion does not duplicate a d
     int completed = 0;
     Images images(
         g.loop, http, g.renderer,
-        [&] {
+        [&](Images::Change change) {
+            CHECK(change.visible == change.url.ends_with("/visible"));
             if (++completed == 5) {
                 g.loop.quit();
             }
@@ -479,7 +484,7 @@ TEST_CASE("drawing a local cover during its preload keeps a single pixel reserva
     std::ofstream(path, std::ios::binary) << cover_body();
     Images images(
         g.loop, http, g.renderer,
-        [&] {
+        [&](Images::Change) {
             g.loop.quit();
         },
         [] {
@@ -542,7 +547,7 @@ TEST_CASE("stationary cover preloads settle under cache pressure and visible req
     std::function<void()> draw;
     Images images(
         g.loop, http, g.renderer,
-        [&] {
+        [&](Images::Change) {
             if (++completed > count) {
                 g.loop.quit();
                 return;
@@ -608,7 +613,7 @@ TEST_CASE("cached covers fill other sizes while sharp and blurred versions remai
     Graphics g;
     net::Http http;
     Images images(
-        g.loop, http, g.renderer, [] {},
+        g.loop, http, g.renderer, [](Images::Change) {},
         [] {
             return 0.;
         });
@@ -823,7 +828,7 @@ TEST_CASE("HiDPI cover cache expands VRAM budget and prefetches scale-matched ti
     Graphics g;
     net::Http http;
     Images images(
-        g.loop, http, g.renderer, [] {},
+        g.loop, http, g.renderer, [](Images::Change) {},
         [] {
             return 0.;
         });
@@ -843,7 +848,7 @@ TEST_CASE("cover prefetch reuses a ready larger tier without starting another do
     Graphics g;
     net::Http http;
     Images images(
-        g.loop, http, g.renderer, [] {},
+        g.loop, http, g.renderer, [](Images::Change) {},
         [] {
             return 0.;
         });
@@ -893,7 +898,7 @@ TEST_CASE("clearing image cache mid-frame defers Vulkan texture destruction unti
     bool redrawn = false;
     Images images(
         g.loop, http, g.renderer,
-        [&] {
+        [&](Images::Change) {
             redrawn = true;
         },
         [] {
@@ -960,6 +965,64 @@ TEST_CASE("clearing image cache mid-frame defers Vulkan texture destruction unti
     g.renderer.destroy_target(target);
 }
 
+TEST_CASE("cover eviction releases occupied download slots before old responses arrive") {
+    bool trim = false;
+    SUBCASE("clear during a frame") {}
+    SUBCASE("trim while hidden") {
+        trim = true;
+    }
+    gfx::select_driver(GpuChoice::integrated);
+    Graphics g;
+    net::Http http;
+    test::Server ready([](std::string_view) {
+        return test::ok(cover_body());
+    });
+    const std::string fresh = ready.url().substr(7) + "/fresh";
+    bool loaded = false;
+    Images images(
+        g.loop, http, g.renderer,
+        [&](Images::Change change) {
+            if (change.url.empty()) {
+                images.get(fresh, 64);
+            } else if (change.url == fresh) {
+                loaded = images.get(fresh, 64).ready;
+                g.loop.quit();
+            }
+        },
+        [] {
+            return 1.;
+        });
+
+    std::latch release{1};
+    std::atomic<bool> started = false;
+    test::Server stalled([&](std::string_view) {
+        if (!started.exchange(true)) {
+            g.loop.post([&] {
+                if (trim) {
+                    images.trim_to(1);
+                    CHECK(images.bytes() == 0);
+                    images.get(fresh, 64);
+                } else {
+                    images.clear();
+                }
+            });
+            release.wait();
+        }
+        return test::ok(cover_body());
+    });
+    for (int i = 0; i < 16; ++i) {
+        images.get(std::format("{}/{}", stalled.url().substr(7), i), 64);
+    }
+    const auto timeout = g.loop.after(3s, [&] {
+        g.loop.quit();
+    });
+    g.loop.run();
+    release.count_down();
+    g.loop.cancel(timeout);
+    CHECK(loaded);
+    CHECK(images.bytes() == images.get(fresh, 64).bytes);
+}
+
 TEST_CASE("image loader falls back to original http on TLS upgrade failure but never downgrades explicit https") {
     gfx::select_driver(GpuChoice::integrated);
     Graphics g;
@@ -982,7 +1045,7 @@ TEST_CASE("image loader falls back to original http on TLS upgrade failure but n
     std::string wait_url;
     Images images(
         g.loop, http, g.renderer,
-        [&] {
+        [&](Images::Change) {
             if (!wait_url.empty()) {
                 const auto &e = images.get(wait_url, 128);
                 if (e.ready || e.failed) {
@@ -1284,7 +1347,7 @@ TEST_CASE("cover disk cache serves evicted and restarted covers, recovers from c
     {
         Images images(
             g.loop, http, g.renderer,
-            [&] {
+            [&](Images::Change) {
                 if (images.get(url, 128).ready) {
                     g.loop.quit();
                 }
@@ -1308,7 +1371,7 @@ TEST_CASE("cover disk cache serves evicted and restarted covers, recovers from c
         bool wait_blur = false;
         Images images(
             g.loop, http, g.renderer,
-            [&] {
+            [&](Images::Change) {
                 if (wait_blur ? images.get(url, 128, true).ready : images.get(url, 128).ready) {
                     g.loop.quit();
                 }
@@ -1361,7 +1424,7 @@ TEST_CASE("stale off-screen foreground cover requests are dropped before downloa
     const std::string base = server.url().substr(7);
     Images images(
         g.loop, http, g.renderer,
-        [&] {
+        [&](Images::Change) {
             if (images.get(base + "/5", 64).ready) {
                 g.loop.quit();
             }
