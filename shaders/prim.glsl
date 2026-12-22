@@ -11,6 +11,7 @@ const uint FLAG_GRADIENT = 1u;
 const uint FLAG_CUTOUT = 2u;
 const uint FLAG_HGRADIENT = 4u;
 const uint FLAG_SHIMMER = 8u;
+const uint FLAG_OUTLINE = 16u;
 
 struct Prim {
     vec4 rect;   // x, y, w, h in buffer pixels
@@ -23,7 +24,7 @@ struct Prim {
     vec4 params; // rect: x border width (or with FLAG_SHIMMER: xy axis / half-width, z centre / half-width), w angle;
                  // shadow: y sigma, w angle; image: w angle (clockwise radians about centre);
                  // arc: thickness, start, sweep; wave: thickness, amplitude, wavelength, phase;
-                 // glyph with FLAG_GRADIENT: wipe x, half its width
+                 // glyph: x wipe position and y half its width with FLAG_GRADIENT, z outline width with FLAG_OUTLINE
 };
 
 layout(buffer_reference, std430, buffer_reference_align = 16) readonly buffer Prims {

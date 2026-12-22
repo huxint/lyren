@@ -1618,7 +1618,7 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     scene.button(cx, cy, false);
     CHECK(scene.shell.browser.suggestions().empty());
 
-    // 2. Listening stats page: single-platform shows Time of day; multi-platform shows By platform and inner dial arcs.
+    // 2. Listening stats page: single-platform shows Time of day; multi-platform adds By platform.
     REQUIRE(scene.shell.env.store != nullptr);
     Track t1 = test::Service::song(0);
     t1.artist_id = "art-1";
@@ -1629,6 +1629,21 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     CHECK(drew(single_stats, "Artists"));
     CHECK(drew(single_stats, "Time of day"));
     CHECK_FALSE(drew(single_stats, "By platform"));
+
+    // Pointing at an hour, or at a quarter's name, reads it out in place of the peak.
+    const auto *dawn = scene.find("Dawn"), *night = scene.find("Night");
+    REQUIRE(dawn != nullptr);
+    REQUIRE(night != nullptr);
+    const float dawn_x = dawn->box.x + 2, gap_x = night->box.x - 10, name_y = dawn->box.y + dawn->box.h / 2;
+    scene.point(dawn_x, name_y - 24);
+    CHECK(drew(scene.draw(), "00:00-01:00"));
+    scene.point(gap_x, name_y - 24);
+    CHECK(std::ranges::any_of(scene.draw(), [](const auto &run) {
+        return run.text.starts_with("Peak ");
+    }));
+    scene.point(dawn_x, name_y);
+    CHECK(std::ranges::count(scene.draw(), std::string_view("Dawn"), &ui::Painter::Run::text) == 2);
+    scene.point(1, 1);
 
     Track t2 = test::Service::song(1);
     t2.source = Source::qq;
@@ -1642,11 +1657,19 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     CHECK(drew(stats_runs, "Night Train"));
     CHECK_FALSE(scene.ui.animating());
 
-    // Switch range to "All time".
+    // Old plays on two no-longer-connected servers share a song ID. All time includes both, even beyond four sources.
+    scene.shell.env.store->record_listen({.id = "42", .title = "Past", .source = Source::local}, 150, true, 100);
+    scene.shell.env.store->record_listen({.id = "42", .title = "Past", .source = Source::subsonic, .instance = "home"}, 120, true, 200);
+    scene.shell.env.store->record_listen({.id = "42", .title = "Past", .source = Source::subsonic, .instance = "work"}, 90, true, 300);
+    CHECK_FALSE(drew(scene.draw(), "work"));
     const auto *all_time = scene.find("All time");
     REQUIRE(all_time != nullptr);
-    scene.click(*all_time);
-    CHECK(drew(scene.draw(), "1 plays"));
+    const auto all_stats = scene.click(*all_time);
+    const auto list = std::ranges::find(all_stats, std::string_view("Most played"), &ui::Painter::Run::text);
+    REQUIRE(list != all_stats.end());
+    const std::span summary{all_stats.begin(), list};
+    CHECK(drew(summary, "home"));
+    CHECK(drew(summary, "work"));
 
     // Compact width renders the stacked layout cleanly too.
     const auto narrow_settled = scene.draw(640, 820);
@@ -2161,14 +2184,13 @@ TEST_CASE("desktop lyrics style switching, floating options, and island controls
 
         const auto *island_label = scene.find("Dynamic Island");
         REQUIRE(island_label != nullptr);
-        // Click the style tile just above its caption.
-        scene.click(island_label->box.x + island_label->box.w / 2, island_label->box.y - 36.f, 1180, 760);
+        scene.click(*island_label, 1180, 760);
         CHECK(scene.shell.desktop.is_island());
         CHECK_FALSE(scene.shell.desktop.enabled());
 
         const auto *floating_label = scene.find("Floating lyrics");
         REQUIRE(floating_label != nullptr);
-        scene.click(floating_label->box.x + floating_label->box.w / 2, floating_label->box.y - 36.f, 1180, 760);
+        scene.click(*floating_label, 1180, 760);
         CHECK_FALSE(scene.shell.desktop.is_island());
         CHECK_FALSE(scene.shell.desktop.enabled());
     }
@@ -2227,7 +2249,9 @@ TEST_CASE("desktop lyrics style switching, floating options, and island controls
         };
         scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
             co_return std::vector<LyricLine>{
-                {.time = 0.0, .text = "Island lyric line", .translation = "灵动岛翻译行"},
+                {.time = 0.0,
+                 .text = "At the end of a long afternoon we watched the first lights come on over the water and waited for the last ferry to take us home",
+                 .translation = "灵动岛翻译行"},
             };
         };
         const Track song = test::Service::song(0);
@@ -2241,6 +2265,16 @@ TEST_CASE("desktop lyrics style switching, floating options, and island controls
         ui::FrameInput hover{.x = pill.x + pill.w / 2, .y = pill.y + pill.h / 2, .inside = true};
         scene.draw_desktop(1280, 720, hover, 0.5);
         scene.draw_desktop(1280, 720, hover, 1.0);
+        // A lyric longer than two rows keeps its beginning and truncates the rest on the second row.
+        const auto runs = scene.painter.runs();
+        const auto first = std::ranges::find_if(runs, [](const auto &run) {
+            return run.text.starts_with("At the end");
+        });
+        REQUIRE(first != runs.end());
+        CHECK_FALSE(first->cut);
+        CHECK(std::ranges::any_of(runs, [](const auto &run) {
+            return run.cut && run.text.ends_with("take us home");
+        }));
         CHECK(scene.find("灵动岛翻译行") != nullptr);
 
         // Click the heart icon inside the expanded island to like the track.

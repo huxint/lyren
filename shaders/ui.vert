@@ -25,8 +25,9 @@ void main() {
         } else {
             r += vec4(-pad, -pad, 2.0 * pad, 2.0 * pad);
         }
-    } else if (kind != KIND_GLYPH) {
-        r += vec4(-1.0, -1.0, 2.0, 2.0);
+    } else if (kind != KIND_GLYPH || (p.info.z & FLAG_OUTLINE) != 0u) {
+        float pad = kind == KIND_GLYPH ? p.params.z + 1.0 : 1.0;
+        r += vec4(-pad, -pad, 2.0 * pad, 2.0 * pad);
     }
     vec2 q0 = max(r.xy, p.clip.xy);
     vec2 q1 = min(r.xy + r.zw, p.clip.zw);
@@ -40,13 +41,14 @@ void main() {
     }
     vec2 pos = mix(q0, q1, c);
     v_pos = pos;
-    vec2 t = (pos - r.xy) / max(r.zw, vec2(1e-5));
-    v_uv = mix(p.uv.xy, p.uv.zw, t);
+    v_uv = mix(p.uv.xy, p.uv.zw, (pos - p.rect.xy) / max(p.rect.zw, vec2(1e-5)));
     v_index = gl_InstanceIndex;
     if (kind == KIND_ARC) {
         float mid = p.params.y + p.params.z * 0.5;
         float half_sweep = min(p.params.z * 0.5, 3.14159265);
         extra = vec4(cos(mid), sin(mid), sin(half_sweep), cos(half_sweep));
+    } else if (kind == KIND_GLYPH && (p.info.z & FLAG_OUTLINE) != 0u) {
+        extra.xy = p.params.z * (p.uv.zw - p.uv.xy) / p.rect.zw;
     } else if (kind == KIND_GLYPH && (p.info.z & FLAG_GRADIENT) == 0u) {
         vec3 fg = clamp(p.color.rgb / max(p.color.a, 1e-4), 0.0, 1.0);
         extra.x = mix(0.96, 1.22, dot(fg, vec3(0.2126, 0.7152, 0.0722)));

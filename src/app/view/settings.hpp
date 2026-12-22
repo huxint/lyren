@@ -36,11 +36,11 @@ namespace lyren {
         void playback_tab(ui::Ui &ui, Rows &rows);
         void eq_card(ui::Ui &ui, Rows &rows);
         void lyrics_tab(ui::Ui &ui, Rows &rows);
+        void lyrics_controls(ui::Ui &ui, Rows &rows, ui::Theme &preview);
         void services_tab(ui::Ui &ui, Rows &rows);
         void general_tab(ui::Ui &ui, Rows &rows);
         void open_font_picker(ui::Ui &ui, const FontSlot &slot);
         void theme_mock(ui::Ui &ui, ui::Rect r, const ui::ColorScheme &scheme, ui::Color accent, bool neutral);
-        void desktop_mock(ui::Ui &ui, ui::Rect r, bool island);
         void wallpaper(ui::Ui &ui, ui::Rect r, float radius);
         void quality_header(ui::Ui &ui, ui::Rect r, int quality);
 
@@ -48,8 +48,7 @@ namespace lyren {
         double tab_since_ = -10;
         bool rail_ = true;
         SharedSlot title_slot_;
-        int lyrics_mode_ = -1;
-        double lyrics_mode_since_ = -10;
+        float lyrics_extra_h_ = 0; // extra space for large lyrics with translations
         std::array<float, 5> heights_{};
         StringMap<float> sliders_; // values being dragged, written on release
         std::optional<audio::EqSettings> eq_draft_;

@@ -67,6 +67,12 @@ namespace lyren::text {
                 }
                 j = k;
             }
+            // A space after a number belongs to the words that follow: a separate numeric face may set it as wide as a digit.
+            if (numeric_run && j < text.size() && text[j - 1] == ' ' && face == fonts_.face_for(U'0', features) && face != fonts_.face_for(U' ', features)) {
+                while (j > start + 1 && text[j - 1] == ' ') {
+                    --j;
+                }
+            }
             if (!chosen) {
                 face = override_face != no_face ? override_face : fonts_.face_for(' ', features, false);
             }

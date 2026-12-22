@@ -93,14 +93,6 @@ namespace lyren {
         }
     }
 
-    float DesktopLyrics::show_line(ui::Ui &ui, LineChange &c, std::string_view text, bool timed, std::string_view trans) {
-        if (text != c.shown.text || timed != c.shown.timed || trans != c.shown.trans) {
-            c.prev = std::exchange(c.shown, {std::string(text), {}, std::string(trans), timed});
-            c.prev_since = c.since, c.since = ui.now;
-        }
-        return ui.progress(c.since, 360, ease::standard);
-    }
-
     void DesktopLyrics::handle_scroll_volume(ui::Ui &ui, Rect panel, bool enabled) {
         if (!enabled || !ui.pointing(panel)) {
             return;
@@ -174,7 +166,7 @@ namespace lyren {
             island_.x = island_.from_x + dx;
             island_.y = island_.from_y + dy;
         }
-        const Rect input = island(ui, width / 2 + island_.x, desktop_edge + island_.y, true);
+        const Rect input = island(ui, {0, 0, width, height}, true);
         if (closing) {
             return {};
         }
@@ -182,7 +174,7 @@ namespace lyren {
         return island_.moving ? Rect{0, 0, width, height} : input;
     }
 
-    Rect DesktopLyrics::island(ui::Ui &ui, float center, float top, bool movable) {
+    Rect DesktopLyrics::island(ui::Ui &ui, Rect area, bool movable) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         Fade opacity_fade(p, t.lyric_opacity);
@@ -196,7 +188,14 @@ namespace lyren {
         const std::string_view text = line ? std::string_view(line->text) : track ? std::string_view(track->title) : lyren::tr("Nothing playing");
         const std::string_view trans = options.translation && line ? std::string_view(line->translation) : std::string_view{};
         const bool timed = line && !line->words.empty();
-        const float change = show_line(ui, island_.line, text, timed, trans);
+        auto &c = island_.line;
+        auto &lines = island_.wrapped;
+        if (text != c.shown.text || timed != c.shown.timed || trans != c.shown.trans) {
+            lines.clear();
+            c.prev = std::exchange(c.shown, {std::string(text), {}, std::string(trans), timed});
+            c.prev_since = c.since, c.since = ui.now;
+        }
+        const float change = ui.progress(c.since, 360, ease::standard);
         if (playback_.playing()) {
             if (line && lyric_moving(*line, now)) {
                 ui.keep_animating();
@@ -209,27 +208,14 @@ namespace lyren {
 
         // Closed it is a pill: the cover in its progress ring, the line being sung and a level meter. While the pointer
         // rests on it, it opens into a card with the track, the whole line, progress and controls.
-        constexpr float pill_h = 40, line_size = 14, open_w = 400, pad = 18;
+        constexpr float pill_h = 40, line_size = 14, pad = 18;
+        const float max_w = std::max(264.f, area.w - 24.f), open_w = std::min(400.f, max_w);
         const float left = art ? 46.f : 20.f, right = 42;
         const bool lyric_text = line || !track;
         const uint8_t lyric_feat = line ? text::lyrics : 0;
         const float text_w = p.measure(text, {.size = line_size, .features = lyric_feat});
-        const float pill_w = ui.spring(ui.id("island-w"), std::clamp(left + text_w + right, 230.f, 460.f), 420, 0.2f);
+        const float pill_w = std::min(max_w, ui.spring(ui.id("island-w"), std::clamp(left + text_w + right, 230.f, 460.f), 420, 0.2f));
         const float was = std::clamp(ui.spring_value(ui.id("island-open"), 0), 0.f, 1.f);
-        auto &lines = island_.wrapped;
-        if (lyric_text && (was > 0.001f || t.motion == 0 || ui.pointing({center - pill_w / 2 - 2, top - 2, pill_w + 4, pill_h + 4}))) {
-            if (!island_.wrapped_valid || island_.wrapped_feat != lyric_feat || island_.wrapped_text != text) {
-                island_.wrapped_text.assign(text);
-                island_.wrapped_feat = lyric_feat;
-                island_.wrapped_valid = true;
-                lines.clear();
-                p.wrap_into(lines, island_.wrapped_text, 16, open_w - 2 * pad, lyric_feat, true);
-            }
-        } else if (island_.wrapped_valid) {
-            lines.clear();
-            island_.wrapped_valid = false;
-        }
-        const size_t shown_lines = std::max<size_t>(1, std::min(lines.size(), size_t{2}));
         const bool has_trans = lyric_text && options.translation && (playback_.has_translation() || !trans.empty());
         const float head_h = art ? 52.f : 40.f;
         // Reserve a steady 2-line lyric band when expanded so controls never shift vertically under the pointer.
@@ -237,15 +223,17 @@ namespace lyren {
         const float lines_h = ui.spring(ui.id("island-lines-h"), raw_lines_h, was > 0.01f ? 240.f : 0.f);
         const float open_h = pad + head_h + 14 + lines_h + 16 + 14 + 12 + 40 + 16;
         auto place = [&](float open, bool dragging) {
-            if (movable) {
-                const float w = std::lerp(pill_w, open_w, open), h = std::lerp(pill_h, open_h, open);
-                const Rect bounds = desktop_bounds({center - w / 2, top, w, h}, ui.width, ui.height, island_.snap, dragging);
-                center = bounds.x + w / 2, top = bounds.y;
-                island_.x = center - ui.width / 2, island_.y = top - desktop_edge;
+            const float w = std::lerp(pill_w, open_w, open), h = std::lerp(pill_h, open_h, open);
+            if (!movable) {
+                Rect preview = ui::center(area, w, h);
+                preview.y -= 16 * (1 - open);
+                return preview;
             }
+            const Rect panel = desktop_bounds({(area.w - w) / 2 + island_.x, desktop_edge + island_.y, w, h}, area.w, area.h, island_.snap, dragging);
+            island_.x = panel.x + (w - area.w) / 2, island_.y = panel.y - desktop_edge;
+            return panel;
         };
-        place(was, island_.moving);
-        const Rect hit{center - std::lerp(pill_w, open_w, was) / 2, top, std::lerp(pill_w, open_w, was), std::lerp(pill_h, open_h, was)};
+        const Rect hit = place(was, island_.moving);
         // Pressing one of its buttons still counts as pointing at it, so it stays open for the click; a drag does not
         // open the island, it leaves it as it was when the drag started.
         const bool pointed = island_.moving ? was > 0.5f : (ui.pointing(hit.inset(-2)) || island_.seeking);
@@ -255,13 +243,23 @@ namespace lyren {
         const bool opened = rest >= 1 || (rest > 0 && was > 0.5f);
         const float k = ui.spring(ui.id("island-open"), opened ? 1 : 0, 480, 0.08f);
         const float open = std::clamp(k, 0.f, 1.f);
-        place(k, false);
+        const Rect panel = place(k, false);
+        const float center = panel.x + panel.w / 2, top = panel.y;
         const Rect pill{center - pill_w / 2, top, pill_w, pill_h};
         const Rect card{center - open_w / 2, top, open_w, open_h};
-        const Rect panel = mix(pill, card, k);
+        if (open > 0 && lyric_text && (lines.empty() || island_.wrapped_feat != lyric_feat || island_.wrapped_width != open_w)) {
+            island_.wrapped_feat = lyric_feat;
+            island_.wrapped_width = open_w;
+            lines.clear();
+            p.wrap_into(lines, c.shown.text, 16, open_w - 2 * pad, lyric_feat, true);
+        }
+        const size_t shown_lines = std::clamp(lines.size(), 1uz, 2uz);
         const float radius = std::lerp(pill_h / 2, 28.f, open);
         if (movable) {
             desktop_guides(ui, panel, island_.snap, island_.moving);
+        } else if (open < 0.3f) {
+            ui.label({area.x, panel.bottom() + 16, area.w, 20}, lyren::tr("Hover to expand"), t.style(ui::type::caption, white.with_alpha(0.72f * (1 - reveal(open, 0, 0.3f)))),
+                     ui::Align::center);
         }
         p.shadow({panel.x, panel.y + 6, panel.w, panel.h}, radius, 22, {0, 0, 0, 0.28f + 0.1f * open});
         p.rect(panel, ink.with_alpha(0.97f), radius);
@@ -405,14 +403,14 @@ namespace lyren {
             };
             if (change < 1) {
                 Fade old(p, 1 - change);
-                const float ox = x - slide(island_.line.prev.text, island_.line.prev_since, false) * (1 - open), oy = baseline - 7 * change;
+                const float ox = x - slide(c.prev.text, c.prev_since, false) * (1 - open), oy = baseline - 7 * change;
                 p.set_zoom(zoom, ox, oy);
-                p.text(ox, oy, island_.line.prev.text, {.size = size, .color = white.with_alpha(0.96f), .features = lyric_feat});
+                p.text(ox, oy, c.prev.text, {.size = size, .color = white.with_alpha(0.96f), .features = lyric_feat});
                 p.set_zoom(1);
             }
             {
                 Fade incoming(p, change);
-                const float shift = slide(text, island_.line.since, true) * (1 - open), tx = x - shift, ty = baseline + 7 * (1 - change);
+                const float shift = slide(text, c.since, true) * (1 - open), tx = x - shift, ty = baseline + 7 * (1 - change);
                 const float folded = lyric_text && lines.size() > 1 ? reveal(open, 0.2f, 0.85f) : 0;
                 if (folded < 1) {
                     Fade single(p, 1 - folded);
@@ -424,10 +422,9 @@ namespace lyren {
                 if (folded > 0) {
                     Fade wrapped(p, folded);
                     for (size_t i = 0; i < shown_lines; ++i) {
-                        std::string_view value = lines[i];
-                        if (i == 1 && lines.size() > 2) {
-                            value = text.substr(static_cast<size_t>(value.data() - text.data()));
-                        }
+                        // Word timing needs a slice of the live lyric. Let the last row ellipsize any remaining words.
+                        const size_t start = static_cast<size_t>(lines[i].data() - c.shown.text.data());
+                        const auto value = text.substr(start, i == 1 && lines.size() > 2 ? text.npos : lines[i].size());
                         const float ly = ty + static_cast<float>(i) * 23 * open;
                         p.set_zoom(zoom, tx, ly);
                         sung(value, tx, ly, size, end_w / zoom);
@@ -465,9 +462,9 @@ namespace lyren {
             if (lyric_text && options.translation) {
                 const float trans_y = card.y + pad + head_h + 14 + static_cast<float>(shown_lines) * 23 + 15;
                 const ui::TextStyle trans_style{.size = 13, .color = white.with_alpha(0.62f), .features = text::lyrics};
-                if (change < 1 && !island_.line.prev.trans.empty()) {
+                if (change < 1 && !c.prev.trans.empty()) {
                     Fade old(p, 1 - change);
-                    detail({card.x + pad, trans_y - 5 * change, card.w - 2 * pad, 0}, island_.line.prev.trans, trans_style);
+                    detail({card.x + pad, trans_y - 5 * change, card.w - 2 * pad, 0}, c.prev.trans, trans_style);
                 }
                 if (!trans.empty()) {
                     Fade incoming(p, change);
@@ -498,16 +495,18 @@ namespace lyren {
                 detail({card.right() - pad - p.measure(total, times), py + 11, 38, 0}, total, times);
 
                 // Controls: floating switch and optional like on the left, transport in the middle, hide on the right.
-                if (button("island-previous", {center - 64, cy - 16, 32, 32}, "skip-back")) {
+                const bool can_like = track && provider(*track).capabilities.likes;
+                const float transport = center + (can_like ? std::max(0.f, 152.f - open_w / 2) : 0.f);
+                if (button("island-previous", {transport - 64, cy - 16, 32, 32}, "skip-back")) {
                     playback_.skip(-1);
                 }
-                if (button("island-play", {center - 20, cy - 20, 40, 40}, playback_.playing() ? "pause-fill" : "play-fill", true)) {
+                if (button("island-play", {transport - 20, cy - 20, 40, 40}, playback_.playing() ? "pause-fill" : "play-fill", true)) {
                     playback_.toggle();
                 }
-                if (button("island-next", {center + 32, cy - 16, 32, 32}, "skip-forward")) {
+                if (button("island-next", {transport + 32, cy - 16, 32, 32}, "skip-forward")) {
                     playback_.skip(1);
                 }
-                if (track && provider(*track).capabilities.likes) {
+                if (can_like) {
                     const bool liked = library_.liked(*track);
                     const Rect hr = unfold({card.x + pad + 34, cy - 16, 32, 32});
                     const auto id = ui.id("island-like");
@@ -559,8 +558,7 @@ namespace lyren {
         const float raw_w = em_width * font;
         const float text_w = std::min(raw_w, max_width);
         const float x = align == LyricAlign::left ? anchor : anchor - text_w / 2;
-        // Soft 4-direction halo keeps words readable over bright wallpapers without thick cartoon strokes.
-        const float outline = std::max(1.f, font / 24), soft = font * 0.7f;
+        const float soft = font * 0.7f;
         const bool sung = live && !live->words.empty();
         float front = 0;
         lyric_lifts_.clear();
@@ -577,11 +575,9 @@ namespace lyren {
         }
         const auto &shaped = p.shape(text, {.size = font, .features = features});
         p.set_lifts(lyric_lifts_);
-        if (const ui::Color stroke = t.lyric_outline.with_alpha(0.65f * outline_scale); stroke.a > 0.01f) {
-            static constexpr std::array<std::pair<float, float>, 4> dirs{{{-0.707f, -0.707f}, {0.707f, -0.707f}, {-0.707f, 0.707f}, {0.707f, 0.707f}}};
-            for (const auto &[dx, dy] : dirs) {
-                p.text_shaped(x + outline * dx, baseline + outline * dy, text, shaped, {.size = font, .color = stroke, .features = features, .silhouette = true}, max_width);
-            }
+        // A soft edge keeps words readable over bright wallpapers without thick cartoon strokes.
+        if (const ui::Color edge = t.lyric_outline.with_alpha(outline_scale); edge.a > 0.01f) {
+            p.text_shaped(x, baseline, text, shaped, {.size = font, .color = edge, .features = features, .outline = std::max(1.f, font / 20)}, max_width);
         }
         if (sung) {
             p.set_wipe(x + front, soft, rest.with_alpha(0.64f));
@@ -644,7 +640,7 @@ namespace lyren {
         const bool has_roma = playback_.has_romanization();
         const bool has_aux = has_trans || has_roma;
 
-        const bool two_lines = opts.lines != 1;
+        const bool two_lines = opts.lines != 1 && (movable || !texts[1].empty());
         const LyricAlign align = opts.align;
 
         const float size = t.lyric_size, roma_sz = std::round(size * 0.50f), sub = std::round(size * 0.58f);
@@ -652,8 +648,8 @@ namespace lyren {
         const float extra_h = (show_roma && has_roma ? std::round(roma_sz * 1.3f) : 0) + (show_trans && has_trans ? std::round(sub * 1.35f) : 0);
         const float target_row_h = line_height + extra_h + 10;
         const float target_rows = two_lines ? 2.f : 1.f;
-        const float row_height = movable ? ui.spring(ui.id("floating-row-height"), target_row_h, 320) : target_row_h;
-        const float visible_rows = movable ? ui.spring(ui.id("floating-rows"), target_rows, 280) : target_rows;
+        const float row_height = ui.spring(ui.id("floating-row-height"), target_row_h, 320);
+        const float visible_rows = ui.spring(ui.id("floating-rows"), target_rows, 280);
         const float max_width = area.w - (movable ? 64 + 2 * desktop_edge : align == LyricAlign::left ? 48 : 32);
         float panel_width = area.w;
         if (movable) {
@@ -720,7 +716,7 @@ namespace lyren {
         const double prepare = 0.65 * t.motion;
         const float ready = following && prepare > 0 ? smooth01(1 - static_cast<float>((following->time - now) / prepare)) : 0;
         const Pose singing{-0.16f * finished, 1 - finished, 1 - 0.04f * finished, 1 - finished};
-        const Pose waiting{1 - 0.3f * finished - 0.045f * ready, 0.42f + 0.2f * ready, 0.74f + 0.04f * ready, 0.14f * ready};
+        const Pose waiting{1 - 0.3f * finished - 0.045f * ready, 0.56f + 0.12f * ready, 0.74f + 0.04f * ready, 0.14f * ready};
         auto draw = [&](const ShownLine &shown, const LyricLine *live, Pose pose, bool active) {
             if (pose.alpha <= 0) {
                 return;

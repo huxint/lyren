@@ -165,22 +165,22 @@ namespace lyren {
         };
 
         template <class Display, class OnChange = Noop, class OnCommit = Noop>
-        void slider(std::string_view id, std::string_view title, std::string_view hint, double current, double low, double high, double step, Display &&display,
-                    std::string_view section, std::string_view key, bool first, bool last, float alpha = 1.f, bool enabled = true, float label_w = 46.f, OnChange &&on_change = {},
-                    OnCommit &&on_commit = {}) {
+        float slider(std::string_view id, std::string_view title, std::string_view hint, double current, double low, double high, double step, Display &&display,
+                     std::string_view section, std::string_view key, bool first, bool last, float alpha = 1.f, bool enabled = true, float label_w = 46.f, OnChange &&on_change = {},
+                     OnCommit &&on_commit = {}) {
             const auto &t = ui.theme();
             const Rect rr = row(hint.empty() ? 56 : 68, first, last);
             const ui::Id slider_id = ui.id(id);
-            const bool active_or_draft = ui.is_active(slider_id) || page.sliders_.contains(id);
-            if (!visible(rr) && !active_or_draft) {
-                return;
+            const auto draft = page.sliders_.find(id);
+            const bool has_draft = draft != page.sliders_.end();
+            if (!visible(rr) && !has_draft && !ui.is_active(slider_id)) {
+                return static_cast<float>(current);
             }
             const float cw = std::min(260.f, w * 0.48f);
             caption(rr, title, hint, cw, alpha);
             Fade dim(ui.painter(), alpha);
             ui::Enabled live(ui, enabled, 1);
-            auto draft = page.sliders_.find(id);
-            float value = draft == page.sliders_.end() ? static_cast<float>((current - low) / (high - low)) : draft->second;
+            float value = has_draft ? draft->second : static_cast<float>((current - low) / (high - low));
             const bool changed = ui.slider(slider_id, {rr.right() - 20 - cw, rr.y + (rr.h - 18) / 2, cw - label_w - 6.f, 18}, value);
             const double result = std::round((low + static_cast<double>(value) * (high - low)) / step) * step;
             if (changed) {
@@ -188,11 +188,12 @@ namespace lyren {
                 on_change(result);
             }
             ui.label({rr.right() - 20 - label_w, rr.y, label_w, rr.h}, display(result), t.style(type::label, t.text_dim, text::tabular_nums), Align::right);
-            if (!ui.is_active(slider_id) && page.sliders_.contains(id)) {
+            if (!ui.is_active(slider_id) && (changed || has_draft)) {
                 page.shell_.set_setting(section, key, step >= 0.5 ? std::format("{:.1f}", result) : std::format("{:.2f}", result));
                 page.sliders_.erase(id);
                 on_commit();
             }
+            return static_cast<float>(changed || has_draft ? result : current);
         }
 
         bool button(std::string_view id, std::string_view title, std::string_view hint, std::string_view label, std::string_view icon, bool first, bool last) {
@@ -1414,62 +1415,59 @@ namespace lyren {
 
     void SettingsPage::lyrics_tab(ui::Ui &ui, Rows &rows) {
         auto &p = ui.painter();
-        const auto &t = ui.theme();
-        // Lyrics: style chooser (visibility belongs to the player bar and D shortcut),
-        // followed by a single focused live preview & settings card for the active style.
+        auto &desktop = shell_.desktop;
+
+        // The lyrics over the colours of the cover, then the choice of style. The stage is as tall as the island opened, so
+        // pointing at the island moves nothing under it. Turning lyrics on belongs to the player bar and the D shortcut.
+        constexpr float edge = 12, island_open_h = 250;
+        const Rect stage = rows.row(island_open_h + 2 * edge + lyrics_extra_h_, true, false);
         {
-            const Rect head = rows.row(68, true, false);
-            rows.caption(head, lyren::tr("Display style"), lyren::tr("Toggle in player bar or with D"), 0);
-        }
-        const float tw = (rows.w - 40 - 16) / 2;
-        const float tile_h = std::round(std::clamp(tw * 0.46f, 96.f, 134.f));
-        const Rect rr = rows.row(tile_h + 62, false, true);
-        for (size_t i = 0; i < 2; ++i) {
-            const bool island = i == 1;
-            const Rect tile{rr.x + 20 + static_cast<float>(i) * (tw + 16), rr.y + 16, tw, tile_h};
-            const ui::Id id = ui.id(island ? "mode-island" : "mode-floating");
-            const auto name = island ? lyren::tr("Dynamic Island") : lyren::tr("Floating lyrics");
-            if (rows.preview(id, tile, shell_.desktop.is_island() == island, {tile.x, tile.bottom() + 10, tile.w, 24}, name, [&](Rect lifted) {
-                    desktop_mock(ui, lifted, island);
-                })) {
-                shell_.desktop.set_island(island);
+            const std::array styles{lyren::tr("Floating lyrics"), lyren::tr("Dynamic Island")};
+            int style = desktop.is_island() ? 1 : 0;
+            if (rows.segmented("lyric-style", lyren::tr("Display style"), lyren::tr("Toggle in player bar or with D"), styles, style, false, true)) {
+                desktop.set_island(style == 1);
             }
         }
-
-        const int mode = shell_.desktop.is_island() ? 1 : 0;
-        if (lyrics_mode_ != mode) {
-            if (lyrics_mode_ >= 0) {
-                lyrics_mode_since_ = ui.now;
-            }
-            lyrics_mode_ = mode;
+        const bool island = desktop.is_island();
+        const float island_k = ui.anim(ui.id("lyric-style-k"), island ? 1.f : 0.f, pace::arrive, ui::ease::emphasized);
+        const float style_in = island ? island_k : 1 - island_k;
+        // Sliders preview their value while held and only write the setting on release.
+        auto preview = shell_.stage_theme();
+        {
+            Fade style_fade(p, style_in);
+            rows.extra_dy = (1 - style_in) * 8;
+            lyrics_controls(ui, rows, preview);
         }
-        const float mode_in = ui.progress(lyrics_mode_since_, pace::arrive);
-        Fade mode_fade(p, mode_in);
-        rows.extra_dy = (1 - mode_in) * 8;
 
-        if (mode == 0) {
-            const auto &lyric_opts = env_.config.desktop_lyrics;
-            const float size = t.lyric_size, sub = std::round(size * 0.58f);
-            const auto aux = shell_.stage.aux();
-            const int aux_rows = (wants_translation(aux) && playback_.has_translation() ? 1 : 0) + (wants_romanization(aux) && playback_.has_romanization() ? 1 : 0);
-            const float row_height = std::round(size * 1.35f) + static_cast<float>(aux_rows) * std::round(sub * 1.35f) + 10;
-            const float target_stage_h = (lyric_opts.lines == 1 ? 1.f : 2.f) * row_height + 2 * std::round(size * 0.24f) + 28;
-            const Rect stage_r = rows.row(std::round(ui.spring(ui.id("lyric-preview-h"), target_stage_h, 240.f)), true, false);
-            const Rect wall = stage_r.inset(14);
-            if (wall.bottom() >= ui.clip().y && wall.y <= ui.clip().bottom()) {
-                wallpaper(ui, wall, rows.radius - 4);
-                ui.push_clip(wall);
-                {
-                    UseTheme on_desktop(ui, shell_.stage_theme());
-                    shell_.desktop.floating(ui, wall, false);
-                }
-                ui.pop_clip();
+        if (rows.visible(stage)) {
+            ui.push_clip({stage.x, stage.y, stage.w, stage.h + 2}); // over the hairline that starts the next row
+            wallpaper(ui, {stage.x, stage.y, stage.w, stage.h + rows.radius}, rows.radius);
+            UseTheme on_desktop(ui, preview);
+            float extra_h = 0;
+            if (island_k < 1) {
+                Fade fade(p, 1 - island_k);
+                extra_h = std::round((1 - island_k) * std::max(0.f, desktop.floating(ui, stage, false).h - island_open_h));
             }
+            if (island_k > 0) {
+                Fade fade(p, island_k);
+                desktop.island(ui, stage, false);
+            }
+            ui.pop_clip();
+            if (extra_h != lyrics_extra_h_) {
+                lyrics_extra_h_ = extra_h;
+                ui.redraw();
+            }
+        }
+    }
 
+    void SettingsPage::lyrics_controls(ui::Ui &ui, Rows &rows, ui::Theme &preview) {
+        auto &p = ui.painter();
+        const auto &lyric_opts = env_.config.desktop_lyrics;
+        if (!shell_.desktop.is_island()) {
             {
                 const std::array line_labels{lyren::tr("One line"), lyren::tr("Two lines")};
                 int line_choice = lyric_opts.lines == 1 ? 0 : 1;
-                if (rows.segmented("lyric-lines", lyren::tr("Lines"), {}, line_labels, line_choice, false, false)) {
+                if (rows.segmented("lyric-lines", lyren::tr("Lines"), {}, line_labels, line_choice, true, false)) {
                     shell_.set_setting("desktop_lyrics", "lines", line_choice == 0 ? "1" : "2");
                 }
             }
@@ -1480,10 +1478,10 @@ namespace lyren {
                     shell_.set_setting("desktop_lyrics", "align", align_choice == 1 ? "\"left\"" : "\"center\"");
                 }
             }
-            rows.slider(
-                "lyric-size", lyren::tr("Text size"), {}, lyric_opts.font_size, 16, 72, 1,
+            preview.lyric_size = rows.slider(
+                "lyric-size", lyren::tr("Text size"), {}, preview.lyric_size, 16, 72, 1,
                 [](double v) {
-                    return std::format("{:.0f}", v);
+                    return small_format<8>("{:.0f}", v);
                 },
                 "desktop_lyrics", "font_size", false, false);
             {
@@ -1495,9 +1493,9 @@ namespace lyren {
                     }
                 }
                 const int picked = rows.swatches("sung", lyren::tr("Sung words"), {}, sung_colors.size() + 1, chosen, false, false, [&](size_t i, Rect s) {
-                    p.rect(s, i == 0 ? shell_.stage_theme().accent : *ui::parse_color(sung_colors[i - 1]), s.w / 2);
+                    p.rect(s, i == 0 ? preview.accent : *ui::parse_color(sung_colors[i - 1]), s.w / 2);
                     if (i == 0) {
-                        p.icon("image", ui::center(s, 12, 12), white.with_alpha(0.9f));
+                        p.icon("image", ui::center(s, 12, 12), preview.on_accent());
                     }
                 });
                 if (picked >= 0 && picked != chosen) {
@@ -1518,32 +1516,16 @@ namespace lyren {
                     shell_.set_setting("desktop_lyrics", "color", '"' + std::string(rest_colors[static_cast<size_t>(picked)]) + '"');
                 }
             }
-            bool outlined = t.lyric_outline.a > 0;
+            bool outlined = preview.lyric_outline.a > 0;
             if (rows.toggle("outline", lyren::tr("Outline"), lyren::tr("Keeps the words readable over bright wallpapers"), outlined, false, false)) {
                 shell_.set_setting("desktop_lyrics", "outline", outlined ? outline_on : outline_off);
             }
             rows.bool_setting("lyric-auto-hide", lyren::tr("Auto-hide"), lyren::tr("Fade out when paused or without lyrics"), lyric_opts.auto_hide, "desktop_lyrics", "auto_hide",
                               false, true);
         } else {
-            ui.push_id(ui.id("island-preview"));
-            const float open = std::clamp(ui.spring_value(ui.id("island-open"), 0), 0.f, 1.2f);
-            const auto &island_options = env_.config.desktop_lyrics.island;
-            const float expanded_h = island_options.translation && playback_.has_translation() ? 296.f : 272.f;
-            const Rect stage_r = rows.row(std::lerp(100.f, expanded_h, open), true, false);
-            const Rect wall = stage_r.inset(14);
-            if (wall.bottom() >= ui.clip().y && wall.y <= ui.clip().bottom()) {
-                wallpaper(ui, wall, rows.radius - 4);
-                ui.push_clip(wall);
-                {
-                    UseTheme on_desktop(ui, shell_.stage_theme());
-                    shell_.desktop.island(ui, wall.x + wall.w / 2, wall.y + 18, false);
-                }
-                ui.pop_clip();
-            }
-            ui.pop_id();
-
+            const auto &island_options = lyric_opts.island;
             rows.bool_setting("island-cover", lyren::tr("Cover"), lyren::tr("The album cover at the start of the island"), island_options.cover, "desktop_lyrics.island", "cover",
-                              false, false);
+                              true, false);
             rows.bool_setting("island-ring", lyren::tr("Progress ring"), island_options.cover ? lyren::tr("Playback progress around the cover") : lyren::tr("Needs the cover"),
                               island_options.cover && island_options.progress, "desktop_lyrics.island", "progress", false, false, island_options.cover);
             rows.bool_setting("island-translation", lyren::tr("Translation"), lyren::tr("Show translation when expanded"), island_options.translation, "desktop_lyrics.island",
@@ -1551,10 +1533,10 @@ namespace lyren {
         }
 
         // Shared desktop lyrics settings: opacity and target display output.
-        rows.slider(
-            "lyric-opacity", lyren::tr("Opacity"), lyren::tr("Transparency of the desktop lyrics overlay"), env_.config.desktop_lyrics.opacity, 0.2, 1.0, 0.05,
+        preview.lyric_opacity = rows.slider(
+            "lyric-opacity", lyren::tr("Opacity"), lyren::tr("Transparency of the desktop lyrics overlay"), preview.lyric_opacity, 0.2, 1.0, 0.05,
             [](double v) {
-                return std::format("{:.0f}%", v * 100.0);
+                return small_format<8>("{:.0f}%", v * 100.0);
             },
             "desktop_lyrics", "opacity", true, false);
         {
@@ -1562,7 +1544,7 @@ namespace lyren {
                 cached_outputs_ = shell_.list_outputs();
                 outputs_checked_ = ui.now;
             }
-            const std::string &current_out = env_.config.desktop_lyrics.output;
+            const std::string &current_out = lyric_opts.output;
             auto output_label = [](const std::string &name, const std::string &desc) {
                 return desc.empty() ? name : std::format("{} ({})", name, desc);
             };
@@ -2055,47 +2037,30 @@ namespace lyren {
         p.rect({rail_x - 12, by - 4, 8, 8}, s.text.with_alpha(0.85f), 4);
     }
 
-    // The current cover, blurred, standing in for a desktop wallpaper.
+    // A desktop to show lyrics over: the colours of the current cover, kept deep enough for white words to read.
     void SettingsPage::wallpaper(ui::Ui &ui, Rect r, float radius) {
         auto &p = ui.painter();
-        p.gradient(r, ui::hsl(0.62f, 0.35f, 0.42f), ui::hsl(0.7f, 0.3f, 0.2f), radius);
-        if (const Track *track = playback_.current()) {
-            const auto &e = images_.get(track->cover, 128, true);
-            if (e.ready) {
-                const Rect uv = cover_uv(1, r.w / r.h);
-                Fade fade(p, ui.progress(e.ready_at, 400));
-                p.image(r, e.tex, radius, white, uv);
-            }
+        const Track *track = playback_.current();
+        const Images::Entry *art = track ? &images_.get(track->cover, 128, true) : nullptr;
+        const float visible = art && art->ready && art->palette.valid ? ui.progress(art->ready_at, 400) : 0;
+        if (visible < 1) {
+            p.gradient(r, ui::hsl(0.62f, 0.35f, 0.42f), ui::hsl(0.7f, 0.3f, 0.2f), radius);
         }
-        p.gradient(r, {0, 0, 0, 0.05f}, {0, 0, 0, 0.25f}, radius);
-    }
-
-    // A desktop in miniature with lyrics on it: a line near the bottom, or the island at the top.
-    void SettingsPage::desktop_mock(ui::Ui &ui, Rect m, bool island) {
-        auto &p = ui.painter();
-        wallpaper(ui, m, 12);
-        if (island) {
-            const Rect pill{m.x + m.w * 0.3f, m.y + 8, m.w * 0.4f, 18};
-            p.shadow({pill.x, pill.y + 2, pill.w, pill.h}, 9, 8, {0, 0, 0, 0.3f});
-            p.rect(pill, ink, 9);
-            if (env_.config.desktop_lyrics.island.cover) {
-                p.rect({pill.x + 4, pill.y + 4, 10, 10}, white.with_alpha(0.75f), 5);
-            }
-            p.rect({pill.x + (env_.config.desktop_lyrics.island.cover ? 20.f : 10.f), pill.y + 7, pill.w * 0.5f, 4}, white.with_alpha(0.85f), 2);
+        if (visible <= 0) {
             return;
         }
-        const auto &opts = env_.config.desktop_lyrics;
-        const bool two_lines = opts.lines != 1;
-        const bool left_align = opts.align == LyricAlign::left;
-        const float main_w = m.w * 0.56f, sub_w = m.w * 0.34f;
-        const float x0 = left_align ? m.x + m.w * 0.12f : m.x + (m.w - main_w) / 2;
-        const float x1 = left_align ? x0 : m.x + (m.w - sub_w) / 2;
-        const float by = m.bottom() - (two_lines ? 26.f : 20.f);
-        p.rect({x0 - 1.5f, by - 1.5f, main_w + 3, 9}, {0, 0, 0, 0.35f}, 4.5f);
-        p.rect({x0, by, main_w, 6}, white.with_alpha(0.95f), 3);
-        if (two_lines) {
-            p.rect({x1, by + 12, sub_w, 4}, white.with_alpha(0.7f), 2);
-        }
+        // A pale cover keeps the hue of its few colours, only more quietly than a colourful one.
+        const float vivid = std::lerp(0.4f, 1.f, smooth01(art->palette.colourful / 0.5f));
+        auto tone = [&](size_t i, float low, float high, float chroma) {
+            const auto &c = art->palette.colors[i];
+            return ui::backdrop_tone({c.r, c.g, c.b, 1}, low, high, chroma * vivid);
+        };
+        Fade fade(p, visible);
+        const ui::Color side = tone(2, 0.30f, 0.44f, 0.09f);
+        p.gradient(r, tone(1, 0.42f, 0.52f, 0.09f), tone(0, 0.20f, 0.28f, 0.06f), radius);
+        p.hgradient(r, side.with_alpha(0), side.with_alpha(0.6f), radius);
+        const float gain = std::clamp(0.3f / std::max(art->palette.luma, 0.2f), 0.3f, 1.f);
+        p.image(r, art->tex, radius, {gain, gain, gain, 0.32f * vivid}, cover_uv(1, r.w / r.h));
     }
 
 } // namespace lyren

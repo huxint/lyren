@@ -407,6 +407,7 @@ namespace lyren::ui {
             wipe_x = zx_ + ((wipe_->at + ox_) * scale_ - zx_) * zoom_;
             wipe_half = std::max(0.5f, wipe_->soft * scale_ * zoom_ * 0.5f);
         }
+        const float outline = style.outline * scale_ * zoom_;
         auto &dest = deferring_ ? deferred_ : prims_;
         // Cull against the unscaled clip before touching the atlas, including during zoom transitions.
         const float left = (zoom_ == 1.f ? c[0] : zx_ + (c[0] - zx_) / zoom_) - px * 2.5f;
@@ -423,7 +424,7 @@ namespace lyren::ui {
             const float whole = std::floor(pen);
             const int sub = subpixel ? std::min(3, static_cast<int>((pen - whole) * 4.f)) : 0;
             const auto &e = atlas_->glyph_q(g.face, g.gid, q, sub);
-            if (!e.w) {
+            if (!e.w || (e.color && outline > 0)) {
                 continue;
             }
             float x0 = whole + e.left;
@@ -451,15 +452,15 @@ namespace lyren::ui {
             const float zx0 = zoom_ == 1.f ? x0 : zx_ + (x0 - zx_) * zoom_;
             const float zy0 = zoom_ == 1.f ? y0 : zy_ + (y0 - zy_) * zoom_;
             const float zw = gw * zoom_, zh = gh * zoom_;
-            if (clipped_out(zx0, zy0, zx0 + zw, zy0 + zh, e.color ? 1.f : 0.f)) {
+            if (clipped_out(zx0, zy0, zx0 + zw, zy0 + zh, e.color || outline > 0 ? outline + 1.f : 0.f)) {
                 continue;
             }
             if (e.color) {
-                // Emoji keep their own colours and take only the text's alpha, unless they are a silhouette.
+                // Emoji keep their own colours and take only the text's alpha.
                 auto &p = dest.emplace_back();
                 p.rect = {zx0, zy0, zw, zh};
                 p.clip = clip_;
-                premul(p.color, style.silhouette ? color : Color{1, 1, 1, color.a});
+                premul(p.color, {1, 1, 1, color.a});
                 const float cinv = atlas_->color_inv_size();
                 p.uv = {e.x * cinv, e.y * cinv, (e.x + e.w) * cinv, (e.y + e.h) * cinv};
                 p.info[0] = static_cast<uint32_t>(gfx::Kind::image);
@@ -475,12 +476,16 @@ namespace lyren::ui {
             p.color = fg_premul;
             p.info[0] = static_cast<uint32_t>(gfx::Kind::glyph);
             p.info[1] = atlas_->texture();
-            p.info[3] = clip_feather(zy0, zy0 + zh);
+            p.info[3] = clip_feather(zy0 - outline, zy0 + zh + outline);
+            if (outline > 0) {
+                p.params[2] = outline;
+                p.info[2] = gfx::flag_outline;
+            }
             if (has_wipe) {
                 p.color2 = wipe_premul;
                 p.params[0] = wipe_x;
                 p.params[1] = wipe_half;
-                p.info[2] = gfx::flag_gradient;
+                p.info[2] |= gfx::flag_gradient;
             }
         }
     }

@@ -1317,6 +1317,25 @@ TEST_CASE("optical pipeline preserves circular SDF isotropy, dithers gradients w
     }
     CHECK(light_fringe < dark_fringe);
     CHECK(light_icon_peak > 200);
+
+    // 4. An outline is drawn around a glyph and never under it, so translucent text over it keeps its own colour.
+    const auto edges = painter.render_offscreen(g.renderer, 128, 64, 1.f, [](ui::Painter &p) {
+        p.text(16, 50, "I", {.size = 48, .color = {1, 1, 1, 1}});
+        p.text(80, 50, "I", {.size = 48, .color = {0, 0, 0, 1}, .outline = 2});
+    });
+    REQUIRE(edges.pixels().size() == 128 * 64 * 4);
+    int inside = 0, under = 0, around = 0;
+    for (uint32_t y = 0; y < 64; ++y) {
+        for (uint32_t x = 0; x < 64; ++x) {
+            const uint8_t glyph = alpha_at(edges, x, y), outline = alpha_at(edges, x + 64, y);
+            inside += glyph == 255;
+            under += glyph == 255 && outline > 0;
+            around += glyph == 0 && outline > 100;
+        }
+    }
+    CHECK(inside > 40);
+    CHECK(under == 0);
+    CHECK(around > 40);
 }
 
 TEST_CASE("cover disk cache serves evicted and restarted covers, recovers from corruption, and clears on demand") {

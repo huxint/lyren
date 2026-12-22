@@ -81,8 +81,8 @@ namespace lyren::ui {
         float size = 14;
         Color color;
         uint8_t features = 0;
-        bool silhouette = false;       // colour glyphs (emoji) take the colour as a solid shape, for outlines
         uint16_t face = text::no_face; // optional direct face override for live font-picker previews
+        float outline = 0;             // above 0, draws only a soft edge this wide around the glyphs; emoji go without
     };
 
     // The type scale, in logical pixels at the default text size; Theme::fs and Theme::style scale it.

@@ -97,6 +97,26 @@ float sd_arc(vec2 p, vec2 sc, float ra, float rb) {
     return ((sc.y * p.x > sc.x * p.y) ? length(p - sc * ra) : abs(length(p) - ra)) - rb;
 }
 
+// Clamp outline taps to the centre of the empty texels around this glyph, away from its atlas neighbours.
+float glyph_cov(uint atlas, vec4 cell, vec2 uv) {
+    return texture(textures[nonuniformEXT(atlas)], clamp(uv, cell.xy, cell.zw)).r;
+}
+
+float glyph_outline(Prim p) {
+    const float d = 0.70710678;
+    const vec2 dirs[] = vec2[](vec2(1, 0), vec2(d, d), vec2(0, 1), vec2(-d, d), vec2(-1, 0), vec2(-d, -d), vec2(0, -1), vec2(d, -d));
+    vec2 border = 0.5 / vec2(textureSize(textures[nonuniformEXT(p.info.y)], 0));
+    vec4 cell = p.uv + vec4(-border, border);
+    float cov = glyph_cov(p.info.y, cell, v_uv);
+    float edge = 0.0;
+    for (int i = 0; i < dirs.length(); ++i) {
+        vec2 offset = dirs[i] * v_extra.xy;
+        edge = max(edge, max(glyph_cov(p.info.y, cell, v_uv + offset * 0.5), glyph_cov(p.info.y, cell, v_uv + offset) * 0.7));
+    }
+    // Leave the interior clear so translucent words keep their colour.
+    return edge * (1.0 - cov);
+}
+
 void main() {
     Prim p = pc.prims.p[v_index];
     vec2 half_size = p.rect.zw * 0.5;
@@ -137,11 +157,10 @@ void main() {
         if ((p.info.z & FLAG_GRADIENT) != 0u) {
             c = mix(p.color, p.color2, smoothstep(p.params.x - p.params.y, p.params.x + p.params.y, v_pos.x));
         }
-        float cov = texture(textures[nonuniformEXT(p.info.y)], v_uv).r;
-        if (cov <= 0.0) {
-            o = vec4(0.0);
-        } else if (cov >= 1.0) {
-            o = c;
+        bool outline = (p.info.z & FLAG_OUTLINE) != 0u;
+        float cov = outline ? glyph_outline(p) : texture(textures[nonuniformEXT(p.info.y)], v_uv).r;
+        if (outline || cov <= 0.0 || cov >= 1.0) {
+            o = c * cov;
         } else {
             float gamma = v_extra.x;
             if ((p.info.z & FLAG_GRADIENT) != 0u) {

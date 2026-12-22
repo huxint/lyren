@@ -627,7 +627,7 @@ namespace lyren {
             }
 
             out.unique_artists = static_cast<int>(by_artist.size());
-            out.top_artists.resize(std::min<size_t>(12, by_artist.size()));
+            out.top_artists.resize(std::min<size_t>(15, by_artist.size()));
             auto by_rank = [](const ArtistStat &a, const ArtistStat &b) {
                 return a.seconds != b.seconds ? a.seconds > b.seconds : a.plays > b.plays;
             };

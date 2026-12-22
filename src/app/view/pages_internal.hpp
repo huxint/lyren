@@ -200,7 +200,7 @@ namespace lyren::pages_detail {
         if (const auto *entry = providers.entry(source, instance)) {
             return lyren::tr(entry->short_name);
         }
-        return lyren::tr(platform(source).short_name);
+        return instance.empty() ? lyren::tr(platform(source).short_name) : instance;
     }
 
     inline SmallText<24> format_listen_time(int64_t seconds) {

@@ -154,6 +154,13 @@ TEST_CASE("system font enumeration, per-role routing, and bounded preview faces"
         CHECK(digit != fonts.face_for(U'0'));
         CHECK(fonts.face_for(U':', text::tabular_nums) == digit);
         CHECK(fonts.face_for(U'k', text::tabular_nums) == fonts.face_for(U'k'));
+        // The space after a number is the text's own rather than a digit wide; monospace text keeps its grid.
+        const auto &spaced = shaper.shape("3 k", text::tabular_nums);
+        REQUIRE(spaced.glyphs.size() == 3);
+        CHECK(spaced.glyphs[0].face == digit);
+        CHECK(spaced.glyphs[1].face == spaced.glyphs[2].face);
+        const auto &grid = shaper.shape("3 k", text::tabular_nums | text::mono);
+        CHECK(grid.width == doctest::Approx(3 * grid.glyphs[1].x));
     }
     if (lyrics && cjk) {
         CHECK(fonts.face_for(U'弦', text::lyrics) != fonts.face_for(U'弦'));

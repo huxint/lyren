@@ -30,13 +30,12 @@ namespace lyren {
         void set_island(bool island);
         void save(SavedStateView &to) const;
         void invalidate_text_layout() {
-            island_.wrapped_valid = false;
+            island_.wrapped.clear();
         }
         // The overlay's content on a surface w by h; returns where it takes input.
         ui::Rect draw(ui::Ui &ui, float w, float h);
-        // The island hanging from top at center; floating lyrics across a surface. Both return where they take input.
-        // movable: lyrics on the desktop, which a drag repositions, as opposed to the settings page's previews.
-        ui::Rect island(ui::Ui &ui, float center, float top, bool movable);
+        // On the desktop a drag repositions the overlay. In settings it stays centered in the preview.
+        ui::Rect island(ui::Ui &ui, ui::Rect area, bool movable);
         ui::Rect floating(ui::Ui &ui, ui::Rect area, bool movable);
 
     private:
@@ -81,14 +80,11 @@ namespace lyren {
             bool seeking = false;
             float seek_v = 0; // normalized song position, [0, 1]
             LineChange line;
-            std::string wrapped_text;
+            float wrapped_width = 0;
             uint8_t wrapped_feat = 0;
-            bool wrapped_valid = false;
-            std::vector<std::string_view> wrapped;
+            std::vector<std::string_view> wrapped; // slices of line.shown.text
         };
 
-        // Notes the line on show; returns how far the change to it has gone, 0..1.
-        float show_line(ui::Ui &ui, LineChange &change, std::string_view text, bool timed, std::string_view trans = {});
         // Handles scroll-wheel volume adjustment on the overlay and draws a transient volume pill.
         void handle_scroll_volume(ui::Ui &ui, ui::Rect panel, bool enabled);
         void draw_volume_pill(ui::Ui &ui, float center, float y);
