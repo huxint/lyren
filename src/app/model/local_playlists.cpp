@@ -509,12 +509,12 @@ namespace lyren {
         return added;
     }
 
-    int LocalPlaylists::remove_tracks(std::string_view id, std::span<const Track> tracks) {
+    std::vector<Store::RemovedTrack> LocalPlaylists::remove_tracks(std::string_view id, std::span<const Track> tracks) {
         if (!env_.store) {
-            return 0;
+            return {};
         }
-        const int removed = env_.store->remove_local_playlist_tracks(raw_id(id), tracks);
-        if (removed > 0) {
+        auto removed = env_.store->remove_local_playlist_tracks(raw_id(id), tracks);
+        if (!removed.empty()) {
             notify();
         }
         return removed;
@@ -528,8 +528,8 @@ namespace lyren {
         return true;
     }
 
-    bool LocalPlaylists::replace_tracks(std::string_view id, std::span<const Track> tracks) {
-        if (!env_.store || !env_.store->replace_local_playlist_tracks(raw_id(id), tracks)) {
+    bool LocalPlaylists::restore_tracks(std::string_view id, std::span<const Store::RemovedTrack> removed) {
+        if (!env_.store || !env_.store->restore_local_playlist_tracks(raw_id(id), removed)) {
             return false;
         }
         notify();

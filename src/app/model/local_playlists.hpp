@@ -77,9 +77,9 @@ namespace lyren {
         bool rename(std::string_view id, std::string_view name);
         bool remove(std::string_view id);
         int add_tracks(std::string_view id, std::span<const Track> tracks);
-        int remove_tracks(std::string_view id, std::span<const Track> tracks);
+        std::vector<Store::RemovedTrack> remove_tracks(std::string_view id, std::span<const Track> tracks);
         bool move_track(std::string_view id, int from, int to);
-        bool replace_tracks(std::string_view id, std::span<const Track> tracks);
+        bool restore_tracks(std::string_view id, std::span<const Store::RemovedTrack> removed);
 
     private:
         void refresh_if_needed() const;

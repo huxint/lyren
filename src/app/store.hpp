@@ -93,6 +93,11 @@ namespace lyren {
             int64_t updated_at = 0;
         };
 
+        struct RemovedTrack {
+            int64_t position;
+            Track track;
+        };
+
         struct FileStamp {
             int64_t mtime, size; // file-clock nanoseconds and bytes
             bool operator==(const FileStamp &) const = default;
@@ -156,9 +161,9 @@ namespace lyren {
         std::vector<LocalPlaylist> local_playlists() const;
         std::vector<Track> local_playlist_tracks(std::string_view id) const;
         int add_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
-        int remove_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
+        std::vector<RemovedTrack> remove_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
+        bool restore_local_playlist_tracks(std::string_view id, std::span<const RemovedTrack> removed, int64_t now = 0);
         bool move_local_playlist_track(std::string_view id, int from, int to, int64_t now = 0);
-        bool replace_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now = 0);
 
         // Incremental metadata cache for local audio files.
         size_t local_track_count() const;

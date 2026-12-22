@@ -112,18 +112,15 @@ namespace lyren {
     }
 
     void Tracks::remove_from_local_playlist(ui::Ui &ui, std::string id, std::span<const Track> targets, bool single) {
-        auto before = local_playlists_.tracks(id);
-        const int removed = local_playlists_.remove_tracks(id, targets);
+        auto removed = local_playlists_.remove_tracks(id, targets);
         if (!single) {
             browser_.reset_selection();
         }
-        if (removed > 0) {
-            ui.toast(single ? std::string(lyren::tr("Removed from playlist")) : lyren::trf("Removed {} songs", removed), "list-minus", false, std::string(lyren::tr("Undo")),
-                     [this, id = std::move(id), before = std::move(before)] {
-                         if (local_playlists_.card(id)) {
-                             local_playlists_.replace_tracks(id, before);
-                         }
-                     });
+        if (!removed.empty()) {
+            auto message = single ? std::string(lyren::tr("Removed from playlist")) : lyren::trf("Removed {} songs", removed.size());
+            ui.toast(std::move(message), "list-minus", false, std::string(lyren::tr("Undo")), [this, id = std::move(id), removed = std::move(removed)] {
+                local_playlists_.restore_tracks(id, removed);
+            });
         }
     }
 

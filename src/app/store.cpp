@@ -199,6 +199,23 @@ namespace lyren {
             return {};
         }
 
+        std::optional<int64_t> next_playlist_position(sqlite3 *db, std::string_view id) {
+            Stmt last(db, "SELECT COALESCE(MAX(position), -1) FROM local_playlist_tracks WHERE playlist_id = ?1;");
+            if (!last.run(id)) {
+                return std::nullopt;
+            }
+            return last.i64(0) + 1;
+        }
+
+        bool touch_playlist(sqlite3 *db, std::string_view id, int64_t now, bool update_cover) {
+            if (update_cover) {
+                Stmt up(db, "UPDATE local_playlists SET cover = ?1, updated_at = ?2 WHERE id = ?3;");
+                return up.run(first_non_empty_cover(db, id), unix_now(now), id) && sqlite3_changes(db) > 0;
+            }
+            Stmt up(db, "UPDATE local_playlists SET updated_at = ?1 WHERE id = ?2;");
+            return up.run(unix_now(now), id) && sqlite3_changes(db) > 0;
+        }
+
         std::optional<int> insert_local_playlist_tracks(sqlite3 *db, std::string_view id, std::span<const Track> tracks, int64_t start_pos) {
             Stmt exists(db, "SELECT EXISTS(SELECT 1 FROM local_playlist_tracks WHERE playlist_id = ?1 AND source_id = ?2 AND track_id = ?3);");
             Stmt add(db, "INSERT INTO local_playlist_tracks(playlist_id, position, source_id, track_id, track_json) VALUES(?1, ?2, ?3, ?4, ?5);");
@@ -843,75 +860,104 @@ namespace lyren {
             return 0;
         }
         Txn tx(db_);
-        Stmt last(db_, "SELECT COALESCE(MAX(position), -1) FROM local_playlist_tracks WHERE playlist_id = ?1;");
-        if (!tx || !last) {
+        const auto next = next_playlist_position(db_, id);
+        if (!tx || !next) {
             return 0;
         }
-        last.bind(1, id);
-        if (!last.step_row()) {
-            return 0;
-        }
-        const int64_t next_pos = last.i64(0) + 1;
-        last.reset();
-        const int added = insert_local_playlist_tracks(db_, id, tracks, next_pos).value_or(0);
-        if (added > 0) {
-            Stmt up(db_, "UPDATE local_playlists SET updated_at = ?1 WHERE id = ?2;");
-            if (up.run(unix_now(now), id) && tx.commit()) {
-                ++playlists_serial_;
-                return added;
-            }
+        const int added = insert_local_playlist_tracks(db_, id, tracks, *next).value_or(0);
+        if (added > 0 && touch_playlist(db_, id, now, false) && tx.commit()) {
+            ++playlists_serial_;
+            return added;
         }
         return 0;
     }
 
-    int Store::remove_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now) {
+    std::vector<Store::RemovedTrack> Store::remove_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now) {
         if (!db_ || id.empty() || tracks.empty()) {
-            return 0;
+            return {};
         }
-        std::string current_cover;
-        {
-            Stmt check(db_, "SELECT cover FROM local_playlists WHERE id = ?1;");
-            if (!check) {
-                return 0;
+        Txn tx(db_);
+        Stmt del(db_, "DELETE FROM local_playlist_tracks WHERE playlist_id = ?1 AND source_id = ?2 AND track_id = ?3 RETURNING position, track_json;");
+        if (!tx || !del) {
+            return {};
+        }
+        std::vector<RemovedTrack> removed;
+        removed.reserve(tracks.size());
+        bool update_cover = false;
+        for (const auto &t : tracks) {
+            del.reset();
+            del.bind_all(id, source_id(t.source, t.instance), t.id);
+            int rc;
+            while ((rc = sqlite3_step(del.s)) == SQLITE_ROW) {
+                auto track = decode_track(del.text_view(1));
+                if (!track) {
+                    return {};
+                }
+                update_cover |= !track->cover.empty();
+                removed.emplace_back(del.i64(0), std::move(*track));
             }
-            check.bind(1, id);
-            if (!check.step_row()) {
-                return 0;
+            if (rc != SQLITE_DONE) {
+                return {};
             }
-            current_cover = check.text(0);
+        }
+        auto next = next_playlist_position(db_, id);
+        if (removed.empty() || !next || !touch_playlist(db_, id, now, update_cover) || !tx.commit()) {
+            return {};
+        }
+        // A sparse tail must be restored before later appends, even when the user removed it in display order.
+        if (!std::ranges::is_sorted(removed, {}, &RemovedTrack::position)) {
+            std::ranges::sort(removed, {}, &RemovedTrack::position);
+        }
+        for (auto &row : removed) {
+            if (row.position >= *next) {
+                row.position = (*next)++;
+            }
+        }
+        ++playlists_serial_;
+        return removed;
+    }
+
+    bool Store::restore_local_playlist_tracks(std::string_view id, std::span<const RemovedTrack> removed, int64_t now) {
+        if (!db_ || id.empty() || removed.empty()) {
+            return false;
         }
         Txn tx(db_);
         if (!tx) {
-            return 0;
+            return false;
         }
-        Stmt del(db_, "DELETE FROM local_playlist_tracks WHERE playlist_id = ?1 AND source_id = ?2 AND track_id = ?3;");
-        bool ok = static_cast<bool>(del);
-        int removed = 0;
-        bool cover_dirty = false;
-        for (const auto &t : tracks) {
-            if (!ok || t.id.empty()) {
-                continue;
+        Stmt check(db_, "SELECT EXISTS(SELECT 1 FROM local_playlist_tracks WHERE playlist_id = ?1 AND source_id = ?2 AND track_id = ?3), "
+                        "EXISTS(SELECT 1 FROM local_playlist_tracks WHERE playlist_id = ?1 AND position = ?4);");
+        Stmt add(db_, "INSERT INTO local_playlist_tracks(playlist_id, position, source_id, track_id, track_json) VALUES(?1, ?2, ?3, ?4, ?5);");
+        std::string json;
+        bool changed = false, update_cover = false;
+        for (const auto &[position, track] : removed) {
+            const auto source = source_id(track.source, track.instance);
+            if (!check.run(id, source, track.id, position)) {
+                return false;
             }
-            const std::string sid = source_id(t.source, t.instance);
-            ok = del.run(id, std::string_view(sid), std::string_view(t.id));
-            if (ok) {
-                const int n = sqlite3_changes(db_);
-                removed += n;
-                if (n > 0 && !current_cover.empty() && (t.cover.empty() || t.cover == current_cover)) {
-                    cover_dirty = true;
+            if (check.i32(0)) {
+                continue; // Re-added since the removal. Keep its new position and metadata.
+            }
+            if (check.i32(1)) {
+                // Appends can reuse a removed tail. Move it past both sets of slots without colliding with the primary key.
+                Stmt shift(db_, "UPDATE local_playlist_tracks SET position = position - ?2 + "
+                                "(SELECT MAX(MAX(position), ?3) + 1 FROM local_playlist_tracks WHERE playlist_id = ?1) "
+                                "WHERE playlist_id = ?1 AND position >= ?2;");
+                if (!shift.run(id, position, removed.back().position)) {
+                    return false;
                 }
             }
+            if (!add.run(id, position, source, track.id, encode_track(track, json))) {
+                return false;
+            }
+            changed = true;
+            update_cover |= !track.cover.empty();
         }
-        if (!ok || removed == 0) {
-            return 0;
+        if (!changed || !touch_playlist(db_, id, now, update_cover) || !tx.commit()) {
+            return false;
         }
-        std::string next_cover = cover_dirty ? first_non_empty_cover(db_, id) : current_cover;
-        Stmt up(db_, "UPDATE local_playlists SET cover = ?1, updated_at = ?2 WHERE id = ?3;");
-        if (up.run(std::string_view(next_cover), unix_now(now), id) && sqlite3_changes(db_) > 0 && tx.commit()) {
-            ++playlists_serial_;
-            return removed;
-        }
-        return 0;
+        ++playlists_serial_;
+        return true;
     }
 
     bool Store::move_local_playlist_track(std::string_view id, int from, int to, int64_t now) {
@@ -951,36 +997,9 @@ namespace lyren {
                 return false;
             }
         }
-        bool ok = mv.run(positions.back(), id, -1);
-        if (ok) {
-            if (from == 0 || to == 0) {
-                const std::string cover = first_non_empty_cover(db_, id);
-                Stmt up(db_, "UPDATE local_playlists SET cover = ?1, updated_at = ?2 WHERE id = ?3;");
-                ok = up.run(std::string_view(cover), unix_now(now), id) && sqlite3_changes(db_) > 0;
-            } else {
-                Stmt up(db_, "UPDATE local_playlists SET updated_at = ?1 WHERE id = ?2;");
-                ok = up.run(unix_now(now), id) && sqlite3_changes(db_) > 0;
-            }
-        }
-        if (ok && tx.commit()) {
-            ++playlists_serial_;
-            return true;
-        }
-        return false;
-    }
-
-    bool Store::replace_local_playlist_tracks(std::string_view id, std::span<const Track> tracks, int64_t now) {
-        if (!db_ || id.empty()) {
-            return false;
-        }
-        Txn tx(db_);
-        if (!tx) {
-            return false;
-        }
-        Stmt del(db_, "DELETE FROM local_playlist_tracks WHERE playlist_id = ?1;");
-        Stmt up(db_, "UPDATE local_playlists SET cover = '', updated_at = ?1 WHERE id = ?2;");
-        const bool ok = del.run(id) && up.run(unix_now(now), id) && sqlite3_changes(db_) > 0 && insert_local_playlist_tracks(db_, id, tracks, 0);
-        if (ok && tx.commit()) {
+        // The first song with artwork can follow any number of songs without it.
+        Stmt cover(db_, "SELECT cover <> '' FROM local_playlists WHERE id = ?1;");
+        if (mv.run(positions.back(), id, -1) && cover.run(id) && touch_playlist(db_, id, now, cover.i32(0)) && tx.commit()) {
             ++playlists_serial_;
             return true;
         }

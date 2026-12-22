@@ -1591,10 +1591,35 @@ TEST_CASE("LocalPlaylists persist mixed-platform playlists and roundtrip M3U8, J
     REQUIRE(playlists.rename(id, "Late Night"));
     CHECK(playlists.card(id)->title == "Late Night");
     const std::array rem_tracks{t1};
-    CHECK(playlists.remove_tracks(id, rem_tracks) == 1);
+    CHECK(playlists.remove_tracks(id, rem_tracks).size() == 1);
     CHECK(playlists.tracks(id).size() == 2);
     REQUIRE(playlists.remove(id));
     CHECK(playlists.cards().empty());
+}
+
+TEST_CASE("playlist undo preserves later additions, moved rows and a re-added song's new metadata") {
+    Store store(":memory:");
+    auto a = make_track("a"), b = make_track("b"), c = make_track("c"), d = make_track("d");
+    a.cover = "first";
+    const auto id = store.create_local_playlist("Mix", std::array{a, b, c, d});
+    const auto removed = store.remove_local_playlist_tracks(id, std::array{d, a, c});
+    REQUIRE(removed.size() == 3);
+    c.title = "Re-added";
+    c.cover = "new";
+    REQUIRE(store.add_local_playlist_tracks(id, std::array{c, make_track("extra")}) == 2);
+    REQUIRE(store.move_local_playlist_track(id, 0, 1));
+    REQUIRE(store.restore_local_playlist_tracks(id, removed));
+    const auto restored = store.local_playlist_tracks(id);
+    REQUIRE(restored.size() == 5);
+    CHECK(restored[0].id == "a");
+    CHECK(restored[1].title == "Re-added");
+    CHECK(restored[2].id == "b");
+    CHECK(restored[3].id == "d");
+    CHECK(restored[4].id == "extra");
+    CHECK(store.local_playlists().front().cover == "first");
+    REQUIRE(store.delete_local_playlist(id));
+    CHECK_FALSE(store.restore_local_playlist_tracks(id, removed));
+    CHECK(store.local_playlists().empty());
 }
 
 TEST_CASE("local playlists keep distinct instance and track IDs when appending overlapping batches") {
@@ -1614,11 +1639,19 @@ TEST_CASE("local playlists keep distinct instance and track IDs when appending o
     const auto lists = store.local_playlists();
     REQUIRE(lists.size() == 1);
     CHECK(lists.front().cover == second.cover);
-    REQUIRE(store.replace_local_playlist_tracks(id, std::array{second, first, duplicate}));
-    const auto replaced = store.local_playlist_tracks(id);
-    REQUIRE(replaced.size() == 2);
-    CHECK(same(replaced[0], second));
-    CHECK(same(replaced[1], first));
+    const auto removed = store.remove_local_playlist_tracks(id, std::array{duplicate, first});
+    REQUIRE(removed.size() == 1);
+    REQUIRE(store.restore_local_playlist_tracks(id, removed));
+    const auto restored = store.local_playlist_tracks(id);
+    REQUIRE(restored.size() == 2);
+    CHECK(same(restored[0], first));
+    CHECK(restored[0].cover.empty());
+    CHECK(same(restored[1], second));
+
+    const Track third{.id = "3", .cover = "third.jpg"};
+    REQUIRE(store.add_local_playlist_tracks(id, std::array{third}) == 1);
+    REQUIRE(store.move_local_playlist_track(id, 2, 1));
+    CHECK(store.local_playlists().front().cover == third.cover);
 }
 
 TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, and loads sibling LRC") {

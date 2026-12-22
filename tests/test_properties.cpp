@@ -345,13 +345,13 @@ TEST_CASE("store local playlists and listening stats match independent reference
                 }
             }
         } else {
-            // Replace with shuffled subset + intentional duplicate to test dedup.
-            std::vector<Track> rep = model;
-            if (!rep.empty()) {
-                rep.push_back(rep.front());
-            }
-            store.replace_local_playlist_tracks(pid, rep, 1000 + step);
-            // Model stays deduplicated in first-seen order.
+            // Undo a reversed tail removal after appending a new song, including previously sparse positions.
+            const std::array batch{model.back(), model[model.size() - 2], model.back()};
+            const auto removed = store.remove_local_playlist_tracks(pid, batch, 1000 + step);
+            REQUIRE(removed.size() == 2);
+            model.push_back(make_track(Source::local, next_id++));
+            REQUIRE(store.add_local_playlist_tracks(pid, std::span(model).last(1), 1000 + step) == 1);
+            REQUIRE(store.restore_local_playlist_tracks(pid, removed, 1000 + step));
         }
         REQUIRE(same_ids(store.local_playlist_tracks(pid), model));
     }
