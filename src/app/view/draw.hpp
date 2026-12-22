@@ -70,19 +70,21 @@ namespace lyren {
     // Stack-backed formatted string for hot per-frame UI paths (zero heap allocations).
     template <size_t N = 24>
     struct SmallText {
-        std::array<char, N> buf{};
-        size_t len = 0;
+        // One lookahead byte lets a full buffer distinguish a complete UTF-8 character from a split one.
+        std::array<char, N + 1> buf{};
+        uint32_t len = 0;
 
         operator std::string_view() const {
-            return {buf.data(), len};
+            const std::string_view text{buf.data(), len};
+            return len <= N ? text : utf8::truncate_bytes(text, N);
         }
     };
 
     template <size_t N, class... Args>
     SmallText<N> small_format(std::format_string<Args...> fmt, Args &&...args) {
         SmallText<N> out;
-        auto result = std::format_to_n(out.buf.data(), N, fmt, std::forward<Args>(args)...);
-        out.len = static_cast<size_t>(result.out - out.buf.data());
+        auto result = std::format_to_n(out.buf.data(), out.buf.size(), fmt, std::forward<Args>(args)...);
+        out.len = static_cast<uint32_t>(result.out - out.buf.data());
         return out;
     }
 
@@ -112,8 +114,8 @@ namespace lyren {
     template <size_t N = 64, class... Args>
     SmallText<N> small_trf(std::string_view english, Args &&...args) {
         SmallText<N> out;
-        const auto done = std::vformat_to(detail::BoundedOut{out.buf.data(), out.buf.data() + N}, lyren::tr(english), std::make_format_args(args...));
-        out.len = static_cast<size_t>(done.p - out.buf.data());
+        const auto done = std::vformat_to(detail::BoundedOut{out.buf.data(), out.buf.data() + out.buf.size()}, lyren::tr(english), std::make_format_args(args...));
+        out.len = static_cast<uint32_t>(done.p - out.buf.data());
         return out;
     }
 
@@ -121,17 +123,6 @@ namespace lyren {
         using namespace std::chrono;
         const auto whole = duration_cast<std::chrono::seconds>(duration<double>(std::max(0.0, seconds)));
         return small_format<16>("{}:{:02}", duration_cast<minutes>(whole).count(), (whole % minutes{1}).count());
-    }
-
-    inline SmallText<32> codec_label(std::string_view codec, uint32_t rate) {
-        std::array<char, 16> upper{};
-        const size_t n = std::min(codec.size(), upper.size());
-        for (size_t i = 0; i < n; ++i) {
-            const unsigned char c = static_cast<unsigned char>(codec[i]);
-            upper[i] = static_cast<char>(c >= 'a' && c <= 'z' ? c - 'a' + 'A' : c);
-        }
-        const std::string_view name(upper.data(), n);
-        return rate ? small_format<32>("{} {:.1f} kHz", name, rate / 1000.0) : small_format<32>("{}", name);
     }
 
     inline SmallText<64> audio_spec_label(std::string_view codec, int bit_depth, uint32_t rate, int bitrate_kbps = 0) {
@@ -150,7 +141,7 @@ namespace lyren {
                 out.len += sn;
             }
             const auto res = std::format_to_n(out.buf.data() + out.len, out.buf.size() - out.len, fmt, std::forward<Args>(args)...);
-            out.len = static_cast<size_t>(res.out - out.buf.data());
+            out.len = static_cast<uint32_t>(res.out - out.buf.data());
         };
         if (!name.empty()) {
             append("", "{}", name);
@@ -174,7 +165,7 @@ namespace lyren {
     inline SmallText<24> int_text(int64_t n) {
         SmallText<24> out;
         const auto res = std::to_chars(out.buf.data(), out.buf.data() + out.buf.size(), n);
-        out.len = static_cast<size_t>(res.ptr - out.buf.data());
+        out.len = static_cast<uint32_t>(res.ptr - out.buf.data());
         return out;
     }
 
@@ -190,18 +181,14 @@ namespace lyren {
         }
         SmallText<16> out;
         const auto res = std::to_chars(out.buf.data(), out.buf.data() + out.buf.size(), n);
-        out.len = static_cast<size_t>(res.ptr - out.buf.data());
+        out.len = static_cast<uint32_t>(res.ptr - out.buf.data());
         return out;
     }
 
     inline SmallText<128> card_subtitle_text(const Card &card) {
         static constexpr std::array formats = {"", "{} songs", "{} albums", "{} fans"};
         if (card.count_kind == Card::Count::none) {
-            SmallText<128> out;
-            const size_t n = std::min(card.subtitle.size(), out.buf.size());
-            std::memcpy(out.buf.data(), card.subtitle.data(), n);
-            out.len = n;
-            return out;
+            return small_format<128>("{}", card.subtitle);
         }
         const auto num = card.count_kind == Card::Count::fans ? short_number_text(card.count) : SmallText<16>{};
         const auto count = card.count_kind == Card::Count::fans ? small_trf<48>(formats[static_cast<size_t>(card.count_kind)], std::string_view(num))

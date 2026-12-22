@@ -81,9 +81,9 @@ namespace lyren {
                 ui.skeleton(r, radius);
             } else {
                 p.rect(r, t.fill(1.4f), radius);
-                if (!placeholder.empty() && r.w >= 28) {
-                    const float s = std::round(std::min(r.w, r.h) * 0.36f);
-                    p.icon(placeholder, ui::center(r, s, s), t.text_dim.with_alpha(0.5f * (1 - shown)));
+                if (!placeholder.empty() && std::min(r.w, r.h) >= 18) {
+                    const float s = std::max(12.f, std::round(std::min(r.w, r.h) * 0.36f));
+                    p.icon(placeholder, ui::center(r, s, s), t.text_dim.with_alpha(0.68f));
                 }
             }
         }

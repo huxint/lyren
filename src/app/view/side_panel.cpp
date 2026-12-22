@@ -432,8 +432,18 @@ namespace lyren {
             const float text_right = pointed || hot > 0.01f || on || on_k > 0.01f ? action_cx - 20 : head.right();
             const float text_w = std::max(0.f, text_right - tx);
             const auto [b1, b2] = two_line_baselines(p, row, t.fs(type::label), t.fs(type::caption), 4.f);
-            p.text(tx, b1, track.title, t.style(type::label, t.text.mix(t.accent, on_k), on ? text::medium : 0), text_w);
-            p.text(tx, b2, track.artist, t.style(type::caption, t.text_dim), text_w);
+            const auto title = t.style(type::label, t.text.mix(t.accent, on_k), on ? text::medium : 0);
+            const auto artist = t.style(type::caption, t.text_dim);
+            p.text(tx, b1, track.title, title, text_w);
+            p.text(tx, b2, track.artist, artist, text_w);
+            if (pointed) {
+                const Rect cell{tx, row.y, text_w, row.h};
+                if (ui.input().y < row.y + row.h / 2) {
+                    ui.overflow_tip(row_id, cell, track.title, title);
+                } else {
+                    ui.overflow_tip(ui.id("artist"), cell, track.artist, artist);
+                }
+            }
             if (hot > 0.01f) {
                 Fade fade(p, hot);
                 ui::Enabled reachable(ui, pointed, 1.f);

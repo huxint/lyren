@@ -492,7 +492,8 @@ namespace lyren {
             const auto style = t.style(type::label, t.text_dim);
             const float w = std::min(text_w, 720.f);
             int shown = 0;
-            for (auto line : p.wrap_lines(about, style.size, w)) {
+            p.wrap_lines_into(signature_lines_, about, style.size, w);
+            for (auto line : signature_lines_) {
                 if (line.empty()) {
                     continue;
                 }
@@ -504,7 +505,7 @@ namespace lyren {
                     line = nl == rest.npos ? rest : rest.substr(0, nl);
                     const bool more = nl != rest.npos && rest.find_first_not_of(" \t\r\n", nl + 1) != rest.npos;
                     if (more && p.measure(line, style) <= w) {
-                        ui.label({tx, y, w, 20}, std::string(line) + "…", style);
+                        ui.label({tx, y, w, 20}, small_format<about_limit + 3>("{}…", line), style);
                     } else {
                         ui.label({tx, y, w, 20}, line, style);
                     }
@@ -515,20 +516,22 @@ namespace lyren {
                 y += 20;
             }
         }
-        std::inplace_vector<std::pair<std::string_view, std::string>, 6> facts;
+        std::inplace_vector<std::pair<std::string_view, std::string_view>, 6> facts;
+        SmallText<64> duration;
         if (!tagged) {
             for (auto &badge : badges) {
-                facts.emplace_back(badge.icon, std::move(badge.text));
+                facts.emplace_back(badge.icon, badge.text);
             }
         }
         if (!who.location.empty()) {
             facts.emplace_back("map-pin", who.location);
         }
         if (who.days >= 0) {
-            facts.emplace_back("history", lyren::trf("Here for {}", age(who.days)));
+            duration = small_trf("Here for {}", age(who.days));
+            facts.emplace_back("history", duration);
         }
         if (!self && who.follows_me) {
-            facts.emplace_back("user-check", std::string(lyren::tr("Follows you")));
+            facts.emplace_back("user-check", lyren::tr("Follows you"));
         }
         if (!facts.empty()) {
             y += 2;
@@ -1287,9 +1290,11 @@ namespace lyren {
                         const Rect face{row.x + 8, row.y + (row.h - 34) / 2, 34, 34};
                         cover(ui, face, who.avatar, 17, "user");
                         const float tx = face.right() + 12, tw = row.right() - tx - 8;
-                        std::string meta = who.signature.substr(0, who.signature.find('\n'));
+                        std::string_view meta = std::string_view(who.signature).substr(0, who.signature.find('\n'));
+                        SmallText<64> fans;
                         if (meta.empty() && who.fans >= 0) {
-                            meta = lyren::trf("{} fans", short_number(who.fans));
+                            fans = small_trf("{} fans", short_number(who.fans));
+                            meta = fans;
                         }
                         p.text(tx, row.y + (meta.empty() ? 29.f : 21.f), who.name, t.style(type::label, t.text, text::medium), tw);
                         if (!meta.empty()) {

@@ -144,12 +144,15 @@ namespace lyren {
         if (tw > 0) {
             const auto [b1, b2] = two_line_baselines(p, thumb, t.fs(type::lead), t.fs(type::caption), 3.f);
             p.text(tx, b1, thread().title, t.style(type::lead, t.text, text::semibold), tw);
-            std::string sub(lyren::tr(platform(thread().source).name));
+            const auto name = lyren::tr(platform(thread().source).name);
+            const auto style = t.style(type::caption, t.text_dim, text::tabular_nums);
             const Feed &shown = thread().feeds[thread().tab]->page ? *thread().feeds[thread().tab] : *thread().feeds[1 - thread().tab];
             if (shown.page || shown.total > 0) {
-                sub += ", " + lyren::trf("{} comments", std::string_view(grouped(shown.total)));
+                const auto count = small_trf("{} comments", std::string_view(grouped(shown.total)));
+                p.text(tx, b2, small_format<128>("{}, {}", name, std::string_view(count)), style, tw);
+            } else {
+                p.text(tx, b2, name, style, tw);
             }
-            p.text(tx, b2, sub, t.style(type::caption, t.text_dim, text::tabular_nums), tw);
         }
         if (ui.icon_button(ui.id("comments-close"), close, "x", C::icon, false, lyren::tr("Close"))) {
             shell_.panel.show(SidePanel::Kind::none);

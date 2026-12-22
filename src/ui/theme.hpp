@@ -158,7 +158,7 @@ namespace lyren::ui {
         }
         // Text a step quieter than text_dim: timestamps, counts, placeholders.
         Color faint() const {
-            return text.with_alpha(0.42f);
+            return text.with_alpha(dark ? 0.53f : 0.625f);
         }
         // A quiet container on the page; k scales how much it stands out.
         Color fill(float k = 1) const {

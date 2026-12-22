@@ -282,6 +282,7 @@ namespace lyren::ui {
         // A short note beside anchor once the pointer has rested on it. Call it while the widget is hovered.
         // immediate: bypass the hover delay and show at once (e.g. direct click feedback on a cycling toggle).
         void tooltip(Id id, Rect anchor, std::string_view text, bool immediate = false);
+        void overflow_tip(Id id, Rect cell, std::string_view text, const TextStyle &style);
         // Returns true when Enter is pressed. shortcut shows a quiet keycap badge at the right while empty and unfocused.
         bool text_box(Id id, Rect r, std::string &text, std::string_view placeholder, std::string_view icon = {}, std::string_view shortcut = {}, bool secret = false);
         // Wrapped multiline editor. Enter never submits. Unframed editors use the parent's padding and focus ring.
@@ -505,6 +506,7 @@ namespace lyren::ui {
         std::vector<Toast> toasts_;
         uint64_t toast_serial_ = 0;
         Tip tip_, tip_shown_; // the one asked for this frame, and the one on show (which may be fading out)
+        std::vector<std::string_view> tip_lines_;
         bool tip_asked_ = false, tip_was_shown_ = false;
         double tip_seen_ = -10; // when one was last visible: the next one along needs no wait
         Id tabs_picked_id_ = 0;

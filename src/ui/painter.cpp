@@ -386,7 +386,7 @@ namespace lyren::ui {
 
     void Painter::glyphs(const text::Shaped &shaped, size_t count, float x, float baseline, const TextStyle &style) {
         const Color color = style.color;
-        if (!atlas_ || count == 0 || std::max(color.a, wipe_ ? wipe_->rest.a : 0.f) * alpha_ == 0) {
+        if (!atlas_ || count == 0 || zoom_ <= 0.f || std::max(color.a, wipe_ ? wipe_->rest.a : 0.f) * alpha_ == 0) {
             return;
         }
         const float px = style.size * scale_;
@@ -408,14 +408,16 @@ namespace lyren::ui {
             wipe_half = std::max(0.5f, wipe_->soft * scale_ * zoom_ * 0.5f);
         }
         auto &dest = deferring_ ? deferred_ : prims_;
-        dest.reserve(dest.size() + count);
+        // Cull against the unscaled clip before touching the atlas, including during zoom transitions.
+        const float left = (zoom_ == 1.f ? c[0] : zx_ + (c[0] - zx_) / zoom_) - px * 2.5f;
+        const float right = (zoom_ == 1.f ? c[2] : zx_ + (c[2] - zx_) / zoom_) + px * 1.5f;
         const bool has_lifts = !lifts_.empty();
         size_t lift_idx = 0;
         uint32_t prev_cluster = 0;
         for (size_t i = 0; i < count; ++i) {
             const auto &g = shaped.glyphs[i];
             const float pen = bx + g.x * px;
-            if (zoom_ == 1.f && (pen + px * 2.5f < c[0] || pen - px * 1.5f > c[2])) {
+            if (pen < left || pen > right) {
                 continue;
             }
             const float whole = std::floor(pen);
@@ -517,7 +519,10 @@ namespace lyren::ui {
         }
         // Keep whole clusters that fit before the ellipsis.
         const auto &dots = shaper_.shape("…", style.features & (text::medium | text::semibold | text::lyrics), style.face);
-        float limit = (max_width - dots.width * style.size) / style.size;
+        if (max_width < dots.width * style.size) {
+            return 0.f;
+        }
+        const float limit = (max_width - dots.width * style.size) / style.size;
         size_t n = 0;
         while (n < shaped.glyphs.size()) {
             float end = n + 1 < shaped.glyphs.size() ? shaped.glyphs[n + 1].x : shaped.width;

@@ -8,6 +8,7 @@
 #include <functional>
 #include <inplace_vector>
 #include <optional>
+#include <ranges>
 
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
@@ -662,6 +663,18 @@ namespace lyren {
             return y_online + step * static_cast<float>(k - online_start);
         };
 
+        const float online_block = show_online_lists ? (head_h + (playlists.empty() ? 36.f : step * static_cast<float>(playlists.size()))) : 0.f;
+        const float content = y_local + local_block + online_block + 8.f;
+        const ui::Id sidebar_scroll_id = ui::sub_id(ui.id("sidebar"), std::to_underlying(browser_.active()) ^ (std::hash<std::string_view>{}(browser_.active_key().instance) << 4));
+        const float off = ui.begin_scroll(sidebar_scroll_id, r, content);
+        // Limit both selection lookup and widget IDs to the rows that can reach the viewport.
+        auto visible = [&](const auto &cards, float top) {
+            const int first = std::max(0, static_cast<int>((off - top) / step));
+            const int last = std::max(first, static_cast<int>(std::ceil((off + r.h - top) / step)));
+            return std::views::enumerate(cards) | std::views::drop(first) | std::views::take(last - first);
+        };
+        const auto local_rows = visible(local_lists, y_local);
+        const auto online_rows = visible(playlists, y_online);
         int selected = -1;
         for (size_t k = 0; k < nav.size(); ++k) {
             // Today's mix, the radar and the new releases are reached from "For you"; listening stats pair with "Recently played".
@@ -673,24 +686,20 @@ namespace lyren {
             }
         }
         if (route.page == Page::local_playlist) {
-            for (size_t i = 0; i < local_lists.size(); ++i) {
-                if (same(local_lists[i], route.card)) {
+            for (const auto &[i, card] : local_rows) {
+                if (same(card, route.card)) {
                     selected = static_cast<int>(lists + i);
                 }
             }
         }
         if (show_online_lists && route.page == Page::playlist) {
-            for (size_t i = 0; i < playlists.size(); ++i) {
-                if (same(playlists[i], route.card)) {
+            for (const auto &[i, card] : online_rows) {
+                if (same(card, route.card)) {
                     selected = static_cast<int>(online_start + i);
                 }
             }
         }
 
-        const float online_block = show_online_lists ? (head_h + (playlists.empty() ? 36.f : step * static_cast<float>(playlists.size()))) : 0.f;
-        const float content = y_local + local_block + online_block + 8.f;
-        const ui::Id sidebar_scroll_id = ui::sub_id(ui.id("sidebar"), std::to_underlying(browser_.active()) ^ (std::hash<std::string_view>{}(browser_.active_key().instance) << 4));
-        const float off = ui.begin_scroll(sidebar_scroll_id, r, content);
         const Rect row0{r.x + 8, 0, r.w - 16, item_h};
 
         // One highlight glides to the selected entry and fades out in place when leaving sidebar routes.
@@ -742,7 +751,12 @@ namespace lyren {
                 if (locked) {
                     p.icon("lock", {row.right() - 20, row.y + (row.h - 12) * 0.5f, 12, 12}, t.faint().with_alpha(labels));
                 }
-                ui.label({tx, row.y, std::max(0.f, row.right() - tx - (locked ? 26.f : 8.f)), row.h}, label, t.style(type::body, color.with_alpha(labels), on ? text::medium : 0));
+                const Rect name{tx, row.y, std::max(0.f, row.right() - tx - (locked ? 26.f : 8.f)), row.h};
+                const auto style = t.style(type::body, color.with_alpha(labels), on ? text::medium : 0);
+                ui.label(name, label, style);
+                if (it.hovered) {
+                    ui.overflow_tip(id, name, label, style);
+                }
             } else if (it.hovered && !it.held) {
                 ui.tooltip(id, row, label);
             }
@@ -800,7 +814,32 @@ namespace lyren {
 
         heading_at(y_discover, false, lyren::tr("Discover"));
         heading_at(y_mine, true, lyren::tr("My music"));
-        heading_at(y_local, !local_lists.empty(), lyren::tr("Local playlists"));
+        heading_at(y_local, false, lyren::tr("Local playlists"));
+        const bool can_create = show_online_lists && signed_in() && provider().capabilities.playlist_edit;
+        const bool can_write = can_create && !library_.writing(browser_.active_key(), "") && shelf().account.has_value();
+        // A folded sidebar still offers all creation and import actions in one row.
+        if (labels < 0.5f) {
+            Fade fade(p, 1 - smooth01(labels * 2));
+            ui::Enabled reachable(ui, labels < 0.25f, 1.f);
+            const Rect add = ui::center({r.x, r.y + y_local - head_h - off, r.w, head_h}, 30, 30);
+            if (ui.icon_button(ui.id("playlist-actions"), add, "folder-plus", 16, false, lyren::tr("Playlists"))) {
+                std::vector<ui::MenuItem> menu;
+                menu.push_back({"folder-plus", std::string(lyren::tr("New local playlist")), [this, &ui] {
+                                    shell_.dialogs.edit_local_playlist(ui);
+                                }});
+                menu.push_back({"upload", std::string(lyren::tr("Import playlist")), [this, &ui] {
+                                    shell_.dialogs.import_playlist(ui);
+                                }});
+                if (can_write) {
+                    menu.push_back({"list-plus", std::string(lyren::tr("New playlist")), [this, &ui, source = browser_.active_key()] {
+                                        if (browser_.active_key() == source) {
+                                            shell_.dialogs.edit_playlist(ui);
+                                        }
+                                    }});
+                }
+                ui.open_menu(add.right() + 6, add.y, std::move(menu));
+            }
+        }
         const float action_a = smooth01((labels - 0.5f) / 0.5f);
         const float right_btn_x = r.x + metrics::sidebar_right_cx - 13;
         if (action_a > 0.01f) {
@@ -816,11 +855,11 @@ namespace lyren {
         }
         if (show_online_lists) {
             heading_at(y_online, !playlists.empty(), lyren::tr("Playlists"));
-            if (signed_in() && action_a > 0.01f && provider().capabilities.playlist_edit) {
+            if (can_create && action_a > 0.01f) {
                 Fade fade(p, action_a);
                 ui::Enabled reachable(ui, action_a > 0.5f, 1.f);
                 const float y = r.y + y_online - head_h - off;
-                ui::Enabled idle(ui, !library_.writing(browser_.active_key(), "") && shelf().account.has_value());
+                ui::Enabled idle(ui, can_write);
                 if (ui.icon_button(ui.id("new-playlist"), {right_btn_x, y + 10, 26, 26}, "plus", 14, false, lyren::tr("New playlist"))) {
                     shell_.dialogs.edit_playlist(ui);
                 }
@@ -832,9 +871,9 @@ namespace lyren {
             }
         }
         ui.push_id(ui.id("local-playlists"));
-        for (size_t i = 0; i < local_lists.size(); ++i) {
-            if (item(item_id(ui, local_lists[i]), lists + i, local_lists[i].title, {}, &local_lists[i], true)) {
-                browser_.open(local_lists[i]);
+        for (const auto &[i, card] : local_rows) {
+            if (item(item_id(ui, card), lists + i, card.title, {}, &card, true)) {
+                browser_.open(card);
             }
         }
         ui.pop_id();
@@ -843,9 +882,9 @@ namespace lyren {
         }
         if (show_online_lists) {
             ui.push_id(ui.id("playlists"));
-            for (size_t i = 0; i < playlists.size(); ++i) {
-                if (item(item_id(ui, playlists[i]), online_start + i, playlists[i].title, {}, &playlists[i], false)) {
-                    browser_.open(playlists[i]);
+            for (const auto &[i, card] : online_rows) {
+                if (item(item_id(ui, card), online_start + i, card.title, {}, &card, false)) {
+                    browser_.open(card);
                 }
             }
             ui.pop_id();

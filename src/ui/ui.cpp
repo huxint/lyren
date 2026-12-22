@@ -988,6 +988,12 @@ namespace lyren::ui {
         }
     }
 
+    void Ui::overflow_tip(Id id, Rect cell, std::string_view text, const TextStyle &style) {
+        if (hovering(cell) && !in_->left_down && p_->measure(text, style) > cell.w) {
+            tooltip(id, cell, text);
+        }
+    }
+
     void Ui::draw_tip() {
         if (!tip_asked_) {
             tip_ = {};
@@ -1017,24 +1023,32 @@ namespace lyren::ui {
         tip_seen_ = now;
         const Theme &t = *theme_;
         const TextStyle st = t.style(type::caption, t.text);
-        const float target_w = std::ceil(p_->measure(tip_shown_.text, st)) + 20, h = 28;
+        const float max_w = std::clamp(width - 16.f, 28.f, 440.f);
+        const float line_h = std::ceil(st.size * 1.45f);
+        const float target_w = std::min(max_w, std::ceil(p_->measure(tip_shown_.text, st)) + 20);
+        p_->wrap_lines_into(tip_lines_, tip_shown_.text, st.size, target_w - 20, st.features);
+        const size_t lines = std::min(tip_lines_.size(), 4uz);
+        const float h = std::max(28.f, line_h * static_cast<float>(lines) + 10.f);
         const Rect &a = tip_shown_.anchor;
         const bool below = a.bottom() + 8 + h <= height - 8;
         const float target_x = std::clamp(a.x + (a.w - target_w) / 2, 8.f, std::max(8.f, width - 8 - target_w));
         const float target_y = below ? a.bottom() + 8 : a.y - 8 - h;
         const float glide_ms = tip_was_shown_ ? 140.f : 0.f;
-        const float w = spring(id("tip-w"), target_w, glide_ms);
+        const float w = std::min(spring(id("tip-w"), target_w, glide_ms), max_w);
         const float x = std::clamp(spring(id("tip-x"), target_x, glide_ms), 8.f, std::max(8.f, width - 8 - w));
         const float y = spring(id("tip-y"), target_y, glide_ms) + (below ? -4.f : 4.f) * (1 - shown);
         tip_was_shown_ = true;
-        const Rect r{std::round(x), std::round(y), std::round(w), h};
+        const Rect r{std::round(x), std::clamp(std::round(y), 8.f, std::max(8.f, height - 8.f - h)), std::round(w), h};
         p_->set_alpha(shown);
         p_->shadow({r.x, r.y + 3, r.w, r.h}, t.radius_s(), 12, t.shadow.with_alpha(0.6f));
         p_->shadow({r.x, r.y + 1, r.w, r.h}, t.radius_s(), 4, t.shadow.with_alpha(0.35f));
         Color paper = t.elevated;
         paper.a = 1;
         p_->rect(r, paper, t.radius_s(), t.surface_edge(1.3f), 1);
-        label(r, tip_shown_.text, st, Align::center);
+        for (size_t i = 0; i < lines; ++i) {
+            const float top = r.y + (h - line_h * static_cast<float>(lines)) * 0.5f + line_h * static_cast<float>(i);
+            label({r.x + 10, top, r.w - 20, line_h}, tip_lines_[i], st, Align::center);
+        }
         p_->set_alpha(1);
     }
 

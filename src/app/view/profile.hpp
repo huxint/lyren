@@ -86,6 +86,7 @@ namespace lyren {
         int rail_follow_rows_ = -1;                         // hysteresis state for studio rail "Following" (-1 unset, 0 avatars, 1..4 rows)
         SharedSlot repeat_slot_;                            // shared-element flight for "On repeat" (rail <-> inline)
         float content_h_ = 0, header_h_ = 0, header_w_ = 0; // as last laid out
+        std::vector<std::string_view> signature_lines_;
         SourceKey playlists_source_{};
         bool playlists_dirty_ = true;
         std::vector<Card> own_made_, own_saved_, own_preview_;

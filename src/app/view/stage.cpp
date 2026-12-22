@@ -433,7 +433,11 @@ namespace lyren {
             const auto &shaped = p.shape(s, style);
             const float width = shaped.width * raster;
             const float asc = p.ascent(size), desc = p.descent(size);
-            p.push_clip({x - 1, y - asc - 2, w + 1, asc + desc + 4});
+            const Rect line_box{x - 1, y - asc - 2, w + 1, asc + desc + 4};
+            if (settled && width > limit && change >= 1 && ui.hovering(line_box)) {
+                ui.tooltip(ui.id(s), line_box, s);
+            }
+            p.push_clip(line_box);
             p.set_zoom(zoom, x, y);
             if (width > limit) {
                 const float soft = std::min(24.f, w * 0.35f) / zoom;

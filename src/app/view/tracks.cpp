@@ -801,29 +801,22 @@ namespace lyren {
                                                       : t.text_dim,
                                          track.entitlement == Entitlement::vip ? text::semibold : text::medium);
         const float badge_h = std::round(badge_style.size * 1.34f);
-        const float badge_w = !badge_text.empty() ? std::ceil(p.measure(badge_text, badge_style)) + 10 : 0.f;
+        const float badge_w = !badge_text.empty() ? std::ceil(p.measure(badge_text, badge_style)) + 1 : 0.f;
         const float badge_reserve = !badge_text.empty() && tw > badge_w + 36 ? badge_w + 7 : 0.f;
         const float lim = std::max(0.f, tw - badge_reserve);
         const float w = p.text(tx, b1, track.title, title, lim);
         float after_x = tx + w;
         if (!track.alias.empty() && after_x + 24 < tx + lim) {
-            const float rem = tx + lim - after_x;
-            const float open_w = p.measure(open_p, alias_style);
-            const float alias_w = p.measure(track.alias, alias_style);
             const float close_w = p.measure(close_p, alias_style);
-            float ax = after_x;
-            ax += p.text(ax, b1, open_p, alias_style, rem);
-            if (open_w + alias_w + close_w <= rem) {
-                ax += p.text(ax, b1, track.alias, alias_style);
-                ax += p.text(ax, b1, close_p, alias_style);
-            } else if (rem > open_w) {
-                ax += p.text(ax, b1, track.alias, alias_style, rem - open_w);
+            const float rem = tx + lim - after_x - p.measure(open_p, alias_style) - close_w;
+            if (rem >= alias_style.size) {
+                after_x += p.text(after_x, b1, open_p, alias_style);
+                after_x += p.text(after_x, b1, track.alias, alias_style, rem);
+                after_x += p.text(after_x, b1, close_p, alias_style);
             }
-            after_x = ax;
         }
         if (!badge_text.empty() && after_x + 7 + badge_w <= tx + tw + 0.5f) {
             const Rect badge{after_x + 7, std::round(mid_y - badge_h / 2), badge_w, badge_h};
-            p.rect(badge, vip_active ? t.accent.with_alpha(0.13f) : t.fill(unplayable ? 0.95f : 1.15f), std::min(4.f, t.radius_s() * 0.7f));
             ui.label(badge, badge_text, badge_style, Align::center);
         }
 
@@ -833,6 +826,13 @@ namespace lyren {
             sub_x += 15;
         }
         const float artist_lim = std::max(0.f, tx + tw - sub_x);
+        if (pointed && !dragging_) {
+            if (ui.input().y < r.y + r.h / 2) {
+                ui.overflow_tip(row_id, {tx, r.y, lim, r.h}, track.title, title);
+            } else {
+                ui.overflow_tip(artist_id, {sub_x, r.y, artist_lim, r.h}, track.artist, sub_style);
+            }
+        }
         const bool row_input = pointed || hot > 0.01f || !ui.input().actions.empty();
         bool artist_clickable = false;
         if (row_input && !picking && !ordering && !dragging_ && artist_lim > 4.f) {
@@ -881,6 +881,9 @@ namespace lyren {
                 Fade af(p, album_a);
                 const Rect alb_cell{c.album.x, c.album.y, std::max(0.f, std::min(c.album.right(), more_limit) - c.album.x), c.album.h};
                 const auto alb_st = t.style(type::label, t.text_dim.with_alpha(row_dim));
+                if (pointed && !dragging_) {
+                    ui.overflow_tip(album_id, alb_cell, track.album, alb_st);
+                }
                 if (row_input && !picking && !ordering && !dragging_ && album_a >= 0.5f && !track.album.empty() && !track.album_id.empty() && alb_cell.w > 8.f) {
                     const auto &shaped_album = p.shape(track.album, alb_st);
                     const float alb_w = std::min(shaped_album.width * alb_st.size, alb_cell.w);
