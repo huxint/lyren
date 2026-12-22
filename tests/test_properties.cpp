@@ -515,9 +515,9 @@ TEST_CASE("playback state machine invariants and post-edit prefetch rescheduling
     for (int step = 0; step < 120; ++step) {
         const int op = rng.range(0, 6);
         if (op == 0) {
-            pb.enqueue({make_track(Source::netease, 20 + step)});
+            pb.enqueue(make_track(Source::netease, 20 + step));
         } else if (op == 1) {
-            pb.play_next({make_track(Source::netease, 200 + step)});
+            pb.play_next(make_track(Source::netease, 200 + step));
         } else if (op == 2 && pb.queue().size() > 1) {
             const int from = rng.range(0, static_cast<int>(pb.queue().size()) - 1);
             const int to = rng.range(0, static_cast<int>(pb.queue().size()) - 1);
@@ -615,7 +615,7 @@ TEST_CASE("playback state machine invariants and post-edit prefetch rescheduling
     }
     REQUIRE(std::ranges::find(tone_svc.stream_requests, std::string("t2")) != tone_svc.stream_requests.end());
     tone_svc.stream_requests.clear();
-    tone_pb.play_next({make_track(Source::netease, 99)});
+    tone_pb.play_next(make_track(Source::netease, 99));
     CHECK(wait_for([&] {
         return std::ranges::find(tone_svc.stream_requests, std::string("t99")) != tone_svc.stream_requests.end();
     }));

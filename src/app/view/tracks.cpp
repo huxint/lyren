@@ -1010,11 +1010,11 @@ namespace lyren {
                 playback_.play(std::move(*songs), 0);
             });
             add("list-start", "Play next", [this, &ui, songs] {
-                playback_.play_next(*songs);
+                playback_.play_next(std::move(*songs));
                 ui.toast(std::string(lyren::tr("Added to play next")), "list-start");
             });
             add("list-plus", "Add to queue", [this, &ui, songs] {
-                playback_.enqueue(*songs);
+                playback_.enqueue(std::move(*songs));
                 ui.toast(std::string(lyren::tr("Added to queue")), "list-plus");
             });
             if (std::ranges::any_of(*songs, [](const Track &tr) {

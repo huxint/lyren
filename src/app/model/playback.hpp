@@ -3,6 +3,7 @@
 #include <inplace_vector>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -98,10 +99,9 @@ namespace lyren {
             return switch_dir_;
         }
         // Replaces the queue with list and plays its i-th song.
-        void play(const std::vector<Track> &list, int i);
-        void play(std::vector<Track> &&list, int i);
+        void play(std::vector<Track> list, int i);
         // The whole list: in order from the top, or shuffled from a song picked at random.
-        void play_all(const std::vector<Track> &list, bool shuffled);
+        void play_all(std::vector<Track> list, bool shuffled);
         // A radio's songs: skipping forward asks on_radio_skip for the next one instead of walking the queue.
         void play_radio(SourceKey source, const std::vector<Track> &songs, int i);
         bool radio() const {
@@ -116,10 +116,10 @@ namespace lyren {
         void play_now(Track track);
         // After the one playing.
         void play_next(Track track);
-        void play_next(std::span<const Track> tracks);
+        void play_next(std::vector<Track> tracks);
         // At the end of the queue.
         void enqueue(Track track);
-        void enqueue(std::span<const Track> tracks);
+        void enqueue(std::vector<Track> tracks);
         // Reorders one entry within the queue without interrupting playback.
         void move(int from, int to);
         // Undo owns the displaced queue, or just the removed song and its insertion point.
@@ -310,9 +310,11 @@ namespace lyren {
             bool gapless_queued = false;
         };
 
+        void insert_tracks(std::span<Track> tracks, bool next);
         void set_current(int i, bool replacing_queue = false, int dir = 1);
         Snapshot queue_state() const;
         void reset_shuffle(bool clear_failures = true);
+        void advance_shuffle();
         void stop_skip_run(std::string_view reason = {});
         void replace(std::vector<Track> list, int i, bool clear_failures = true);
         void start(double at = 0, bool play = true, int direction = 1);

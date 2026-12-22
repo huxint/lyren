@@ -424,6 +424,16 @@ namespace lyren {
         }
     }
 
+    void Playback::advance_shuffle() {
+        if (current_ >= 0 && !std::ranges::contains(failed_, current_)) {
+            if (shuffle_history_.size() >= 512) {
+                shuffle_history_.erase(shuffle_history_.begin(), shuffle_history_.begin() + 256);
+            }
+            shuffle_history_.push_back(current_);
+        }
+        shuffle_next_ = -1;
+    }
+
     void Playback::stop_skip_run(std::string_view reason) {
         if (failures_) {
             auto message = failures_ == 1 ? std::string(lyren::tr("Playback stopped")) : lyren::trf("Playback stopped after {} unavailable songs", failures_);
@@ -446,15 +456,7 @@ namespace lyren {
         start();
     }
 
-    void Playback::play(const std::vector<Track> &list, int i) {
-        if (i < 0 || i >= static_cast<int>(list.size())) {
-            return;
-        }
-        radio_ = false;
-        replace(list, i);
-    }
-
-    void Playback::play(std::vector<Track> &&list, int i) {
+    void Playback::play(std::vector<Track> list, int i) {
         if (i < 0 || i >= static_cast<int>(list.size())) {
             return;
         }
@@ -462,7 +464,7 @@ namespace lyren {
         replace(std::move(list), i);
     }
 
-    void Playback::play_all(const std::vector<Track> &list, bool shuffled) {
+    void Playback::play_all(std::vector<Track> list, bool shuffled) {
         if (list.empty()) {
             return;
         }
@@ -471,7 +473,8 @@ namespace lyren {
         } else if (mode_ == Mode::shuffle) {
             set_mode(Mode::list);
         }
-        play(list, shuffled ? static_cast<int>(random() % list.size()) : 0);
+        const int start = shuffled ? static_cast<int>(random() % list.size()) : 0;
+        play(std::move(list), start);
     }
 
     void Playback::play_radio(SourceKey source, const std::vector<Track> &songs, int i) {
@@ -512,27 +515,22 @@ namespace lyren {
         start();
     }
 
-    void Playback::play_next(Track track) {
-        play_next(std::span{&track, 1});
-    }
-
-    void Playback::play_next(std::span<const Track> tracks) {
+    void Playback::insert_tracks(std::span<Track> tracks, bool next) {
         if (tracks.empty()) {
             return;
         }
         reset_shuffle(false);
-        if (!current()) {
-            // Nothing is on: the first song becomes the current one, ready to play.
-            queue_.insert(queue_.begin(), tracks.begin(), tracks.end());
-            ++queue_version_;
+        const bool start_queue = !current();
+        const auto at = next ? queue_.begin() + (current_ + 1) : queue_.end();
+        queue_.insert_range(at, std::views::as_rvalue(tracks));
+        ++queue_version_;
+        if (start_queue) {
             set_current(0);
             halt();
             drop_lyrics();
             start_lyrics(*current());
         } else {
-            queue_.insert(queue_.begin() + (current_ + 1), tracks.begin(), tracks.end());
-            ++queue_version_;
-            if (mode_ == Mode::shuffle) {
+            if (next && mode_ == Mode::shuffle) {
                 shuffle_next_ = current_ + 1;
             }
             invalidate_gapless();
@@ -541,28 +539,20 @@ namespace lyren {
         touch();
     }
 
-    void Playback::enqueue(Track track) {
-        enqueue(std::span{&track, 1});
+    void Playback::play_next(Track track) {
+        insert_tracks({&track, 1}, true);
     }
 
-    void Playback::enqueue(std::span<const Track> tracks) {
-        if (tracks.empty()) {
-            return;
-        }
-        reset_shuffle(false);
-        const bool empty_before = !current();
-        queue_.insert(queue_.end(), tracks.begin(), tracks.end());
-        ++queue_version_;
-        if (empty_before) {
-            set_current(0);
-            halt();
-            drop_lyrics();
-            start_lyrics(*current());
-        } else {
-            invalidate_gapless();
-            schedule_prefetch();
-        }
-        touch();
+    void Playback::play_next(std::vector<Track> tracks) {
+        insert_tracks(tracks, true);
+    }
+
+    void Playback::enqueue(Track track) {
+        insert_tracks({&track, 1}, false);
+    }
+
+    void Playback::enqueue(std::vector<Track> tracks) {
+        insert_tracks(tracks, false);
     }
 
     void Playback::move(int from, int to) {
@@ -756,7 +746,7 @@ namespace lyren {
             return same(x, seed);
         });
         list.insert(list.begin(), std::move(seed));
-        play_all(list, false);
+        play_all(std::move(list), false);
         env_.notify(std::string(lyren::tr("Heartbeat mode mixes your favorites with similar songs")), "heart-pulse");
     }
 
@@ -1066,27 +1056,24 @@ namespace lyren {
         if (shuffle_next_ >= 0 && shuffle_next_ < n && (n == 1 || shuffle_next_ != current_) && !std::ranges::contains(failed_, shuffle_next_)) {
             return shuffle_next_;
         }
-        if (failed_.empty()) {
-            const bool exclude_cur = n > 1 && current_ >= 0 && current_ < n;
-            shuffle_next_ = n == 1 ? 0 : static_cast<int>(random() % static_cast<uint64_t>(exclude_cur ? n - 1 : n));
-            if (exclude_cur && shuffle_next_ >= current_) {
-                ++shuffle_next_;
+        // Draw a rank among playable songs and skip the holes. Only the short failure run and the current song can be excluded.
+        std::inplace_vector<int, max_failures + 1> excluded(std::from_range, failed_);
+        if (n > 1 && current_ >= 0 && !std::ranges::contains(excluded, current_)) {
+            excluded.push_back(current_);
+        }
+        const int available = n - static_cast<int>(excluded.size());
+        if (available <= 0) {
+            return shuffle_next_ = -1;
+        }
+        std::ranges::sort(excluded);
+        int next = static_cast<int>(random() % static_cast<uint64_t>(available));
+        for (int i : excluded) {
+            if (i > next) {
+                break;
             }
-            return shuffle_next_;
+            ++next;
         }
-        std::vector<int> candidates;
-        candidates.reserve(static_cast<size_t>(n));
-        for (int k = 0; k < n; ++k) {
-            if (k != current_ && !std::ranges::contains(failed_, k)) {
-                candidates.push_back(k);
-            }
-        }
-        if (candidates.empty()) {
-            shuffle_next_ = -1;
-            return -1;
-        }
-        shuffle_next_ = candidates[random() % candidates.size()];
-        return shuffle_next_;
+        return shuffle_next_ = next;
     }
 
     const Track *Playback::peek_next() {
@@ -1150,13 +1137,7 @@ namespace lyren {
             if (i < 0) {
                 return stop_skip_run();
             }
-            if (current_ >= 0 && !std::ranges::contains(failed_, current_)) {
-                if (shuffle_history_.size() >= 512) {
-                    shuffle_history_.erase(shuffle_history_.begin(), shuffle_history_.begin() + 256);
-                }
-                shuffle_history_.push_back(current_);
-            }
-            shuffle_next_ = -1;
+            advance_shuffle();
         } else if (mode_ == Mode::shuffle && delta < 0) {
             while (!shuffle_history_.empty()) {
                 const int prev = shuffle_history_.back();
@@ -1359,13 +1340,7 @@ namespace lyren {
         }
         report_listen(true);
         if (mode_ == Mode::shuffle) {
-            if (current_ >= 0 && !std::ranges::contains(failed_, current_)) {
-                if (shuffle_history_.size() >= 512) {
-                    shuffle_history_.erase(shuffle_history_.begin(), shuffle_history_.begin() + 256);
-                }
-                shuffle_history_.push_back(current_);
-            }
-            shuffle_next_ = -1;
+            advance_shuffle();
         }
         set_current(next_i);
         ++play_gen_;

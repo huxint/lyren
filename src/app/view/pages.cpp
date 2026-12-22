@@ -277,7 +277,7 @@ namespace lyren {
         if (LocalPlaylists::is_local_playlist(card)) {
             auto tracks = local_playlists_.tracks(card.id);
             if (!tracks.empty()) {
-                playback_.play_all(tracks, false);
+                playback_.play_all(std::move(tracks), false);
             } else {
                 env_.notify(std::string(lyren::tr("No songs here yet")), "music");
             }

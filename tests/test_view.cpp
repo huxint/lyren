@@ -2419,7 +2419,7 @@ TEST_CASE("appearance settings switch schemes by polarity and open interactive f
         scene.draw(1180, 760);
         const size_t full_bytes = scene.shell.images.bytes();
         REQUIRE(full_bytes >= (24u << 20));
-        scene.shell.playback.play_next(std::span{&queue[3], 1});
+        scene.shell.playback.play_next(queue[3]);
         CHECK(scene.shell.images.bytes() >= full_bytes + 512u * 512u * 4u);
         scene.draw(1180, 760);
         const size_t after_evict = scene.shell.images.bytes();

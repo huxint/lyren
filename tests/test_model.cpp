@@ -265,8 +265,7 @@ TEST_CASE("Playback queue enqueue, batch play_next, move, remove, keep_only_curr
 
     // Enqueue single and batch append to the end without disturbing the current track.
     playback.enqueue(make_track("d"));
-    const std::array extra{make_track("e"), make_track("f")};
-    playback.enqueue(extra);
+    playback.enqueue({make_track("e"), make_track("f")});
     REQUIRE(playback.queue().size() == 6);
     CHECK(playback.queue()[3].id == "d");
     CHECK(playback.queue()[4].id == "e");
@@ -274,8 +273,7 @@ TEST_CASE("Playback queue enqueue, batch play_next, move, remove, keep_only_curr
     CHECK(playback.index() == 1);
 
     // Batch play_next inserts in order right after current.
-    const std::array next_batch{make_track("n1"), make_track("n2")};
-    playback.play_next(next_batch);
+    playback.play_next({make_track("n1"), make_track("n2")});
     REQUIRE(playback.queue().size() == 8);
     CHECK(playback.queue()[1].id == "b");
     CHECK(playback.queue()[2].id == "n1");
