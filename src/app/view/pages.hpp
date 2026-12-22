@@ -51,7 +51,7 @@ namespace lyren {
         };
         CoverMorph resolve_cover_morph(ui::Ui &ui, Page page, ui::Rect cov, float dest_radius) const;
         void draw_detail_sticky_bar(ui::Ui &ui, ui::Rect r, ui::Rect frame, ui::Rect scroll_clip, float pinned, std::string_view art_url, bool round_art,
-                                    std::string_view placeholder, std::string_view title, const std::vector<Track> &tracks);
+                                    std::string_view placeholder, std::string_view title, TrackView tracks);
         void capture_grid_card(ui::Ui &ui, ui::Rect grid_r, ui::Id id, std::span<const Card> cards, int index, bool round);
         void open_captured_card(const Card &card);
         void open_grid_card(ui::Ui &ui, ui::Rect grid_r, ui::Id id, std::span<const Card> cards, int index, bool round, bool play = false);
@@ -66,7 +66,7 @@ namespace lyren {
         void local_page(ui::Ui &ui, ui::Rect r);
         void artist_page(ui::Ui &ui, ui::Rect r);
         void search_page(ui::Ui &ui, ui::Rect r);
-        void list_page(ui::Ui &ui, ui::Rect r, const std::vector<Track> &tracks, bool loading, std::string_view error, double since);
+        void list_page(ui::Ui &ui, ui::Rect r, const std::vector<Track> &tracks, bool loading, std::string_view error, double since, uint64_t version);
         // card_grid in its own scrolling view; near_end tells when the last rows are close.
         int grid_view(ui::Ui &ui, ui::Rect r, ui::Id id, const std::vector<Card> &cards, bool round, double since, bool more, bool &near_end, bool *play_clicked = nullptr);
         bool is_hero_active(Page page) const;
@@ -81,7 +81,7 @@ namespace lyren {
         void draw_bento_radar(ui::Ui &ui, ui::Rect r, std::string_view title, bool stacked);
         void draw_bento_releases(ui::Ui &ui, ui::Rect r, std::string_view title, std::span<const std::string_view> covers, bool stacked);
         // "Play all" and "Shuffle" from x; returns where the next button goes.
-        float play_buttons(ui::Ui &ui, float x, float y, const std::vector<Track> &tracks, float height = ui::control::large, float compact = 0.f);
+        float play_buttons(ui::Ui &ui, float x, float y, TrackView tracks, float height = ui::control::large, float compact = 0.f);
         float collection_button(ui::Ui &ui, float x, float y, float height, float compact);
         void categories_modal(ui::Ui &ui, ui::Rect r);
         static float special_hue(Page page);

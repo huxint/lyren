@@ -1281,6 +1281,86 @@ TEST_CASE("global shortcuts, keyboard list navigation, multi-select without play
     CHECK_FALSE(scene.ui.animating());
 }
 
+TEST_CASE("list filtering, keyboard selection and playback share the live display order") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene;
+    scene.service.features.daily.songs = []() -> Task<Result<std::vector<Track>>> {
+        std::vector<Track> songs;
+        for (int i = 0; i < 32; ++i) {
+            auto track = test::Service::song(i);
+            track.title = std::format("Song {:02}", 31 - i);
+            track.artist = i == 3 || i == 17 ? "Mira Chen" : "Other";
+            songs.push_back(std::move(track));
+        }
+        co_return songs;
+    };
+    scene.service.features.daily.dislike = [](std::string) -> Task<Result<std::optional<Track>>> {
+        co_return test::Service::song(3);
+    };
+    auto &browser = scene.shell.browser;
+    browser.open(Page::daily);
+    scene.draw();
+    const auto *first = scene.find("Song 31");
+    REQUIRE(first);
+    scene.click(*first);
+    scene.key(XKB_KEY_Page_Down);
+    CHECK(browser.selection().selected > 1);
+    scene.key(XKB_KEY_End);
+    CHECK(browser.selection().selected == 31);
+    CHECK(scene.find("Song 00"));
+    scene.key(XKB_KEY_Home);
+    CHECK(browser.selection().selected == 0);
+    scene.key(XKB_KEY_Down, wl::mod_shift);
+    scene.key(XKB_KEY_Down, wl::mod_shift);
+    CHECK(browser.selection().chosen.size() == 3);
+    scene.key(XKB_KEY_Up, wl::mod_shift);
+    CHECK(browser.selection().chosen.size() == 2);
+    scene.key(XKB_KEY_End, wl::mod_shift);
+    CHECK(browser.selection().chosen.size() == 32);
+    scene.key(XKB_KEY_Home, wl::mod_shift);
+    CHECK(browser.selection().chosen.size() == 1);
+    CHECK(browser.selection().contains(test::Service::song(0)));
+    scene.key(XKB_KEY_Escape);
+    const auto *title = scene.find("Title");
+    REQUIRE(title);
+    const auto sorted = scene.click(*title);
+    const auto filter = std::ranges::find_if(sorted, [](const auto &run) {
+        return run.icon && run.text == "search" && run.box.y > Scene::titlebar;
+    });
+    REQUIRE(filter != sorted.end());
+    scene.click(*filter);
+    const auto filtered = scene.type("  mIRA   sONG ");
+    CHECK(drew(filtered, "Song 14"));
+    CHECK(drew(filtered, "Song 28"));
+    CHECK_FALSE(drew(filtered, "Song 31"));
+    const auto narrow = scene.type("1");
+    CHECK(drew(narrow, "Song 14"));
+    CHECK_FALSE(drew(narrow, "Song 28"));
+    scene.key(XKB_KEY_BackSpace);
+    scene.key(XKB_KEY_Down);
+    const auto list = browser.route().list;
+    REQUIRE(list);
+    REQUIRE(browser.selection().selected >= 0);
+    CHECK(list->tracks.at(browser.selection().selected).title == "Song 14");
+    scene.key(XKB_KEY_Down);
+    REQUIRE(browser.selection().selected >= 0);
+    CHECK(list->tracks.at(browser.selection().selected).title == "Song 28");
+    const auto *play = scene.find("Play all");
+    REQUIRE(play);
+    scene.click(*play);
+    const auto &queue = scene.shell.playback.queue();
+    REQUIRE(queue.size() == 2);
+    CHECK(queue.front().title == "Song 14");
+    CHECK(queue.back().title == "Song 28");
+
+    // Same ID, same duration, same allocation. The replacement no longer satisfies the query.
+    browser.dislike_daily(list, list->tracks[3]);
+    scene.draw();
+    scene.key(XKB_KEY_a, wl::mod_ctrl);
+    CHECK(browser.selection().chosen.size() == 1);
+    CHECK(browser.selection().contains(list->tracks[17]));
+}
+
 TEST_CASE("queue panel reorders rows, trims to current, and restores cleared queue via Undo toast") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene({.queue = {test::Service::song(0), test::Service::song(1), test::Service::song(2)}, .current = 1});
@@ -3441,7 +3521,9 @@ TEST_CASE("desktop lyrics and tray menu fade out click-through on close") {
 
 TEST_CASE("list and artist headers adapt without clipping actions and fold overflow into More") {
     test::Scene scene({.queue = {test::Service::song(0), test::Service::song(1)}, .current = 0});
-    scene.service.features.heartbeat = [](std::string, std::string) -> Task<Result<std::vector<Track>>> {
+    std::string seed;
+    scene.service.features.heartbeat = [&](std::string id, std::string) -> Task<Result<std::vector<Track>>> {
+        seed = std::move(id);
         co_return std::vector<Track>{test::Service::song(0)};
     };
     scene.service.features.recent_plays = []() -> Task<Result<std::vector<Track>>> {
@@ -3457,6 +3539,16 @@ TEST_CASE("list and artist headers adapt without clipping actions and fold overf
     scene.draw(1180, 760);
     const auto wide = scene.draw(1180, 760);
     CHECK(drew(wide, "Heartbeat"));
+    const auto *title = scene.find("Title");
+    REQUIRE(title);
+    scene.click(*title);
+    const auto *song = scene.find("Paper Planes Over the Harbour at Dawn");
+    REQUIRE(song);
+    scene.click(*song);
+    const auto *heartbeat = scene.find("Heartbeat");
+    REQUIRE(heartbeat);
+    scene.click(*heartbeat);
+    CHECK(seed == test::Service::song(2).id);
 
     scene.shell.panel.show(SidePanel::Kind::queue);
     scene.draw(940, 760);

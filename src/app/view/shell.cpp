@@ -586,9 +586,12 @@ namespace lyren {
                 std::array<std::string_view, 5> keys;
                 std::string_view label;
             };
-            static constexpr std::array<FixedEntry, 4> fixed_nav{{
+            static constexpr std::array<FixedEntry, 7> fixed_nav{{
                 {{"Alt", "+", "←", "/", "→"}, "Back / Forward"},
-                {{"Enter"}, "Play selected song"},
+                {{"Enter"}, "Play selected"},
+                {{"Shift", "+", "↑", "/", "↓"}, "Extend selection"},
+                {{"Home", "/", "End"}, "First / last song"},
+                {{"PgUp", "/", "PgDn"}, "Previous / next page"},
                 {{"Ctrl", "+", "A"}, "Select all songs"},
                 {{"Esc"}, "Close / Cancel"},
             }};
@@ -797,12 +800,12 @@ namespace lyren {
         }
         for (auto key = pressed.begin(); key != pressed.end();) {
             const uint32_t mods = key->mods & (wl::mod_ctrl | wl::mod_alt | wl::mod_shift | wl::mod_super);
-            const bool plain = !(mods & (wl::mod_ctrl | wl::mod_alt | wl::mod_super));
-            const bool no_input = !ui.focus && !ui.menu_open();
             const bool escape = key->keysym == XKB_KEY_Escape && mods == 0 && !ui.menu_open();
-            const bool up_key = key->keysym == XKB_KEY_Up || key->keysym == XKB_KEY_KP_Up;
-            const bool down_key = key->keysym == XKB_KEY_Down || key->keysym == XKB_KEY_KP_Down;
-            const bool enter_key = key->keysym == XKB_KEY_Return || key->keysym == XKB_KEY_KP_Enter;
+            if (!ui.focus && !ui.menu_open() && !stage.open() && tracks.handle_key(ui, *key)) {
+                key = pressed.erase(key);
+                ui.redraw();
+                continue;
+            }
             auto match = [&](ShortcutAction a) -> bool {
                 return !ui.menu_open() && shortcuts.matches(a, *key, ui.focus != 0);
             };
@@ -821,16 +824,10 @@ namespace lyren {
                 tracks.clear_filter();
             } else if (escape && browser.selection().selected >= 0) {
                 browser.selection().selected = -1;
-            } else if (mods == wl::mod_ctrl && (key->keysym == XKB_KEY_a || key->keysym == XKB_KEY_A) && tracks.has_list() && no_input && !stage.open()) {
-                tracks.select_all();
             } else if (mods == wl::mod_alt && key->keysym == XKB_KEY_Left) {
                 back();
             } else if (mods == wl::mod_alt && key->keysym == XKB_KEY_Right) {
                 forward();
-            } else if (mods == 0 && no_input && enter_key && !key->repeat && !stage.open() && tracks.has_selected()) {
-                tracks.play_selected();
-            } else if (plain && no_input && (up_key || down_key) && !stage.open() && tracks.has_selected()) {
-                tracks.move_selection(ui, up_key ? -1 : 1);
             } else if (match(ShortcutAction::fullscreen)) {
                 stage.toggle_fullscreen();
             } else if (!stage.open() && match(ShortcutAction::search)) {

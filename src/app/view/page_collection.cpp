@@ -34,17 +34,17 @@ namespace lyren {
         const float bar_top_rel = hero_bottom_rel + 22.f;
         const float content_top_rel = bar_top_rel + 38.f + 10.f;
 
-        const std::vector<Track> &songs = a.songs.tracks;
         Listing &res = a.tab == 0 ? a.songs : a.tab == 1 ? a.albums : a.intro;
         const bool is_empty = a.tab == 2 ? a.sections.empty() : res.size() == 0;
         const ui::Id page_scroll = scroll_id(ui, "artist");
         const ui::Id songs_id = scroll_id(ui, "artist-songs");
         const ui::Id albums_id = scroll_id(ui, "artist-albums");
+        const auto songs = a.tab == 0 ? shell_.tracks.prepare(songs_id, a.songs.tracks, a.songs_gen) : TrackView(a.songs.tracks);
 
         float tab_body_h = 0.f;
         if (!is_empty) {
             if (a.tab == 0) {
-                const size_t shown_n = shell_.tracks.prepare_count(songs_id, songs);
+                const size_t shown_n = songs.size();
                 tab_body_h = 42.f + (shown_n > 0 ? static_cast<float>(shown_n) * 56.f + 16.f : 188.f);
             } else if (a.tab == 1) {
                 const CardGrid g(ui, albums_id, frame.w);
@@ -184,7 +184,8 @@ namespace lyren {
                                 .list_top_rel = content_top_rel,
                                 .sticky_top = pinned > 0.01f ? sticky_bar_h : 0.f,
                             };
-                            near_end = shell_.tracks.list(ui, {content.x, content.y, content.w, tab_body_h}, songs_id, songs, since, &host);
+                            const auto rows = shell_.tracks.prepare(songs_id, a.songs.tracks, a.songs_gen);
+                            near_end = shell_.tracks.list(ui, {content.x, content.y, content.w, tab_body_h}, songs_id, rows, since, &host);
                             break;
                         }
                         case 1: {
@@ -369,7 +370,8 @@ namespace lyren {
             ui.label(ui::cut_bottom(content, 32).inset(12, 0), lyren::tr(shown.error), t.style(type::caption, t.danger));
         }
         if (tab == 0) {
-            if (shell_.tracks.list(ui, content, scroll, shown.tracks, since)) {
+            const auto rows = shell_.tracks.prepare(scroll, shown.tracks, browser_.search_serial());
+            if (shell_.tracks.list(ui, content, scroll, rows, since)) {
                 browser_.load_results(0);
             }
             return;
@@ -388,7 +390,7 @@ namespace lyren {
         }
     }
 
-    void Pages::list_page(ui::Ui &ui, Rect r, const std::vector<Track> &tracks, bool loading, std::string_view list_error, double since) {
+    void Pages::list_page(ui::Ui &ui, Rect r, const std::vector<Track> &tracks, bool loading, std::string_view list_error, double since, uint64_t version) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const Card &c = browser_.route().card;
@@ -625,6 +627,7 @@ namespace lyren {
             }
         }
         const ui::Id tracks_scroll = scroll_id(ui, "tracks");
+        const auto rows = shell_.tracks.prepare(tracks_scroll, tracks, version);
         const float hero_bottom_rel = std::max(28.f + lay.art_d, (lay.action_y - r.y) + lay.btn_h + (has_recent_tabs ? std::round((lay.btn_h + 10.f) * rw_y) : 0.f));
         const float body_top_rel = hero_bottom_rel + 24.f;
         const float err_banner_h = (!tracks.empty() && !list_error.empty()) ? 40.f : 0.f;
@@ -637,7 +640,7 @@ namespace lyren {
         size_t sticky_mark = 0, sticky_end = 0;
         if (sticky_detail) {
             if (!tracks.empty()) {
-                const size_t shown_n = shell_.tracks.prepare_count(tracks_scroll, tracks);
+                const size_t shown_n = rows.size();
                 tracks_h = 42.f + (shown_n > 0 ? static_cast<float>(shown_n) * 56.f + 16.f : 188.f);
                 total_h = std::max(r.h, body_top_rel + err_banner_h + tracks_h);
             }
@@ -646,7 +649,7 @@ namespace lyren {
             pinned = !tracks.empty() ? smooth01((off - (hero_bottom_rel - 44.f)) / 44.f) : 0.f;
             sticky_mark = p.mark();
             const std::string_view sticky_art = (!detail_art.empty() && !next_art_ready && !detail_.list_art_prev.empty()) ? std::string_view(detail_.list_art_prev) : detail_art;
-            draw_detail_sticky_bar(ui, r, frame, scroll_clip, pinned, sticky_art, false, detail_placeholder, display_title, tracks);
+            draw_detail_sticky_bar(ui, r, frame, scroll_clip, pinned, sticky_art, false, detail_placeholder, display_title, rows);
             sticky_end = p.mark();
         }
 
@@ -916,7 +919,7 @@ namespace lyren {
                 const float ay = action_y + (1.f - morph.act_in) * 6.f;
                 // Action row: Play all + Shuffle, page-specific controls, and automatic overflow into the More menu when tight.
                 const float gap = std::lerp(10.f, 8.f, lay.ck);
-                float ax = play_buttons(ui, lay.action_x, ay, tracks, lay.btn_h, lay.ck);
+                float ax = play_buttons(ui, lay.action_x, ay, rows, lay.btn_h, lay.ck);
                 if (album_collect) {
                     ax += collection_button(ui, ax, ay, lay.btn_h, lay.ck) + gap;
                 }
@@ -1185,9 +1188,9 @@ namespace lyren {
                         .list_top_rel = body_top_rel + err_banner_h,
                         .sticky_top = pinned > 0.01f ? sticky_bar_h : 0.f,
                     };
-                    shell_.tracks.list(ui, {body.x, body.y, body.w, tracks_h}, tracks_scroll, tracks, row_since, &host);
+                    shell_.tracks.list(ui, {body.x, body.y, body.w, tracks_h}, tracks_scroll, rows, row_since, &host);
                 } else {
-                    shell_.tracks.list(ui, body, tracks_scroll, tracks, row_since);
+                    shell_.tracks.list(ui, body, tracks_scroll, rows, row_since);
                 }
             }
         }

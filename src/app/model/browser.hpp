@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <memory>
@@ -56,8 +57,21 @@ namespace lyren {
         bool empty() const {
             return size() == 0;
         }
+        int source_index(size_t row) const {
+            return static_cast<int>(order ? (*order)[row] : row);
+        }
+        int row(int index) const {
+            if (index < 0 || static_cast<size_t>(index) >= source.size()) {
+                return -1;
+            }
+            if (!order) {
+                return index;
+            }
+            const auto it = std::ranges::find(*order, static_cast<uint32_t>(index));
+            return it == order->end() ? -1 : static_cast<int>(it - order->begin());
+        }
         const Track &operator[](size_t i) const {
-            return source[order ? (*order)[i] : i];
+            return source[source_index(i)];
         }
         auto rows() const {
             return std::views::iota(size_t{0}, size()) | std::views::transform([view = *this](size_t i) -> const Track & {
@@ -78,6 +92,7 @@ namespace lyren {
         // Songs behind a page, loaded when it is entered.
         struct TrackList : Fetch {
             std::vector<Track> tracks;
+            uint64_t version = 0;
             AlbumInfo album;                             // album pages: the details; the tracks are above
             std::shared_ptr<PlaylistInfo> playlist;      // playlist pages: the details; the tracks are above
             std::optional<DailySlot> daily_slot;         // day-cycle stamp (00:00 / 06:00) for daily mix rollover
@@ -121,7 +136,7 @@ namespace lyren {
         };
         // Rows picked in the track list on show, to act on together.
         struct Selection {
-            int selected = -1, anchor = -1;
+            int selected = -1, anchor = -1; // source indices, independent of the current filter and sort
             bool choosing = false;
             const std::vector<Track> *list = nullptr;
             StringHashSet chosen;

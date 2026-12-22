@@ -992,6 +992,7 @@ namespace lyren {
                 list->daily_slot = daily_slot_;
             }
             list->tracks = std::move(*r);
+            ++list->version;
             if (selection_.list == &list->tracks && !same_tracks) {
                 if (quiet) {
                     auto it = selected_id.empty() ? list->tracks.end() : std::ranges::find(list->tracks, selected_id, &Track::id);
@@ -1144,6 +1145,7 @@ namespace lyren {
         }
         const auto at = static_cast<size_t>(it - list->tracks.begin());
         list->tracks.erase(it);
+        ++list->version;
         if (selection_.list == &list->tracks) {
             reset_selection();
         }
@@ -1156,11 +1158,13 @@ namespace lyren {
             if (!r) {
                 if (same_list) {
                     list->tracks.insert(pos, std::move(track));
+                    ++list->version;
                 }
                 co_return self->env_.notify(lyren::trf("Could not mark as not interested: {}", r.error()), "triangle-alert", true);
             }
             if (same_list && *r) {
                 list->tracks.insert(pos, std::move(**r));
+                ++list->version;
             }
             self->env_.notify(std::string(lyren::tr("You will hear fewer songs like this")), "thumbs-down");
         }(this, std::move(list), std::move(track), at, list_gen, account_gen));
@@ -1194,6 +1198,7 @@ namespace lyren {
             std::erase_if(list->tracks, [&](const Track &t) {
                 return removed_ids.contains(t.id);
             });
+            ++list->version;
             if ((selection_tag != 0 && self->selection_.revision == selection_tag) || self->selection_.list == &list->tracks) {
                 self->reset_selection();
             }
@@ -1241,6 +1246,7 @@ namespace lyren {
         } else {
             std::rotate(first + to, first + from, first + from + 1);
         }
+        ++list->version;
         selection_.selected = to;
         list->saving_order = true;
         env_.redraw();
@@ -1272,6 +1278,7 @@ namespace lyren {
             return same(a, b) && a.type == b.type;
         });
         list->tracks = std::move(*fresh);
+        ++list->version;
         list->succeed(env_.now(), false);
         if (route_.list == list) {
             auto it = std::ranges::find(list->tracks, order[static_cast<size_t>(selected)].id, &Track::id);
@@ -1310,13 +1317,14 @@ namespace lyren {
         }
         auto &s = selection_;
         ++s.revision;
-        if (!s.choosing && s.selected >= 0 && s.selected < static_cast<int>(tracks.size())) {
-            s.chosen.insert(key(tracks[static_cast<size_t>(s.selected)]));
+        if (!s.choosing && tracks.row(s.selected) >= 0) {
+            s.chosen.insert(key(tracks.source[s.selected]));
             s.anchor = s.selected;
         }
         s.choosing = true;
-        if (range && s.anchor >= 0) {
-            for (int at = std::min(i, s.anchor); at <= std::max(i, s.anchor) && at < static_cast<int>(tracks.size()); ++at) {
+        const int anchor = range ? tracks.row(s.anchor) : -1;
+        if (anchor >= 0) {
+            for (int at = std::min(i, anchor); at <= std::max(i, anchor); ++at) {
                 s.chosen.insert(key(tracks[static_cast<size_t>(at)]));
             }
         } else {
@@ -1324,9 +1332,9 @@ namespace lyren {
             if (!s.chosen.erase(id)) {
                 s.chosen.insert(std::move(id));
             }
-            s.anchor = i;
+            s.anchor = tracks.source_index(i);
         }
-        s.selected = i;
+        s.selected = tracks.source_index(i);
         env_.redraw();
     }
 
@@ -1370,10 +1378,14 @@ namespace lyren {
                     tracks.erase(it);
                     changed = true;
                 }
-                if (changed && list->playlist) {
+                if (!changed) {
+                    break;
+                }
+                ++list->version;
+                if (list->playlist) {
                     list->playlist->count = static_cast<int>(tracks.size());
                 }
-                if (changed && selection_.list == &tracks) {
+                if (selection_.list == &tracks) {
                     reset_selection();
                 }
                 break;
@@ -1571,6 +1583,7 @@ namespace lyren {
                 }
                 ++list->gen;
                 list->tracks = fresh;
+                ++list->version;
                 if (list->playlist) {
                     list->playlist->count = static_cast<int>(fresh.size());
                 }

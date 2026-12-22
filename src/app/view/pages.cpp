@@ -14,7 +14,7 @@ namespace lyren {
 
     using namespace pages_detail;
 
-    float Pages::play_buttons(ui::Ui &ui, float x, float y, const std::vector<Track> &tracks, float height, float compact) {
+    float Pages::play_buttons(ui::Ui &ui, float x, float y, TrackView tracks, float height, float compact) {
         const float ck = std::clamp(compact, 0.f, 1.f);
         const auto play_label = lyren::tr("Play all");
         const auto shuffle_label = lyren::tr("Shuffle");
@@ -24,11 +24,11 @@ namespace lyren {
         const float gap = std::lerp(10.f, 8.f, ck);
         ui::Enabled possible(ui, !tracks.empty());
         if (ui.button(ui.id("play-all"), {x, y, play_w, height}, play_label, ui::ButtonKind::primary, "play-fill")) {
-            playback_.play_all(tracks, false);
+            playback_.play_all(tracks.copy(), false);
         }
         x += play_w + gap;
         if (morph_button(ui, ui.id("shuffle-all"), {x, y, shuffle_w, height}, shuffle_label, ui::ButtonKind::secondary, "shuffle", ck, shuffle_full)) {
-            playback_.play_all(tracks, true);
+            playback_.play_all(tracks.copy(), true);
         }
         return x + shuffle_w + gap;
     }
@@ -192,7 +192,7 @@ namespace lyren {
     }
 
     void Pages::draw_detail_sticky_bar(ui::Ui &ui, Rect r, Rect frame, Rect scroll_clip, float pinned, std::string_view art_url, bool round_art, std::string_view placeholder,
-                                       std::string_view title, const std::vector<Track> &tracks) {
+                                       std::string_view title, TrackView tracks) {
         if (pinned <= 0.01f) {
             return;
         }
@@ -212,7 +212,7 @@ namespace lyren {
                 const Rect play_r{right - 30.f, r.y + (sticky_bar_h - 30.f) * 0.5f + dy, 30.f, 30.f};
                 const ui::Id play_id = ui.id("sticky-play");
                 if (play_morph_button(ui, play_id, play_r, false, 13.f, true)) {
-                    playback_.play_all(tracks, false);
+                    playback_.play_all(tracks.copy(), false);
                 }
                 if (ui.hovering(play_r) && !ui.input().left_down) {
                     ui.tooltip(play_id, play_r, lyren::tr("Play all"));
@@ -408,28 +408,28 @@ namespace lyren {
                     route.card = std::move(*fresh);
                 }
             }
-            return list_page(ui, r, local_st_.pl_tracks, false, "", browser_.entered);
+            return list_page(ui, r, local_st_.pl_tracks, false, "", browser_.entered, serial);
         }
         if (route.page == Page::pinned) {
-            return list_page(ui, r, pins_.tracks(), false, "", browser_.entered);
+            return list_page(ui, r, pins_.tracks(), false, "", browser_.entered, env_.store ? env_.store->pins_serial() : 0);
         }
         // What played on this device is at hand; cloud recent plays live on the platform shelf.
         if (route.page == Page::recent) {
             if (shelf().recent_tab == 0 || !signed_in()) {
                 const auto &played = playback_.history(browser_.active(), browser_.active_key().instance);
-                return list_page(ui, r, played, false, "", std::max(browser_.entered, browser_.tab_since));
+                return list_page(ui, r, played, false, "", std::max(browser_.entered, browser_.tab_since), playback_.recent_version());
             }
             const auto &recent = shelf().recent_plays;
-            return list_page(ui, r, recent.tracks, recent.loading, recent.error, std::max(recent.since, browser_.tab_since));
+            return list_page(ui, r, recent.tracks, recent.loading, recent.error, std::max(recent.since, browser_.tab_since), recent.version);
         }
         // No list yet: the account is still loading, or the page waits for a login.
         if (!route.list) {
             static const std::vector<Track> none;
             const std::string_view failed = route.page == Page::liked ? shelf().error : std::string_view{};
-            return list_page(ui, r, none, failed.empty(), failed, browser_.tab_since);
+            return list_page(ui, r, none, failed.empty(), failed, browser_.tab_since, 0);
         }
         Browser::TrackList &list = *route.list;
-        list_page(ui, r, list.tracks, list.loading, list.error, std::max(list.since, browser_.tab_since));
+        list_page(ui, r, list.tracks, list.loading, list.error, std::max(list.since, browser_.tab_since), list.version);
     }
 
     void Pages::categories_modal(ui::Ui &ui, Rect r) {

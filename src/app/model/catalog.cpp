@@ -324,6 +324,7 @@ namespace lyren {
                 r->resize(200);
             }
             recent.tracks = std::move(*r);
+            ++recent.version;
             env_.prefetch(recent.tracks);
         } else {
             recent.fail(r.error(), env_.now(), background);
@@ -356,6 +357,7 @@ namespace lyren {
                 return same(x, track);
             });
             recent.tracks.insert(recent.tracks.begin(), track);
+            ++recent.version;
             if (recent.tracks.size() > 200) {
                 recent.tracks.pop_back();
             }

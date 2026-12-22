@@ -25,9 +25,10 @@ namespace lyren {
         void begin_frame() {
             active_tracks_.reset();
         }
-        size_t prepare_count(ui::Id id, const std::vector<Track> &tracks);
+        // Header actions, scroll extents and rows all use the same ordering.
+        TrackView prepare(ui::Id id, const std::vector<Track> &tracks, uint64_t version);
         // since: when the list appeared, for the staggered entrance. Returns true when the last rows are visible.
-        bool list(ui::Ui &ui, ui::Rect r, ui::Id id, const std::vector<Track> &tracks, double since, const ScrollHost *host = nullptr);
+        bool list(ui::Ui &ui, ui::Rect r, ui::Id id, TrackView shown, double since, const ScrollHost *host = nullptr);
         // What can be done with the i-th song, or with the picked ones when it is among them.
         void menu(ui::Ui &ui, float x, float y, TrackView tracks, int i, bool in_queue = false);
 
@@ -35,9 +36,7 @@ namespace lyren {
         bool has_list() const {
             return active_tracks_ && browser_.route().serial == view_route_serial_ && !active_tracks_->empty();
         }
-        bool has_selected() const;
-        void move_selection(ui::Ui &ui, int delta);
-        bool play_selected();
+        bool handle_key(ui::Ui &ui, const wl::KeyEvent &key);
         void select_all();
         bool filtering() const {
             return filter_open_ || !filter_.empty();
@@ -56,8 +55,15 @@ namespace lyren {
             duration
         };
 
-        void sync_view(ui::Id id, const std::vector<Track> &tracks);
-        TrackView displayed_tracks(const std::vector<Track> &tracks);
+        struct Order {
+            const Track *data = nullptr;
+            size_t count = 0;
+            uint64_t version = 0;
+            SortKey sort{};
+            bool descending = false;
+            Language language{};
+            bool operator==(const Order &) const = default;
+        };
         void remove_from_local_playlist(ui::Ui &ui, std::string id, std::span<const Track> targets, bool single);
         void row(ui::Ui &ui, ui::Rect r, ui::Id row_key, TrackView tracks, int i, int display_i, std::optional<Track> &toggled_like, std::move_only_function<void()> &deferred_nav,
                  bool draggable, float album_k);
@@ -71,20 +77,12 @@ namespace lyren {
         double sort_since_ = -10;
         bool filter_open_ = false, filter_focus_ = false, filter_had_focus_ = false;
         std::string filter_;
-        std::string prev_filter_;
 
         std::vector<uint32_t> view_order_;
         std::string cached_filter_;
-        SortKey cached_sort_ = SortKey::none;
-        bool cached_desc_ = false;
-        uint64_t cached_fingerprint_ = 0;
-        size_t cached_count_ = 0;
-        const Track *cached_data_ = nullptr;
+        Order cached_order_;
 
-        uint64_t chosen_all_rev_ = 0;
-        size_t chosen_all_count_ = 0;
-        const Track *chosen_all_data_ = nullptr;
-        size_t chosen_all_size_ = 0;
+        uint64_t chosen_all_rev_ = 0, range_rev_ = 0;
         bool chosen_all_ = false;
 
         int playing_selection_ = -1; // single-selected row that was active on the last frame

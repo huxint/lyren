@@ -32,6 +32,7 @@ namespace lyren {
         };
         struct RecentPlays : Fetch {
             std::vector<Track> tracks;
+            uint64_t version = 0;
             std::vector<Track> pending_plays;
             bool pending_settled = false;
         };

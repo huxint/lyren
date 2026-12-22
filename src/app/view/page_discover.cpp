@@ -387,8 +387,10 @@ namespace lyren {
         // narrow) cleanly aligned beside them.
         const float bar_y = tab_bar.bottom() + 14;
         float filter_x = body.x;
+        const auto songs_id = ui.id("release-songs");
         if (tab == 0) {
-            filter_x = play_buttons(ui, body.x, bar_y, res.tracks, control::medium, ui.spring(ui.id("rel-compact"), body.w < 540 ? 1.f : 0.f, 240.f)) + 6;
+            const auto songs = shell_.tracks.prepare(songs_id, res.tracks, lib.release_gen[0]);
+            filter_x = play_buttons(ui, body.x, bar_y, songs, control::medium, ui.spring(ui.id("rel-compact"), body.w < 540 ? 1.f : 0.f, 240.f)) + 6;
         }
         const auto &categories = provider().release_categories[tab];
         float chips_w = 0;
@@ -436,7 +438,8 @@ namespace lyren {
             return empty(ui, content, tab ? "disc-album" : "music", lyren::tr(tab ? "No albums found" : "No songs here yet"));
         }
         if (tab == 0) {
-            shell_.tracks.list(ui, content, ui.id("release-songs"), res.tracks, std::max({browser_.entered, browser_.tab_since, res.since}));
+            const auto songs = shell_.tracks.prepare(songs_id, res.tracks, lib.release_gen[0]);
+            shell_.tracks.list(ui, content, songs_id, songs, std::max({browser_.entered, browser_.tab_since, res.since}));
         } else {
             bool near_end = false, play = false;
             if (int i = grid_view(ui, content, ui.id("release-albums"), res.cards, false, std::max({browser_.entered, browser_.tab_since, res.since}), res.more(), near_end, &play);
@@ -645,8 +648,10 @@ namespace lyren {
                 return empty(ui, content, "music", lyren::tr("No audio files found"), lyren::tr("Supported formats: MP3, FLAC, OGG, Opus, M4A, WAV"));
             }
             const Rect bar = ui::cut_top(content, control::medium + 10);
-            play_buttons(ui, bar.x + 12, bar.y + 2, tracks, control::medium, local_ck);
-            shell_.tracks.list(ui, content, ui::sub_id(scroll_id(ui, "local-songs"), 0), tracks, since);
+            const auto id = scroll_id(ui, "local-songs");
+            const auto songs = shell_.tracks.prepare(id, tracks, local_->serial());
+            play_buttons(ui, bar.x + 12, bar.y + 2, songs, control::medium, local_ck);
+            shell_.tracks.list(ui, content, id, songs, since);
             return;
         }
         const auto &cards = local_st_.tab == 1 ? albums : artists;
