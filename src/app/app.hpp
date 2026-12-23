@@ -16,6 +16,7 @@
 #include "qishui/qishui.hpp"
 #include "kugou/kugou.hpp"
 #include "bodian/bodian.hpp"
+#include "bili/bili.hpp"
 #include "local/local.hpp"
 #include "subsonic/subsonic.hpp"
 #include "net/http.hpp"
@@ -155,6 +156,7 @@ namespace lyren {
         qishui::Qishui qishui_;
         kugou::Kugou kugou_;
         bodian::Bodian bodian_;
+        bili::Bilibili bili_;
         local::LocalProvider local_;
         std::vector<std::unique_ptr<subsonic::Subsonic>> subsonic_providers_;
         std::vector<std::unique_ptr<subsonic::Subsonic>> retired_subsonic_;

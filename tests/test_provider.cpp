@@ -78,7 +78,7 @@ TEST_CASE("saved state view serializes queue and recent spans identically to own
 }
 
 TEST_CASE("saved state rejects unregistered platforms and modes") {
-    for (std::string_view text : {R"({"source":7})", R"({"queue":[{"source":7,"id":"1"}]})", R"({"recent":[{"source":7,"id":"1"}]})"}) {
+    for (std::string_view text : {R"({"source":8})", R"({"queue":[{"source":8,"id":"1"}]})", R"({"recent":[{"source":8,"id":"1"}]})"}) {
         CAPTURE(text);
         const auto state = parse_state(text);
         REQUIRE_FALSE(state);

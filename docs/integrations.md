@@ -142,6 +142,22 @@ Lyren 支持同时接入多个兼容 Subsonic 1.16.1 / OpenSubsonic 协议的自
 - 汽水音乐个人主页读取 `/luna/pc/me` 获取简介、关注/粉丝数与会员状态，他人公开歌单读取 `/luna/pc/user/playlist`；评论携带作者 ID 以打开主页。
 - 波点音乐通过 `ucenter/users/pub/{uid}` 读取个人与他人的公开资料，通过 `service/playlist/fond` 与 `service/playlist/userCreate` 读取他人公开歌单；评论携带作者 ID 以打开主页。
 
+
+## 哔哩哔哩
+
+哔哩哔哩按视频音频接入, 不提供收藏夹、稍后再看和喜欢. 一首可播条目是 `bvid:cid`. 多 P 视频作为专辑打开, UP 主作为歌手, UP 合集作为歌单.
+
+| 能力 | 说明 |
+|---|---|
+| 搜索 | 全站视频与 UP 主, 分页使用接口页码 |
+| 发现 | 版权音乐榜最新一期, 音乐区热门 |
+| 播放 | WBI 签名的 DASH 音频, 优先 FLAC / 杜比 / AAC. 没有音频轨时回退 html5 MP4. 取流和 `hdslb.com` 封面带 `Referer` |
+| 账号 | 网页扫码登录, Cookie 加密保存. 匿名请求先取 buvid |
+| 评论 | 视频评论的热门 / 最新、回复、点赞和发表. 发表需要 `SESSDATA` 与 `bili_jct`. 不删除评论 |
+| 歌词 | 不使用 CC 字幕. 优先通过 LRCLIB 获取同步歌词, 无结果时沿用跨平台匹配 |
+
+分享链接解析 `bilibili.com/video/BV`、`?p=`、`av` 和 `space.bilibili.com`. `b23.tv` 短链不解析. 取流仍受视频权限和地区限制, 空地址走现有失败和跳过.
+
 ## 共享请求约定
 
 平台适配器实现 `Provider` 契约，并复用 HTTP 请求、图片缓存、播放缓冲和解码器。分页保留服务端继续位置，播放使用歌曲所属平台的账号和媒体资源。

@@ -1012,7 +1012,8 @@ namespace lyren {
             y += daily_h;
         }
         const Listing &res = lib.recommended;
-        section_heading(ui, body.x, y, body.w, lyren::tr("Recommended playlists"), res.cards.empty() ? SmallText<24>{} : int_text(res.cards.size()));
+        const auto recommendation_title = active_key.source == Source::bilibili ? "Recommended music" : "Recommended playlists";
+        section_heading(ui, body.x, y, body.w, lyren::tr(recommendation_title), res.cards.empty() ? SmallText<24>{} : int_text(res.cards.size()));
         y += 42.f;
         if (!page_status(ui, {body.x, y, body.w, std::max(120.f, r.bottom() - y)}, res.loading && res.cards.empty(), res.error, false, Placeholder::cards)) {
             const Rect rec_r{body.x, y, body.w, 0.f};

@@ -9,13 +9,13 @@
 | 分类 | 依赖项 |
 |---|---|
 | **构建工具与协议 / 头文件** | 支持 C++26 的 GCC 16、CMake 4.0+、Ninja、`shaderc` (`glslc`)、`vulkan-headers`、`wayland-protocols`、`doctest` (测试用) |
-| **系统运行时库** | `curl`、`flac`、`fontconfig`、`freetype2`、`giflib`、`harfbuzz`、`libfdk-aac`、`libjpeg-turbo`、`libogg`、`libpipewire`、`libpng`、`libvorbis`、`libwebp`、`libxkbcommon`、`mpg123`、`openssl`、`opus`、`qrencode`、`sqlite`、`systemd-libs`、`taglib`、`vulkan-icd-loader`、`wayland`、`zlib` |
+| **系统运行时库** | `curl`、`ffmpeg`、`flac`、`fontconfig`、`freetype2`、`giflib`、`harfbuzz`、`libfdk-aac`、`libjpeg-turbo`、`libogg`、`libpipewire`、`libpng`、`libvorbis`、`libwebp`、`libxkbcommon`、`mpg123`、`openssl`、`opus`、`qrencode`、`sqlite`、`systemd-libs`、`taglib`、`vulkan-icd-loader`、`wayland`、`zlib` |
 
 在 Arch Linux 上可一次性安装所需构建与运行时依赖:
 
 ```sh
 sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-headers wayland-protocols doctest \
-  curl flac fontconfig freetype2 giflib harfbuzz libfdk-aac libjpeg-turbo libogg libpipewire \
+  curl ffmpeg flac fontconfig freetype2 giflib harfbuzz libfdk-aac libjpeg-turbo libogg libpipewire \
   libpng libvorbis libwebp libxkbcommon mpg123 openssl opus qrencode sqlite systemd-libs \
   taglib vulkan-icd-loader wayland zlib
 ```
@@ -122,7 +122,7 @@ git config core.hooksPath .githooks
 | [src/net/](../src/net/) | `lyren_base` | 基于 `libcurl` 的异步 HTTP 请求与渐进式下载 |
 | [src/audio/](../src/audio/) | `lyren_base` | 环形缓冲、6 种原生解码器、10 段 EQ、变调倍速与 PipeWire 输出 |
 | [src/media/](../src/media/) | `lyren_base` | 统一音乐数据模型、`Provider` 平台契约与多格式歌词解析 |
-| [src/ncm/](../src/ncm/) [src/qq/](../src/qq/) [src/qishui/](../src/qishui/) [src/kugou/](../src/kugou/) [src/bodian/](../src/bodian/) | `lyren_base` | 网易云、QQ、汽水、酷狗、波点五大音乐平台适配器 |
+| [src/ncm/](../src/ncm/) [src/qq/](../src/qq/) [src/qishui/](../src/qishui/) [src/kugou/](../src/kugou/) [src/bodian/](../src/bodian/) [src/bili/](../src/bili/) | `lyren_base` | 网易云、QQ、汽水、酷狗、波点与哔哩哔哩适配器 |
 | [src/wl/](../src/wl/) | `lyren_ui` | Wayland 客户端窗口、指针 / 键盘 / 输入法与 `wlr-layer-shell` 表面 |
 | [src/gfx/](../src/gfx/) | `lyren_ui` | Vulkan 渲染上下文、自研着色器管线与多格式图像解码 |
 | [src/text/](../src/text/) | `lyren_ui` | Fontconfig 字体管理、HarfBuzz 整形、字形图集与 `nanosvg` 图标栅格化 |

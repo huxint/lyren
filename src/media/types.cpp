@@ -90,6 +90,14 @@ namespace lyren {
             case Source::local:
             case Source::subsonic:
                 return {};
+            case Source::bilibili: {
+                const auto colon = track.id.find(':');
+                const auto bvid = colon == track.id.npos ? std::string_view(track.id) : std::string_view(track.id).substr(0, colon);
+                if (bvid.size() < 3 || !(bvid.starts_with("BV") || bvid.starts_with("bv"))) {
+                    return {};
+                }
+                return track.type > 1 ? std::format("https://www.bilibili.com/video/{}?p={}", bvid, track.type) : "https://www.bilibili.com/video/" + std::string(bvid);
+            }
         }
         std::unreachable();
     }
@@ -180,6 +188,22 @@ namespace lyren {
                         break;
                 }
                 return id.empty() || path.empty() ? "" : std::format("https://y.qq.com/n/ryqq/{}/{}", path, id);
+            }
+            case Source::bilibili: {
+                if (card.kind == CardKind::artist && !card.id.empty()) {
+                    return "https://space.bilibili.com/" + card.id;
+                }
+                if (card.kind == CardKind::playlist && card.id.starts_with("season:")) {
+                    const auto rest = std::string_view(card.id).substr(7);
+                    const auto colon = rest.find(':');
+                    if (colon != rest.npos && colon > 0 && colon + 1 < rest.size()) {
+                        return std::format("https://space.bilibili.com/{}/lists/{}?type=season", rest.substr(0, colon), rest.substr(colon + 1));
+                    }
+                }
+                if (card.kind == CardKind::album && !card.id.empty()) {
+                    return "https://www.bilibili.com/video/" + card.id;
+                }
+                return {};
             }
         }
         return {};
@@ -475,6 +499,49 @@ namespace lyren {
                 }
             }
             return std::nullopt;
+        }
+
+        if (host == "bilibili.com" || host == "www.bilibili.com" || host == "m.bilibili.com") {
+            if (auto seg = segment_after(path, "/video/"); !seg.empty()) {
+                const auto page = query_param(query, "p");
+                const bool valid_page = !page.empty() && std::ranges::all_of(page, [](unsigned char c) { return c >= '0' && c <= '9'; }) && page != "0";
+                if (!page.empty() && !valid_page) {
+                    return std::nullopt;
+                }
+                if (seg.starts_with("av") && valid_token(seg.substr(2)) && std::ranges::all_of(seg.substr(2), [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+                    std::string id = "av:" + std::string(seg.substr(2));
+                    if (valid_page && page != "1") {
+                        id += ":p:";
+                        id += page;
+                    }
+                    return ShareLink{Source::bilibili, Kind::song, std::move(id)};
+                }
+                if (seg.size() < 3 || seg.size() > 32 || !(seg.starts_with("BV") || seg.starts_with("bv")) ||
+                    !std::ranges::all_of(seg, [](unsigned char c) {
+                        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+                    })) {
+                    return std::nullopt;
+                }
+                if (valid_page && page != "1") {
+                    return ShareLink{Source::bilibili, Kind::song, std::format("{}:p:{}", seg, page)};
+                }
+                return ShareLink{Source::bilibili, Kind::song, std::string(seg)};
+            }
+            return std::nullopt;
+        }
+        if (host == "space.bilibili.com") {
+            const auto slash = lpath.find('/', 1);
+            const auto mid = slash == lpath.npos ? std::string_view(lpath).substr(1) : std::string_view(lpath).substr(1, slash - 1);
+            if (mid.empty() || !std::ranges::all_of(mid, [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+                return std::nullopt;
+            }
+            if (auto seg = segment_after(path, "/lists/"); !seg.empty() && valid_token(seg)) {
+                return ShareLink{Source::bilibili, Kind::playlist, std::format("season:{}:{}", mid, seg)};
+            }
+            if (const auto sid = query_param(query, "sid"); !sid.empty() && valid_token(sid) && lpath.contains("collectiondetail")) {
+                return ShareLink{Source::bilibili, Kind::playlist, std::format("season:{}:{}", mid, sid)};
+            }
+            return ShareLink{Source::bilibili, Kind::artist, std::string(mid)};
         }
 
         return std::nullopt;

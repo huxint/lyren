@@ -63,7 +63,7 @@ namespace lyren::audio {
         static void shutdown_cache(); // drains in-flight cache writes and drops queued callbacks before Loop exits
         static std::shared_ptr<Spool> file(const std::string &path);
         static std::shared_ptr<Spool> cached_file(std::string_view hash);
-        static std::shared_ptr<Spool> url(net::Http &http, std::string url, std::string cache_key = {}, std::move_only_function<void(bool ok)> on_complete = {});
+        static std::shared_ptr<Spool> url(net::Http &http, std::string url, std::string cache_key = {}, std::move_only_function<void(bool ok)> on_complete = {}, std::vector<std::string> headers = {});
         ~Spool();
 
         // Blocks until bytes at off are present. Returns 0 at the end, after close() or on failure.
@@ -94,6 +94,7 @@ namespace lyren::audio {
         int fd_ = -1;
         net::Http *http_ = nullptr;
         std::string url_;
+        std::vector<std::string> headers_;
         std::string tmp_path_, cache_path_;
         mutable std::mutex m_;
         std::condition_variable cv_;

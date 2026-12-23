@@ -205,7 +205,8 @@ namespace lyren {
             }
             auto cache_key = stream_cache_key(track, *r);
             auto done = completion(track, cache_key, ++gen_);
-            active_spool_ = audio::Spool::url(env_.http, std::move(r->url), std::move(cache_key), std::move(done));
+            auto headers = r->headers;
+            active_spool_ = audio::Spool::url(env_.http, std::move(r->url), std::move(cache_key), std::move(done), std::move(headers));
             co_return;
         }
         active_key_.clear();

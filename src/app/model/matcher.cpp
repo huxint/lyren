@@ -749,8 +749,10 @@ namespace lyren {
                     return 5;
                 case Source::local:
                     return 6;
+                case Source::bilibili:
+                    return 7;
             }
-            return 7;
+            return 8;
         };
         std::vector<SourceKey> order;
         for (const auto &entry : env.providers.entries()) {

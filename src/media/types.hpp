@@ -24,7 +24,8 @@ namespace lyren {
         kugou,
         bodian,
         local,
-        subsonic
+        subsonic,
+        bilibili
     };
 
     // Stable state-file values: list = 0, one = 1, shuffle = 2.
@@ -47,6 +48,7 @@ namespace lyren {
         Platform{Source::qishui, "qishui", "Qishui Music", "Qishui", "Connect your Qishui Music session", "source-qishui"},
         Platform{Source::kugou, "kugou", "Kugou Music", "Kugou", "Scan with the Kugou Music app", "source-kugou"},
         Platform{Source::bodian, "bodian", "Bodian Music", "Bodian", "Scan with the Bodian Music app", "source-bodian"},
+        Platform{Source::bilibili, "bilibili", "Bilibili", "Bilibili", "Scan with the Bilibili app", "source-bilibili"},
     };
 
     // Metadata for every Source kind, including accountless and multi-instance kinds.
@@ -58,6 +60,7 @@ namespace lyren {
         platforms[4],
         Platform{Source::local, "local", "Local library", "Local", "", "folder"},
         Platform{Source::subsonic, "subsonic", "Subsonic", "Subsonic", "Connect your Subsonic server", "source-subsonic"},
+        platforms[5],
     };
 
     inline bool valid_source(Source source) {
@@ -220,7 +223,7 @@ namespace lyren {
         std::string id;
     };
 
-    // Reverse-parses share URLs from the five built-in music platforms (also extracts a URL from surrounding share text).
+    // Reverse-parses share URLs from the built-in music platforms (also extracts a URL from surrounding share text).
     std::optional<ShareLink> parse_share_url(std::string_view input);
 
     inline bool same(const Card &a, const Card &b) {
@@ -417,6 +420,7 @@ namespace lyren {
         float gain = 0;                               // finite loudness correction, dB
         float peak = 0;                               // nonnegative finite sample peak, 0 when unknown
         std::optional<crypto::Aes128Key> decrypt_key; // CENC AES-128-CTR; absent for clear media
+        std::vector<std::string> headers;             // extra request headers, such as a CDN Referer
         bool trial = false;                           // only a preview clip is playable
     };
 

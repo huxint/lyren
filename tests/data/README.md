@@ -1,5 +1,11 @@
 `fixed.m4a` repeats the first AAC packet from `tone.m4a` 32 times. Its MP4 sample table stores a single nonzero `stsz.sample_size` and a sample count of 32, with no per-sample size array. The chunk offsets, timing tables and durations describe 32 × 1024 stereo frames at 22050 Hz. This covers the constant-size table form independently of the variable-size table in `tone.m4a`.
 
+`fragmented.m4a` copies the AAC packets from `tone.m4a` into several fragmented MP4 runs, with empty classic sample tables. It verifies DASH-style `moof`/`traf`/`trun` packet indexing, decoding, and seeking.
+
+```sh
+ffmpeg -i tone.m4a -c copy -movflags empty_moov+default_base_moof -frag_duration 250000 fragmented.m4a
+```
+
 `cenc.m4a` contains the unchanged AAC packets from `tone.m4a`, encrypted independently by FFmpeg with CENC AES-128-CTR and 8-byte per-sample IVs:
 
 ```sh

@@ -1,8 +1,15 @@
 #include <fdk-aac/aacdecoder_lib.h>
 #include <openssl/evp.h>
 
+extern "C" {
+#include <libavformat/avformat.h>
+#include <libavutil/error.h>
+#include <libavutil/mem.h>
+}
+
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <limits>
 #include <vector>
 
@@ -283,7 +290,7 @@ namespace lyren::audio {
                 }
                 bad |= c.bad;
             });
-            if (bad || stsc.empty()) {
+            if (bad || (stsc.empty() && !t.sizes.empty())) {
                 return false;
             }
             // Chunk k holds samples_per_chunk consecutive samples starting at the chunk offset.
@@ -342,6 +349,167 @@ namespace lyren::audio {
             return found;
         }
 
+        class FragmentedInput {
+        public:
+            explicit FragmentedInput(Spool &spool)
+            : cursor_(spool) {}
+            ~FragmentedInput() {
+                av_packet_free(&packet_);
+                if (format_) {
+                    format_->pb = nullptr;
+                    avformat_close_input(&format_);
+                }
+                if (io_) {
+                    av_free(io_->buffer);
+                }
+                avio_context_free(&io_);
+            }
+
+            bool open() {
+                auto *buffer = static_cast<uint8_t *>(av_malloc(32u << 10));
+                if (!buffer) {
+                    error_ = "cannot allocate FFmpeg input buffer";
+                    return false;
+                }
+                io_ = avio_alloc_context(buffer, 32u << 10, 0, this, read_packet, nullptr, seek);
+                if (!io_) {
+                    av_free(buffer);
+                    error_ = "cannot allocate FFmpeg input";
+                    return false;
+                }
+                format_ = avformat_alloc_context();
+                if (!format_) {
+                    error_ = "cannot allocate FFmpeg format context";
+                    return false;
+                }
+                format_->pb = io_;
+                format_->flags |= AVFMT_FLAG_CUSTOM_IO;
+                int result = avformat_open_input(&format_, nullptr, nullptr, nullptr);
+                if (result < 0) {
+                    set_error(result);
+                    return false;
+                }
+                result = avformat_find_stream_info(format_, nullptr);
+                if (result < 0) {
+                    set_error(result);
+                    return false;
+                }
+                for (unsigned i = 0; i < format_->nb_streams; ++i) {
+                    const auto *parameters = format_->streams[i]->codecpar;
+                    if (parameters->codec_type == AVMEDIA_TYPE_AUDIO && parameters->codec_id == AV_CODEC_ID_AAC) {
+                        stream_index_ = static_cast<int>(i);
+                        break;
+                    }
+                }
+                if (stream_index_ < 0) {
+                    error_ = "fragmented MP4 has no AAC audio stream";
+                    return false;
+                }
+                packet_ = av_packet_alloc();
+                if (!packet_) {
+                    error_ = "cannot allocate FFmpeg packet";
+                    return false;
+                }
+                return true;
+            }
+
+            bool next(std::vector<uint8_t> &data, int64_t &pts) {
+                for (;;) {
+                    const int result = av_read_frame(format_, packet_);
+                    if (result < 0) {
+                        if (result != AVERROR_EOF) {
+                            set_error(result);
+                        }
+                        return false;
+                    }
+                    if (packet_->stream_index == stream_index_ && packet_->size > 0) {
+                        data.assign(packet_->data, packet_->data + packet_->size);
+                        pts = packet_->pts;
+                        av_packet_unref(packet_);
+                        return true;
+                    }
+                    av_packet_unref(packet_);
+                }
+            }
+
+            bool seek(uint64_t frame, uint32_t rate, uint32_t preroll) {
+                if (frame > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
+                    return false;
+                }
+                const auto *stream = format_->streams[stream_index_];
+                const int64_t base = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
+                const uint64_t start = frame > preroll ? frame - preroll : 0;
+                const int64_t delta = av_rescale_q(static_cast<int64_t>(start), AVRational{1, static_cast<int>(rate)}, stream->time_base);
+                if (delta > 0 && base > std::numeric_limits<int64_t>::max() - delta) {
+                    return false;
+                }
+                const int64_t target = base + delta;
+                if (avformat_seek_file(format_, stream_index_, std::numeric_limits<int64_t>::min(), target, target, AVSEEK_FLAG_BACKWARD) < 0) {
+                    return false;
+                }
+                avformat_flush(format_);
+                error_.clear();
+                return true;
+            }
+
+            uint64_t duration(uint32_t rate) const {
+                const auto *stream = format_->streams[stream_index_];
+                int64_t ticks = stream->duration;
+                if ((ticks == AV_NOPTS_VALUE || ticks <= 0) && format_->duration != AV_NOPTS_VALUE) {
+                    ticks = av_rescale_q(format_->duration, AV_TIME_BASE_Q, stream->time_base);
+                }
+                return ticks > 0 ? static_cast<uint64_t>(av_rescale_q(ticks, stream->time_base, AVRational{1, static_cast<int>(rate)})) : 0;
+            }
+
+            uint64_t frame_at(int64_t pts, uint32_t rate) const {
+                if (pts == AV_NOPTS_VALUE) {
+                    return 0;
+                }
+                const auto *stream = format_->streams[stream_index_];
+                const int64_t start = stream->start_time == AV_NOPTS_VALUE ? 0 : stream->start_time;
+                return pts > start ? static_cast<uint64_t>(av_rescale_q(pts - start, stream->time_base, AVRational{1, static_cast<int>(rate)})) : 0;
+            }
+
+            const std::string &error() const {
+                return error_;
+            }
+
+        private:
+            static int read_packet(void *opaque, uint8_t *buffer, int size) {
+                if (size <= 0) {
+                    return AVERROR(EINVAL);
+                }
+                auto &self = *static_cast<FragmentedInput *>(opaque);
+                const size_t count = self.cursor_.read(buffer, static_cast<size_t>(size));
+                if (count) {
+                    return static_cast<int>(count);
+                }
+                self.error_ = self.cursor_.spool.error();
+                return self.error_.empty() ? AVERROR_EOF : AVERROR(EIO);
+            }
+
+            static int64_t seek(void *opaque, int64_t offset, int whence) {
+                auto &self = *static_cast<FragmentedInput *>(opaque);
+                if (whence & AVSEEK_SIZE) {
+                    return static_cast<int64_t>(self.cursor_.size());
+                }
+                return self.cursor_.seek(offset, whence & ~AVSEEK_FORCE);
+            }
+
+            void set_error(int result) {
+                std::array<char, AV_ERROR_MAX_STRING_SIZE> message{};
+                av_strerror(result, message.data(), message.size());
+                error_ = message.data();
+            }
+
+            SpoolCursor cursor_;
+            AVIOContext *io_ = nullptr;
+            AVFormatContext *format_ = nullptr;
+            AVPacket *packet_ = nullptr;
+            int stream_index_ = -1;
+            std::string error_;
+        };
+
         class Aac final : public Decoder {
         public:
             Aac(Spool &s, Track t)
@@ -355,7 +523,20 @@ namespace lyren::audio {
             }
 
             bool open(const std::optional<crypto::Aes128Key> &key) {
-                packet_.reserve(std::ranges::max(t_.sizes));
+                if (t_.sizes.empty()) {
+                    if (t_.encryption) {
+                        error = "encrypted fragmented MP4 is not supported";
+                        return false;
+                    }
+                    fragmented_ = std::make_unique<FragmentedInput>(s_);
+                    if (!fragmented_->open()) {
+                        error = fragmented_->error();
+                        return false;
+                    }
+                    packet_.reserve(8192);
+                } else {
+                    packet_.reserve(std::ranges::max(t_.sizes));
+                }
                 if (t_.encryption) {
                     cipher_ = EVP_CIPHER_CTX_new();
                     if (!cipher_ || EVP_DecryptInit_ex(cipher_, EVP_aes_128_ctr(), nullptr, key->data(), nullptr) != 1) {
@@ -376,7 +557,9 @@ namespace lyren::audio {
                 format = {static_cast<uint32_t>(si->sampleRate), static_cast<uint32_t>(si->numChannels)};
                 frame_size_ = static_cast<size_t>(si->frameSize);
                 src_channels_ = format.channels;
-                if (t_.timescale) {
+                if (fragmented_) {
+                    length = fragmented_->duration(format.rate);
+                } else if (t_.timescale) {
                     const unsigned __int128 scaled = (static_cast<unsigned __int128>(t_.duration) * format.rate) / t_.timescale;
                     length = scaled > std::numeric_limits<uint64_t>::max() ? std::numeric_limits<uint64_t>::max() : static_cast<uint64_t>(scaled);
                 } else {
@@ -427,20 +610,30 @@ namespace lyren::audio {
                     head_ += n, done += n;
                 }
                 if (done == 0 && bad_) {
-                    error = "corrupt or truncated mp4 stream";
+                    error = fragmented_ && !fragmented_->error().empty() ? fragmented_->error() : "corrupt or truncated mp4 stream";
                 }
                 return done;
             }
 
             // A fresh decoder starts one packet early: the packet before the target primes the overlap-add.
             bool seek(uint64_t frame) override {
-                if (!frame_size_ || (length > 0 && frame > length) || frame / frame_size_ > t_.sizes.size()) {
+                if (!frame_size_ || (length > 0 && frame > length) || (!fragmented_ && frame / frame_size_ > t_.sizes.size())) {
                     return false;
                 }
                 error.clear(), bad_ = false;
-                uint64_t k = frame / frame_size_, start = k ? k - 1 : 0;
-                next_ = std::min<uint64_t>(start, t_.sizes.size());
-                skip_ = static_cast<size_t>(frame - next_ * frame_size_);
+                if (fragmented_) {
+                    if (!fragmented_->seek(frame, format.rate, static_cast<uint32_t>(frame_size_))) {
+                        return false;
+                    }
+                    pending_frame_ = frame;
+                    positioning_ = true;
+                    next_ = 0;
+                    skip_ = 0;
+                } else {
+                    uint64_t k = frame / frame_size_, start = k ? k - 1 : 0;
+                    next_ = std::min<uint64_t>(start, t_.sizes.size());
+                    skip_ = static_cast<size_t>(frame - next_ * frame_size_);
+                }
                 head_ = frame_size_;
                 return reset();
             }
@@ -464,17 +657,32 @@ namespace lyren::audio {
             }
 
             bool decode_next() {
-                while (next_ < t_.sizes.size()) {
-                    packet_.resize(t_.sizes[next_]);
-                    if (!reader_.read_exact(t_.offsets[next_], packet_.data(), packet_.size())) {
+                while (fragmented_ || next_ < t_.sizes.size()) {
+                    if (fragmented_) {
+                        int64_t pts = AV_NOPTS_VALUE;
+                        if (!fragmented_->next(packet_, pts)) {
+                            bad_ = !fragmented_->error().empty();
+                            return false;
+                        }
+                        if (positioning_) {
+                            const uint64_t packet_frame = fragmented_->frame_at(pts, format.rate);
+                            skip_ = static_cast<size_t>(pending_frame_ > packet_frame ? pending_frame_ - packet_frame : 0);
+                            positioning_ = false;
+                        }
+                    } else {
+                        packet_.resize(t_.sizes[next_]);
+                        if (!reader_.read_exact(t_.offsets[next_], packet_.data(), packet_.size())) {
+                            bad_ = true;
+                            return false;
+                        }
+                    }
+                    if (cipher_ && !fragmented_ && !decrypt(next_)) {
                         bad_ = true;
                         return false;
                     }
-                    if (cipher_ && !decrypt(next_)) {
-                        bad_ = true;
-                        return false;
+                    if (!fragmented_) {
+                        ++next_;
                     }
-                    ++next_;
                     UCHAR *p = packet_.data();
                     UINT size = static_cast<UINT>(packet_.size()), valid = size;
                     if (aacDecoder_Fill(h_, &p, &size, &valid) != AAC_DEC_OK) {
@@ -533,13 +741,16 @@ namespace lyren::audio {
             Spool &s_;
             BufferedSpool reader_{s_};
             Track t_;
+            std::unique_ptr<FragmentedInput> fragmented_;
             HANDLE_AACDECODER h_ = nullptr;
             EVP_CIPHER_CTX *cipher_ = nullptr;
             std::vector<uint8_t> packet_;
             std::array<INT_PCM, 2048 * 8> pcm_;
             size_t frame_size_ = 0, src_channels_ = 0, head_ = 0, skip_ = 0;
             uint64_t next_ = 0;
+            uint64_t pending_frame_ = 0;
             bool bad_ = false;
+            bool positioning_ = false;
         };
 
     } // namespace
@@ -590,8 +801,8 @@ namespace lyren::audio {
                 std::string cc = {static_cast<char>(t.codec >> 24), static_cast<char>(t.codec >> 16), static_cast<char>(t.codec >> 8), static_cast<char>(t.codec)};
                 return std::unexpected("unsupported mp4 codec " + cc);
             }
-            if (t.offsets.empty()) {
-                return std::unexpected("fragmented mp4 is not supported");
+            if (!t.sizes.empty() && t.offsets.size() != t.sizes.size()) {
+                return std::unexpected("mp4 contains no audio samples");
             }
             if (t.encryption && !key) {
                 return std::unexpected("encrypted mp4 requires a stream key");
@@ -603,7 +814,7 @@ namespace lyren::audio {
             }
             auto d = std::make_unique<Aac>(spool, std::move(t));
             if (!d->open(key)) {
-                return std::unexpected("");
+                return std::unexpected(d->error.empty() ? "cannot decode mp4 audio" : std::move(d->error));
             }
             return std::unique_ptr<Decoder>(std::move(d));
         }

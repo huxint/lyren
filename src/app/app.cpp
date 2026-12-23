@@ -66,7 +66,7 @@ namespace lyren {
     }
 
     Providers App::init_providers() {
-        Providers p{ncm_, qq_, qishui_, kugou_, bodian_};
+        Providers p{ncm_, qq_, qishui_, kugou_, bodian_, bili_};
         p.add({.source = Source::local, .provider = &local_});
         StringHashSet seen;
         for (const auto &srv : config_.config.subsonic) {
@@ -208,6 +208,7 @@ namespace lyren {
       qishui_(loop, http_),
       kugou_(loop, http_),
       bodian_(loop, http_),
+      bili_(loop, http_),
       local_(loop, &store_),
       images_(
           loop, http_, renderer_,

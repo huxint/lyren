@@ -189,6 +189,26 @@ TEST_CASE("MP4 constant-size sample tables decode every AAC packet") {
     CHECK(decode_all(*decoder).size() == 32 * 1024 * 2);
 }
 
+TEST_CASE("fragmented MP4 decodes AAC packets from DASH sample runs") {
+    auto regular_spool = Spool::file(LYREN_TEST_DATA "/tone.m4a");
+    auto fragmented_spool = Spool::file(LYREN_TEST_DATA "/fragmented.m4a");
+    auto regular = open_decoder(*regular_spool);
+    auto fragmented = open_decoder(*fragmented_spool);
+    REQUIRE_MESSAGE(regular, (regular ? std::string{} : regular.error()));
+    REQUIRE_MESSAGE(fragmented, (fragmented ? std::string{} : fragmented.error()));
+    auto expected = decode_all(**regular);
+    auto actual = decode_all(**fragmented);
+    REQUIRE(actual.size() == expected.size());
+    CHECK(max_diff(actual.data(), expected.data(), actual.size()) == 0);
+
+    for (const uint64_t frame : {11025ull, 3000ull, 0ull}) {
+        REQUIRE((*fragmented)->seek(frame));
+        std::vector<float> output(2048 * (*fragmented)->format.channels);
+        REQUIRE((*fragmented)->read(output.data(), 2048) == 2048);
+        CHECK(max_diff(output.data(), expected.data() + frame * (*fragmented)->format.channels, output.size()) < 1e-4f);
+    }
+}
+
 TEST_CASE("CENC AAC decrypts per sample and seeks on the original audio timeline") {
     const lyren::crypto::Aes128Key key{0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff};
     auto plain = Spool::file(LYREN_TEST_DATA "/tone.m4a");

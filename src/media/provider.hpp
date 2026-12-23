@@ -214,12 +214,12 @@ namespace lyren {
         Provider *provider = nullptr;
     };
 
-    // Dynamic registry of active music sources. Supports the built-in 5 online platforms as well as accountless
+    // Dynamic registry of active music sources. Supports the built-in online platforms as well as accountless
     // local libraries and multiple instances of the same Source kind (e.g. multiple OpenSubsonic servers).
     class ProviderRegistry {
     public:
         ProviderRegistry() = default;
-        // Registers the five built-in online platforms in platforms[] order.
+        // Registers the built-in online platforms in platforms[] order.
         ProviderRegistry(std::initializer_list<std::reference_wrapper<Provider>> builtins);
 
         // Adds or replaces a source instance; returns its canonical id.

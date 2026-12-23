@@ -535,8 +535,9 @@ namespace lyren::audio {
         return s;
     }
 
-    std::shared_ptr<Spool> Spool::url(net::Http &http, std::string url, std::string cache_key, std::move_only_function<void(bool ok)> on_complete) {
+    std::shared_ptr<Spool> Spool::url(net::Http &http, std::string url, std::string cache_key, std::move_only_function<void(bool ok)> on_complete, std::vector<std::string> headers) {
         std::shared_ptr<Spool> s(new Spool);
+        s->headers_ = std::move(headers);
         const std::string hash = cache_hash(cache_key);
         const bool persist = !hash.empty() && (cache_limit() > 0 || pinned_file(hash));
         const auto dir = persist ? audio_cache_dir() : paths::cache_dir();
@@ -600,7 +601,7 @@ namespace lyren::audio {
         progressed_ = false;
         uint64_t req = ++req_;
         std::weak_ptr<Spool> w = weak_from_this();
-        http_id_ = http_->stream({.url = url_, .from = b, .end = e >= size_ ? 0 : e, .delay = delay}, {.head =
+        http_id_ = http_->stream({.url = url_, .from = b, .end = e >= size_ ? 0 : e, .headers = headers_, .delay = delay}, {.head =
                                                                                                            [w, req](uint64_t off, uint64_t total) {
                                                                                                                if (auto s = w.lock()) {
                                                                                                                    s->on_head(req, off, total);

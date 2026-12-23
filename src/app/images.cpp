@@ -669,7 +669,21 @@ namespace lyren {
             return;
         }
         const uint64_t gen = loader_->generation.load(std::memory_order_acquire);
-        e.request = http_.request({.url = std::move(url), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, priority = e.priority, upgraded,
+        std::vector<std::string> headers;
+        if (auto scheme = url.find("://"); scheme != url.npos) {
+            auto host = std::string_view(url).substr(scheme + 3);
+            host = host.substr(0, host.find('/'));
+            if (const auto colon = host.find(':'); colon != host.npos) {
+                host = host.substr(0, colon);
+            }
+            const auto bili = [](std::string_view host, std::string_view domain) {
+                return host == domain || (host.size() > domain.size() + 1 && host.ends_with(domain) && host[host.size() - domain.size() - 1] == '.');
+            };
+            if (bili(host, "hdslb.com") || bili(host, "bilibili.com")) {
+                headers.push_back("Referer: https://www.bilibili.com/");
+            }
+        }
+        e.request = http_.request({.url = std::move(url), .headers = std::move(headers), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, priority = e.priority, upgraded,
                                                                                     dir = cache_dir_, hash = std::move(hash), gen](net::Response r) mutable {
             if (loader->generation.load(std::memory_order_acquire) != gen) {
                 return;

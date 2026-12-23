@@ -1228,7 +1228,7 @@ namespace lyren {
         if (pin && pins_ && !cache_key.empty() && !s.trial && !s.decrypt_key) {
             on_cached = pins_->on_stream_download(t, cache_key);
         }
-        return audio::Spool::url(env_.http, s.url, std::move(cache_key), std::move(on_cached));
+        return audio::Spool::url(env_.http, s.url, std::move(cache_key), std::move(on_cached), s.headers);
     }
 
     Task<void> Playback::load_track(Track t) {
