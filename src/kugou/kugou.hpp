@@ -107,9 +107,11 @@ namespace lyren::kugou {
         Task<Result<std::string>> resolve_song_mixsongid(std::string hash);
         Task<Result<PlaylistSnapshot>> account_playlist_snapshot(std::string_view listid);
         Task<Result<std::vector<PlaylistEntry>>> account_playlist_entries(std::string_view listid);
+        Task<Result<std::vector<Track>>> collection_tracks(std::string_view gid);
         Task<Result<std::vector<Track>>> metadata(std::span<const std::string> hashes, uint64_t album_id = 0, bool allow_missing = false);
         Task<Result<Batch>> song_page(std::string url, Params query, int offset, int limit, std::string album_id = {});
         StringHashMap<std::string> playlist_gids_;
+        StringHashMap<std::string> collected_gids_;
         StringHashMap<std::string> mixsong_ids_;
         std::string liked_list_id_;
         uint64_t liked_session_gen_ = 0;

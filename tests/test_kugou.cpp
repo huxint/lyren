@@ -1100,3 +1100,91 @@ TEST_CASE("KuGou stream rejects invalid privilege qualities, steps down denied t
     CHECK(anon->url == "https://cdn.example/std.mp3");
     CHECK(requested_qualities == std::vector<std::string>{"128"});
 }
+
+TEST_CASE("KuGou playlists skip shielded or missing tracks, tolerate library count drift, and load collected playlists by gid") {
+    constexpr std::string_view hash_ok = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    constexpr std::string_view hash_dead = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    constexpr std::string_view hash_col = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+    bool empty_library = true;
+    std::string deleted_body;
+    bool hit_nofilt = false;
+
+    test::Server server([&](std::string_view req) {
+        const auto body = req.substr(req.find("\r\n\r\n") + 4);
+        if (req.starts_with("POST /v7/get_all_list?")) {
+            if (empty_library) {
+                return test::ok(R"({"status":1,"error_code":0,"data":{"total":0,"total_ver":1,"info":null}})");
+            }
+            // total=1 undercounts the 2 returned entries (common when default/collected lists are excluded from total).
+            return test::ok(R"({"status":1,"error_code":0,"data":{"total":1,"total_ver":5,"info":[
+                {"listid":10,"name":"我的歌单","type":0,"source":1,"list_create_userid":"42","count":5},
+                {"listid":20,"name":"别人歌单","type":1,"source":1,"is_collect":1,"list_create_userid":"99","list_create_gid":"collection_3_99_1_0","count":2}
+            ]}})");
+        }
+        if (req.starts_with("POST /v4/get_list_all_file_v3?")) {
+            // Includes a shielded row with no hash, a retired hash missing from metadata, and a valid track; count=5 > 3 rows.
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":5,"list_ver":3,"info":[
+                {{"shield":1,"fileid":100}},
+                {{"hash":"{}","fileid":101}},
+                {{"hash":"{}","fileid":200}}
+            ]}}}})",
+                                        hash_dead, hash_ok));
+        }
+        if (req.starts_with("GET /pubsongs/v2/get_other_list_file_nofilt?")) {
+            hit_nofilt = true;
+            CHECK(req.contains("global_collection_id=collection_3_99_1_0"));
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":2,"songs":[
+                {{"shield":1}},
+                {{"hash":"{}","mixsongid":777,"singerinfo":[{{"id":88,"name":"Col Artist"}}]}}
+            ]}}}})",
+                                        hash_col));
+        }
+        if (req.starts_with("POST /v3/album_audio/audio")) {
+            return test::ok(std::format(R"({{"error_code":0,"data":[
+                [{{"songname":"Alive","author_name":"Singer","audio_info":{{"hash":"{}","audio_id":"1","timelength":180000}}}}],
+                [{{"songname":"Collected","author_name":"Fallback","audio_info":{{"hash":"{}","audio_id":"2","timelength":210000}}}}]
+            ]}})",
+                                        hash_ok, hash_col));
+        }
+        if (req.starts_with("POST /v4/delete_songs?")) {
+            deleted_body = std::string(body);
+            return test::ok(R"({"status":1,"error_code":0,"data":{}})");
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.session() = {{"userid", "42"}, {"token", "tok"}, {"mid", "mid123"}, {"dfid", "df123"}};
+
+    // Empty library with info: null loads cleanly.
+    auto empty = test::run(loop, provider.user_playlists("42"));
+    REQUIRE(empty);
+    CHECK(empty->second.empty());
+
+    empty_library = false;
+    auto lists = test::run(loop, provider.user_playlists("42"));
+    REQUIRE(lists);
+    REQUIRE(lists->second.size() == 2);
+    CHECK(lists->second[0].owned);
+    CHECK_FALSE(lists->second[1].owned);
+
+    // Owned playlist skips shielded row and missing metadata hash while keeping fileid paired for deletion.
+    auto owned_tracks = test::run(loop, provider.tracks(lists->second[0]));
+    REQUIRE_MESSAGE(owned_tracks.has_value(), (owned_tracks ? std::string{} : owned_tracks.error()));
+    REQUIRE(owned_tracks->size() == 1);
+    CHECK(owned_tracks->front().id == hash_ok);
+
+    REQUIRE(test::run(loop, provider.edit_playlist("account:10", Track{.id = std::string(hash_ok), .source = Source::kugou}, false)));
+    CHECK(deleted_body.contains(R"("fileid":200)"));
+
+    // Collected playlist loads via global_collection_id instead of v4/get_list_all_file_v3.
+    auto col_tracks = test::run(loop, provider.tracks(lists->second[1]));
+    REQUIRE_MESSAGE(col_tracks.has_value(), (col_tracks ? std::string{} : col_tracks.error()));
+    CHECK(hit_nofilt);
+    REQUIRE(col_tracks->size() == 1);
+    CHECK(col_tracks->front().id == hash_col);
+    CHECK(col_tracks->front().media == "777");
+    CHECK(col_tracks->front().artist == "Col Artist");
+}
