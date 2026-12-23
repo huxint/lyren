@@ -4,10 +4,12 @@
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
 
+#include <array>
 #include <cstdlib>
 #include <chrono>
 #include <format>
 #include <memory>
+#include <utility>
 
 #include "core/crypto.hpp"
 #include "core/encoding.hpp"
@@ -17,13 +19,45 @@
 namespace lyren::kugou {
 
     namespace {
-        constexpr std::string_view device_public_key = "-----BEGIN PUBLIC KEY-----\n"
-                                                       "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDIAG7QOELSYoIJvTFJhMpe1s/gbjDJ"
-                                                       "X51HBNnEl5HXqTW6lQ7LC8jr9fWZTwusknp+sVGzwd40MwP6U5yDE27M/X1+UR4tvOG"
-                                                       "Oqp94TJtQ1EPnWGWXngpeIW5GxoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WL"
-                                                       "FxwAtRQIDAQAB\n-----END PUBLIC KEY-----\n";
-        Result<std::string> rsa_portrait(std::string_view secret, json::Value uid, std::string_view token, bool upper) {
-            return rsa_encrypt(json::write(json::Value{{"aes", std::string(secret)}, {"uid", std::move(uid)}, {"token", std::string(token)}}), upper, false);
+        constexpr std::array<EditionProfile, 2> edition_profiles{{
+            {
+                .id = "standard",
+                .appid = "1005",
+                .appid_num = 1005,
+                .clientver = "20489",
+                .clientver_num = 20489,
+                .android_salt = android_salt,
+                .url_key_salt = "57ae12eb6890223e355ccfcb74edf70d",
+                .pid = "2",
+                .page_id = "151369488",
+                .ppage_id = "463467626,350369493,788954147",
+                .public_key = "-----BEGIN PUBLIC KEY-----\n"
+                              "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDIAG7QOELSYoIJvTFJhMpe1s/gbjDJ"
+                              "X51HBNnEl5HXqTW6lQ7LC8jr9fWZTwusknp+sVGzwd40MwP6U5yDE27M/X1+UR4tvOG"
+                              "Oqp94TJtQ1EPnWGWXngpeIW5GxoQGao1rmYWAu6oi1z9XkChrsUdC6DJE5E221wf/4WL"
+                              "FxwAtRQIDAQAB\n-----END PUBLIC KEY-----\n",
+            },
+            {
+                .id = "lite",
+                .appid = "3116",
+                .appid_num = 3116,
+                .clientver = "11440",
+                .clientver_num = 11440,
+                .android_salt = lite_android_salt,
+                .url_key_salt = "185672dd44712f60bb1736df5a377e82",
+                .pid = "411",
+                .page_id = "967177915",
+                .ppage_id = "356753938,823673182,967485191",
+                .public_key = "-----BEGIN PUBLIC KEY-----\n"
+                              "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDECi0Np2UR87scwrvTr72L6oO01rBb"
+                              "bBPriSDFPxr3Z5syug0O24QyQO8bg27+0+4kBzTBTBOZ/WWU0WryL1JSXRTXLgFVxtzI"
+                              "Y41Pe7lPOgsfTCn5kZcvKhYKJesKnnJDNr5/abvTGf+rHG3YRwsCHcQ08/q6ifSioBsz"
+                              "vb3QiwIDAQAB\n-----END PUBLIC KEY-----\n",
+            },
+        }};
+
+        Result<std::string> rsa_portrait(std::string_view secret, json::Value uid, std::string_view token, bool upper, Edition edition) {
+            return rsa_encrypt(json::write(json::Value{{"aes", std::string(secret)}, {"uid", std::move(uid)}, {"token", std::string(token)}}), upper, false, edition);
         }
 
         std::string aes_encrypt(std::string_view secret, std::string_view plain) {
@@ -54,18 +88,28 @@ namespace lyren::kugou {
         }
     } // namespace
 
-    std::string params_key(const Params &common, std::string_view data) {
-        const auto appid = lyren::get(common, "appid");
-        const auto clientver = lyren::get(common, "clientver");
-        return crypto::md5_hex(std::string(appid.empty() ? std::string_view("1005") : appid) + std::string(android_salt) +
-                               std::string(clientver.empty() ? std::string_view("20489") : clientver) + std::string(data));
+    const EditionProfile &edition_profile(Edition edition) {
+        return edition_profiles[std::to_underlying(edition)];
     }
 
-    Result<std::string> rsa_encrypt(std::string_view plain, bool upper, bool raw) {
-        static const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key = [] {
-            std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(device_public_key.data(), static_cast<int>(device_public_key.size())), BIO_free);
-            return std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>(bio ? PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr) : nullptr, EVP_PKEY_free);
+    std::string params_key(const Params &common, std::string_view data, Edition edition) {
+        const auto &prof = edition_profile(edition);
+        const auto appid = lyren::get(common, "appid");
+        const auto clientver = lyren::get(common, "clientver");
+        return crypto::md5_hex(std::string(appid.empty() ? prof.appid : appid) + std::string(prof.android_salt) + std::string(clientver.empty() ? prof.clientver : clientver) +
+                               std::string(data));
+    }
+
+    Result<std::string> rsa_encrypt(std::string_view plain, bool upper, bool raw, Edition edition) {
+        using KeyPtr = std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)>;
+        static const std::array<KeyPtr, 2> keys = [] {
+            auto load = [](std::string_view pem) {
+                std::unique_ptr<BIO, decltype(&BIO_free)> bio(BIO_new_mem_buf(pem.data(), static_cast<int>(pem.size())), BIO_free);
+                return KeyPtr(bio ? PEM_read_bio_PUBKEY(bio.get(), nullptr, nullptr, nullptr) : nullptr, EVP_PKEY_free);
+            };
+            return std::array<KeyPtr, 2>{load(edition_profiles[0].public_key), load(edition_profiles[1].public_key)};
         }();
+        const auto &key = keys[std::to_underlying(edition)];
         std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)> rsa(key ? EVP_PKEY_CTX_new(key.get(), nullptr) : nullptr, EVP_PKEY_CTX_free);
         if (!rsa || EVP_PKEY_encrypt_init(rsa.get()) <= 0 || EVP_PKEY_CTX_set_rsa_padding(rsa.get(), raw ? RSA_NO_PADDING : RSA_PKCS1_PADDING) <= 0) {
             return std::unexpected(std::string(tr("Could not prepare KuGou Music encrypted request")));
@@ -130,7 +174,17 @@ namespace lyren::kugou {
     }
 
     Params Client::common() const {
-        return {{"dfid", get("dfid").empty() ? "-" : get("dfid")}, {"mid", get("mid")}, {"uuid", "-"}, {"appid", "1005"}, {"clientver", "20489"},
+        return common(edition());
+    }
+
+    Params Client::common(Edition target) const {
+        const auto &prof = edition_profile(target);
+        const std::string_view dfid = target == edition() && !get("dfid").empty() ? std::string_view(get("dfid")) : std::string_view("-");
+        return {{"dfid", std::string(dfid)},
+                {"mid", get("mid")},
+                {"uuid", "-"},
+                {"appid", std::string(prof.appid)},
+                {"clientver", std::string(prof.clientver)},
                 {"clienttime", std::to_string(unix_timestamp())}};
     }
 
@@ -148,7 +202,7 @@ namespace lyren::kugou {
         if (logged_in()) {
             query.insert({{"userid", get("userid")}, {"token", get("token")}});
         }
-        auto p = rsa_portrait(secret, logged_in() ? json::Value(get("userid")) : json::Value(0), get("token"), false);
+        auto p = rsa_portrait(secret, logged_in() ? json::Value(get("userid")) : json::Value(0), get("token"), false, edition());
         if (!p) {
             return std::unexpected(std::string(tr("Could not prepare KuGou Music device registration")));
         }
@@ -163,12 +217,12 @@ namespace lyren::kugou {
             device[std::string(sensor) + "Value"] = "";
         }
         const auto body = aes_encrypt(secret, json::write(device));
-        return request("https://userservice.kugou.com/risk/v3/r_register_dev", query, encoding::base64(body), android_salt, headers(query), "application/x-www-form-urlencoded");
+        return request("https://userservice.kugou.com/risk/v3/r_register_dev", query, encoding::base64(body), sign_salt(), headers(query), "application/x-www-form-urlencoded");
     }
 
     Result<net::Request> Client::cloud_request(std::string url, std::string_view plain_body, std::string_view secret, bool signed_base64) const {
         auto query = common();
-        auto p = rsa_portrait(secret, logged_in() ? json::Value(get("userid")) : json::Value(0), get("token"), true);
+        auto p = rsa_portrait(secret, logged_in() ? json::Value(get("userid")) : json::Value(0), get("token"), true, edition());
         if (!p) {
             return std::unexpected(p.error());
         }
@@ -178,7 +232,7 @@ namespace lyren::kugou {
         const auto encrypted = aes_encrypt(secret, plain_body);
         if (signed_base64) {
             query.insert({{"last_area", "gztx"}, {"last_time", clienttime}, {"userid", get("userid")}, {"token", get("token")}});
-            return request(std::move(url), query, encoding::base64(encrypted), android_salt, headers(query, "cloudlist.service.kugou.com"), "application/x-www-form-urlencoded");
+            return request(std::move(url), query, encoding::base64(encrypted), sign_salt(), headers(query, "cloudlist.service.kugou.com"), "application/x-www-form-urlencoded");
         }
         query.erase("uuid");
         auto hdrs = headers(query, "cloudlist.service.kugou.com");

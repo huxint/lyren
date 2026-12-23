@@ -1188,3 +1188,112 @@ TEST_CASE("KuGou playlists skip shielded or missing tracks, tolerate library cou
     CHECK(col_tracks->front().media == "777");
     CHECK(col_tracks->front().artist == "Col Artist");
 }
+
+TEST_CASE("KuGou Concept Edition uses appid 3116, detects Concept VIP, and falls back to Ogg 128") {
+    constexpr std::string_view hash_mp3 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    constexpr std::string_view hash_ogg = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    constexpr std::string_view hash_flac = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+    bool saw_qr_3116 = false, saw_dev_3116 = false, saw_union_vip = false, saw_ogg_tracker = false;
+    // 1x1 PNG encoded in base64 for QR validation.
+    constexpr std::string_view tiny_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+    test::Server server([&](std::string_view req) {
+        const auto line = req.substr(0, req.find("\r\n"));
+        const auto body = req.substr(req.find("\r\n\r\n") + 4);
+        if (req.starts_with("GET /v2/qrcode?")) {
+            saw_qr_3116 = line.contains("appid=3116") && line.contains("appid%3D3116%26") && line.contains("dfid=-");
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"qrcode":"qr3116","qrcode_img":"data:image/png;base64,{}"}}}})", tiny_png));
+        }
+        if (req.starts_with("GET /v2/get_userinfo_qrcode?")) {
+            CHECK(line.contains("appid=3116"));
+            CHECK(line.contains("qrcode=qr3116"));
+            return test::ok(R"({"status":1,"error_code":0,"data":{"status":4,"userid":"42","token":"lite-tok","nickname":"ConceptUser","pic":"https://img/u.jpg"}})");
+        }
+        if (req.starts_with("POST /risk/v3/r_register_dev?")) {
+            saw_dev_3116 = line.contains("appid=3116") && line.contains("clientver=11440");
+            return test::ok(R"({"status":1,"error_code":0,"data":{"dfid":"lite-dfid"}})");
+        }
+        if (req.starts_with("POST /v3/get_my_info?")) {
+            CHECK(line.contains("appid=3116"));
+            return test::ok(R"({"status":1,"error_code":0,"data":{"nickname":"ConceptUser","pic":"https://img/u.jpg","vip_type":0}})");
+        }
+        if (req.starts_with("GET /v1/get_union_vip?")) {
+            saw_union_vip = line.contains("appid=3116") && line.contains("busi_type=concept");
+            return test::ok(R"({"status":1,"error_code":0,"data":{"busi_vip":[{"is_vip":1,"product_type":"vip"}]}})");
+        }
+        if (req.starts_with("POST /v2/get_res_privilege/lite?")) {
+            CHECK(line.contains("appid=3116"));
+            CHECK(body.contains(R"("appid":3116)"));
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":[{{"album_id":"10","album_audio_id":"20",
+                "trans_param":{{"ogg_128_hash":"{}"}},
+                "relate_goods":[
+                    {{"quality":"128","level":2,"privilege":10,"status":0,"hash":"{}"}},
+                    {{"quality":"flac","level":5,"privilege":10,"status":0,"hash":"{}"}}
+                ]}}]}})",
+                                        hash_ogg, hash_mp3, hash_flac));
+        }
+        if (req.starts_with("GET /v1/user_verify?")) {
+            CHECK(line.contains("appid=3116"));
+            return test::ok(R"({"status":1,"error_code":0,"data":{"auth":"u:lite"}})");
+        }
+        if (req.starts_with("GET /v1/authorization?")) {
+            CHECK(line.contains("appid=3116"));
+            return test::ok(R"({"status":1,"error_code":0,"data":{"auth":"t:lite","open_time":"1700000000"}})");
+        }
+        if (req.starts_with("GET /tracker/v5/url?")) {
+            CHECK(line.contains("appid=3116"));
+            CHECK(line.contains("pid=411"));
+            CHECK(line.contains("page_id=967177915"));
+            if (line.contains("quality=flac")) {
+                return test::ok(R"({"status":2,"priv_status":0})");
+            }
+            if (line.contains("hash=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")) {
+                saw_ogg_tracker = true;
+                return test::ok(R"({"status":1,"url":["https://cdn.example/free.ogg"],"bitRate":128000,"extName":"ogg","timeLength":200})");
+            }
+            return test::ok(R"({"status":2,"priv_status":0})");
+        }
+        if (req.starts_with("GET /v1/audio_climax/audio?")) {
+            return test::ok(R"({"status":1,"error_code":0,"data":[]})");
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.session() = {{"mid", "mid123"}, {"dfid", "stale-std-dfid"}};
+
+    auto qr = test::run(loop, provider.qr_start("lite"));
+    REQUIRE(qr);
+    CHECK(saw_qr_3116);
+    CHECK(provider.client.edition() == kugou::Edition::standard); // Not committed until confirmed.
+
+    auto polled = test::run(loop, provider.qr_poll());
+    REQUIRE(polled);
+    CHECK(polled->state == QrState::confirmed);
+    CHECK(provider.client.edition() == kugou::Edition::lite);
+    CHECK(provider.client.get("dfid").empty()); // Stale standard dfid cleared on edition switch.
+
+    auto acc = test::run(loop, provider.account());
+    REQUIRE_MESSAGE(acc.has_value(), (acc ? std::string{} : acc.error()));
+    CHECK(saw_dev_3116);
+    CHECK(saw_union_vip);
+    CHECK(provider.client.get("dfid") == "lite-dfid");
+    CHECK(acc->vip);
+
+    auto stream = test::run(loop, provider.stream({.id = std::string(hash_mp3), .source = Source::kugou}, Quality::lossless));
+    REQUIRE_MESSAGE(stream.has_value(), (stream ? std::string{} : stream.error()));
+    CHECK(saw_ogg_tracker);
+    CHECK_FALSE(stream->trial);
+    CHECK(stream->format == "ogg");
+    CHECK(stream->url == "https://cdn.example/free.ogg");
+
+    test::run(loop, [&]() -> Task<int> {
+        co_await provider.logout();
+        co_return 0;
+    }());
+    CHECK(provider.client.edition() == kugou::Edition::standard);
+    CHECK(provider.client.get("dfid").empty());
+    CHECK(provider.client.get("mid") == "mid123");
+}

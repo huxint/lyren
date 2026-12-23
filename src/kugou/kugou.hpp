@@ -31,6 +31,7 @@ namespace lyren::kugou {
         Task<void> logout() override;
         void cancel_login() override;
         Task<Result<QrCode>> qr_start() override;
+        Task<Result<QrCode>> qr_start(std::string_view method) override;
         Task<Result<QrStatus>> qr_poll() override;
 
         Task<Result<Batch>> search(std::string query, SearchKind kind, int offset, int limit) override;
@@ -117,6 +118,7 @@ namespace lyren::kugou {
         uint64_t liked_session_gen_ = 0;
         std::string square_category_;
         int square_page_size_ = 0, square_total_ = 0;
+        Edition qr_edition_ = Edition::standard;
         std::string qr_key_;
         Clock::time_point qr_expires_{};
         uint64_t qr_gen_ = 0;

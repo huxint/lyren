@@ -597,7 +597,7 @@ namespace lyren {
             std::inplace_vector<std::string_view, 4> labels;
             for (const auto &m : methods) {
                 if (labels.size() < labels.capacity()) {
-                    labels.push_back(lyren::tr(m.label));
+                    labels.push_back(lyren::tr_ctx("qr", m.label));
                 }
             }
             const float seg_w = std::min(r.w, 196.f);
