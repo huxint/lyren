@@ -94,10 +94,10 @@ namespace lyren::kugou {
 
     std::string params_key(const Params &common, std::string_view data, Edition edition) {
         const auto &prof = edition_profile(edition);
-        const auto appid = lyren::get(common, "appid");
-        const auto clientver = lyren::get(common, "clientver");
-        return crypto::md5_hex(std::string(appid.empty() ? prof.appid : appid) + std::string(prof.android_salt) + std::string(clientver.empty() ? prof.clientver : clientver) +
-                               std::string(data));
+        const auto &appid = lyren::get(common, "appid");
+        const auto &clientver = lyren::get(common, "clientver");
+        return crypto::md5_hex(std::format("{}{}{}{}", appid.empty() ? prof.appid : std::string_view(appid), prof.android_salt,
+                                           clientver.empty() ? prof.clientver : std::string_view(clientver), data));
     }
 
     Result<std::string> rsa_encrypt(std::string_view plain, bool upper, bool raw, Edition edition) {

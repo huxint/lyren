@@ -1107,21 +1107,31 @@ TEST_CASE("KuGou playlists skip shielded or missing tracks, tolerate library cou
     constexpr std::string_view hash_col = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
     bool empty_library = true;
     std::string deleted_body;
-    bool hit_nofilt = false;
+    int hit_nofilt = 0, hit_all_file_v3 = 0, list_calls = 0, dead_meta_calls = 0;
 
     test::Server server([&](std::string_view req) {
         const auto body = req.substr(req.find("\r\n\r\n") + 4);
         if (req.starts_with("POST /v7/get_all_list?")) {
+            ++list_calls;
             if (empty_library) {
                 return test::ok(R"({"status":1,"error_code":0,"data":{"total":0,"total_ver":1,"info":null}})");
             }
-            // total=1 undercounts the 2 returned entries (common when default/collected lists are excluded from total).
-            return test::ok(R"({"status":1,"error_code":0,"data":{"total":1,"total_ver":5,"info":[
+            if (body.contains(R"("page":2)")) {
+                return test::ok(R"({"status":1,"error_code":0,"data":{"total":10,"total_ver":5,"info":[]}})");
+            }
+            // total=10 overcounts returned rows (4) while a default liked list has list_create_userid=0 and a saved album shares listid=20.
+            return test::ok(R"({"status":1,"error_code":0,"data":{"total":10,"total_ver":5,"info":[
+                {"listid":1,"name":"我喜欢","type":0,"source":1,"is_def":2,"list_create_userid":0,"count":1},
                 {"listid":10,"name":"我的歌单","type":0,"source":1,"list_create_userid":"42","count":5},
+                {"listid":20,"name":"收藏专辑","type":1,"source":2,"list_create_userid":0,"list_create_listid":888,"count":1},
                 {"listid":20,"name":"别人歌单","type":1,"source":1,"is_collect":1,"list_create_userid":"99","list_create_gid":"collection_3_99_1_0","count":2}
             ]}})");
         }
         if (req.starts_with("POST /v4/get_list_all_file_v3?")) {
+            ++hit_all_file_v3;
+            if (body.contains(R"("listid":"1")")) {
+                return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":1,"list_ver":1,"info":[{{"hash":"{}","fileid":1}}]}}}})", hash_dead));
+            }
             // Includes a shielded row with no hash, a retired hash missing from metadata, and a valid track; count=5 > 3 rows.
             return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":5,"list_ver":3,"info":[
                 {{"shield":1,"fileid":100}},
@@ -1131,7 +1141,7 @@ TEST_CASE("KuGou playlists skip shielded or missing tracks, tolerate library cou
                                         hash_dead, hash_ok));
         }
         if (req.starts_with("GET /pubsongs/v2/get_other_list_file_nofilt?")) {
-            hit_nofilt = true;
+            ++hit_nofilt;
             CHECK(req.contains("global_collection_id=collection_3_99_1_0"));
             return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":2,"songs":[
                 {{"shield":1}},
@@ -1140,6 +1150,9 @@ TEST_CASE("KuGou playlists skip shielded or missing tracks, tolerate library cou
                                         hash_col));
         }
         if (req.starts_with("POST /v3/album_audio/audio")) {
+            if (body.contains(hash_dead) && !body.contains(hash_ok)) {
+                ++dead_meta_calls;
+            }
             return test::ok(std::format(R"({{"error_code":0,"data":[
                 [{{"songname":"Alive","author_name":"Singer","audio_info":{{"hash":"{}","audio_id":"1","timelength":180000}}}}],
                 [{{"songname":"Collected","author_name":"Fallback","audio_info":{{"hash":"{}","audio_id":"2","timelength":210000}}}}]
@@ -1164,11 +1177,21 @@ TEST_CASE("KuGou playlists skip shielded or missing tracks, tolerate library cou
     CHECK(empty->second.empty());
 
     empty_library = false;
+    list_calls = 0;
     auto lists = test::run(loop, provider.user_playlists("42"));
     REQUIRE(lists);
+    CHECK(list_calls == 2); // Overcounted total=10 terminates cleanly on empty trailing page 2.
+    CHECK(lists->first.id == "account:1");
+    CHECK(lists->first.owned);
     REQUIRE(lists->second.size() == 2);
     CHECK(lists->second[0].owned);
     CHECK_FALSE(lists->second[1].owned);
+
+    // Single-hash missing metadata does not send a duplicate lookup request.
+    auto liked_tracks = test::run(loop, provider.tracks(lists->first));
+    REQUIRE(liked_tracks);
+    CHECK(liked_tracks->empty());
+    CHECK(dead_meta_calls == 1);
 
     // Owned playlist skips shielded row and missing metadata hash while keeping fileid paired for deletion.
     auto owned_tracks = test::run(loop, provider.tracks(lists->second[0]));
@@ -1179,21 +1202,29 @@ TEST_CASE("KuGou playlists skip shielded or missing tracks, tolerate library cou
     REQUIRE(test::run(loop, provider.edit_playlist("account:10", Track{.id = std::string(hash_ok), .source = Source::kugou}, false)));
     CHECK(deleted_body.contains(R"("fileid":200)"));
 
-    // Collected playlist loads via global_collection_id instead of v4/get_list_all_file_v3.
-    auto col_tracks = test::run(loop, provider.tracks(lists->second[1]));
-    REQUIRE_MESSAGE(col_tracks.has_value(), (col_tracks ? std::string{} : col_tracks.error()));
-    CHECK(hit_nofilt);
-    REQUIRE(col_tracks->size() == 1);
-    CHECK(col_tracks->front().id == hash_col);
-    CHECK(col_tracks->front().media == "777");
-    CHECK(col_tracks->front().artist == "Col Artist");
+    // Collected playlist loads via global_collection_id and ignores a source=2 saved album sharing listid=20.
+    kugou::Kugou cold_provider(loop, http, server.url());
+    cold_provider.session() = {{"userid", "42"}, {"token", "tok"}, {"mid", "mid123"}, {"dfid", "df123"}};
+    list_calls = 0;
+    hit_all_file_v3 = 0;
+    auto col_info = test::run(loop, cold_provider.playlist({.source = Source::kugou, .id = "account:20"}));
+    REQUIRE_MESSAGE(col_info.has_value(), (col_info ? std::string{} : col_info.error()));
+    CHECK(list_calls == 1);
+    CHECK(hit_all_file_v3 == 0);
+    CHECK(hit_nofilt == 1);
+    CHECK(col_info->title == "别人歌单");
+    REQUIRE(col_info->tracks.size() == 1);
+    CHECK(col_info->tracks.front().id == hash_col);
+    CHECK(col_info->tracks.front().media == "777");
+    CHECK(col_info->tracks.front().artist == "Col Artist");
 }
 
 TEST_CASE("KuGou Concept Edition uses appid 3116, detects Concept VIP, and falls back to Ogg 128") {
     constexpr std::string_view hash_mp3 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
     constexpr std::string_view hash_ogg = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
     constexpr std::string_view hash_flac = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
-    bool saw_qr_3116 = false, saw_dev_3116 = false, saw_union_vip = false, saw_ogg_tracker = false;
+    bool saw_qr_3116 = false, saw_dev_3116 = false, saw_union_vip = false;
+    std::vector<std::string> tracker_hashes;
     // 1x1 PNG encoded in base64 for QR validation.
     constexpr std::string_view tiny_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
@@ -1244,11 +1275,12 @@ TEST_CASE("KuGou Concept Edition uses appid 3116, detects Concept VIP, and falls
             CHECK(line.contains("appid=3116"));
             CHECK(line.contains("pid=411"));
             CHECK(line.contains("page_id=967177915"));
-            if (line.contains("quality=flac")) {
-                return test::ok(R"({"status":2,"priv_status":0})");
-            }
-            if (line.contains("hash=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")) {
-                saw_ogg_tracker = true;
+            const auto pos = line.find("hash=");
+            REQUIRE(pos != std::string_view::npos);
+            auto h = line.substr(pos + 5);
+            h = h.substr(0, h.find_first_of("& "));
+            tracker_hashes.emplace_back(h);
+            if (h == "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") {
                 return test::ok(R"({"status":1,"url":["https://cdn.example/free.ogg"],"bitRate":128000,"extName":"ogg","timeLength":200})");
             }
             return test::ok(R"({"status":2,"priv_status":0})");
@@ -1282,9 +1314,10 @@ TEST_CASE("KuGou Concept Edition uses appid 3116, detects Concept VIP, and falls
     CHECK(provider.client.get("dfid") == "lite-dfid");
     CHECK(acc->vip);
 
+    // Tries flac, then MP3 128, and falls back to ogg_128_hash only after MP3 128 is denied.
     auto stream = test::run(loop, provider.stream({.id = std::string(hash_mp3), .source = Source::kugou}, Quality::lossless));
     REQUIRE_MESSAGE(stream.has_value(), (stream ? std::string{} : stream.error()));
-    CHECK(saw_ogg_tracker);
+    CHECK(tracker_hashes == std::vector<std::string>{"cccccccccccccccccccccccccccccccc", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"});
     CHECK_FALSE(stream->trial);
     CHECK(stream->format == "ogg");
     CHECK(stream->url == "https://cdn.example/free.ogg");
