@@ -22,6 +22,8 @@ sudo pacman -S --needed base-devel cmake ninja shaderc vulkan-headers wayland-pr
 
 ## 构建与测试
 
+NixOS 和 Home Manager 用户也可通过项目 flake 安装，见 [NixOS 与 Home Manager 安装](nixos.md)。
+
 使用预设直接配置并编译 (`FetchContent` 头文件缓存写入 `.cache/deps`，供所有预设共享):
 
 ```sh
