@@ -438,8 +438,7 @@ namespace lyren::kugou {
             result.level = (quality == "viper_clear" || quality == "viper_tape") ? "master"
                            : quality == "high"                                   ? "hires"
                            : quality == "flac"                                   ? "lossless"
-                           : (quality == "320" || quality == "ogg_320")          ? "exhigh"
-                           : quality == "ogg_192"                                ? "higher"
+                           : quality == "320"                                    ? "exhigh"
                                                                                  : "standard";
             result.format = extension == "m4a" ? "aac" : extension;
             if (const int br = count(first(*checked, {"bitRate", "bitrate"})); br > 0) {
@@ -934,9 +933,9 @@ namespace lyren::kugou {
                 }
             }
         }
-        auto query = client.common();
+        auto priv_query = client.common();
         if (logged_in()) {
-            query.insert({{"userid", client.get("userid")}, {"token", client.get("token")}});
+            priv_query.insert({{"userid", client.get("userid")}, {"token", client.get("token")}});
         }
         uint64_t album_id = 0;
         std::from_chars(track.album_id.data(), track.album_id.data() + track.album_id.size(), album_id);
@@ -948,33 +947,80 @@ namespace lyren::kugou {
                    {"relate", 1},
                    {"support_verify", 1},
                    {"resource", Value::array_t{Value{{"type", "audio"}, {"page_id", 0}, {"hash", lower_hash(track.id)}, {"album_id", album_id}}}},
-                   {"qualities", Value::array_t{"128", "ogg_192", "320", "ogg_320", "flac", "high", "viper_clear", "viper_tape"}}};
+                   {"qualities", Value::array_t{"128", "320", "flac", "high", "viper_clear", "viper_tape"}}};
         auto parsed = co_await ok(parse_response(co_await ok(co_await client.send(
-            request("https://gateway.kugou.com/v2/get_res_privilege/lite", query, json::write(body), android_salt, client.headers(query, "media.store.kugou.com"))))));
+            request("https://gateway.kugou.com/v2/get_res_privilege/lite", priv_query, json::write(body), android_salt, client.headers(priv_query, "media.store.kugou.com"))))));
         const auto rows = array(field(parsed, "data"));
         if (rows.empty()) {
             co_return std::unexpected("This song is unavailable from KuGou Music");
         }
         const auto &resource = rows.front();
-        constexpr std::array<std::string_view, 8> qualities{"128", "ogg_192", "320", "ogg_320", "flac", "high", "viper_clear", "viper_tape"};
-        const size_t target = quality == Quality::master     ? 7
-                              : quality == Quality::hires    ? 5
-                              : quality == Quality::lossless ? 4
-                              : quality == Quality::exhigh   ? 3
-                              : quality == Quality::higher   ? 1
-                                                             : 0;
-        std::string hash = lower_hash(track.id);
-        size_t selected = 0;
+        struct Candidate {
+            std::string_view quality;
+            std::string hash;
+            size_t rank = 0;
+            bool playable = false;
+            int level = 0;
+        };
+        constexpr std::array<std::string_view, 6> qualities{"128", "320", "flac", "high", "viper_tape", "viper_clear"};
+        const size_t target = quality == Quality::master ? 5 : quality == Quality::hires ? 3 : quality == Quality::lossless ? 2 : quality == Quality::exhigh ? 1 : 0;
+        std::vector<Candidate> candidates;
+        candidates.reserve(qualities.size() + 1);
         for (const auto &file : array(field(resource, "relate_goods"))) {
             const auto name = text(file, "quality");
             const auto found = std::ranges::find(qualities, name);
+            if (found == qualities.end()) {
+                continue;
+            }
             const auto rank = static_cast<size_t>(found - qualities.begin());
-            if (rank <= target && rank >= selected && !hash_id(text(file, "hash")).empty()) {
-                hash = lower_hash(text(file, "hash"));
-                selected = rank;
+            if (rank > target) {
+                continue;
+            }
+            auto h = lower_hash(hash_id(text(file, "hash")));
+            if (h.empty()) {
+                continue;
+            }
+            const int priv = count(field(file, "privilege"));
+            const bool playable = field(file, "status").is_null() ? (priv == 0) : (count(field(file, "status")) != 0);
+            const int lvl = count(field(file, "level"));
+            auto existing = std::ranges::find(candidates, qualities[rank], &Candidate::quality);
+            if (existing == candidates.end()) {
+                candidates.push_back({qualities[rank], std::move(h), rank, playable, lvl});
+            } else if ((playable && !existing->playable) || (playable == existing->playable && lvl == 2 && existing->level != 2)) {
+                *existing = {qualities[rank], std::move(h), rank, playable, lvl};
             }
         }
-        const auto granted = qualities[selected];
+        // Some tracks alias viper_tape to the 320 kbps MP3 file; drop that duplicate so lossless/Hi-Res is tried first.
+        if (auto mp3_320 = std::ranges::find(candidates, std::string_view("320"), &Candidate::quality); mp3_320 != candidates.end()) {
+            std::erase_if(candidates, [&](const Candidate &c) {
+                return c.quality == "viper_tape" && c.hash == mp3_320->hash;
+            });
+        }
+        if (!std::ranges::contains(candidates, std::string_view("128"), &Candidate::quality)) {
+            candidates.push_back({"128", lower_hash(track.id), 0, false, 0});
+        }
+        if (logged_in()) {
+            std::ranges::sort(candidates, [](const Candidate &a, const Candidate &b) {
+                return a.rank > b.rank;
+            });
+        } else {
+            std::ranges::sort(candidates, [](const Candidate &a, const Candidate &b) {
+                return a.playable != b.playable ? a.playable > b.playable : a.rank > b.rank;
+            });
+            if (candidates.front().playable) {
+                std::erase_if(candidates, [](const Candidate &c) {
+                    return !c.playable;
+                });
+            } else {
+                // No anonymous full tier is playable; send one 128 request to confirm or collect hash_offset for preview.
+                auto standard = std::ranges::find(candidates, std::string_view("128"), &Candidate::quality);
+                Candidate only = standard != candidates.end() ? std::move(*standard) : std::move(candidates.front());
+                candidates.clear();
+                candidates.push_back(std::move(only));
+            }
+        }
+
+        const auto res_album_id = text(resource, "album_id");
         const auto mixsong = text(resource, "album_audio_id");
         if (const auto canonical = hash_id(track.id); !canonical.empty() && !mixsong.empty()) {
             if (mixsong_ids_.size() >= 512) {
@@ -982,86 +1028,144 @@ namespace lyren::kugou {
             }
             mixsong_ids_[canonical] = mixsong;
         }
-        query["clientver"] = "11430";
-        query.insert({{"hash", hash},
-                      {"album_id", text(resource, "album_id")},
-                      {"album_audio_id", text(resource, "album_audio_id")},
-                      {"quality", std::string(granted)},
-                      {"area_code", "1"},
-                      {"ssa_flag", "is_fromtrack"},
-                      {"version", "11430"},
-                      {"page_id", "151369488"},
-                      {"behavior", "play"},
-                      {"pid", "2"},
-                      {"cmd", "26"},
-                      {"pidversion", "3001"},
-                      {"IsFreePart", "0"},
-                      {"cdnBackup", "1"},
-                      {"module", ""}});
-        query["key"] = crypto::md5_hex(hash + "57ae12eb6890223e355ccfcb74edf70d" + query.at("appid") + query.at("mid") + (logged_in() ? client.get("userid") : "0"));
-        std::string url = "https://gateway.kugou.com/v5/url";
-        std::string_view router = "trackercdn.kugou.com";
+
+        std::string user_authorization;
         if (logged_in()) {
             auto auth_query = client.common();
             auth_query.insert({{"userid", client.get("userid")}, {"token", client.get("token")}, {"module_id", "51"}});
             auto user_auth = co_await ok(parse_response(co_await ok(co_await client.send(request("https://gateway.kugou.com/v1/user_verify", auth_query, {}, android_salt,
                                                                                                  client.headers(auth_query, "trackercdngz.kugou.com")))),
                                                         true));
-            auto authorization = text(field(user_auth, "data"), "auth");
-            if (authorization.empty()) {
+            user_authorization = text(field(user_auth, "data"), "auth");
+            if (user_authorization.empty()) {
                 co_return std::unexpected("KuGou Music returned no streaming authorization");
             }
-            auth_query.insert({{"authorization", std::move(authorization)}, {"hash", hash}, {"album_audio_id", query.at("album_audio_id")}});
-            auth_query["clientver"] = "11561";
-            auto track_auth = co_await ok(parse_response(co_await ok(
-                co_await client.send(request("https://gateway.kugou.com/v1/authorization", auth_query, {}, android_salt, client.headers(auth_query, "trackercdngz.kugou.com"))))));
-            const auto &data = field(track_auth, "data");
-            const auto auth = text(data, "auth"), open_time = text(data, "open_time");
-            if (auth.empty() || open_time.empty()) {
-                co_return std::unexpected("KuGou Music returned incomplete song authorization");
-            }
-            query.erase("IsFreePart");
-            query["clientver"] = "11561";
-            query.insert({{"auth", auth}, {"open_time", open_time}, {"need_m", "0"}, {"ptype", "0"}, {"need_ogg", "1"}, {"mtype", "0"}, {"module_id", "51"}});
-            url = "https://gateway.kugou.com/tracker/v5/url";
-            router = {};
         }
-        std::vector<Task<Result<std::string>>> stream_tasks;
-        stream_tasks.reserve(2);
-        stream_tasks.push_back(client.send(request(std::move(url), query, {}, android_salt, client.headers(query, router))));
+
+        auto make_url_query = [&](std::string_view req_hash, std::string_view req_quality) {
+            auto q = client.common();
+            if (logged_in()) {
+                q.insert({{"userid", client.get("userid")}, {"token", client.get("token")}});
+            }
+            q["clientver"] = "11430";
+            q.insert({{"hash", std::string(req_hash)},
+                      {"album_id", res_album_id},
+                      {"album_audio_id", mixsong},
+                      {"quality", std::string(req_quality)},
+                      {"area_code", "1"},
+                      {"ssa_flag", "is_fromtrack"},
+                      {"version", "11430"},
+                      {"page_id", "151369488"},
+                      {"ppage_id", "463467626,350369493,788954147"},
+                      {"behavior", "play"},
+                      {"pid", "2"},
+                      {"cmd", "26"},
+                      {"pidversion", "3001"},
+                      {"cdnBackup", "1"},
+                      {"module", ""}});
+            q["key"] = crypto::md5_hex(std::string(req_hash) + "57ae12eb6890223e355ccfcb74edf70d" + q.at("appid") + q.at("mid") + (logged_in() ? client.get("userid") : "0"));
+            return q;
+        };
+
         const std::string canonical_hash = hash_id(track.id);
-        stream_tasks.push_back(
-            client.send(request(std::format("https://expendablekmrcdn.kugou.com/v1/audio_climax/audio?data={}",
-                                            encoding::url_encode(json::write(Value::array_t{Value{{"hash", canonical_hash.empty() ? track.id : canonical_hash}}})))),
-                        net::Retry::never));
-        auto stream_replies = co_await when_all(std::move(stream_tasks));
-        auto reply = co_await ok(std::move(stream_replies[0]));
-        auto full = co_await ok(parse_json(reply));
-        if (json::number(field(full, "status")) != 2) {
-            auto stream = co_await ok(parse_stream_value(std::move(full), false, granted));
-            if (stream_replies[1]) {
-                apply_climax(stream, *stream_replies[1]);
+        const std::string climax_url = std::format("https://expendablekmrcdn.kugou.com/v1/audio_climax/audio?data={}",
+                                                   encoding::url_encode(json::write(Value::array_t{Value{{"hash", canonical_hash.empty() ? track.id : canonical_hash}}})));
+        bool fetched_climax = false;
+        std::string climax_reply;
+        Value denied_offset;
+        std::string last_error;
+
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            const auto &cand = candidates[i];
+            auto query = make_url_query(cand.hash, cand.quality);
+            std::string url = "https://gateway.kugou.com/v5/url";
+            std::string_view router = "trackercdn.kugou.com";
+            if (logged_in()) {
+                auto auth_query = client.common();
+                auth_query["clientver"] = "11561";
+                auth_query.insert({{"userid", client.get("userid")},
+                                   {"token", client.get("token")},
+                                   {"module_id", "51"},
+                                   {"authorization", user_authorization},
+                                   {"hash", cand.hash},
+                                   {"album_audio_id", mixsong}});
+                auto auth_reply =
+                    co_await client.send(request("https://gateway.kugou.com/v1/authorization", auth_query, {}, android_salt, client.headers(auth_query, "trackercdngz.kugou.com")));
+                if (!auth_reply) {
+                    co_return std::unexpected(std::move(auth_reply).error());
+                }
+                auto track_auth = parse_response(*auth_reply);
+                if (!track_auth) {
+                    if (auto parsed_err = parse_json(*auth_reply); parsed_err && count(first(*parsed_err, {"error_code", "errcode", "err_code"})) == 20028) {
+                        co_return std::unexpected(std::move(track_auth).error());
+                    }
+                    last_error = std::move(track_auth).error();
+                    continue;
+                }
+                const auto &data = field(*track_auth, "data");
+                const auto auth = text(data, "auth"), open_time = text(data, "open_time");
+                if (auth.empty() || open_time.empty()) {
+                    last_error = "KuGou Music returned incomplete song authorization";
+                    continue;
+                }
+                query["clientver"] = "11561";
+                query.insert({{"auth", auth}, {"open_time", open_time}, {"need_m", "0"}, {"ptype", "0"}, {"need_ogg", "1"}, {"mtype", "0"}, {"module_id", "51"}});
+                url = "https://gateway.kugou.com/tracker/v5/url";
+                router = {};
+            } else {
+                query["IsFreePart"] = "0";
             }
-            co_return stream;
+
+            std::string reply;
+            if (!fetched_climax) {
+                fetched_climax = true;
+                std::vector<Task<Result<std::string>>> stream_tasks;
+                stream_tasks.reserve(2);
+                stream_tasks.push_back(client.send(request(std::move(url), query, {}, android_salt, client.headers(query, router))));
+                stream_tasks.push_back(client.send(request(climax_url), net::Retry::never));
+                auto stream_replies = co_await when_all(std::move(stream_tasks));
+                if (stream_replies[1]) {
+                    climax_reply = std::move(*stream_replies[1]);
+                }
+                reply = co_await ok(std::move(stream_replies[0]));
+            } else {
+                reply = co_await ok(co_await client.send(request(std::move(url), query, {}, android_salt, client.headers(query, router))));
+            }
+
+            auto full = co_await ok(parse_json(reply));
+            if (json::number(field(full, "status")) == 2) {
+                if (denied_offset.is_null() && !field(full, "hash_offset").is_null()) {
+                    denied_offset = field(full, "hash_offset");
+                }
+                continue;
+            }
+            const bool security_challenge = count(first(full, {"error_code", "errcode", "err_code"})) == 20028;
+            auto stream = parse_stream_value(std::move(full), false, cand.quality);
+            if (stream) {
+                if (!climax_reply.empty()) {
+                    apply_climax(*stream, climax_reply);
+                }
+                co_return std::move(*stream);
+            }
+            if (security_challenge) {
+                co_return std::unexpected(std::move(stream).error());
+            }
+            last_error = std::move(stream).error();
         }
+
         // The service uses status=2 for a denied full track. Only request a preview
         // when the service actually supplies its playable interval; this does not grant full playback.
-        const auto &offset = field(full, "hash_offset").is_null() ? field(field(resource, "trans_param"), "hash_offset") : field(full, "hash_offset");
+        const auto &offset = denied_offset.is_null() ? field(field(resource, "trans_param"), "hash_offset") : denied_offset;
         if (json::number(field(offset, "end_ms")) <= json::number(field(offset, "start_ms"))) {
-            co_return std::unexpected("This song is unavailable from KuGou Music");
+            co_return std::unexpected(last_error.empty() ? "This song is unavailable from KuGou Music" : std::move(last_error));
         }
-        for (auto name : {"auth", "open_time", "need_m", "ptype", "need_ogg", "mtype", "module_id"}) {
-            query.erase(name);
-        }
-        query["clientver"] = "11430";
-        query["hash"] = lower_hash(track.id);
-        query["quality"] = "128";
-        query["IsFreePart"] = "1";
-        query["key"] = crypto::md5_hex(query.at("hash") + "57ae12eb6890223e355ccfcb74edf70d" + query.at("appid") + query.at("mid") + (logged_in() ? client.get("userid") : "0"));
-        auto preview = co_await ok(co_await client.send(request("https://gateway.kugou.com/v5/url", query, {}, android_salt, client.headers(query, "trackercdn.kugou.com"))));
+        auto preview_query = make_url_query(lower_hash(track.id), "128");
+        preview_query["IsFreePart"] = "1";
+        auto preview =
+            co_await ok(co_await client.send(request("https://gateway.kugou.com/v5/url", preview_query, {}, android_salt, client.headers(preview_query, "trackercdn.kugou.com"))));
         auto stream = co_await ok(parse_stream(preview, true, "128"));
-        if (stream_replies[1]) {
-            apply_climax(stream, *stream_replies[1]);
+        if (!climax_reply.empty()) {
+            apply_climax(stream, climax_reply);
         }
         co_return stream;
     }

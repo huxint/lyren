@@ -1010,3 +1010,93 @@ TEST_CASE("KuGou isolates source=2 collected albums from user playlists") {
     CHECK(albums->front().title == "收藏专辑");
     CHECK(albums->front().subtitle == "陈奕迅");
 }
+
+TEST_CASE("KuGou stream rejects invalid privilege qualities, steps down denied tiers, and picks anonymous playable tiers") {
+    constexpr std::string_view hash_128 = "11111111111111111111111111111111";
+    constexpr std::string_view hash_320 = "22222222222222222222222222222222";
+    constexpr std::string_view hash_flac = "33333333333333333333333333333333";
+    constexpr std::string_view hash_high = "44444444444444444444444444444444";
+    constexpr std::string_view hash_viper = "55555555555555555555555555555555";
+    std::vector<std::string> requested_qualities;
+    int verify_calls = 0, climax_calls = 0;
+
+    test::Server server([&](std::string_view req) {
+        const auto line = req.substr(0, req.find("\r\n"));
+        const auto body = req.substr(req.find("\r\n\r\n") + 4);
+        if (req.starts_with("POST /v2/get_res_privilege/lite?")) {
+            if (body.contains("ogg_192") || body.contains("ogg_320")) {
+                return test::ok(R"({"status":0,"error_code":20010,"message":"param error, invalid quality:ogg_192"})");
+            }
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":[{{"album_id":"964332","album_audio_id":"32042828",
+                "trans_param":{{"hash_offset":{{"start_ms":0,"end_ms":60000}}}},
+                "relate_goods":[
+                    {{"quality":"128","level":2,"privilege":0,"status":1,"hash":"{}"}},
+                    {{"quality":"320","level":4,"privilege":10,"status":0,"hash":"{}"}},
+                    {{"quality":"flac","level":5,"privilege":10,"status":0,"hash":"{}"}},
+                    {{"quality":"high","level":6,"privilege":10,"status":0,"hash":"{}"}},
+                    {{"quality":"viper_tape","level":0,"privilege":10,"status":0,"hash":"{}"}},
+                    {{"quality":"viper_clear","level":0,"privilege":10,"status":0,"hash":"{}"}}
+                ]}}]}})",
+                                        hash_128, hash_320, hash_flac, hash_high, hash_320, hash_viper));
+        }
+        if (req.starts_with("GET /v1/user_verify?")) {
+            ++verify_calls;
+            return test::ok(R"({"status":1,"error_code":0,"data":{"auth":"u:auth"}})");
+        }
+        if (req.starts_with("GET /v1/authorization?")) {
+            return test::ok(R"({"status":1,"error_code":0,"data":{"auth":"t:auth","open_time":"1700000000"}})");
+        }
+        if (req.starts_with("GET /v1/audio_climax/audio?")) {
+            ++climax_calls;
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":[{{"hash":"{}","start_time":"30000","end_time":"60000"}}]}})", hash_128));
+        }
+        if (req.starts_with("GET /tracker/v5/url?") || req.starts_with("GET /v5/url?")) {
+            const auto pos = line.find("quality=");
+            REQUIRE(pos != std::string_view::npos);
+            auto q = line.substr(pos + 8);
+            q = q.substr(0, q.find_first_of("& "));
+            requested_qualities.emplace_back(q);
+            if (q == "viper_clear") {
+                return test::ok(R"({"status":2,"priv_status":0})");
+            }
+            if (q == "high") {
+                return test::ok(R"({"status":1,"url":["https://cdn.example/hires.flac"],"bitRate":1411000,"extName":"flac","timeLength":200})");
+            }
+            if (q == "128") {
+                return test::ok(R"({"status":1,"url":["https://cdn.example/std.mp3"],"bitRate":128000,"extName":"mp3","timeLength":200})");
+            }
+            return test::ok(R"({"status":2,"priv_status":0})");
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.session() = {{"userid", "42"}, {"token", "tok"}, {"mid", "mid123"}, {"dfid", "df123"}};
+
+    // Master tries viper_clear first, skips viper_tape aliasing 320, and steps down to playable high without dropping to preview.
+    auto master = test::run(loop, provider.stream({.id = std::string(hash_128), .source = Source::kugou}, Quality::master));
+    REQUIRE_MESSAGE(master.has_value(), (master ? std::string{} : master.error()));
+    CHECK_FALSE(master->trial);
+    CHECK(master->level == "hires");
+    CHECK(master->url == "https://cdn.example/hires.flac");
+    CHECK(master->highlight_from == doctest::Approx(30.0));
+    CHECK(requested_qualities == std::vector<std::string>{"viper_clear", "high"});
+    CHECK(verify_calls == 1);
+    CHECK(climax_calls == 1);
+
+    // Anonymous playback picks the playable free 128 tier directly instead of trying VIP flac and falling back to preview.
+    requested_qualities.clear();
+    test::run(loop, [&]() -> Task<int> {
+        co_await provider.logout();
+        co_return 0;
+    }());
+    provider.session() = {{"mid", "mid123"}, {"dfid", "df123"}};
+    auto anon = test::run(loop, provider.stream({.id = std::string(hash_128), .source = Source::kugou}, Quality::lossless));
+    REQUIRE_MESSAGE(anon.has_value(), (anon ? std::string{} : anon.error()));
+    CHECK_FALSE(anon->trial);
+    CHECK(anon->level == "standard");
+    CHECK(anon->url == "https://cdn.example/std.mp3");
+    CHECK(requested_qualities == std::vector<std::string>{"128"});
+}
