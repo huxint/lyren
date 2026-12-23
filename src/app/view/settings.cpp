@@ -1417,14 +1417,14 @@ namespace lyren {
         auto &p = ui.painter();
         auto &desktop = shell_.desktop;
 
-        // The lyrics over the colours of the cover, then the choice of style. The stage is as tall as the island opened, so
-        // pointing at the island moves nothing under it. Turning lyrics on belongs to the player bar and the D shortcut.
+        // The lyrics as they show on the desktop, then the choice of style. The stage is as tall as the island opened, so
+        // pointing at the island moves nothing under it. Turning lyrics on belongs to the player bar and its shortcut.
         constexpr float edge = 12, island_open_h = 250;
         const Rect stage = rows.row(island_open_h + 2 * edge + lyrics_extra_h_, true, false);
         {
             const std::array styles{lyren::tr("Floating lyrics"), lyren::tr("Dynamic Island")};
             int style = desktop.is_island() ? 1 : 0;
-            if (rows.segmented("lyric-style", lyren::tr("Display style"), lyren::tr("Toggle in player bar or with D"), styles, style, false, true)) {
+            if (rows.segmented("lyric-style", lyren::tr("Display style"), {}, styles, style, false, true)) {
                 desktop.set_island(style == 1);
             }
         }
@@ -1440,8 +1440,11 @@ namespace lyren {
         }
 
         if (rows.visible(stage)) {
-            ui.push_clip({stage.x, stage.y, stage.w, stage.h + 2}); // over the hairline that starts the next row
-            wallpaper(ui, {stage.x, stage.y, stage.w, stage.h + rows.radius}, rows.radius);
+            // A plain ground, down over the next row's hairline. In a light theme only the white words need a dark one.
+            const auto &t = ui.theme();
+            const float depth = t.dark ? 0.2f : std::lerp(0.72f, 0.04f, island_k);
+            p.rect({stage.x, stage.y, stage.w, stage.h + 1}, t.bg.mix(t.text, depth), {rows.radius, rows.radius, 0, 0});
+            ui.push_clip(stage);
             UseTheme on_desktop(ui, preview);
             float extra_h = 0;
             if (island_k < 1) {
@@ -2035,32 +2038,6 @@ namespace lyren {
         }
         p.wave({rail_x, by - 1, rail_w, 2}, rail_w * prog, wave_on ? 1.4f : 0.f, 14, phase, accent, s.text.with_alpha(0.16f));
         p.rect({rail_x - 12, by - 4, 8, 8}, s.text.with_alpha(0.85f), 4);
-    }
-
-    // A desktop to show lyrics over: the colours of the current cover, kept deep enough for white words to read.
-    void SettingsPage::wallpaper(ui::Ui &ui, Rect r, float radius) {
-        auto &p = ui.painter();
-        const Track *track = playback_.current();
-        const Images::Entry *art = track ? &images_.get(track->cover, 128, true) : nullptr;
-        const float visible = art && art->ready && art->palette.valid ? ui.progress(art->ready_at, 400) : 0;
-        if (visible < 1) {
-            p.gradient(r, ui::hsl(0.62f, 0.35f, 0.42f), ui::hsl(0.7f, 0.3f, 0.2f), radius);
-        }
-        if (visible <= 0) {
-            return;
-        }
-        // A pale cover keeps the hue of its few colours, only more quietly than a colourful one.
-        const float vivid = std::lerp(0.4f, 1.f, smooth01(art->palette.colourful / 0.5f));
-        auto tone = [&](size_t i, float low, float high, float chroma) {
-            const auto &c = art->palette.colors[i];
-            return ui::backdrop_tone({c.r, c.g, c.b, 1}, low, high, chroma * vivid);
-        };
-        Fade fade(p, visible);
-        const ui::Color side = tone(2, 0.30f, 0.44f, 0.09f);
-        p.gradient(r, tone(1, 0.42f, 0.52f, 0.09f), tone(0, 0.20f, 0.28f, 0.06f), radius);
-        p.hgradient(r, side.with_alpha(0), side.with_alpha(0.6f), radius);
-        const float gain = std::clamp(0.3f / std::max(art->palette.luma, 0.2f), 0.3f, 1.f);
-        p.image(r, art->tex, radius, {gain, gain, gain, 0.32f * vivid}, cover_uv(1, r.w / r.h));
     }
 
 } // namespace lyren

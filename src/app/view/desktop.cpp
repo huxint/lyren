@@ -225,9 +225,7 @@ namespace lyren {
         auto place = [&](float open, bool dragging) {
             const float w = std::lerp(pill_w, open_w, open), h = std::lerp(pill_h, open_h, open);
             if (!movable) {
-                Rect preview = ui::center(area, w, h);
-                preview.y -= 16 * (1 - open);
-                return preview;
+                return ui::center(area, w, h);
             }
             const Rect panel = desktop_bounds({(area.w - w) / 2 + island_.x, desktop_edge + island_.y, w, h}, area.w, area.h, island_.snap, dragging);
             island_.x = panel.x + (w - area.w) / 2, island_.y = panel.y - desktop_edge;
@@ -257,9 +255,6 @@ namespace lyren {
         const float radius = std::lerp(pill_h / 2, 28.f, open);
         if (movable) {
             desktop_guides(ui, panel, island_.snap, island_.moving);
-        } else if (open < 0.3f) {
-            ui.label({area.x, panel.bottom() + 16, area.w, 20}, lyren::tr("Hover to expand"), t.style(ui::type::caption, white.with_alpha(0.72f * (1 - reveal(open, 0, 0.3f)))),
-                     ui::Align::center);
         }
         p.shadow({panel.x, panel.y + 6, panel.w, panel.h}, radius, 22, {0, 0, 0, 0.28f + 0.1f * open});
         p.rect(panel, ink.with_alpha(0.97f), radius);

@@ -41,7 +41,6 @@ namespace lyren {
         void general_tab(ui::Ui &ui, Rows &rows);
         void open_font_picker(ui::Ui &ui, const FontSlot &slot);
         void theme_mock(ui::Ui &ui, ui::Rect r, const ui::ColorScheme &scheme, ui::Color accent, bool neutral);
-        void wallpaper(ui::Ui &ui, ui::Rect r, float radius);
         void quality_header(ui::Ui &ui, ui::Rect r, int quality);
 
         int tab_ = 0, tab_dir_ = 1;
