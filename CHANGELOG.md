@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.1.11](https://github.com/huxint/lyren/compare/v0.1.10...v0.1.11) (2026-12-23)
+
+
+### Features
+
+* **kugou:** support KuGou Concept Edition sign-in and VIP detection ([d35d4dc](https://github.com/huxint/lyren/commit/d35d4dc9890a79f7792e7a52fb58988a52804284))
+* **ui:** navigate and play tracks in filtered display order ([4f17cde](https://github.com/huxint/lyren/commit/4f17cdedbbcb5d21d5f518a6c1faea22fcd3877f))
+* **ui:** redesign desktop lyrics settings and listening stats ([1a969a1](https://github.com/huxint/lyren/commit/1a969a1025b120d1b83acad3d6082ac33aa8cd00))
+
+
+### Bug Fixes
+
+* **images:** cancel evicted downloads and redraw only affected surfaces ([770091e](https://github.com/huxint/lyren/commit/770091e60e023001f2f5ed1cb37177acaabf18e2))
+* **kugou:** harden playlist ownership, cache isolation, and stream fallbacks ([8378eee](https://github.com/huxint/lyren/commit/8378eee2f89f4564becc8c9e1e9fcccf18e93b42))
+* **kugou:** request valid stream qualities and downgrade denied tiers ([f147108](https://github.com/huxint/lyren/commit/f147108e42c721f5fa8f11dd68c8b940b7b01375))
+* **kugou:** tolerate shielded playlist tracks and load collected playlists ([77a6909](https://github.com/huxint/lyren/commit/77a69092fa44a6b52e2dca886ef85bfdebe9b354))
+* **local:** prevent tag reads from triggering rescans and reuse search results ([a5652b7](https://github.com/huxint/lyren/commit/a5652b792227599fb9ff4cbb18b786d0f848a90f))
+* **media:** isolate tracks and library state by server instance ([b030b85](https://github.com/huxint/lyren/commit/b030b854eb3da17ac0a685f18bf725ab40dc850d))
+* **playback:** cancel obsolete stream and prefetch tasks ([a331814](https://github.com/huxint/lyren/commit/a331814b5d7a29f5c2108ed148213aa09eb4f0bc))
+* **playlists:** restore removed songs without overwriting later edits ([61e16c9](https://github.com/huxint/lyren/commit/61e16c9dbeb2676e7927b223c8aae845e0f0d682))
+* **ui,gfx:** align plucked progress overlays and fix light-mode scrubber contrast ([4e10032](https://github.com/huxint/lyren/commit/4e10032c52871875c4c89ae0d85b83cfbbbb477b))
+* **ui:** keep track menus scoped to the originating song and page ([9432058](https://github.com/huxint/lyren/commit/9432058e5c4959793079fa190ac910cf8831c0a3))
+* **ui:** retain text selection across input events and support modal paging ([b45136d](https://github.com/huxint/lyren/commit/b45136d73dbf0b5315a14aa8e9b9e4cb61a588ca))
+
+
+### Performance
+
+* **cache:** clear audio asynchronously and protect offline downloads ([ca2f392](https://github.com/huxint/lyren/commit/ca2f392de4c930e161678884cc7af13f4426b577))
+* **http:** coalesce worker wakeups and batch transfer cancellations ([822293b](https://github.com/huxint/lyren/commit/822293b5be9608754439c4090c0aeb3847d7f707))
+* **library:** deduplicate overlapping pages incrementally ([a611bde](https://github.com/huxint/lyren/commit/a611bde7e2f950cb01e5bf97e9422f463c168563))
+* **lyrics:** skip redundant sorting and merge sparse translations in place ([3a1798e](https://github.com/huxint/lyren/commit/3a1798ee50e7da4ea514f7f065e204221f6d75aa))
+* **playback:** move queued tracks and bound shuffle selection work ([bd43bac](https://github.com/huxint/lyren/commit/bd43bac7d4115a8c78208bc715d83fbbf76536b5))
+* **state:** size JSON buffers for cached queue and history data ([3f0a4b2](https://github.com/huxint/lyren/commit/3f0a4b285c52b40090930d3e10298e735a0d27f9))
+* **ui:** render visible playlists and reuse text buffers ([5c7d0ca](https://github.com/huxint/lyren/commit/5c7d0ca7372729f4855344727884fbabee32dace))
+
+
+### Refactoring
+
+* **ui:** simplify the desktop lyrics preview in settings ([2bd6e38](https://github.com/huxint/lyren/commit/2bd6e389008b12286afcabaeb230c42fb2ca379b))
+
 ## [0.1.10](https://github.com/huxint/lyren/compare/v0.1.9...v0.1.10) (2026-12-21)
 
 
