@@ -45,6 +45,19 @@ namespace lyren::audio {
             ~ScopedFtzDaz() noexcept {
                 _mm_setcsr(saved);
             }
+#elif defined(__aarch64__)
+            uint64_t saved = 0;
+            ScopedFtzDaz() noexcept {
+                asm volatile("mrs %0, fpcr" : "=r"(saved));
+                const uint64_t ftz = saved | (1ull << 24);
+                asm volatile("msr fpcr, %0" : : "r"(ftz) : "memory");
+            }
+            ~ScopedFtzDaz() noexcept {
+                asm volatile("msr fpcr, %0" : : "r"(saved) : "memory");
+            }
+#else
+            ScopedFtzDaz() noexcept = default;
+            ~ScopedFtzDaz() noexcept = default;
 #endif
             ScopedFtzDaz(const ScopedFtzDaz &) = delete;
             ScopedFtzDaz &operator=(const ScopedFtzDaz &) = delete;
@@ -749,6 +762,7 @@ namespace lyren::audio {
     }
 
     void Output::process() {
+        [[maybe_unused]]
         const ScopedFtzDaz no_denormals;
         pw_buffer *b = pw_stream_dequeue_buffer(stream_);
         if (!b) {
