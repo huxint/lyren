@@ -117,6 +117,16 @@ sudo pacman -U lyren-<version>-1-x86_64.pkg.tar.zst
 
 如需本地打包，也可以下载同页的 `PKGBUILD` 或使用仓库内的 [`packaging/arch/lyren-git/PKGBUILD`](packaging/arch/lyren-git/PKGBUILD) (构建最新 `main` 分支)，执行 `makepkg -si`。
 
+### NixOS / Nix Flake
+
+支持 `x86_64-linux` 与 `aarch64-linux`，可通过 Cachix 二进制缓存免编译运行:
+
+```sh
+nix run --accept-flake-config github:huxint/lyren
+```
+
+NixOS 与 Home Manager 长期安装及二进制缓存配置见 [NixOS 与 Home Manager 安装](docs/nixos.md)。
+
 ### 从源码构建
 
 需准备 Arch Linux 下的 C++26 工具链 (GCC 16、CMake 4.0+、Ninja、`shaderc`、`vulkan-headers`、`wayland-protocols`) 及系统依赖库，完整依赖清单与构建选项见 [构建、配置与开发](docs/development.md):

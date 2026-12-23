@@ -1,6 +1,11 @@
 {
   description = "Lyren Wayland music player";
 
+  nixConfig = {
+    extra-substituters = [ "https://lyren.cachix.org" ];
+    extra-trusted-public-keys = [ "lyren.cachix.org-1:FSb2VMfURkoI4usOlwD/nMNjQgfcZfrWMt3a+YwdqOs=" ];
+  };
+
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
   outputs = { self, nixpkgs }:
