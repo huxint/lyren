@@ -1138,12 +1138,14 @@ namespace lyren {
         {
             Fade tab_fade(p, page == Page::recent ? tab_enter(ui, body) : 1.f);
             const bool login = Browser::needs_login(page) && !signed_in();
-            if (tracks.empty() && page_status(ui, body, loading, list_error, login, Placeholder::rows)) {
+            const bool show_retry = !loading && !login && !list_error.empty();
+            const Rect status_r = show_retry ? Rect{body.x, body.y, body.w, std::max(0.f, body.h - 52.f)} : body;
+            if (tracks.empty() && page_status(ui, status_r, loading, list_error, login, Placeholder::rows)) {
                 detail_.list_was_loading = loading && !login;
-                if (!loading && !login && !list_error.empty()) {
-                    const auto centre = ui::center(body, std::min(body.w, 360.f), 156);
+                if (show_retry) {
+                    const auto box = ui::center(status_r, std::min(status_r.w, 360.f), 116.f);
                     const float rw = ui.button_width(lyren::tr("Retry"), true);
-                    if (ui.button(ui.id("list-retry"), {centre.x + (centre.w - rw) / 2, centre.y + 112, rw, control::medium}, lyren::tr("Retry"), ui::ButtonKind::secondary,
+                    if (ui.button(ui.id("list-retry"), {box.x + (box.w - rw) / 2, box.bottom() + 14.f, rw, control::medium}, lyren::tr("Retry"), ui::ButtonKind::secondary,
                                   "refresh-cw")) {
                         browser_.reload_list();
                     }
