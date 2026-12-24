@@ -683,43 +683,44 @@ namespace lyren {
                 headers.push_back("Referer: https://www.bilibili.com/");
             }
         }
-        e.request = http_.request({.url = std::move(url), .headers = std::move(headers), .max_bytes = 16u << 20}, [loader = loader_, key = std::move(key), ticket, priority = e.priority, upgraded,
-                                                                                    dir = cache_dir_, hash = std::move(hash), gen](net::Response r) mutable {
-            if (loader->generation.load(std::memory_order_acquire) != gen) {
-                return;
-            }
-            if (!r.error.empty() || r.status != 200) {
-                const bool transient = !r.error.empty() || r.status >= 500;
-                const bool tls_error = r.tls_error;
-                std::string error = r.error.empty() ? "HTTP " + std::to_string(r.status) : std::move(r.error);
-                loader->loop.post([loader, key = std::move(key), ticket, upgraded, tls_error, error = std::move(error), transient] {
-                    if (loader->owner) {
-                        loader->owner->complete(key, ticket, upgraded, tls_error, {}, -1.f, {}, error, transient);
-                    }
-                });
-                return;
-            }
-            using namespace huxint::nexus;
-            CacheKey fallback_key = key;
-            auto submitted = loader->pool.execute(
-                priority == Priority::background ? task_priority::low : task_priority::high,
-                [loader, key = std::move(key), ticket, upgraded, dir = std::move(dir), hash = std::move(hash), gen, body = std::move(r.body)]() mutable noexcept {
-                    if (loader->generation.load(std::memory_order_acquire) != gen) {
-                        return;
-                    }
-                    std::string error;
-                    float hue = -1;
-                    gfx::Palette palette;
-                    const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(body.data()), body.size()};
-                    gfx::Image img = decode_cached_image(bytes, key.variant, hue, palette, error);
-                    uint32_t saved_bytes = 0;
-                    if (img.w && !hash.empty() && body.size() <= max_disk_file && loader->generation.load(std::memory_order_acquire) == gen) {
-                        if (paths::atomic_write_file(dir / hash, body).empty()) {
-                            saved_bytes = static_cast<uint32_t>(body.size());
+        e.request = http_.request(
+            {.url = std::move(url), .headers = std::move(headers), .max_bytes = 16u << 20},
+            [loader = loader_, key = std::move(key), ticket, priority = e.priority, upgraded, dir = cache_dir_, hash = std::move(hash), gen](net::Response r) mutable {
+                if (loader->generation.load(std::memory_order_acquire) != gen) {
+                    return;
+                }
+                if (!r.error.empty() || r.status != 200) {
+                    const bool transient = !r.error.empty() || r.status >= 500;
+                    const bool tls_error = r.tls_error;
+                    std::string error = r.error.empty() ? "HTTP " + std::to_string(r.status) : std::move(r.error);
+                    loader->loop.post([loader, key = std::move(key), ticket, upgraded, tls_error, error = std::move(error), transient] {
+                        if (loader->owner) {
+                            loader->owner->complete(key, ticket, upgraded, tls_error, {}, -1.f, {}, error, transient);
                         }
-                    }
-                    loader->loop.post(
-                        [loader, key = std::move(key), ticket, upgraded, hash = std::move(hash), gen, saved_bytes, img = std::move(img), hue, palette, error = std::move(error)] {
+                    });
+                    return;
+                }
+                using namespace huxint::nexus;
+                CacheKey fallback_key = key;
+                auto submitted = loader->pool.execute(
+                    priority == Priority::background ? task_priority::low : task_priority::high,
+                    [loader, key = std::move(key), ticket, upgraded, dir = std::move(dir), hash = std::move(hash), gen, body = std::move(r.body)]() mutable noexcept {
+                        if (loader->generation.load(std::memory_order_acquire) != gen) {
+                            return;
+                        }
+                        std::string error;
+                        float hue = -1;
+                        gfx::Palette palette;
+                        const std::span<const uint8_t> bytes{reinterpret_cast<const uint8_t *>(body.data()), body.size()};
+                        gfx::Image img = decode_cached_image(bytes, key.variant, hue, palette, error);
+                        uint32_t saved_bytes = 0;
+                        if (img.w && !hash.empty() && body.size() <= max_disk_file && loader->generation.load(std::memory_order_acquire) == gen) {
+                            if (paths::atomic_write_file(dir / hash, body).empty()) {
+                                saved_bytes = static_cast<uint32_t>(body.size());
+                            }
+                        }
+                        loader->loop.post([loader, key = std::move(key), ticket, upgraded, hash = std::move(hash), gen, saved_bytes, img = std::move(img), hue, palette,
+                                           error = std::move(error)] {
                             if (loader->owner) {
                                 if (saved_bytes && loader->generation.load(std::memory_order_acquire) == gen) {
                                     loader->owner->record_disk_file(hash, saved_bytes);
@@ -727,15 +728,15 @@ namespace lyren {
                                 loader->owner->complete(key, ticket, upgraded, false, img, hue, palette, error, false);
                             }
                         });
-                });
-            if (!submitted && submitted.error() != submit_error::stopped) {
-                loader->loop.post([loader, key = std::move(fallback_key), ticket, upgraded] {
-                    if (loader->owner) {
-                        loader->owner->complete(key, ticket, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
-                    }
-                });
-            }
-        });
+                    });
+                if (!submitted && submitted.error() != submit_error::stopped) {
+                    loader->loop.post([loader, key = std::move(fallback_key), ticket, upgraded] {
+                        if (loader->owner) {
+                            loader->owner->complete(key, ticket, upgraded, false, {}, -1.f, {}, "Image decode queue busy", true);
+                        }
+                    });
+                }
+            });
     }
 
     void Images::pump() {

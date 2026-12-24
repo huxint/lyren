@@ -535,7 +535,8 @@ namespace lyren::audio {
         return s;
     }
 
-    std::shared_ptr<Spool> Spool::url(net::Http &http, std::string url, std::string cache_key, std::move_only_function<void(bool ok)> on_complete, std::vector<std::string> headers) {
+    std::shared_ptr<Spool> Spool::url(net::Http &http, std::string url, std::string cache_key, std::move_only_function<void(bool ok)> on_complete,
+                                      std::vector<std::string> headers) {
         std::shared_ptr<Spool> s(new Spool);
         s->headers_ = std::move(headers);
         const std::string hash = cache_hash(cache_key);
@@ -601,24 +602,25 @@ namespace lyren::audio {
         progressed_ = false;
         uint64_t req = ++req_;
         std::weak_ptr<Spool> w = weak_from_this();
-        http_id_ = http_->stream({.url = url_, .from = b, .end = e >= size_ ? 0 : e, .headers = headers_, .delay = delay}, {.head =
-                                                                                                           [w, req](uint64_t off, uint64_t total) {
-                                                                                                               if (auto s = w.lock()) {
-                                                                                                                   s->on_head(req, off, total);
-                                                                                                               }
-                                                                                                           },
-                                                                                                       .data =
-                                                                                                           [w, req](uint64_t off, std::span<const std::byte> d) {
-                                                                                                               if (auto s = w.lock()) {
-                                                                                                                   s->on_data(req, off, d);
-                                                                                                               }
-                                                                                                           },
-                                                                                                       .done =
-                                                                                                           [w, req](long status, std::string err) {
-                                                                                                               if (auto s = w.lock()) {
-                                                                                                                   s->on_done(req, status, std::move(err));
-                                                                                                               }
-                                                                                                           }});
+        http_id_ =
+            http_->stream({.url = url_, .from = b, .end = e >= size_ ? 0 : e, .headers = headers_, .delay = delay}, {.head =
+                                                                                                                         [w, req](uint64_t off, uint64_t total) {
+                                                                                                                             if (auto s = w.lock()) {
+                                                                                                                                 s->on_head(req, off, total);
+                                                                                                                             }
+                                                                                                                         },
+                                                                                                                     .data =
+                                                                                                                         [w, req](uint64_t off, std::span<const std::byte> d) {
+                                                                                                                             if (auto s = w.lock()) {
+                                                                                                                                 s->on_data(req, off, d);
+                                                                                                                             }
+                                                                                                                         },
+                                                                                                                     .done =
+                                                                                                                         [w, req](long status, std::string err) {
+                                                                                                                             if (auto s = w.lock()) {
+                                                                                                                                 s->on_done(req, status, std::move(err));
+                                                                                                                             }
+                                                                                                                         }});
     }
 
     void Spool::on_head(uint64_t req, uint64_t offset, uint64_t total) {

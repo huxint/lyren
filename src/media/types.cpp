@@ -504,11 +504,15 @@ namespace lyren {
         if (host == "bilibili.com" || host == "www.bilibili.com" || host == "m.bilibili.com") {
             if (auto seg = segment_after(path, "/video/"); !seg.empty()) {
                 const auto page = query_param(query, "p");
-                const bool valid_page = !page.empty() && std::ranges::all_of(page, [](unsigned char c) { return c >= '0' && c <= '9'; }) && page != "0";
+                const bool valid_page = !page.empty() && std::ranges::all_of(page, [](unsigned char c) {
+                    return c >= '0' && c <= '9';
+                }) && page != "0";
                 if (!page.empty() && !valid_page) {
                     return std::nullopt;
                 }
-                if (seg.starts_with("av") && valid_token(seg.substr(2)) && std::ranges::all_of(seg.substr(2), [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+                if (seg.starts_with("av") && valid_token(seg.substr(2)) && std::ranges::all_of(seg.substr(2), [](unsigned char c) {
+                        return c >= '0' && c <= '9';
+                    })) {
                     std::string id = "av:" + std::string(seg.substr(2));
                     if (valid_page && page != "1") {
                         id += ":p:";
@@ -516,8 +520,7 @@ namespace lyren {
                     }
                     return ShareLink{Source::bilibili, Kind::song, std::move(id)};
                 }
-                if (seg.size() < 3 || seg.size() > 32 || !(seg.starts_with("BV") || seg.starts_with("bv")) ||
-                    !std::ranges::all_of(seg, [](unsigned char c) {
+                if (seg.size() < 3 || seg.size() > 32 || !(seg.starts_with("BV") || seg.starts_with("bv")) || !std::ranges::all_of(seg, [](unsigned char c) {
                         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
                     })) {
                     return std::nullopt;
@@ -532,7 +535,9 @@ namespace lyren {
         if (host == "space.bilibili.com") {
             const auto slash = lpath.find('/', 1);
             const auto mid = slash == lpath.npos ? std::string_view(lpath).substr(1) : std::string_view(lpath).substr(1, slash - 1);
-            if (mid.empty() || !std::ranges::all_of(mid, [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+            if (mid.empty() || !std::ranges::all_of(mid, [](unsigned char c) {
+                    return c >= '0' && c <= '9';
+                })) {
                 return std::nullopt;
             }
             if (auto seg = segment_after(path, "/lists/"); !seg.empty() && valid_token(seg)) {

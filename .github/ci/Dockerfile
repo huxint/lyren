@@ -10,6 +10,7 @@ RUN pacman -Syu --noconfirm --needed \
       doctest \
       flac \
       fontconfig \
+      ffmpeg \
       freetype2 \
       giflib \
       git \

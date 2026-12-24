@@ -135,11 +135,12 @@ namespace lyren::bili {
 
         bool bvid_text(std::string_view text) {
             return text.size() >= 3 && text.size() <= 32 && (text.starts_with("BV") || text.starts_with("bv")) && std::ranges::all_of(text, [](unsigned char c) {
-                return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-            });
+                       return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+                   });
         }
 
-        Track video_track(std::string bvid, std::string cid, std::string aid, std::string title, std::string owner, std::string mid, std::string cover, uint32_t duration, int page, int pages) {
+        Track video_track(std::string bvid, std::string cid, std::string aid, std::string title, std::string owner, std::string mid, std::string cover, uint32_t duration, int page,
+                          int pages) {
             Track track;
             track.id = cid.empty() ? std::move(bvid) : std::format("{}:{}", bvid, cid);
             track.title = plain(title);
@@ -486,8 +487,8 @@ namespace lyren::bili {
         auto last_aac = aac.empty() ? nullptr : &aac.back();
         auto best = [](const std::vector<Audio> &items) -> const Audio * {
             return items.empty() ? nullptr : std::ranges::max_element(items, [](const Audio &a, const Audio &b) {
-                return a.bandwidth < b.bandwidth;
-            }).operator->();
+                                                 return a.bandwidth < b.bandwidth;
+                                             }).operator->();
         };
         switch (quality) {
             case Quality::standard:
@@ -848,7 +849,9 @@ namespace lyren::bili {
                 continue;
             }
             const auto candidate_key = key(json::text(item, "trackName"));
-            const int title_score = candidate_key == title_key ? 0 : candidate_key.find(title_key) != std::string::npos || title_key.find(candidate_key) != std::string::npos ? 1 : 2;
+            const int title_score = candidate_key == title_key                                                                                 ? 0
+                                    : candidate_key.find(title_key) != std::string::npos || title_key.find(candidate_key) != std::string::npos ? 1
+                                                                                                                                               : 2;
             const auto duration = static_cast<uint32_t>(std::max(0.0, json::number(json::field(item, "duration"))));
             const auto diff = track.duration > 0 && duration > 0 ? (track.duration > duration ? track.duration - duration : duration - track.duration) : 0;
             const std::tuple score{title_score, diff, index++};
@@ -1188,7 +1191,8 @@ namespace lyren::bili {
         if (!aid) {
             co_return std::unexpected(aid.error());
         }
-        auto body = co_await client.get("/x/v2/reply/reply", {{"type", "1"}, {"oid", *aid}, {"root", std::move(root)}, {"pn", std::to_string(std::max(page, 1))}, {"ps", "20"}}, false);
+        auto body =
+            co_await client.get("/x/v2/reply/reply", {{"type", "1"}, {"oid", *aid}, {"root", std::move(root)}, {"pn", std::to_string(std::max(page, 1))}, {"ps", "20"}}, false);
         if (!body) {
             co_return std::unexpected(body.error());
         }

@@ -18,8 +18,7 @@ namespace {
 } // namespace
 
 TEST_CASE("Bilibili WBI signs the filtered query") {
-    const auto mixin = bili::mixin_key("https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
-                                       "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png");
+    const auto mixin = bili::mixin_key("https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png", "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png");
     CHECK(mixin.size() == 32);
     const auto query = bili::sign_query({{"keyword", "歌!手'(*)"}, {"page", "1"}}, mixin, 1700000000);
     CHECK(query.find("keyword=%E6%AD%8C%E6%89%8B") != std::string::npos);
@@ -64,8 +63,10 @@ TEST_CASE("Bilibili track ids and share links keep the page") {
 }
 
 TEST_CASE("Bilibili search strips markup and audio selection follows the requested tier") {
-    auto search = bili::parse_video_search(read_json(R"({"numPages":2,"numResults":40,"result":[{"bvid":"BV1xx411c7mD","title":"<em class=\"keyword\">晴天</em>","author":"周杰伦","mid":336,"pic":"//i0.hdslb.com/a.jpg","duration":"4:05"}]})"),
-                                           0, 30);
+    auto search = bili::parse_video_search(
+        read_json(
+            R"({"numPages":2,"numResults":40,"result":[{"bvid":"BV1xx411c7mD","title":"<em class=\"keyword\">晴天</em>","author":"周杰伦","mid":336,"pic":"//i0.hdslb.com/a.jpg","duration":"4:05"}]})"),
+        0, 30);
     REQUIRE(search);
     REQUIRE(search->tracks.size() == 1);
     CHECK(search->tracks.front().title == "晴天");
@@ -94,7 +95,8 @@ TEST_CASE("Bilibili search strips markup and audio selection follows the request
     CHECK(hires->level == "hires");
     CHECK(bili::select_audio(data, Quality::master)->level == "master");
 
-    const auto lossless_only = read_json(R"({"dash":{"flac":{"audio":{"baseUrl":"https://upos-sz.bilivideo.com/only-flac.m4s","bandwidth":800000,"codecs":"flac","mimeType":"audio/flac"}}}})");
+    const auto lossless_only =
+        read_json(R"({"dash":{"flac":{"audio":{"baseUrl":"https://upos-sz.bilivideo.com/only-flac.m4s","bandwidth":800000,"codecs":"flac","mimeType":"audio/flac"}}}})");
     CHECK(bili::select_audio(lossless_only, Quality::standard)->url.ends_with("/only-flac.m4s"));
 }
 
@@ -102,7 +104,8 @@ TEST_CASE("Bilibili search accepts archive links and keeps the source cover") {
     auto search = bili::parse_video_search(read_json(R"({"numPages":1,"numResults":1,"result":[
       {"arcurl":"https://www.bilibili.com/video/BV1xx411c7mD","title":"视频","author":"UP","mid":42,
        "pic":"//i0.hdslb.com/bfs/archive/cover.jpg@320w_180h_1c.webp","duration":"1:02"}
-    ]})"), 0, 30);
+    ]})"),
+                                           0, 30);
     REQUIRE(search);
     REQUIRE(search->tracks.size() == 1);
     CHECK(search->tracks.front().id == "BV1xx411c7mD");
@@ -137,8 +140,10 @@ TEST_CASE("Bilibili QR confirmation exchanges the returned URL for the session c
 }
 
 TEST_CASE("Bilibili comments keep reply counts and stop at the last page") {
-    auto page = bili::parse_replies(read_json(R"({"page":{"num":2,"size":20,"count":25},"replies":[{"rpid":9,"mid":3,"like":4,"rcount":1,"ctime":1700000000,"action":1,"member":{"mid":"3","uname":"甲","avatar":"https://i0.hdslb.com/a.jpg"},"content":{"message":"好听"}}]})"),
-                                    "3");
+    auto page = bili::parse_replies(
+        read_json(
+            R"({"page":{"num":2,"size":20,"count":25},"replies":[{"rpid":9,"mid":3,"like":4,"rcount":1,"ctime":1700000000,"action":1,"member":{"mid":"3","uname":"甲","avatar":"https://i0.hdslb.com/a.jpg"},"content":{"message":"好听"}}]})"),
+        "3");
     REQUIRE(page);
     REQUIRE(page->comments.size() == 1);
     CHECK(page->comments.front().id == "9");

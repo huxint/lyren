@@ -73,6 +73,7 @@
               giflib
               harfbuzz
               fdk_aac
+              ffmpeg
               libffi
               libjpeg
               libogg
