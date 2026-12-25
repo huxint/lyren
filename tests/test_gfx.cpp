@@ -1652,4 +1652,21 @@ TEST_CASE("skeleton shimmer sweeps one shared light band across separate rects i
     // Nested clip inside the feather bands matches the un-nested outer ramp at identical y coordinates.
     CHECK(std::abs(int(px_rgba(feath, 135, 36)[3]) - int(px_rgba(feath, 55, 36)[3])) <= 2);
     CHECK(std::abs(int(px_rgba(feath, 135, 164)[3]) - int(px_rgba(feath, 55, 164)[3])) <= 2);
+
+    // High-scale feather bands wider than 255 buffer pixels must not clamp at 255, and nested clips must keep matching.
+    painter.begin(4.f, 0.f, 0.f);
+    painter.push_clip({0.f, 0.f, 100.f, 200.f}, 76.f, 76.f); // 304 buffer px feather bands on an 800 px tall clip
+    painter.rect({0.f, 0.f, 50.f, 200.f}, {1.f, 1.f, 1.f, 1.f});
+    painter.push_clip({50.f, 35.f, 50.f, 130.f}); // nested 140 px inside top/bottom 304 px bands
+    painter.rect({50.f, 35.f, 50.f, 130.f}, {1.f, 1.f, 1.f, 1.f});
+    painter.pop_clip();
+    painter.pop_clip();
+    const auto hi_feath = g.renderer.render_offscreen(400, 800, painter.prims(), {0.f, 0.f, 0.f, 0.f});
+    REQUIRE(hi_feath.data);
+    // At y = 270 (> 255 px, < 304 px), alpha must still be below full opacity (not clamped at 255 px).
+    CHECK(px_rgba(hi_feath, 100, 270)[3] < 252);
+    CHECK(px_rgba(hi_feath, 100, 270)[3] > px_rgba(hi_feath, 100, 180)[3]);
+    CHECK(px_rgba(hi_feath, 100, 400)[3] >= 253);
+    CHECK(std::abs(int(px_rgba(hi_feath, 300, 180)[3]) - int(px_rgba(hi_feath, 100, 180)[3])) <= 2);
+    CHECK(std::abs(int(px_rgba(hi_feath, 300, 620)[3]) - int(px_rgba(hi_feath, 100, 620)[3])) <= 2);
 }

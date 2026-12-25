@@ -46,6 +46,11 @@ float sd_rrect(vec2 p, vec2 half_size, vec4 r) {
     return (m - a) / mix(1.0, grad, clamp(m / a, 0.0, 1.0));
 }
 
+float unpack_feather(uint b) {
+    uint e = b >> 5u;
+    return e > 1u ? float((32u | (b & 31u)) << (e - 1u)) : float(b);
+}
+
 // Deterministic Interleaved Gradient Noise in [-0.5, 0.5] for sub-LSB 8-bit UNORM anti-banding.
 float ign(vec2 px) {
     return fract(52.9829189 * fract(dot(px, vec2(0.06711056, 0.00583715)))) - 0.5;
@@ -227,15 +232,15 @@ void main() {
         }
     }
     if (p.info.w != 0u) {
-        float ft = float(p.info.w & 0xffu);
-        float fb = float((p.info.w >> 16u) & 0xffu);
+        float ft = unpack_feather(p.info.w & 0xffu);
+        float fb = unpack_feather((p.info.w >> 16u) & 0xffu);
         float mask = 1.0;
         if (ft > 0.0) {
-            float ot = float((p.info.w >> 8u) & 0xffu);
+            float ot = ft * float((p.info.w >> 8u) & 0xffu) * (1.0 / 256.0);
             mask *= smoothstep(0.0, ft, v_pos.y - (p.clip.y - ot));
         }
         if (fb > 0.0) {
-            float ob = float(p.info.w >> 24u);
+            float ob = fb * float(p.info.w >> 24u) * (1.0 / 256.0);
             mask *= smoothstep(0.0, fb, (p.clip.w + ob) - v_pos.y);
         }
         o *= mask;

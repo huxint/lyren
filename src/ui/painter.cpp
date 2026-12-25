@@ -1,6 +1,7 @@
 #include "ui/painter.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <inplace_vector>
 #include <ranges>
@@ -10,16 +11,49 @@
 namespace lyren::ui {
 
     namespace {
-        uint32_t inherit_edge(uint32_t pair, float shift, uint32_t explicit_px) {
-            if (explicit_px > 0u) {
-                return explicit_px;
-            }
-            const uint32_t f = pair & 0xffu;
-            if (f == 0u) {
+        // Width byte uses an unsigned e3m5 float (exact 1 px for 0..63, power-of-two steps up to 4032 px);
+        // offset byte stores the fraction of that width in 1/256 steps so nested clips match the parent ramp at any scale.
+        constexpr float unpack_feather(uint32_t b) {
+            const uint32_t e = b >> 5u;
+            return static_cast<float>(e > 1u ? ((32u | (b & 31u)) << (e - 1u)) : b);
+        }
+
+        uint32_t pack_feather(float px) {
+            if (px < 0.5f) {
                 return 0u;
             }
-            const long off = static_cast<long>(pair >> 8u) + std::lround(shift);
-            return off >= 0l && off < static_cast<long>(f) ? (f | (static_cast<uint32_t>(off) << 8u)) : 0u;
+            if (px < 63.5f) {
+                return static_cast<uint32_t>(std::lround(px));
+            }
+            const uint32_t v = static_cast<uint32_t>(std::lround(std::min(px, 4032.f)));
+            uint32_t e = static_cast<uint32_t>(std::bit_width(v)) - 5u;
+            const uint32_t shift = e - 1u;
+            uint32_t m = (v + (1u << (shift - 1u))) >> shift;
+            if (m >= 64u) {
+                if (e == 7u) {
+                    return 255u;
+                }
+                ++e;
+                m = 32u;
+            }
+            return (e << 5u) | (m & 31u);
+        }
+
+        uint32_t inherit_edge(uint32_t pair, float shift, uint32_t explicit_code) {
+            if (explicit_code > 0u) {
+                return explicit_code;
+            }
+            const uint32_t fb = pair & 0xffu;
+            if (fb == 0u) {
+                return 0u;
+            }
+            const float f = unpack_feather(fb);
+            const float off = f * (static_cast<float>(pair >> 8u) / 256.f) + shift;
+            if (off < 0.f || off >= f) {
+                return 0u;
+            }
+            const long q = std::lround(off / f * 256.f);
+            return q >= 0l && q < 256l ? (fb | (static_cast<uint32_t>(q) << 8u)) : 0u;
         }
 
         // Inherits vertical clip feathering onto a sub-clip so nested clips inside a feather band preserve the exact parent ramp.
@@ -104,10 +138,10 @@ namespace lyren::ui {
     }
 
     void Painter::sync_feather_bounds() {
-        const uint32_t ft = feather_ & 0xffu;
-        const uint32_t fb = (feather_ >> 16u) & 0xffu;
-        feather_top_end_ = ft > 0u ? (clip_[1] - static_cast<float>((feather_ >> 8u) & 0xffu) + static_cast<float>(ft)) : -1e9f;
-        feather_bot_start_ = fb > 0u ? (clip_[3] + static_cast<float>(feather_ >> 24u) - static_cast<float>(fb)) : 1e9f;
+        const float ft = unpack_feather(feather_ & 0xffu);
+        const float fb = unpack_feather((feather_ >> 16u) & 0xffu);
+        feather_top_end_ = ft > 0.f ? (clip_[1] + ft * (1.f - static_cast<float>((feather_ >> 8u) & 0xffu) / 256.f)) : -1e9f;
+        feather_bot_start_ = fb > 0.f ? (clip_[3] - fb * (1.f - static_cast<float>(feather_ >> 24u) / 256.f)) : 1e9f;
     }
 
     uint32_t Painter::clip_feather(float min_y, float max_y) const {
@@ -621,11 +655,8 @@ namespace lyren::ui {
         feathers_.push_back(feather_);
         const std::array<float, 4> next{std::max(clip_[0], snap(r.x + ox_)), std::max(clip_[1], snap(r.y + oy_)), std::min(clip_[2], snap(r.right() + ox_)),
                                         std::min(clip_[3], snap(r.bottom() + oy_))};
-        auto pack = [&](float logical) {
-            return static_cast<uint32_t>(std::clamp(std::lround(logical * scale_), 0l, 255l));
-        };
-        const uint32_t exp_top = feather_top > 0.f ? pack(feather_top) : 0u;
-        const uint32_t exp_bot = feather_bottom > 0.f ? pack(feather_bottom) : 0u;
+        const uint32_t exp_top = feather_top > 0.f ? pack_feather(feather_top * scale_) : 0u;
+        const uint32_t exp_bot = feather_bottom > 0.f ? pack_feather(feather_bottom * scale_) : 0u;
         feather_ = inherit_feather(clip_, feather_, next, exp_top, exp_bot);
         clip_ = next;
         sync_feather_bounds();

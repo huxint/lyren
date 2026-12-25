@@ -17,7 +17,7 @@ struct Prim {
     vec4 rect;   // x, y, w, h in buffer pixels
     vec4 clip;   // x0, y0, x1, y1
     vec4 uv;     // u0, v0, u1, v1; wave: x played width, optional yz [from, to) sub-span in buffer pixels
-    uvec4 info;  // x kind, y texture, z flags, w clip feather (bytes: ft, ot, fb, ob in buffer px)
+    uvec4 info;  // x kind, y texture, z flags, w clip feather (bytes: e3m5 ft, unorm8 ot/ft, e3m5 fb, unorm8 ob/fb)
     vec4 color;  // premultiplied
     vec4 color2; // premultiplied border colour or gradient end
     vec4 radii;  // top-left, top-right, bottom-right, bottom-left; wave: x pluck position, y its height, z its width

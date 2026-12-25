@@ -42,7 +42,8 @@ namespace lyren {
             }
             const Rect left = ui::cut_left(body, std::round(body.w * 0.44f));
             ui::cut_left(body, 48);
-            const float max_side = body.h > 840 ? std::lerp(440.f, 500.f, fs_k) : body.h > 780 ? 440.f : 380.f;
+            const float base = std::lerp(380.f, 440.f, std::clamp((body.h - 700.f) / 160.f, 0.f, 1.f));
+            const float max_side = std::lerp(base, 500.f, fs_k);
             const float side = std::floor(std::min({left.w - 24, left.h - 136, max_side}));
             // Keep a quiet right gutter for the seek timestamp on hover so long lyric lines never collide with it.
             const float lyrics_w = std::min(std::max(body.w - 48, 200.f), std::lerp(620.f, 860.f, fs_k));

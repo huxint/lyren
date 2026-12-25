@@ -33,7 +33,7 @@ namespace lyren::gfx {
         std::array<float, 4> rect;
         std::array<float, 4> clip;
         std::array<float, 4> uv;      // texture coordinates; wave: x played width, optional yz [from, to) sub-span
-        std::array<uint32_t, 4> info; // kind, texture, flags, clip feather (bytes: ft, ot, fb, ob in buffer px)
+        std::array<uint32_t, 4> info; // kind, texture, flags, clip feather (bytes: e3m5 ft, unorm8 ot/ft, e3m5 fb, unorm8 ob/fb)
         std::array<float, 4> color;
         std::array<float, 4> color2;
         std::array<float, 4> radii; // wave: the pluck, as its position from the left, its height and its width
