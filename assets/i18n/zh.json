@@ -272,7 +272,7 @@
   "Sung words": "已唱歌词",
   "Reset appearance": "重置外观",
   "GPU changes take effect after restarting": "显卡设置重启后生效",
-  "Desktop lyrics require a compositor with layer-shell support": "需合成器支持 layer-shell",
+  "Desktop lyrics require layer-shell or the GNOME Shell extension": "桌面歌词需合成器支持 layer-shell 或安装 GNOME 扩展",
   "Explore playlists by category": "按分类浏览",
   "{} albums": "{} 张专辑",
   "Basic information": "基本资料",

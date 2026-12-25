@@ -40,6 +40,9 @@ namespace lyren {
             const auto ext = ascii_lower(p.extension().string());
             return ext == ".m3u8" || ext == ".m3u" || ext == ".json";
         }
+        ui::Color resolve_hue_accent(float hue, bool dark) {
+            return hue >= 0 ? ui::accent_for_hue(hue, dark) : dark ? ui::Color{0.86f, 0.86f, 0.88f, 1} : ui::Color{0.29f, 0.33f, 0.40f, 1};
+        }
     } // namespace
 
     Shell::Shell(ShellDeps d, SavedState saved)
@@ -195,7 +198,7 @@ namespace lyren {
             const bool fade = duration > 0 && (accent_to_[0] || accent_to_[1]);
             for (bool on_dark : {false, true}) {
                 auto &to = accent_to_[on_dark];
-                const auto next = hue >= 0 ? ui::accent_for_hue(hue, on_dark) : on_dark ? ui::Color{0.86f, 0.86f, 0.88f, 1} : ui::Color{0.29f, 0.33f, 0.40f, 1};
+                const auto next = resolve_hue_accent(hue, on_dark);
                 accent_from_[on_dark] = accent_hue_ == -2 ? to.value_or(next) : accent_from_[on_dark].mix_oklab(*to, k);
                 to = next;
             }
@@ -205,6 +208,21 @@ namespace lyren {
         }
         animating |= k < 1;
         return k < 1 ? accent_from_[dark].mix_oklab(*accent_to_[dark], k) : *accent_to_[dark];
+    }
+
+    ui::Color Shell::stage_accent(ui::Color fallback, bool fetch) {
+        const Track *track = playback.current();
+        if (!track) {
+            return fallback;
+        }
+        if (!fetch) {
+            return accent_to_[1].value_or(fallback);
+        }
+        const auto &art = images.get(track->cover, static_cast<uint32_t>(Images::tier(stage.cover_px())));
+        if (art.ready) {
+            return resolve_hue_accent(art.hue, true);
+        }
+        return art.failed ? resolve_hue_accent(-1.f, true) : fallback;
     }
 
     void Shell::back() {

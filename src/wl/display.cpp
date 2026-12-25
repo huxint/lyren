@@ -4,11 +4,13 @@
 #include <cerrno>
 #include <cstdlib>
 #include <string_view>
+#include <utility>
 
 #include "core/log.hpp"
 #include "core/loop.hpp"
 #include "wl/clipboard.hpp"
 #include "wl/input.hpp"
+#include "wl/surface.hpp"
 
 namespace lyren::wl {
 
@@ -27,7 +29,10 @@ namespace lyren::wl {
             [](void *data, wl_output *out) {
                 static_cast<Display *>(data)->output_done(out);
             },
-        .scale = [](void *, wl_output *, int32_t) {},
+        .scale =
+            [](void *data, wl_output *out, int32_t factor) {
+                static_cast<Display *>(data)->output_scale(out, factor);
+            },
         .name =
             [](void *data, wl_output *out, const char *name) {
                 static_cast<Display *>(data)->output_name(out, name);
@@ -89,8 +94,8 @@ namespace lyren::wl {
         registry = wl_display_get_registry(display);
         wl_registry_add_listener(registry, &registry_listener, this);
         wl_display_roundtrip(display);
-        if (!compositor || !wm_base || !seat || !viewporter || !fractional_scale) {
-            log::error("compositor lacks required globals (wl_compositor 6, xdg_wm_base, wl_seat, wp_viewporter, wp_fractional_scale)");
+        if (!compositor || !wm_base || !seat || !viewporter) {
+            log::error("compositor lacks required globals (wl_compositor, xdg_wm_base, wl_seat, wp_viewporter)");
             std::exit(1);
         }
         xdg_wm_base_add_listener(wm_base, &wm_listener, this);
@@ -138,14 +143,19 @@ namespace lyren::wl {
         if (it == outputs_.end()) {
             return;
         }
-        if (it->output) {
-            if (it->version >= 3) {
-                wl_output_release(it->output);
+        wl_output *out = it->output;
+        const uint32_t ver = it->version;
+        outputs_.erase(it);
+        if (out) {
+            for (Surface *s : fallback_surfaces_) {
+                s->output_leave(out);
+            }
+            if (ver >= 3) {
+                wl_output_release(out);
             } else {
-                wl_output_destroy(it->output);
+                wl_output_destroy(out);
             }
         }
-        outputs_.erase(it);
         if (on_outputs_changed) {
             on_outputs_changed();
         }
@@ -173,6 +183,25 @@ namespace lyren::wl {
         if (info->name.empty() && !info->description.empty()) {
             info->name = info->description;
         }
+    }
+
+    void Display::output_scale(wl_output *out, int32_t factor) {
+        if (auto *info = find_output_mut(out)) {
+            const int32_t clamped = std::max(1, factor);
+            if (std::exchange(info->scale, clamped) != clamped) {
+                for (Surface *s : fallback_surfaces_) {
+                    s->update_output_scale();
+                }
+            }
+        }
+    }
+
+    void Display::register_fallback_surface(Surface *s) {
+        fallback_surfaces_.push_back(s);
+    }
+
+    void Display::unregister_fallback_surface(Surface *s) {
+        std::erase(fallback_surfaces_, s);
     }
 
     void Display::output_name(wl_output *out, const char *name) {
@@ -207,6 +236,15 @@ namespace lyren::wl {
             }
         }
         return nullptr;
+    }
+
+    int32_t Display::output_scale(wl_output *out) const {
+        for (const auto &info : outputs_) {
+            if (info.output == out) {
+                return info.scale;
+            }
+        }
+        return 1;
     }
 
     Display::~Display() {

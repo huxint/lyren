@@ -96,6 +96,8 @@ namespace lyren {
         void draw(ui::Ui &ui, ui::Rect area, const ui::Theme &stage_theme);
         // Accent taken from the current cover, cross-faded after a change; returns fallback while idle or before the first cover loads.
         ui::Color accent(double now, bool dark, bool &animating, ui::Color fallback);
+        // Immediate dark-surface cover accent without animation. When fetch is false, reuses the last resolved accent without triggering a cover download.
+        ui::Color stage_accent(ui::Color fallback, bool fetch = false);
         // window: the size to remember, unless the window is maximized. flush_accounts: block to flush credentials on exit.
         void save(std::optional<std::pair<int, int>> window = {}, bool flush_accounts = false);
 

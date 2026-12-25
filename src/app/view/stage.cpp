@@ -155,6 +155,7 @@ namespace lyren {
         }
         aux_ = aux;
         shell_.changed();
+        shell_.desktop_changed();
         env_.redraw();
     }
 

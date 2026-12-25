@@ -39,8 +39,12 @@ namespace lyren {
         };
         player_.on_seeked = [this](double at) {
             last_pos_ = at;
+            const double song_at = timeline().to_song(at);
             if (mpris_) {
-                mpris_->seeked(timeline().to_song(at));
+                mpris_->seeked(song_at);
+            }
+            if (on_seeked) {
+                on_seeked(song_at);
             }
         };
         player_.on_gapless_advance = [this] {
@@ -842,8 +846,12 @@ namespace lyren {
         const auto state = player_.state();
         if (state == State::idle || state == State::failed) {
             resume_at_ = last_pos_ = at;
+            const double song_at = timeline().to_song(at);
             if (mpris_) {
-                mpris_->seeked(timeline().to_song(at));
+                mpris_->seeked(song_at);
+            }
+            if (on_seeked) {
+                on_seeked(song_at);
             }
         } else {
             player_.seek(at);
@@ -916,6 +924,9 @@ namespace lyren {
         }
         env_.notify_keyed("lyric-offset", lyric_offset_ms_ == 0 ? std::string(lyren::tr("Lyric timing reset")) : lyren::trf("Lyric timing {:+.1f}s", lyric_offset_ms_ / 1000.0),
                           "clock");
+        if (on_lyrics) {
+            on_lyrics();
+        }
         env_.redraw();
     }
 
@@ -929,6 +940,9 @@ namespace lyren {
             env_.store->set_lyric_offset(*cur, 0);
         }
         env_.notify_keyed("lyric-offset", std::string(lyren::tr("Lyric timing reset")), "clock");
+        if (on_lyrics) {
+            on_lyrics();
+        }
         env_.redraw();
     }
 
@@ -953,6 +967,9 @@ namespace lyren {
                 lyrics_loading_ = false;
                 lyrics_since_ = env_.now();
                 ++lyrics_serial_;
+                if (on_lyrics) {
+                    on_lyrics();
+                }
                 env_.redraw();
             } else {
                 start_lyrics(*cur);
@@ -973,6 +990,9 @@ namespace lyren {
         lyrics_loading_ = false;
         lyrics_since_ = env_.now();
         ++lyrics_serial_;
+        if (on_lyrics) {
+            on_lyrics();
+        }
         env_.redraw();
     }
 
@@ -1174,6 +1194,9 @@ namespace lyren {
         has_translation_ = has_romanization_ = false;
         lyrics_loading_ = current() != nullptr;
         ++lyrics_serial_;
+        if (on_lyrics) {
+            on_lyrics();
+        }
     }
 
     void Playback::ensure_lyrics() {
@@ -1470,6 +1493,9 @@ namespace lyren {
             lyric_cand_source_ = std::move(pref.cand_source_id);
             lyric_cand_track_ = std::move(pref.cand_track_id);
         }
+        if (on_lyrics) {
+            on_lyrics();
+        }
         auto publish = [this](std::vector<LyricLine> lines, bool reset_since = true) {
             has_translation_ = lyren::has_translation(lines);
             has_romanization_ = lyren::has_romanization(lines);
@@ -1479,6 +1505,9 @@ namespace lyren {
                 lyrics_since_ = env_.now();
             }
             ++lyrics_serial_;
+            if (on_lyrics) {
+                on_lyrics();
+            }
             env_.redraw();
         };
         if (!lyric_cand_source_.empty() && !lyric_cand_track_.empty()) {

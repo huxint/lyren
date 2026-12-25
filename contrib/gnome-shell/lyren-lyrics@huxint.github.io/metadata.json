@@ -1,0 +1,15 @@
+{
+  "uuid": "lyren-lyrics@huxint.github.io",
+  "name": "Lyren Desktop Lyrics",
+  "description": "Floating word-timed desktop lyrics and top-bar lyrics pill for Lyren",
+  "shell-version": [
+    "45",
+    "46",
+    "47",
+    "48",
+    "49",
+    "50"
+  ],
+  "version": 1,
+  "url": "https://github.com/huxint/lyren"
+}

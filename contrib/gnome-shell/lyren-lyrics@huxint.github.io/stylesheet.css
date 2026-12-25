@@ -1,0 +1,139 @@
+.lyren-floating-toolbar {
+  background-color: rgba(18, 18, 22, 0.84);
+  border-radius: 18px;
+  padding: 2px 6px;
+  spacing: 2px;
+}
+
+.lyren-floating-btn,
+.lyren-unlock-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: 15px;
+  color: rgba(255, 255, 255, 0.82);
+  transition-duration: 120ms;
+}
+
+.lyren-floating-btn:hover {
+  background-color: rgba(255, 255, 255, 0.14);
+  color: rgba(255, 255, 255, 1.0);
+}
+
+.lyren-floating-btn:active {
+  background-color: rgba(255, 255, 255, 0.22);
+}
+
+.lyren-floating-btn.active {
+  background-color: rgba(255, 255, 255, 0.18);
+  color: rgba(255, 255, 255, 1.0);
+}
+
+.lyren-unlock-btn {
+  background-color: rgba(18, 18, 22, 0.82);
+}
+
+.lyren-unlock-btn:hover {
+  background-color: rgba(34, 34, 42, 0.94);
+  color: rgba(255, 255, 255, 1.0);
+}
+
+.lyren-toolbar-sep {
+  width: 1px;
+  height: 16px;
+  margin: 7px 4px;
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.lyren-panel-button {
+  padding: 0 8px;
+}
+
+.lyren-popup-box {
+  width: 312px;
+  padding: 12px 14px;
+  spacing: 8px;
+}
+
+.lyren-popup-header {
+  spacing: 2px;
+  padding: 4px 6px;
+  border-radius: 8px;
+}
+
+.lyren-popup-header:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.lyren-popup-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.lyren-popup-artist {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.lyren-popup-lyric {
+  font-size: 13px;
+  padding: 2px 6px;
+}
+
+.lyren-popup-trans {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.62);
+  padding: 0 6px;
+}
+
+.lyren-popup-controls {
+  spacing: 6px;
+  padding-top: 4px;
+}
+
+.lyren-popup-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 16px;
+  transition-duration: 120ms;
+}
+
+.lyren-popup-btn:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.lyren-popup-btn-primary {
+  width: 36px;
+  height: 36px;
+  border-radius: 18px;
+  background-color: rgba(255, 255, 255, 0.92);
+  color: #121216;
+}
+
+.lyren-popup-btn-primary:hover {
+  background-color: #ffffff;
+}
+
+.lyren-popup-btn.liked {
+  color: #f45d75;
+}
+
+.lyren-popup-offset {
+  spacing: 6px;
+  padding-top: 2px;
+}
+
+.lyren-offset-btn {
+  font-size: 11px;
+  padding: 3px 8px;
+  border-radius: 10px;
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.lyren-offset-btn:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.lyren-offset-label {
+  font-size: 11px;
+  color: rgba(255, 255, 255, 0.62);
+}

@@ -21,6 +21,7 @@
 #include "net/http.hpp"
 #include "core/loop.hpp"
 #include "sys/bus.hpp"
+#include "sys/lyrics_bus.hpp"
 #include "sys/portal_shortcuts.hpp"
 #include "sys/tray.hpp"
 #include "gfx/renderer.hpp"
@@ -98,9 +99,12 @@ namespace lyren {
         void caption_press(const ui::PointerAction &a);
         void after_frame(Clock::time_point frame_start);
         // Desktop lyrics: a remembered playback control, on a surface with its own frames, so they
-        // keep going while the window is minimized.
-        void sync_desktop_lyrics();
+        // keep going while the window is minimized (or delegated to an external D-Bus presenter on GNOME).
+        void sync_desktop_lyrics(bool quiet = false);
         void close_desktop_lyrics();
+        void sync_lyrics_bus();
+        void sync_lyrics_clock_timer();
+        LyricsClock current_lyrics_clock();
         void render_lyrics();
         void on_lyrics_pointer(const wl::PointerEvent &e);
         // Custom tray right-click popup on compositors supporting wlr-layer-shell.
@@ -162,6 +166,9 @@ namespace lyren {
         Shell shell_;
         TrayMenu tray_view_;
         std::unique_ptr<Tray> tray_;
+        std::unique_ptr<LyricsBus> lyrics_bus_;
+        bool seen_presenter_ = false;
+        Loop::TimerId lyrics_clock_timer_ = 0;
         Loop::TimerId tray_anchor_timer_ = 0;
         uint64_t tray_gen_ = 0;
         bool tray_anchored_ = false;

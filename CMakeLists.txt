@@ -154,6 +154,7 @@ add_library(
     lyren_model STATIC
     src/sys/bus.cpp
     src/sys/mpris.cpp
+    src/sys/lyrics_bus.cpp
     src/sys/tray.cpp
     src/sys/portal_shortcuts.cpp
     src/local/local.cpp

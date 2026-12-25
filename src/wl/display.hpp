@@ -16,11 +16,13 @@ namespace lyren::wl {
 
     class Input;
     class Clipboard;
+    class Surface;
 
     struct OutputInfo {
         uint32_t global_name = 0;
         uint32_t version = 1;
         wl_output *output = nullptr;
+        int32_t scale = 1;
         std::string name;
         std::string description;
     };
@@ -37,6 +39,7 @@ namespace lyren::wl {
             return outputs_;
         }
         wl_output *find_output(std::string_view name) const;
+        int32_t output_scale(wl_output *out) const;
 
         std::move_only_function<void()> on_outputs_changed;
 
@@ -62,13 +65,17 @@ namespace lyren::wl {
         void add_output(uint32_t global_name, uint32_t ver);
         void remove_output(uint32_t global_name);
         void output_geometry(wl_output *out, const char *make, const char *model);
+        void output_scale(wl_output *out, int32_t factor);
         void output_name(wl_output *out, const char *name);
         void output_description(wl_output *out, const char *desc);
         void output_done(wl_output *out);
+        void register_fallback_surface(Surface *s);
+        void unregister_fallback_surface(Surface *s);
 
     private:
         OutputInfo *find_output_mut(wl_output *out);
         std::vector<OutputInfo> outputs_;
+        std::vector<Surface *> fallback_surfaces_;
     };
 
 } // namespace lyren::wl

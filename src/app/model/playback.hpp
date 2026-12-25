@@ -42,6 +42,8 @@ namespace lyren {
 
         std::move_only_function<void()> on_change;                        // something worth saving changed
         std::move_only_function<void()> on_publish;                       // playback metadata or status changed (tray, etc.)
+        std::move_only_function<void()> on_lyrics;                        // lyrics timeline, loading state, or offset changed
+        std::move_only_function<void(double)> on_seeked;                  // song position jumped after an explicit seek
         std::move_only_function<void(const Track &)> on_prefetch;         // upcoming track about to be pre-buffered
         std::move_only_function<void(SourceKey)> on_radio_skip;           // a radio is asked for its next song
         std::move_only_function<void(const Track &, bool)> on_cloud_play; // a cloud-reported listen started or settled
@@ -143,6 +145,10 @@ namespace lyren {
         // The transport.
         // Playing, or about to: wanted, and fetching, loading or sounding.
         bool playing() const;
+        // True only while audio output is actually advancing (playing and not buffering).
+        bool advancing() const {
+            return player_.state() == State::playing && !player_.buffering();
+        }
         // Wanted but not heard yet: the stream is being fetched, opened or buffered.
         bool waiting() const;
         void toggle();
