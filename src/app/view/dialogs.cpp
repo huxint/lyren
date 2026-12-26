@@ -1417,27 +1417,23 @@ namespace lyren {
             const auto name_st = t.style(type::body, t.text, text::medium);
             float x = tx + p.text(tx, rr.y + 24, src_name, name_st, tw) + 8;
 
-            auto draw_pill = [&](std::string_view label, bool accent_pill) {
-                const auto pst = t.style(type::micro, accent_pill ? t.accent : t.text_dim, text::medium);
-                const float pw = std::ceil(p.measure(label, pst)) + 12;
-                if (x + pw <= tx + tw) {
-                    const Rect pill{x, rr.y + 9, pw, 18};
-                    p.rect(pill, accent_pill ? t.accent.with_alpha(0.14f) : t.fill(1.1f), 9);
-                    ui.label(pill, label, pst, ui::Align::center);
-                    x += pw + 6;
+            auto note = [&](std::string_view label, bool lit) {
+                const auto st = t.style(type::micro, lit ? t.accent : t.text_dim, text::medium);
+                if (x + p.measure(label, st) <= tx + tw) {
+                    x += p.text(x, rr.y + 24, label, st) + 8;
                 }
             };
             if (active) {
-                draw_pill(lyren::tr("Active"), true);
+                note(lyren::tr("Active"), true);
             }
             if (cand.word_timed) {
-                draw_pill(lyren::tr("Word-timed"), !active);
+                note(lyren::tr("Word-timed"), !active);
             }
             if (cand.has_translation) {
-                draw_pill(lyren::tr("Translation"), false);
+                note(lyren::tr("Translation"), false);
             }
             if (cand.has_romanization) {
-                draw_pill(lyren::tr("Romanization"), false);
+                note(lyren::tr("Romanization"), false);
             }
 
             std::string meta = cand.track.title;

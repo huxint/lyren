@@ -367,7 +367,7 @@ namespace lyren::ui {
                 tx = r.x + eq_w * spring(sub_id(id, 1), static_cast<float>(cur), 260);
             }
             const Rect thumb = Rect{tx, r.y, tw, r.h}.inset(3);
-            p_->rect(thumb, (t.dark ? t.elevated.mix(t.text, 0.1f) : t.surface).with_alpha(shown), t.round(thumb.h));
+            p_->rect(thumb, (t.dark ? t.elevated.mix(t.text, 0.2f) : t.surface).with_alpha(shown), t.round(thumb.h));
         }
         bool changed = false;
         for (size_t i = 0; i < n; ++i) {

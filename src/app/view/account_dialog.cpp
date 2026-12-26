@@ -23,12 +23,24 @@ namespace lyren {
         }
     }
 
+    namespace {
+        constexpr float account_h = 64, account_step = 72;
+
+        // Room for every account without scrolling, as far as the window allows.
+        float list_height(const Providers &providers, float window_h) {
+            const auto accounts = std::ranges::count_if(providers.entries(), [](const SourceEntry &entry) {
+                return entry.provider->capabilities.accounts;
+            });
+            return std::min(148.f + account_step * static_cast<float>(accounts), window_h - 40.f);
+        }
+    } // namespace
+
     void AccountDialog::open(ui::Ui &ui) {
         had_feedback_ = false;
         scroll_feedback_ = false;
         clear_qr();
         accounts_.cancel();
-        ui.open_modal(460, std::min(540.f, ui.height - 40), [this](ui::Ui &u, Rect r) {
+        ui.open_modal(460, list_height(env_.providers, ui.height), [this](ui::Ui &u, Rect r) {
             body(u, r);
         });
     }
@@ -41,7 +53,7 @@ namespace lyren {
         r.x += (1 - in) * 32 * (sign_in.source ? 1 : -1);
         if (!sign_in.source) {
             clear_qr();
-            ui.resize_modal(460, std::min(540.f, ui.height - 40));
+            ui.resize_modal(460, list_height(env_.providers, ui.height));
             return list(ui, r);
         }
         const Source source = *sign_in.source;
@@ -74,15 +86,14 @@ namespace lyren {
                 entries.push_back(&entry);
             }
         }
-        constexpr float row_h = 64, step = 72;
         const Rect view{r.x, r.y + 70, r.w, r.h - 100};
-        const float content_h = entries.empty() ? 0.f : step * static_cast<float>(entries.size()) - (step - row_h);
+        const float content_h = entries.empty() ? 0.f : account_step * static_cast<float>(entries.size()) - (account_step - account_h);
         const float off = ui.begin_scroll(ui.id("accounts-list"), view, content_h);
         std::optional<SourceKey> begin_key, sign_out_key;
         std::optional<std::pair<std::string, std::string>> remove_subsonic;
         for (size_t i = 0; i < entries.size(); ++i) {
             const auto &entry = *entries[i];
-            const Rect row{r.x, view.y + static_cast<float>(i) * step - off, r.w, row_h};
+            const Rect row{r.x, view.y + static_cast<float>(i) * account_step - off, r.w, account_h};
             p.rect(row, t.fill(0.95f), t.radius);
             const Rect face{row.x + 14, row.y + 12, 40, 40};
             const auto &account = library_.shelf(entry.source, entry.instance).account;
@@ -136,11 +147,8 @@ namespace lyren {
             const float nw = p.text(tx, b1, lyren::tr(entry.name), name_st, text_w);
             if (account && account->vip) {
                 const auto vip_st = t.style(type::micro, t.accent, text::semibold);
-                const float vw = std::ceil(p.measure("VIP", vip_st)) + 10.f;
-                if (nw + 8.f + vw <= text_w) {
-                    const Rect badge{tx + nw + 8.f, std::round(cap_center_y(b1, name_st.size) - 8.5f), vw, 17.f};
-                    p.rect(badge, t.accent.with_alpha(0.14f), 8.5f);
-                    ui.label(badge, "VIP", vip_st, Align::center);
+                if (nw + 8.f + p.measure("VIP", vip_st) <= text_w) {
+                    p.text(tx + nw + 8.f, b1, "VIP", vip_st);
                 }
             }
             const std::string_view status = account               ? std::string_view(account->name)

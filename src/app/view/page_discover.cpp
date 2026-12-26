@@ -429,7 +429,7 @@ namespace lyren {
         }
 
         const float top = bar_y + control::medium + 14;
-        Rect content{body.x - 12, top, body.w + 24, r.bottom() - top - 8};
+        Rect content{body.x - 12, top, body.w + 24, r.bottom() - top};
         Fade fade(p, tab_enter(ui, content));
         if (res.size() == 0 && page_status(ui, tab ? content.inset(12, 12) : content, res.loading, res.error, false, tab ? Placeholder::cards : Placeholder::rows)) {
             return;
@@ -475,7 +475,7 @@ namespace lyren {
         } else if (ui.icon_button(ui.id("collection-refresh"), refresh_r, "refresh-cw", 16, false, lyren::tr("Refresh"))) {
             spawn(library_.load_collection(browser_.active_key()));
         }
-        Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, r.bottom() - tab_bar.bottom() - 18};
+        Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, r.bottom() - tab_bar.bottom() - 10};
         Fade fade(ui.painter(), tab_enter(ui, content));
         if (res.cards.empty() &&
             page_status(ui, content.inset(12, 12), res.loading && !res.loaded, res.error, false, lib.collection_tab ? Placeholder::faces : Placeholder::cards)) {
@@ -640,7 +640,7 @@ namespace lyren {
             return;
         }
 
-        Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, std::max(0.f, r.bottom() - tab_bar.bottom() - 18)};
+        Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, std::max(0.f, r.bottom() - tab_bar.bottom() - 10)};
         Fade fade(p, tab_enter(ui, content));
         const double since = std::max(browser_.entered, browser_.tab_since);
         if (local_st_.tab == 0) {

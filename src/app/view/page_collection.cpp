@@ -352,7 +352,7 @@ namespace lyren {
         }
 
         // Tab content slides toward the tab or platform that was picked.
-        Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, r.bottom() - tab_bar.bottom() - 18};
+        Rect content{body.x - 12, tab_bar.bottom() + 10, body.w + 24, r.bottom() - tab_bar.bottom() - 10};
         Fade fade(p, tab_enter(ui, content));
         const double since = std::max({browser_.entered, browser_.tab_since, shown.since});
         const bool is_empty = shown.size() == 0;
@@ -1133,7 +1133,7 @@ namespace lyren {
             ui.push_clip({scroll_clip.x, cut_y, scroll_clip.w, std::max(0.f, scroll_clip.bottom() - cut_y)});
         }
 
-        Rect body{head.x - 12, r.y + body_top_rel - off, head.w + 24, r.bottom() - (r.y + body_top_rel) - 8};
+        Rect body{head.x - 12, r.y + body_top_rel - off, head.w + 24, r.bottom() - (r.y + body_top_rel)};
         {
             Fade tab_fade(p, page == Page::recent ? tab_enter(ui, body) : 1.f);
             const bool login = Browser::needs_login(page) && !signed_in();

@@ -119,7 +119,7 @@ namespace lyren {
     void Part::empty(ui::Ui &ui, Rect r, std::string_view icon, std::string_view title, std::string_view detail) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
-        const Rect c = ui::center(r, std::min(r.w, 360.f), detail.empty() ? 92.f : 116.f);
+        const Rect c = ui::center(r, std::min(r.w, 520.f), detail.empty() ? 92.f : 116.f);
         const Rect disc{c.x + (c.w - 48) / 2, c.y, 48, 48};
         p.rect(disc, t.fill(), 24);
         p.icon(icon, ui::center(disc, 20, 20), t.text_dim);
