@@ -386,7 +386,11 @@ namespace lyren {
                 if (Provider *p = env.providers.find(entry.link->source)) {
                     if (auto detail = co_await p->track_detail(entry.link->id)) {
                         const bool same_target = !preferred_target || (detail->source == preferred_target->source && detail->instance == preferred_target->instance);
-                        resolved = same_target ? std::optional<Track>(std::move(*detail)) : co_await find_best_match(env, *detail, *preferred_target);
+                        if (same_target) {
+                            resolved = std::move(*detail);
+                        } else {
+                            resolved = co_await find_best_match(env, *detail, *preferred_target);
+                        }
                     }
                 }
             } else if (!trim(entry.title).empty()) {

@@ -138,6 +138,7 @@ namespace lyren {
         if (Provider *p = env_.providers.find(source.source, source.instance)) {
             p->on_session_changed(nullptr);
             p->cancel_login();
+            env_.providers.remove(source.source, source.instance);
         }
         if (erase_credentials) {
             if (credentials_.erase(source.id()) > 0) {
@@ -587,7 +588,6 @@ namespace lyren {
             if (Provider *p = env_.providers.find(source.source, source.instance)) {
                 p->session() = std::move(probe.session_data);
             }
-            sign_in_.importing = false;
             co_await arrived(std::move(source), gen);
             co_return;
         }
@@ -596,8 +596,8 @@ namespace lyren {
         if (gen != gen_) {
             co_return;
         }
-        sign_in_.importing = false;
         if (!result) {
+            sign_in_.importing = false;
             sign_in_.error = result.error();
             co_return env_.redraw();
         }

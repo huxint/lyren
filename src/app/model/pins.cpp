@@ -24,6 +24,7 @@ namespace lyren {
     }
 
     Pins::~Pins() {
+        alive_.reset();
         cancel();
     }
 
@@ -42,12 +43,13 @@ namespace lyren {
         pins_.clear();
         pinned_list_keys_.clear();
         if (!env_.store) {
+            pending_.clear();
             audio::Spool::set_pinned_hashes({});
             return;
         }
         auto pinned = env_.store->pinned_tracks();
         StringHashSet hashes;
-        hashes.reserve(pinned.size());
+        hashes.reserve(pinned.size() + pending_.size());
         tracks_.reserve(pinned.size());
         pins_.reserve(pinned.size());
         for (auto &pt : pinned) {
@@ -57,6 +59,14 @@ namespace lyren {
             const bool cached = audio::Spool::is_hash_cached(pt.cache_hash);
             pins_.emplace(key(pt.track), Pin{std::move(pt.cache_hash), cached});
             tracks_.push_back(std::move(pt.track));
+        }
+        std::erase_if(pending_, [this](const auto &kv) {
+            return !pins_.contains(kv.first);
+        });
+        for (const auto &entry : pending_) {
+            if (!entry.second.hash.empty()) {
+                hashes.insert(entry.second.hash);
+            }
         }
         for (auto &pl : env_.store->pinned_lists()) {
             if (auto source = parse_source_key(pl.source_id)) {
@@ -141,6 +151,40 @@ namespace lyren {
         return completion(track, cache_key, 0);
     }
 
+    void Pins::finish_download(uint64_t job, uint64_t dl_gen, const Track &track, const std::string &id, const std::string &cache_key, const std::string &hash, bool ok) {
+        if (job && job != gen_) {
+            return;
+        }
+        auto pit = pending_.find(id);
+        const bool is_latest = pit != pending_.end() && pit->second.gen == dl_gen && pit->second.hash == hash;
+        if (!is_latest && !job) {
+            return;
+        }
+        if (is_latest) {
+            auto pin = pins_.find(id);
+            const bool promoted = ok && pin != pins_.end() && audio::Spool::is_hash_cached(hash);
+            if (promoted) {
+                if (pin->second.hash != hash) {
+                    if (env_.store) {
+                        env_.store->update_pinned_cache(track, cache_key, hash);
+                    }
+                    audio::Spool::update_pinned_hash(pin->second.hash, hash);
+                    pin->second.hash = hash;
+                }
+                pin->second.cached = true;
+            } else if (pin == pins_.end() || pin->second.hash != hash) {
+                audio::Spool::update_pinned_hash(hash, {});
+            }
+            pending_.erase(pit);
+        }
+        if (job) {
+            active_spool_.reset();
+            active_key_.clear();
+            pump();
+        }
+        env_.redraw();
+    }
+
     std::move_only_function<void(bool)> Pins::completion(const Track &track, std::string_view cache_key, uint64_t job) {
         if (cache_key.empty() || pins_.empty()) {
             return {};
@@ -152,34 +196,58 @@ namespace lyren {
         }
         auto &pin = it->second;
         auto hash = audio::Spool::cache_hash(cache_key);
-        if (pin.hash != hash) {
-            env_.store->update_pinned_cache(track, cache_key, hash);
-            audio::Spool::update_pinned_hash(pin.hash, hash);
-            pin = {hash, audio::Spool::is_hash_cached(hash)};
+        if (!job && pin.hash == hash && pin.cached && !pending_.contains(id) && audio::Spool::is_hash_cached(hash)) {
+            return {};
         }
-        Loop *loop = &env_.loop;
-        std::weak_ptr<int> weak = alive_;
-        return [this, loop, weak, job, id = std::move(id), hash = std::move(hash)](bool ok) mutable {
-            if (weak.expired() || (!ok && !job)) {
-                return;
+        const uint64_t dl_gen = ++download_gen_;
+        std::string replaced_pending;
+        if (auto pit = pending_.find(id); pit != pending_.end()) {
+            if (pit->second.hash != hash && pit->second.hash != pin.hash) {
+                replaced_pending = std::move(pit->second.hash);
             }
-            loop->post([this, weak, job, id = std::move(id), hash = std::move(hash), ok] {
-                if (weak.expired() || (job && job != gen_)) {
+            pit->second = {hash, dl_gen};
+        } else {
+            pending_.emplace(id, Pending{hash, dl_gen});
+        }
+        if (!replaced_pending.empty() || hash != pin.hash) {
+            audio::Spool::update_pinned_hash(replaced_pending, hash);
+        }
+
+        struct Done {
+            struct State {
+                Pins *pins;
+                Loop *loop;
+                std::weak_ptr<int> weak;
+                uint64_t job, dl_gen;
+                Track track;
+                std::string id, cache_key, hash;
+            };
+            std::unique_ptr<State> state;
+
+            explicit Done(std::unique_ptr<State> s)
+            : state(std::move(s)) {}
+            Done(Done &&) noexcept = default;
+            Done &operator=(Done &&) = delete;
+            ~Done() {
+                if (state) {
+                    (*this)(false);
+                }
+            }
+            void operator()(bool ok) {
+                auto s = std::move(state);
+                if (!s || s->weak.expired()) {
                     return;
                 }
-                // A newer quality request or an unpin may have superseded this download.
-                auto pin = pins_.find(id);
-                if (ok && pin != pins_.end() && pin->second.hash == hash) {
-                    pin->second.cached = audio::Spool::is_hash_cached(hash);
-                }
-                if (job) {
-                    active_spool_.reset();
-                    active_key_.clear();
-                    pump();
-                }
-                env_.redraw();
-            });
+                Loop *loop = s->loop;
+                loop->post([s = std::move(s), ok] {
+                    if (!s->weak.expired()) {
+                        s->pins->finish_download(s->job, s->dl_gen, s->track, s->id, s->cache_key, s->hash, ok);
+                    }
+                });
+            }
         };
+
+        return Done(std::make_unique<Done::State>(Done::State{this, &env_.loop, alive_, job, dl_gen, track, std::move(id), std::string(cache_key), std::move(hash)}));
     }
 
     void Pins::pump() {

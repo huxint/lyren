@@ -49,23 +49,30 @@ namespace lyren {
             std::string hash;
             bool cached;
         };
+        struct Pending {
+            std::string hash;
+            uint64_t gen = 0;
+        };
         void reload();
         void apply_change(uint64_t version, bool pinned, bool list);
         void cancel();
         void pump();
         Task<void> cache_missing();
+        void finish_download(uint64_t job, uint64_t dl_gen, const Track &track, const std::string &id, const std::string &cache_key, const std::string &hash, bool ok);
         std::move_only_function<void(bool)> completion(const Track &track, std::string_view cache_key, uint64_t job);
 
         Env &env_;
         bool silent_ = false;
         std::vector<Track> tracks_;
         StringHashMap<Pin> pins_;
+        StringHashMap<Pending> pending_;
         StringHashSet pinned_list_keys_;
         size_t next_ = 0;
         std::string active_key_;
         Task<void> fetching_;
         std::shared_ptr<audio::Spool> active_spool_;
         uint64_t gen_ = 0;
+        uint64_t download_gen_ = 0;
         std::shared_ptr<int> alive_ = std::make_shared<int>(0);
     };
 

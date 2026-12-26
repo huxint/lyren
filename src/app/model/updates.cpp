@@ -158,6 +158,7 @@ namespace lyren {
       endpoint_(std::move(endpoint)) {}
 
     Updates::~Updates() {
+        life_.reset();
         if (req_) {
             env_.http.cancel(std::exchange(req_, 0));
         }
@@ -180,9 +181,13 @@ namespace lyren {
             .follow_redirects = false,
             .max_bytes = 64u << 10,
         };
+        Loop *loop = &env_.loop;
         std::weak_ptr<int> alive = life_;
-        req_ = env_.http.request(std::move(req), [this, alive = std::move(alive), gen, automatic](net::Response res) {
-            env_.loop.post([this, alive = std::move(alive), gen, automatic, res = std::move(res)]() mutable {
+        req_ = env_.http.request(std::move(req), [this, loop, alive = std::move(alive), gen, automatic](net::Response res) mutable {
+            if (alive.expired()) {
+                return;
+            }
+            loop->post([this, alive = std::move(alive), gen, automatic, res = std::move(res)]() mutable {
                 if (alive.expired() || gen != gen_) {
                     return;
                 }

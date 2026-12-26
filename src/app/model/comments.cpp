@@ -52,8 +52,9 @@ namespace lyren {
     void Comments::open(Source source, Subject subject, std::string id, std::string title, std::string cover, bool follows) {
         thread_.follows = follows;
         const bool same = thread_.is(source, subject, id);
+        const Feed &active = *thread_.feeds[static_cast<size_t>(thread_.tab)];
         // The same thread stays unless its first page failed, which this retries.
-        if (same && (thread_.feeds[0]->loading || thread_.feeds[0]->page > 0)) {
+        if (same && (active.loading || active.page > 0)) {
             return;
         }
         if (!same) {

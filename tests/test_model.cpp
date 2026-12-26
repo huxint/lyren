@@ -4,6 +4,7 @@
 #include <taglib/tpropertymap.h>
 
 #include <fstream>
+#include <future>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -14,7 +15,9 @@
 #include "http_server.hpp"
 #include "service.hpp"
 #include "temp_dir.hpp"
+#include "app/model/accounts.hpp"
 #include "app/model/browser.hpp"
+#include "app/model/comments.hpp"
 #include "app/model/fetch.hpp"
 #include "app/model/library.hpp"
 #include "app/model/local_playlists.hpp"
@@ -2954,4 +2957,313 @@ TEST_CASE("Playback retries once on HTTP 403 stream failure and releases spool w
     }
 
     player.stop();
+}
+
+TEST_CASE("resolve_import_entries resolves song share links without preferred_target and matches when target differs") {
+    ModelRig<> rig;
+    int search_calls = 0;
+    rig.service.on_track_detail = [](std::string id) -> Task<Result<Track>> {
+        co_return Track{.id = std::move(id), .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::netease};
+    };
+    rig.service.on_search = [&](std::string, SearchKind, int, int) -> Task<Result<Batch>> {
+        ++search_calls;
+        co_return Batch{};
+    };
+    rig.other.on_search = [&](std::string, SearchKind, int, int) -> Task<Result<Batch>> {
+        ++search_calls;
+        co_return Batch{.tracks = {Track{.id = "qq-42", .title = "Night Train", .artist = "Mira Chen", .duration = 200, .source = Source::qq}}, .total = 1};
+    };
+
+    const ImportEntry entry{.link = ShareLink{.source = Source::netease, .kind = ShareLink::Kind::song, .id = "42"}};
+    const auto kept = test::run(rig.loop, resolve_import_entries(rig.env, {entry}, std::nullopt));
+    REQUIRE(kept.size() == 1);
+    CHECK(kept[0].source == Source::netease);
+    CHECK(kept[0].id == "42");
+    CHECK(search_calls == 0);
+
+    const auto migrated = test::run(rig.loop, resolve_import_entries(rig.env, {entry}, SourceKey{Source::qq}));
+    REQUIRE(migrated.size() == 1);
+    CHECK(migrated[0].source == Source::qq);
+    CHECK(migrated[0].id == "qq-42");
+    CHECK(search_calls == 1);
+}
+
+TEST_CASE("Pins keeps an existing cached offline hash protected until a new quality download succeeds") {
+    test::TempDir dir;
+    test::ScopedEnv cache_home("XDG_CACHE_HOME", dir.path.c_str());
+    struct RestorePinCache {
+        uint64_t limit = audio::Spool::cache_limit();
+        ~RestorePinCache() {
+            audio::Spool::set_pinned_hashes({});
+            audio::Spool::clear_cache(true);
+            audio::Spool::set_cache_limit(limit);
+        }
+    } restore;
+
+    ModelRig rig;
+    Store store(":memory:");
+    rig.env.store = &store;
+    Pins pins(rig.env, true);
+
+    const auto cache = paths::cache_dir() / "audio";
+    std::filesystem::create_directories(cache);
+    auto drain = [&] {
+        rig.loop.post([&] {
+            rig.loop.quit();
+        });
+        rig.loop.run();
+    };
+
+    const auto song = make_track("upgrade");
+    const std::string h_low = audio::Spool::cache_hash("low");
+    const std::string h_high = audio::Spool::cache_hash("high");
+    pins.toggle_pin(song);
+    {
+        auto initial = pins.on_stream_download(song, "low");
+        REQUIRE(initial);
+        std::ofstream(cache / h_low).put('x');
+        initial(true);
+        drain();
+    }
+    REQUIRE(pins.is_cached(song));
+    REQUIRE(pins.cached_hash(song) == h_low);
+    REQUIRE(store.pinned_tracks().front().cache_hash == h_low);
+
+    // Starting a higher-quality download must keep h_low cached, stored, and protected from eviction.
+    auto upgrade = pins.on_stream_download(song, "high");
+    REQUIRE(upgrade);
+    CHECK(pins.is_cached(song));
+    CHECK(pins.cached_hash(song) == h_low);
+    CHECK(store.pinned_tracks().front().cache_hash == h_low);
+    audio::Spool::clear_cache(false);
+    CHECK(audio::Spool::is_hash_cached(h_low));
+
+    // Dropping the callback (as Spool::close/~Spool does on skip) leaves h_low intact.
+    upgrade = {};
+    drain();
+    CHECK(pins.is_cached(song));
+    CHECK(pins.cached_hash(song) == h_low);
+    CHECK(store.pinned_tracks().front().cache_hash == h_low);
+    audio::Spool::clear_cache(false);
+    CHECK(audio::Spool::is_hash_cached(h_low));
+
+    // Explicit failure also keeps h_low intact.
+    upgrade = pins.on_stream_download(song, "high");
+    REQUIRE(upgrade);
+    upgrade(false);
+    drain();
+    CHECK(pins.is_cached(song));
+    CHECK(pins.cached_hash(song) == h_low);
+    CHECK(store.pinned_tracks().front().cache_hash == h_low);
+
+    // Reloading pins (pinning another track) keeps both h_low and pending h_high protected even with cache_limit == 0.
+    upgrade = pins.on_stream_download(song, "high");
+    REQUIRE(upgrade);
+    pins.toggle_pin(make_track("second"));
+    std::ofstream(cache / h_high).put('y');
+    audio::Spool::set_cache_limit(0);
+    CHECK(audio::Spool::is_hash_cached(h_low));
+    CHECK(audio::Spool::is_hash_cached(h_high));
+
+    // Completing h_high atomically swaps the pin to h_high and unpins h_low.
+    upgrade(true);
+    drain();
+    CHECK(pins.is_cached(song));
+    CHECK(pins.cached_hash(song) == h_high);
+    const auto rows = store.pinned_tracks();
+    const auto row = std::ranges::find_if(rows, [&](const Store::PinnedTrack &pt) {
+        return same(pt.track, song);
+    });
+    REQUIRE(row != rows.end());
+    CHECK(row->cache_hash == h_high);
+    audio::Spool::clear_cache(false);
+    CHECK(audio::Spool::is_hash_cached(h_high));
+    CHECK_FALSE(audio::Spool::is_hash_cached(h_low));
+}
+
+TEST_CASE("Comments::open preserves a loaded Newest tab on re-open and retries when active tab failed") {
+    ModelRig<> rig;
+    int hot_calls = 0, newest_calls = 0;
+    bool fail_newest = false;
+    rig.service.on_comments = [&](Subject, std::string, bool hot, int, std::string) -> Task<Result<CommentPage>> {
+        if (hot) {
+            ++hot_calls;
+            co_return CommentPage{.comments = {{.id = "hot-1", .text = "Hot"}}, .total = 1};
+        }
+        ++newest_calls;
+        if (fail_newest) {
+            co_return std::unexpected("Temporary error");
+        }
+        co_return CommentPage{.comments = {{.id = "new-1", .text = "Newest"}}, .total = 1};
+    };
+
+    Library library(rig.env);
+    Comments comments(rig.env, library);
+    comments.open(Source::netease, Subject::song, "s1", "Song", "", false);
+    REQUIRE(hot_calls == 1);
+
+    comments.set_tab(1);
+    comments.refresh();
+    REQUIRE(comments.thread().tab == 1);
+    REQUIRE(comments.thread().feeds[0]->page == 0);
+    REQUIRE(comments.thread().feeds[1]->page == 1);
+    REQUIRE(newest_calls == 2);
+
+    // Re-opening the same thread while Newest is loaded must not reset to Hot or wipe feeds[1].
+    comments.open(Source::netease, Subject::song, "s1", "Song", "", false);
+    CHECK(hot_calls == 1);
+    CHECK(newest_calls == 2);
+    CHECK(comments.thread().tab == 1);
+    REQUIRE(comments.thread().feeds[1]->items.size() == 1);
+    CHECK(comments.thread().feeds[1]->items[0].id == "new-1");
+
+    // If the active tab failed to load its first page, re-opening retries.
+    fail_newest = true;
+    comments.refresh();
+    REQUIRE(comments.thread().feeds[1]->page == 0);
+    REQUIRE_FALSE(comments.thread().feeds[1]->error.empty());
+    fail_newest = false;
+    comments.open(Source::netease, Subject::song, "s1", "Song", "", false);
+    CHECK(hot_calls == 2);
+    CHECK(comments.thread().tab == 0);
+    CHECK(comments.thread().feeds[0]->page == 1);
+}
+
+TEST_CASE("Updates::check handles teardown while an HTTP response is completing") {
+    std::promise<void> reached, release;
+    auto reached_f = reached.get_future();
+    auto release_f = release.get_future();
+    test::Server server([&](std::string_view) {
+        reached.set_value();
+        static_cast<void>(release_f.wait_for(2s));
+        return test::ok(R"({"tag_name":"v9.9.9"})");
+    });
+
+    Loop loop;
+    {
+        net::Http http;
+        {
+            Config config;
+            test::Service service;
+            Env env{.loop = loop,
+                    .http = http,
+                    .providers = {service, service, service, service, service},
+                    .config = config,
+                    .redraw = [] {},
+                    .now =
+                        [] {
+                            return 0.0;
+                        }};
+            Updates upd(env, "0.1.2", {}, server.url() + "/releases/latest");
+            upd.check(false);
+            REQUIRE(reached_f.wait_for(2s) == std::future_status::ready);
+            release.set_value();
+        }
+        // Http joins its worker thread after Updates and Env are destroyed.
+    }
+    loop.post([&] {
+        loop.quit();
+    });
+    loop.run();
+}
+
+TEST_CASE("Accounts keeps importing active across arrived and erases credentials on provider removal") {
+    test::TempDir state_dir;
+    test::ScopedEnv state_home("XDG_STATE_HOME", state_dir.path.c_str());
+
+    test::Server server([](std::string_view req) {
+        if (req.starts_with("GET /rest/ping.view?")) {
+            return test::ok(R"({"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.55.0","openSubsonic":true}})");
+        }
+        return test::ok(R"({"subsonic-response":{"status":"failed","error":{"code":70,"message":"not found"}}})");
+    });
+
+    struct SubsonicStub : test::Service {
+        Loop *loop = nullptr;
+        test::Gate *gate = nullptr;
+        bool session_detached = false;
+        bool login_cancelled = false;
+
+        SubsonicStub() {
+            capabilities.session_import = true;
+        }
+        void on_session_changed(std::move_only_function<void()> cb) override {
+            if (!cb) {
+                session_detached = true;
+            }
+        }
+        void cancel_login() override {
+            login_cancelled = true;
+        }
+        Task<Result<Account>> account() override {
+            if (gate) {
+                if (loop) {
+                    loop->quit();
+                }
+                co_await *gate;
+            }
+            co_return Account{.id = "alice", .name = "alice @ nas"};
+        }
+    };
+
+    ModelRig<> rig;
+    test::Gate load_gate;
+    SubsonicStub sub_stub;
+    SubsonicStub readded;
+    sub_stub.loop = &rig.loop;
+    sub_stub.gate = &load_gate;
+    int upsert_calls = 0;
+
+    Library library(rig.env);
+    Social social(rig.env, library);
+    Browser browser(rig.env, library, social, Source::netease);
+    Accounts accounts(rig.env, library, browser);
+
+    accounts.on_upsert_subsonic = [&](Config::SubsonicServer) -> Result<std::string> {
+        ++upsert_calls;
+        rig.env.providers.add({.source = Source::subsonic, .instance = "home", .name = "Home NAS", .short_name = "Home NAS", .provider = &sub_stub});
+        accounts.on_provider_added({Source::subsonic, "home"}, false);
+        return std::string("home");
+    };
+
+    accounts.begin_add_subsonic();
+    accounts.sign_in().subsonic_name = "Home NAS";
+    accounts.sign_in().subsonic_url = server.url();
+    accounts.sign_in().subsonic_username = "alice";
+    accounts.sign_in().subsonic_password = "s3cret";
+    accounts.import_settings();
+
+    const auto timeout = rig.loop.after(2s, [&] {
+        rig.loop.quit();
+    });
+    rig.loop.run();
+    rig.loop.cancel(timeout);
+
+    // arrived() is suspended in library.load(); importing stays true so a repeat click cannot duplicate the server.
+    REQUIRE(load_gate.waiting());
+    CHECK(upsert_calls == 1);
+    CHECK(accounts.sign_in().importing);
+    accounts.import_settings();
+    CHECK(upsert_calls == 1);
+
+    load_gate.release();
+    CHECK_FALSE(accounts.sign_in().importing);
+    CHECK_FALSE(accounts.sign_in().source.has_value());
+    CHECK(get(sub_stub.session(), "password") == "s3cret");
+
+    // Ensure credentials_ holds the saved Subsonic session and write_task_ is idle before removal.
+    accounts.flush();
+
+    // Removing the server erases its credentials instead of snapshot() re-inserting them from the live provider.
+    const SourceKey sk{Source::subsonic, "home"};
+    accounts.on_provider_removed(sk, true);
+    CHECK(sub_stub.session_detached);
+    CHECK(sub_stub.login_cancelled);
+    CHECK_FALSE(rig.env.providers.contains(Source::subsonic, "home"));
+
+    readded.signed_in = false;
+    rig.env.providers.add({.source = Source::subsonic, .instance = "home", .name = "Home NAS", .short_name = "Home NAS", .provider = &readded});
+    accounts.on_provider_added(sk, false);
+    CHECK(get(readded.session(), "password").empty());
+    CHECK(get(readded.session(), "url").empty());
 }

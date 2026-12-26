@@ -136,9 +136,11 @@ namespace lyren {
             const std::string id = (*it)->instance();
             if (!wanted.contains(id)) {
                 const SourceKey sk{Source::subsonic, id};
+                (*it)->on_session_changed(nullptr);
+                (*it)->cancel_login();
+                shell_.env.providers.remove(Source::subsonic, id);
                 shell_.accounts.on_provider_removed(sk, erase_removed_creds);
                 shell_.library.reset(sk);
-                shell_.env.providers.remove(Source::subsonic, id);
                 shell_.browser.on_source_removed(sk);
                 retired_subsonic_.push_back(std::move(*it));
                 it = subsonic_providers_.erase(it);
