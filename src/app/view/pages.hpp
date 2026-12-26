@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
@@ -86,6 +87,7 @@ namespace lyren {
         float collection_button(ui::Ui &ui, float x, float y, float height, float compact);
         void categories_modal(ui::Ui &ui, ui::Rect r);
         static float special_hue(Page page);
+        std::string_view resolve_cover(uint32_t px, std::initializer_list<std::string_view> primary, std::span<const Track> tracks);
         ui::Id search_scroll_id(ui::Ui &ui, int tab) const;
 
         struct HeroPending {

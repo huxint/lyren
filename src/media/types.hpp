@@ -7,6 +7,7 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -163,6 +164,15 @@ namespace lyren {
 
     inline bool same(const Track &a, const Track &b) {
         return a.source == b.source && a.instance == b.instance && a.id == b.id;
+    }
+
+    inline std::string_view first_track_cover(std::span<const Track> tracks) {
+        for (const auto &track : tracks) {
+            if (!track.cover.empty()) {
+                return track.cover;
+            }
+        }
+        return {};
     }
 
     // Normalizes cover/picture URLs to HTTPS and collapses interchangeable NetEase CDN shards (p1..p4 -> p1).

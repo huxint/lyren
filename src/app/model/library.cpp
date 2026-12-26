@@ -171,6 +171,10 @@ namespace lyren {
         if (kind == Preference::song) {
             if (on) {
                 lib.liked_ids.insert(edit.track.id);
+                if (lib.liked.cover.empty() && !edit.track.cover.empty()) {
+                    lib.liked.cover = edit.track.cover;
+                    env_.prefetch(std::span(&lib.liked, 1));
+                }
             } else {
                 lib.liked_ids.erase(edit.track.id);
             }
@@ -341,6 +345,24 @@ namespace lyren {
             lib.liked_ids.insert(track.id);
         }
         reconcile_all(source, Preference::song, revision);
+        if (lib.liked.cover.empty()) {
+            set_liked_cover(source, first_track_cover(tracks), false);
+        }
+    }
+
+    void Library::set_liked_cover(const SourceKey &source, std::string_view cover, bool prefetch) {
+        if (cover.empty()) {
+            return;
+        }
+        Shelf &lib = shelf(source);
+        if (lib.liked.cover == cover) {
+            return;
+        }
+        lib.liked.cover = cover;
+        if (prefetch) {
+            env_.prefetch(std::span(&lib.liked, 1));
+        }
+        emit({.kind = Event::Kind::playlists, .source = source.source, .instance = source.instance});
     }
 
     void Library::toggle_like(Track track) {
@@ -390,6 +412,9 @@ namespace lyren {
 
     void Library::apply_playlists(const SourceKey &source, std::pair<Card, std::vector<Card>> playlists, uint64_t revision, bool prefetch) {
         Shelf &lib = shelf(source);
+        if (playlists.first.cover.empty() && !lib.liked.cover.empty() && same(lib.liked, playlists.first)) {
+            playlists.first.cover = std::move(lib.liked.cover);
+        }
         lib.liked = std::move(playlists.first);
         lib.playlists = std::move(playlists.second);
         lib.playlists_loaded = true;

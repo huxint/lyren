@@ -1324,3 +1324,37 @@ TEST_CASE("QQ song credits, entitlement bitmasks, numeric album IDs, and Master 
     CHECK(master->level == "master");
     CHECK(master->format == "flac");
 }
+
+TEST_CASE("QQ liked playlist falls back to track art, prefers album pmid, and accepts logo cover") {
+    test::Server server([](std::string_view req) {
+        if (req.contains("GetUniformSongDetailInfo")) {
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"hasmore":false,"list":[
+                {"id":101,"mid":"s1","title":"NoCover","album":{"mid":"","title":""}},
+                {"id":102,"mid":"s2","title":"PmidSong","album":{"mid":"album-mid-1","pmid":"album-pmid-1","title":"Album 1"}}
+            ]}},"req_1":{"code":0,"data":{"dirinfo":{"id":201,"title":"我喜欢","picurl":"","picurl2":""}}}})");
+        }
+        if (req.contains("uniform_get_Dissinfo")) {
+            return test::ok(
+                R"({"code":0,"req_0":{"code":0,"data":{"dirinfo":{"id":999,"title":"LogoList","picurl":"","logo":"https://example.com/logo.jpg"},"songlist":[],"total_song_num":0}}})");
+        }
+        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{}}})");
+    });
+
+    Loop loop;
+    net::Http http;
+    qq::Qq provider(loop, http, server.url() + '/');
+    provider.session() = {{"musicid", "123"}, {"musickey", "key"}};
+    provider.client.refresh_session = {};
+
+    auto liked = run(loop, provider.playlist({.source = Source::qq, .id = "dir:201"}));
+    REQUIRE(liked);
+    REQUIRE(liked->tracks.size() == 2);
+    CHECK(liked->tracks[0].cover.empty());
+    CHECK(liked->tracks[1].album_id == "album-mid-1");
+    CHECK(liked->tracks[1].cover == "https://y.gtimg.cn/music/photo_new/T002R300x300M000album-pmid-1.jpg");
+    CHECK(liked->cover == liked->tracks[1].cover);
+
+    auto logo_list = run(loop, provider.playlist({.source = Source::qq, .id = "999"}));
+    REQUIRE(logo_list);
+    CHECK(logo_list->cover == "https://example.com/logo.jpg");
+}

@@ -18,7 +18,7 @@ namespace lyren {
         }
 
         std::string image_url(std::string_view url, int px) {
-            if (url.starts_with("file://") || url.starts_with('/')) {
+            if (url.starts_with("file://") || (url.starts_with('/') && !url.starts_with("//"))) {
                 return std::string(url);
             }
             std::string result = canonical_image_url(std::string(url));

@@ -50,7 +50,7 @@ namespace lyren::bodian {
         };
         struct Playlist {
             uint64_t id = 0, creatorId = 0;
-            Str name, pic, creatorName, description;
+            Str name, pic, img, creatorName, description;
             int sourceType = 0, source = 0, musicCount = 0, musicnum = 0, isPrivate = 0;
             std::optional<int64_t> playNum, collectedCnt, praise;
             Vec<ArtistRef> categories;
@@ -386,7 +386,7 @@ namespace lyren::bodian {
                     .id = std::format("{}:{}", source, playlist.id),
                     .title = take(playlist.name),
                     .subtitle = take(playlist.creatorName),
-                    .cover = take(playlist.pic),
+                    .cover = take(playlist.pic, playlist.img),
                     .count = std::max(0, playlist.musicCount ? playlist.musicCount : playlist.musicnum),
                     .count_kind = playlist.musicCount || playlist.musicnum ? Card::Count::songs : Card::Count::none,
                     .owned = owned,
@@ -837,6 +837,9 @@ namespace lyren::bodian {
                 info.tracks.insert(info.tracks.end(), std::make_move_iterator(page.tracks.begin()), std::make_move_iterator(page.tracks.end()));
                 offset = page.next_offset;
             }
+            if (info.cover.empty()) {
+                info.cover = std::string(first_track_cover(info.tracks));
+            }
             info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
             co_return info;
         }
@@ -846,7 +849,7 @@ namespace lyren::bodian {
         if (auto detail =
                 parse<Playlist>(co_await client.call({.path = std::format("service/playlist/info/{}", id.id), .query = {{"source", std::to_string(id.source)}}, .sign = true}))) {
             info.title = take(detail->name);
-            info.cover = take(detail->pic);
+            info.cover = take(detail->pic, detail->img);
             info.creator = take(detail->creatorName);
             if (detail->creatorId) {
                 info.creator_id = std::to_string(detail->creatorId);
@@ -887,6 +890,9 @@ namespace lyren::bodian {
             }
         }
         info.tracks = std::move(songs);
+        if (info.cover.empty()) {
+            info.cover = std::string(first_track_cover(info.tracks));
+        }
         info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
         co_return info;
     }

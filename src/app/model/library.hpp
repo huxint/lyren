@@ -176,6 +176,7 @@ namespace lyren {
         void reconcile_all(const SourceKey &source, Preference kind, uint64_t revision);
         // The liked songs as just read from the service.
         void set_liked(const SourceKey &source, const std::vector<Track> &tracks, uint64_t revision);
+        void set_liked_cover(const SourceKey &source, std::string_view cover, bool prefetch = true);
 
         // Playlists.
         bool writing(const SourceKey &source, std::string_view playlist) const {

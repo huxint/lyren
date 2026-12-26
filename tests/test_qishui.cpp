@@ -817,3 +817,31 @@ TEST_CASE("qishui parses ReplayGain loudness from video_model and merges lyric t
     CHECK_FALSE(cpage->comments[0].time.empty());
     CHECK(cpage->comments[0].time.contains("2024/"));
 }
+
+TEST_CASE("Qishui discards empty-URI cover prefixes and falls back to track art for liked playlists") {
+    test::Server api([](std::string_view request) {
+        if (request.starts_with("GET /luna/pc/me/playlist?")) {
+            return test::ok(
+                R"({"playlists":[{"id":"likes","title":"喜欢","type":1,"url_cover":{"urls":["https://p3-luna.byteimg.com/img/"],"uri":""}},{"id":"styled","title":"风格歌单","url_cover":{"urls":["https://p3-luna.byteimg.com/img/"],"uri":""},"style":{"bg_url":{"urls":["https://p3-luna.byteimg.com/img/"],"uri":"bg-cover.jpg","template_prefix":"tplv-x"}}}],"has_more":false})");
+        }
+        if (request.starts_with("GET /luna/me/collection/mixed?")) {
+            return test::ok(R"({"mixed_collections":[],"has_more":false})");
+        }
+        CHECK(request.starts_with("GET /luna/pc/playlist/detail?"));
+        return test::ok(
+            R"({"playlist":{"id":"likes","title":"喜欢","type":1,"url_cover":{"urls":["https://p3-luna.byteimg.com/img/"],"uri":""}},"media_resources":[{"type":"track","entity":{"track_wrapper":{"track":{"id":"1","name":"无封面曲","album":{"id":"a1","name":"A1","url_cover":{"urls":["https://p3-luna.byteimg.com/img/"],"uri":""}}}}}},{"type":"track","entity":{"track_wrapper":{"track":{"id":"2","name":"有封面曲","album":{"id":"a2","name":"A2","url_cover":{"urls":["","https://p3-luna.byteimg.com/img/"],"uri":"ies-music/t2.jpg","template_prefix":"tplv-x"}}}}}}],"has_more":false})");
+    });
+    Context c(api.url());
+    const auto library = run(c.loop, c.service.user_playlists("7"));
+    REQUIRE(library);
+    CHECK(library->first.cover.empty());
+    REQUIRE(library->second.size() == 1);
+    CHECK(library->second[0].cover == "https://p3-luna.byteimg.com/img/bg-cover.jpg~tplv-x-resize:{size}:{size}.png");
+
+    const auto detail = run(c.loop, c.service.playlist(library->first));
+    REQUIRE(detail);
+    REQUIRE(detail->tracks.size() == 2);
+    CHECK(detail->tracks[0].cover.empty());
+    CHECK(detail->tracks[1].cover == "https://p3-luna.byteimg.com/img/ies-music/t2.jpg~tplv-x-resize:{size}:{size}.png");
+    CHECK(detail->cover == detail->tracks[1].cover);
+}

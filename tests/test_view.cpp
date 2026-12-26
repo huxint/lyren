@@ -4562,3 +4562,93 @@ TEST_CASE("player bar string keeps light-mode bead legible, bends chorus with pl
     REQUIRE(played_img.data);
     CHECK(ring_contrast(played_img, x_at(75.0), cy, 0, 2) > 0.5);
 }
+
+TEST_CASE("liked songs cover falls back past failed URLs, updates profile card, and survives playlist refresh") {
+    gfx::select_driver(GpuChoice::integrated);
+    test::Server server([](std::string_view req) -> std::string {
+        if (req.empty() || static_cast<unsigned char>(req[0]) == 0x16) {
+            return {};
+        }
+        return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    });
+    Scene scene;
+    const std::string broken_cover = server.url() + "/missing-liked.jpg";
+    const std::string broken_track = server.url() + "/missing-track.jpg";
+    const std::string track_cover = "https://cdn.example/liked-fallback.jpg";
+    gfx::Image fallback_img{.w = 128, .h = 128, .px = std::vector<uint8_t>(128 * 128 * 4, 210)};
+    scene.shell.images.put(track_cover, 256, fallback_img);
+    scene.shell.images.put(track_cover, 128, fallback_img);
+
+    auto is_hero_cover = [](const gfx::Prim &pr) {
+        return static_cast<gfx::Kind>(pr.info[0]) == gfx::Kind::image && pr.rect[0] >= 220.f && pr.rect[1] <= 240.f && pr.rect[2] >= 100.f && pr.rect[3] >= 100.f &&
+               pr.color[3] > 0.5f;
+    };
+    auto is_hero_built_in = [](const gfx::Prim &pr) {
+        return static_cast<gfx::Kind>(pr.info[0]) == gfx::Kind::rect && (pr.info[2] & gfx::flag_gradient) != 0 && pr.rect[0] >= 220.f && pr.rect[1] <= 240.f &&
+               pr.rect[2] >= 100.f && pr.rect[2] <= 200.f && pr.rect[3] >= 100.f && pr.rect[3] <= 200.f;
+    };
+
+    Track no_cover = test::Service::song(0);
+    no_cover.cover.clear();
+    Track with_cover = test::Service::song(1);
+    with_cover.cover = track_cover;
+
+    // 1. A failed playlist cover falls back past an empty first track to the next working track cover.
+    scene.service.on_playlist = [&](Card) -> Task<Result<PlaylistInfo>> {
+        co_return PlaylistInfo{.title = "Liked", .cover = broken_cover, .count = 2, .tracks = {no_cover, with_cover}};
+    };
+    scene.shell.browser.open(Page::liked);
+    scene.draw(1180, 760);
+    REQUIRE(scene.wait_until([&] {
+        return scene.shell.images.get(broken_cover, 256).failed;
+    }));
+    scene.draw(1180, 760);
+    CHECK(std::ranges::any_of(scene.painter.prims(), is_hero_cover));
+
+    // 2. When every candidate URL fails, Page::liked falls back to the built-in heart artwork instead of a blank box.
+    Track dead_track = test::Service::song(2);
+    dead_track.cover = broken_track;
+    scene.service.on_playlist = [&](Card) -> Task<Result<PlaylistInfo>> {
+        co_return PlaylistInfo{.title = "Liked", .cover = broken_track, .count = 1, .tracks = {dead_track}};
+    };
+    scene.shell.library.shelf(Source::netease).liked.cover.clear();
+    scene.shell.browser.reload_list();
+    scene.draw(1180, 760);
+    REQUIRE(scene.wait_until([&] {
+        return scene.shell.images.get(broken_track, 256).failed;
+    }));
+    scene.draw(1180, 760);
+    CHECK_FALSE(std::ranges::any_of(scene.painter.prims(), is_hero_cover));
+    CHECK(std::ranges::any_of(scene.painter.prims(), is_hero_built_in));
+
+    // 3. Empty playlist cover backfills shelf().liked.cover from tracks, survives library refresh, and refreshes Own Profile.
+    auto is_card_image = [](const gfx::Prim &pr) {
+        return static_cast<gfx::Kind>(pr.info[0]) == gfx::Kind::image && pr.rect[0] >= 220.f && pr.rect[1] >= 150.f && pr.rect[2] >= 100.f && pr.rect[3] >= 100.f &&
+               pr.color[3] > 0.5f;
+    };
+    scene.shell.library.shelf(Source::netease).liked.cover.clear();
+    scene.shell.browser.open_own_profile();
+    REQUIRE(scene.shell.browser.route().profile != nullptr);
+    scene.shell.social.show(scene.shell.browser.route().profile, Social::Section::playlists);
+    scene.draw(1180, 760);
+    scene.draw(1180, 760);
+    CHECK_FALSE(std::ranges::any_of(scene.painter.prims(), is_card_image));
+
+    scene.service.on_playlist = [&](Card) -> Task<Result<PlaylistInfo>> {
+        co_return PlaylistInfo{.title = "Liked", .cover = "", .count = 2, .tracks = {no_cover, with_cover}};
+    };
+    scene.shell.browser.open(Page::liked);
+    scene.shell.browser.reload_list();
+    scene.draw(1180, 760);
+    CHECK(scene.shell.library.shelf(Source::netease).liked.cover == track_cover);
+
+    // Re-running library load (user_playlists returns empty liked cover) must preserve the backfilled liked cover.
+    spawn(scene.shell.library.load(Source::netease));
+    scene.flush_deferred();
+    CHECK(scene.shell.library.shelf(Source::netease).liked.cover == track_cover);
+
+    scene.shell.browser.open_own_profile();
+    scene.draw(1180, 760);
+    scene.draw(1180, 760);
+    CHECK(std::ranges::any_of(scene.painter.prims(), is_card_image));
+}

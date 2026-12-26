@@ -5,6 +5,7 @@
 #include <cmath>
 #include <inplace_vector>
 #include <memory>
+#include <ranges>
 
 #include "app/view/pages_internal.hpp"
 #include "app/view/shell.hpp"
@@ -118,6 +119,36 @@ namespace lyren {
         }
     }
 
+    std::string_view Pages::resolve_cover(uint32_t px, std::initializer_list<std::string_view> primary, std::span<const Track> tracks) {
+        std::inplace_vector<std::string_view, 10> failed;
+        auto try_url = [&](std::string_view url) -> bool {
+            if (url.empty() || std::ranges::contains(failed, url)) {
+                return false;
+            }
+            if (!images_.get(url, px).failed) {
+                return true;
+            }
+            if (failed.size() < failed.capacity()) {
+                failed.push_back(url);
+            }
+            return false;
+        };
+        for (std::string_view url : primary) {
+            if (try_url(url)) {
+                return url;
+            }
+        }
+        for (const auto &track : tracks) {
+            if (try_url(track.cover)) {
+                return track.cover;
+            }
+            if (failed.size() == failed.capacity()) {
+                break;
+            }
+        }
+        return {};
+    }
+
     float Pages::hue(ui::Ui &ui) {
         const auto &route = browser_.route();
         if (route.page == Page::daily || route.page == Page::radar) {
@@ -128,10 +159,9 @@ namespace lyren {
         }
         if (route.page == Page::liked) {
             const auto *playlist = route.list ? route.list->playlist.get() : nullptr;
-            const std::string_view url = playlist && !playlist->cover.empty()        ? std::string_view(playlist->cover)
-                                         : !shelf().liked.cover.empty()              ? std::string_view(shelf().liked.cover)
-                                         : route.list && !route.list->tracks.empty() ? std::string_view(route.list->tracks.front().cover)
-                                                                                     : std::string_view{};
+            const auto tracks = route.list ? std::span<const Track>(route.list->tracks) : std::span<const Track>{};
+            const uint32_t px = static_cast<uint32_t>(Images::tier(148.f * ui.painter().scale()));
+            const std::string_view url = resolve_cover(px, {playlist ? std::string_view(playlist->cover) : std::string_view{}, shelf().liked.cover}, tracks);
             if (url.empty()) {
                 return special_hue(Page::liked);
             }
@@ -147,10 +177,14 @@ namespace lyren {
             return -1;
         }
         if (route.page == Page::playlist || route.page == Page::local_playlist || route.page == Page::album || route.page == Page::artist) {
-            const std::string_view url = route.page == Page::artist && route.artist && route.artist->info ? std::string_view(route.artist->info->avatar)
-                                         : !route.card.cover.empty()                                      ? std::string_view(route.card.cover)
-                                         : route.list && !route.list->tracks.empty()                      ? std::string_view(route.list->tracks.front().cover)
-                                                                                                          : std::string_view{};
+            std::string_view url;
+            if (route.page == Page::artist) {
+                url = route.artist && route.artist->info && !route.artist->info->avatar.empty() ? std::string_view(route.artist->info->avatar) : std::string_view(route.card.cover);
+            } else {
+                const auto tracks = route.list ? std::span<const Track>(route.list->tracks) : std::span<const Track>{};
+                const uint32_t px = static_cast<uint32_t>(Images::tier(148.f * ui.painter().scale()));
+                url = resolve_cover(px, {route.card.cover}, tracks);
+            }
             return url.empty() ? -1 : cover_hue(url, 148 * ui.painter().scale());
         }
         return -1;

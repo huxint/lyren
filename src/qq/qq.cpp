@@ -53,7 +53,7 @@ namespace lyren::qq {
             Str mid, name;
         };
         struct QAlbumRef {
-            Str mid, name, title;
+            Str mid, pmid, name, title;
         };
         struct QFile {
             Str media_mid;
@@ -156,7 +156,7 @@ namespace lyren::qq {
             };
             struct Info {
                 uint64_t id = 0;
-                Str title, picurl, picurl2, desc, host_nick, encrypt_uin;
+                Str title, picurl, picurl2, logo, desc, host_nick, encrypt_uin;
                 std::optional<int64_t> listennum, ordernum;
                 int songnum = 0;
                 Vec<int> vec_tagid;
@@ -646,11 +646,13 @@ namespace lyren::qq {
                         return a.name ? std::string_view(*a.name) : std::string_view{};
                     });
             }
+            std::string_view cover_album;
             if (s.album) {
                 t.album = first_nonempty({nonempty(s.album->title), nonempty(s.album->name)});
                 t.album_id = s.album->mid.value_or("");
+                cover_album = !nonempty(s.album->pmid).empty() ? nonempty(s.album->pmid) : std::string_view(t.album_id);
             }
-            t.cover = t.album_id.empty() ? photo(1, t.artist_id) : photo(2, t.album_id);
+            t.cover = cover_album.empty() ? photo(1, t.artist_id) : photo(2, cover_album);
             t.duration = s.interval;
             t.type = s.type;
             if (s.action && s.action->bits != 0 && (s.action->bits & 0xEu) == 0) {
@@ -835,7 +837,7 @@ namespace lyren::qq {
         PlaylistInfo playlist_detail(const QDiss::Info &d, bool owned) {
             PlaylistInfo info;
             info.title = d.title.value_or("");
-            info.cover = first_nonempty({nonempty(d.picurl), nonempty(d.picurl2)});
+            info.cover = first_nonempty({nonempty(d.picurl), nonempty(d.picurl2), nonempty(d.logo)});
             info.creator = d.creator && !d.creator->nick.value_or("").empty() ? *d.creator->nick : d.host_nick.value_or("");
             info.creator_id = d.creator && !d.creator->encrypt_uin.value_or("").empty() ? *d.creator->encrypt_uin : d.encrypt_uin.value_or("");
             info.about = trimmed(d.desc);
@@ -1761,6 +1763,9 @@ namespace lyren::qq {
                 offset += static_cast<int>(page.tracks.size());
                 info.tracks.append_range(std::views::as_rvalue(page.tracks));
             }
+            if (info.cover.empty()) {
+                info.cover = std::string(first_track_cover(info.tracks));
+            }
             info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
             co_return info;
         }
@@ -1782,6 +1787,9 @@ namespace lyren::qq {
                     } else {
                         info.count = static_cast<int>(info.tracks.size());
                     }
+                    if (info.cover.empty()) {
+                        info.cover = std::string(first_track_cover(info.tracks));
+                    }
                     return info;
                 });
         }
@@ -1799,6 +1807,9 @@ namespace lyren::qq {
             begin += static_cast<int>(part.size());
             more = !part.empty() && begin < d.total_song_num;
             info.tracks.append_range(std::views::as_rvalue(part));
+        }
+        if (info.cover.empty()) {
+            info.cover = std::string(first_track_cover(info.tracks));
         }
         info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
         co_return info;

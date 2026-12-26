@@ -102,7 +102,7 @@ namespace lyren::subsonic {
         Card parse_album_card(const json::Value &row) const;
         Card parse_artist_card(const json::Value &row) const;
         Card parse_playlist_card(const json::Value &row) const;
-        Card starred_card(int count = 0) const;
+        Card starred_card(int count = 0, std::string cover = {}) const;
 
         Loop &loop_;
         net::Http &http_;

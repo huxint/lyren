@@ -4,6 +4,7 @@
 #include <cmath>
 #include <inplace_vector>
 #include <numbers>
+#include <utility>
 
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
@@ -263,7 +264,11 @@ namespace lyren {
         const auto [hot, down] = ui.feel(id, visual_it, ui::pace::steady);
         const Rect cov = Rect{r.x, r.y - 2 * hot, r.w, r.w}.inset(down * 1.5f);
         const float radius = round ? cov.w / 2 : t.radius;
-        cover(ui, cov, c.cover, radius, round ? "user" : c.kind == CardKind::album ? "disc-album" : "list-music");
+        const std::string_view placeholder = round                                                                                 ? "user"
+                                             : c.kind == CardKind::album                                                           ? "disc-album"
+                                             : !c.id.empty() && same(c, std::as_const(library_).shelf(c.source, c.instance).liked) ? "heart-fill"
+                                                                                                                                   : "list-music";
+        cover(ui, cov, c.cover, radius, placeholder);
         if (const float disc_a = loading_card ? 1.f : hot; disc_a > 0 && !round && playable) {
             // A quiet shade gathers under the play disc, which glides into place and accepts direct playback clicks.
             p.gradient({cov.x, cov.y + cov.h * 0.52f, cov.w, cov.h * 0.48f}, {0, 0, 0, 0}, {0, 0, 0, 0.28f * disc_a}, radius);

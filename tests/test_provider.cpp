@@ -124,6 +124,11 @@ TEST_CASE("Image URLs expand size templates and encode spaces across provider CD
     CHECK(cover_url("https://p3-luna.douyinpic.com/img/ies-music/团体 (1).jpg~tplv-b829550vbb-resize:{size}:{size}.png", 128) ==
           "https://p3-luna.douyinpic.com/img/ies-music/团体%20(1).jpg~tplv-b829550vbb-resize:150:150.png");
     CHECK(picture_url("https://images.example/a%20b c.jpg?token=a+b%2Fc", 320) == "https://images.example/a%20b%20c.jpg?token=a+b%2Fc");
+    CHECK(cover_url("//y.gtimg.cn/music/photo_new/T002R300x300M000abc.jpg", 128) == "https://y.gtimg.cn/music/photo_new/T002R150x150M000abc.jpg");
+    CHECK(cover_url("//imge.kugou.com/mcommon/{size}/a b.png", 192) == "https://imge.kugou.com/mcommon/240/a%20b.png");
+    CHECK(picture_url("//cdn.example/pic a.jpg", 320) == "https://cdn.example/pic%20a.jpg");
+    CHECK(cover_url("/home/user/cover art.jpg", 128) == "/home/user/cover art.jpg");
+    CHECK(cover_url("file:///home/user/cover.jpg", 128) == "file:///home/user/cover.jpg");
 }
 
 TEST_CASE("saved slider positions and selections are normalized at the file boundary") {

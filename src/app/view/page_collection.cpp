@@ -491,8 +491,12 @@ namespace lyren {
                                        const auto &liked = shelf().liked;
                                        const auto &list = browser_.route().list;
                                        const auto *info = list ? list->playlist.get() : nullptr;
+                                       const std::string_view cover = info && !info->cover.empty() ? std::string_view(info->cover)
+                                                                      : !liked.cover.empty()       ? std::string_view(liked.cover)
+                                                                      : list                       ? first_track_cover(list->tracks)
+                                                                                                   : std::string_view{};
                                        shell_.toggle_comments(liked.source, Subject::playlist, liked.thread.empty() ? liked.id : liked.thread,
-                                                              std::string(lyren::tr("Liked songs")), info && !info->cover.empty() ? info->cover : liked.cover);
+                                                              std::string(lyren::tr("Liked songs")), std::string(cover));
                                    },
                                    active ? ui::ButtonKind::tonal : ui::ButtonKind::secondary});
             }
@@ -613,13 +617,13 @@ namespace lyren {
                                                : page == Page::album && !tracks.empty() && !tracks.front().album.empty() ? std::string_view(tracks.front().album)
                                                : page == Page::album                                                     ? lyren::tr("Album")
                                                                                                                          : lyren::tr("Playlist");
-        const std::string_view detail_art = !c.cover.empty() ? std::string_view(c.cover) : !tracks.empty() ? std::string_view(tracks.front().cover) : std::string_view{};
+        const uint32_t art_px = static_cast<uint32_t>(Images::tier(lay.art_d * p.scale()));
+        const std::string_view detail_art = !built_in ? resolve_cover(art_px, {c.cover}, tracks) : std::string_view{};
         const std::string_view detail_placeholder = page == Page::album ? "disc-album" : "list-music";
         // When playlist metadata arrives with a different CDN cover URL, keep showing the previous ready cover until
         // the new one finishes decoding instead of flashing back to a blank skeleton.
         bool next_art_ready = false;
         if (!detail_art.empty()) {
-            const uint32_t art_px = static_cast<uint32_t>(Images::tier(lay.art_d * p.scale()));
             const auto &next_art = images_.get(detail_art, art_px);
             next_art_ready = next_art.ready;
             if (next_art.ready && (detail_.list_art_prev.empty() || detail_.list_art_prev == detail_art || ui.progress(next_art.ready_at, 320, ease::standard) >= 1.f)) {
@@ -665,10 +669,7 @@ namespace lyren {
             ui::Enabled head_live(ui, head_a > 0.35f, 1.f);
             switch (page) {
                 case Page::liked: {
-                    const std::string_view art_url = playlist && !playlist->cover.empty() ? std::string_view(playlist->cover)
-                                                     : !shelf().liked.cover.empty()       ? std::string_view(shelf().liked.cover)
-                                                     : !tracks.empty()                    ? std::string_view(tracks.front().cover)
-                                                                                          : std::string_view{};
+                    const std::string_view art_url = resolve_cover(art_px, {playlist ? std::string_view(playlist->cover) : std::string_view{}, shelf().liked.cover}, tracks);
                     if (!art_url.empty()) {
                         cover(ui, cov, art_url, t.radius_l(), "heart-fill");
                         const auto it = ui.interact(ui.id("list-link"), cov);

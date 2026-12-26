@@ -478,3 +478,48 @@ TEST_CASE("subsonic library, playlists, starring, discovery, and artist fallback
     REQUIRE(sim);
     CHECK(sim->size() == 1);
 }
+
+TEST_CASE("subsonic liked songs and playlists derive cover art from first track with coverArt") {
+    using namespace lyren;
+    test::Server server([](std::string_view req) {
+        if (req.starts_with("GET /rest/ping.view?")) {
+            return test::ok(R"({"subsonic-response":{"status":"ok","version":"1.16.1"}})");
+        }
+        if (req.starts_with("GET /rest/getPlaylists.view?")) {
+            return test::ok(R"({"subsonic-response":{"status":"ok","playlists":{"playlist":[
+                {"id":"pl1","name":"No Cover List","owner":"alice","songCount":2}
+            ]}}})");
+        }
+        if (req.starts_with("GET /rest/getStarred2.view?")) {
+            return test::ok(R"({"subsonic-response":{"status":"ok","starred2":{"song":[
+                {"id":"s1","title":"No Art","artist":"Alpha","duration":180},
+                {"id":"s2","title":"Has Art","artist":"Beta","coverArt":"cov_star","duration":200}
+            ]}}})");
+        }
+        if (req.starts_with("GET /rest/getPlaylist.view?")) {
+            return test::ok(R"({"subsonic-response":{"status":"ok","playlist":{"id":"pl1","name":"No Cover List","owner":"alice","songCount":2,"entry":[
+                {"id":"s1","title":"No Art","artist":"Alpha","duration":180},
+                {"id":"s3","title":"Has Art","artist":"Gamma","coverArt":"cov_pl","duration":210}
+            ]}}})");
+        }
+        return test::ok(R"({"subsonic-response":{"status":"failed","error":{"code":70,"message":"not found"}}})");
+    });
+
+    Loop loop;
+    net::Http http;
+    subsonic::Subsonic provider(loop, http, "nas");
+    REQUIRE(test::run(loop, provider.import_session(std::format(R"({{"url":"{}","username":"alice","password":"pw"}})", server.url()))));
+
+    auto lib = test::run(loop, provider.user_playlists("alice"));
+    REQUIRE(lib);
+    CHECK(lib->first.cover == "subsonic://nas/cov_star");
+    REQUIRE(lib->second.size() == 1);
+
+    auto liked = test::run(loop, provider.playlist(lib->first));
+    REQUIRE(liked);
+    CHECK(liked->cover == "subsonic://nas/cov_star");
+
+    auto pl = test::run(loop, provider.playlist(lib->second.front()));
+    REQUIRE(pl);
+    CHECK(pl->cover == "subsonic://nas/cov_pl");
+}

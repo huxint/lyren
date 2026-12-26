@@ -532,12 +532,13 @@ namespace lyren::subsonic {
                 .hidden = hidden};
     }
 
-    Card Subsonic::starred_card(int count) const {
+    Card Subsonic::starred_card(int count, std::string cover) const {
         return {.kind = CardKind::playlist,
                 .source = Source::subsonic,
                 .instance = instance_,
                 .id = std::string(starred_id),
                 .title = std::string(lyren::tr("Liked songs")),
+                .cover = std::move(cover),
                 .count = count,
                 .count_kind = count > 0 ? Card::Count::songs : Card::Count::none,
                 .owned = false,
@@ -749,8 +750,13 @@ namespace lyren::subsonic {
     Task<Result<PlaylistInfo>> Subsonic::playlist(Card card) {
         if (card.id == starred_id) {
             auto songs = co_await ok(co_await tracks(card));
-            co_return PlaylistInfo{
-                .title = std::string(lyren::tr("Liked songs")), .count = static_cast<int>(songs.size()), .commentable = false, .collectable = false, .tracks = std::move(songs)};
+            std::string cover(first_track_cover(songs));
+            co_return PlaylistInfo{.title = std::string(lyren::tr("Liked songs")),
+                                   .cover = std::move(cover),
+                                   .count = static_cast<int>(songs.size()),
+                                   .commentable = false,
+                                   .collectable = false,
+                                   .tracks = std::move(songs)};
         }
         auto resp = co_await ok(co_await call("getPlaylist", {{"id", card.id}}));
         const auto &pl = json::field(resp, "playlist");
@@ -769,6 +775,9 @@ namespace lyren::subsonic {
             if (!t.id.empty()) {
                 info.tracks.push_back(std::move(t));
             }
+        }
+        if (info.cover.empty()) {
+            info.cover = std::string(first_track_cover(info.tracks));
         }
         if (info.count < 0) {
             info.count = static_cast<int>(info.tracks.size());
@@ -1068,8 +1077,16 @@ namespace lyren::subsonic {
         auto replies = co_await when_all(std::move(tasks));
         auto pl_resp = co_await ok(std::move(replies[0]));
         int starred_count = 0;
+        std::string starred_cover;
         if (replies[1]) {
-            starred_count = static_cast<int>(json::array(json::field(json::field(*replies[1], "starred2"), "song")).size());
+            const auto songs = json::array(json::field(json::field(*replies[1], "starred2"), "song"));
+            starred_count = static_cast<int>(songs.size());
+            for (const auto &row : songs) {
+                if (auto cover = cover_url_for(json::text(row, "coverArt")); !cover.empty()) {
+                    starred_cover = std::move(cover);
+                    break;
+                }
+            }
         }
         std::vector<Card> lists;
         for (const auto &row : json::array(json::field(json::field(pl_resp, "playlists"), "playlist"))) {
@@ -1078,7 +1095,7 @@ namespace lyren::subsonic {
                 lists.push_back(std::move(c));
             }
         }
-        co_return std::pair{starred_card(starred_count), std::move(lists)};
+        co_return std::pair{starred_card(starred_count, std::move(starred_cover)), std::move(lists)};
     }
 
     Task<Result<std::vector<std::string>>> Subsonic::liked_ids(std::string) {

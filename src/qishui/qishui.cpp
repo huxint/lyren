@@ -22,17 +22,29 @@ namespace lyren::qishui {
 
         std::string image(const Json &value) {
             const auto urls = json::array(json::field(value, "urls"));
-            if (urls.empty()) {
+            std::string url;
+            for (const auto &entry : urls) {
+                url = json::text(entry);
+                if (!url.empty()) {
+                    break;
+                }
+            }
+            if (url.empty()) {
                 return {};
             }
-            std::string url = json::text(urls.front());
             const auto uri = json::text(value, "uri");
-            if (url.ends_with('/') && !uri.empty()) {
+            if (url.ends_with('/')) {
+                if (uri.empty()) {
+                    return {};
+                }
                 url += uri;
                 const auto prefix = json::text(value, "template_prefix");
                 if (!prefix.empty()) {
                     url += '~' + prefix + "-resize:{size}:{size}.png";
                 }
+            }
+            if (!url.starts_with("http://") && !url.starts_with("https://") && !url.starts_with("//")) {
+                return {};
             }
             return url;
         }
@@ -138,6 +150,9 @@ namespace lyren::qishui {
                 return std::unexpected("Qishui Music returned incomplete resource details");
             }
             result.cover = image(json::field(value, kind == CardKind::artist ? "url_avatar" : "url_cover"));
+            if (kind == CardKind::playlist && result.cover.empty()) {
+                result.cover = image(json::field(json::field(value, "style"), "bg_url"));
+            }
             result.count = json::count(json::field(value, "count_tracks"));
             if (kind == CardKind::playlist) {
                 const auto &total = json::field(json::field(value, "resource_cnt"), "track_cnt");
@@ -1003,6 +1018,9 @@ namespace lyren::qishui {
             }
             PlaylistInfo info = playlist_detail(chart, false, true);
             info.tracks = co_await ok(track_list(json::array(json::field(chart, "track_ranks"))));
+            if (info.cover.empty()) {
+                info.cover = std::string(first_track_cover(info.tracks));
+            }
             info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
             co_return info;
         }
@@ -1030,6 +1048,9 @@ namespace lyren::qishui {
             if (cursor.empty() || !cursors.insert(cursor).second) {
                 co_return std::unexpected("Qishui Music returned an invalid playlist continuation");
             }
+        }
+        if (info.cover.empty()) {
+            info.cover = std::string(first_track_cover(info.tracks));
         }
         info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
         co_return info;

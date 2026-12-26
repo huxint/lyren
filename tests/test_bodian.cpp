@@ -667,3 +667,37 @@ TEST_CASE("Bodian selects clear Hi-Res FLAC streams and updates playlist privacy
     CHECK(hr->format == "flac");
     CHECK(hr->bitrate == 3200);
 }
+
+TEST_CASE("Bodian liked playlist falls back to img field and first non-empty track cover") {
+    test::Server server([](std::string_view req) {
+        if (req.starts_with("GET /service/playlist/fond?")) {
+            return test::ok(R"({"code":200,"data":{"id":8,"name":"喜欢","pic":"","img":"https://img/fond-fallback.jpg"}})");
+        }
+        if (req.starts_with("GET /service/playlist/userCreate?")) {
+            return test::ok(R"({"code":200,"data":{"playLists":[]}})");
+        }
+        if (req.starts_with("GET /service/collect/4/list?")) {
+            return test::ok(R"({"code":200,"data":{"total":0,"playLists":[]}})");
+        }
+        if (req.starts_with("GET /service/playlist/8/musicList?")) {
+            return test::ok(R"({"code":200,"data":{"total":2,"list":[{"id":1,"name":"无封面"},{"id":2,"name":"有封面","albumPic":"https://img/track2.jpg"}]}})");
+        }
+        if (req.starts_with("GET /service/playlist/info/8?")) {
+            return test::ok(R"({"code":200,"data":{"id":8,"name":"喜欢","pic":""}})");
+        }
+        return test::ok(R"({"code":500,"msg":"unexpected"})");
+    });
+    Loop loop;
+    net::Http http;
+    bodian::Bodian provider(loop, http, server.url() + '/');
+    provider.session() = {{"uid", "42"}, {"token", "tok"}, {"devid", "dev"}};
+
+    auto library = run(loop, provider.user_playlists("42"));
+    REQUIRE(library);
+    CHECK(library->first.cover == "https://img/fond-fallback.jpg");
+
+    auto detail = run(loop, provider.playlist(library->first));
+    REQUIRE(detail);
+    REQUIRE(detail->tracks.size() == 2);
+    CHECK(detail->cover == "https://img/track2.jpg");
+}
