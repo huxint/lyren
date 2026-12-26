@@ -234,6 +234,7 @@ namespace lyren::audio {
         state_ = State::loading;
         want_play_ = play;
         duration_ = last_pos_ = 0;
+        format_ = {};
         codec_ = {};
         error_.clear();
         out_.set_active(false);
@@ -312,6 +313,8 @@ namespace lyren::audio {
         cancelled_next_gen_ = 0;
         state_ = State::idle;
         duration_ = last_pos_ = 0;
+        format_ = {};
+        codec_ = {};
         out_.set_active(false);
         push(CmdStop{});
         changed();

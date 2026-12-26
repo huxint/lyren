@@ -2635,3 +2635,248 @@ TEST_CASE("Store v2 lyric preferences persist per-track timing offsets and custo
     blocked.entitlement = Entitlement::free;
     CHECK(score_match(target, blocked).acceptable);
 }
+
+TEST_CASE("Playback track switches isolate previous position, transport state, and lyrics across callbacks") {
+    ModelRig<> rig;
+    rig.config.playback.lyric_fallback = false;
+    test::Gate gate;
+    bool delay_stream = false;
+    rig.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        if (delay_stream) {
+            co_await gate;
+        }
+        co_return Stream{.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3"};
+    };
+    rig.service.on_lyrics = [](Track t) -> Task<Result<std::vector<LyricLine>>> {
+        co_return std::vector<LyricLine>{{.time = 1.0, .text = "Lyric " + t.id}};
+    };
+
+    audio::Player player(rig.loop, rig.http);
+    SavedState saved;
+    Playback playback(rig.env, player, true, saved);
+
+    struct Observation {
+        std::string track_id;
+        std::string first_lyric;
+        double position = 0;
+        double song_time = 0;
+        double file_duration = 0;
+        bool advancing = false;
+        bool lyrics_loading = false;
+    };
+    std::vector<Observation> lyrics_obs, publish_obs;
+    std::vector<double> seeked_positions;
+    auto capture = [&](std::vector<Observation> &out) {
+        const Track *cur = playback.current();
+        out.push_back({
+            .track_id = cur ? cur->id : std::string{},
+            .first_lyric = playback.lyrics().empty() ? std::string{} : playback.lyrics().front().text,
+            .position = playback.position(),
+            .song_time = playback.song_time(),
+            .file_duration = playback.timeline().file_duration(),
+            .advancing = playback.advancing(),
+            .lyrics_loading = playback.lyrics_loading(),
+        });
+    };
+    playback.on_lyrics = [&] {
+        capture(lyrics_obs);
+    };
+    playback.on_publish = [&] {
+        capture(publish_obs);
+    };
+    playback.on_seeked = [&](double song_at) {
+        seeked_positions.push_back(song_at);
+    };
+
+    auto wait_until = [&](auto &&pred, std::chrono::milliseconds limit = 3000ms) {
+        if (pred()) {
+            return true;
+        }
+        bool expired = false;
+        const auto guard = rig.loop.after(limit, [&] {
+            expired = true;
+            rig.loop.quit();
+        });
+        while (!expired && !pred()) {
+            const auto tick = rig.loop.after(10ms, [&] {
+                rig.loop.quit();
+            });
+            rig.loop.run();
+            rig.loop.cancel(tick);
+        }
+        rig.loop.cancel(guard);
+        return pred();
+    };
+
+    Track a{.id = "a", .title = "First", .artist = "Artist", .duration = 21};
+    Track b{.id = "b", .title = "Second", .artist = "Artist", .duration = 21};
+    playback.play({a, b}, 0);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::playing || player.state() == audio::Player::State::failed;
+    }));
+    if (player.state() == audio::Player::State::failed && player.error() == "PipeWire is not running") {
+        return;
+    }
+    REQUIRE(player.state() == audio::Player::State::playing);
+    REQUIRE(wait_until([&] {
+        return !playback.lyrics().empty() && playback.lyrics().front().text == "Lyric a";
+    }));
+
+    // Seek Track A deep into the song so its live player_.position() is well above zero.
+    seeked_positions.clear();
+    playback.seek(8.0);
+    REQUIRE(wait_until([&] {
+        return !seeked_positions.empty();
+    }));
+    REQUIRE(playback.position() >= 7.5);
+
+    auto assert_no_foreign_lyrics = [](const std::vector<Observation> &obs, std::string_view expected_track, std::string_view forbidden_lyric) {
+        for (const auto &o : obs) {
+            if (o.track_id == expected_track) {
+                CHECK(o.first_lyric != forbidden_lyric);
+            }
+        }
+    };
+
+    SUBCASE("switching tracks while playing does not inherit previous position or flash old lyrics") {
+        lyrics_obs.clear();
+        publish_obs.clear();
+        seeked_positions.clear();
+        delay_stream = true;
+        playback.skip(1);
+
+        REQUIRE(gate.waiting());
+        REQUIRE_FALSE(lyrics_obs.empty());
+        REQUIRE_FALSE(publish_obs.empty());
+        assert_no_foreign_lyrics(lyrics_obs, "b", "Lyric a");
+        assert_no_foreign_lyrics(publish_obs, "b", "Lyric a");
+        for (const auto &o : lyrics_obs) {
+            CHECK(o.track_id == "b");
+            CHECK(o.position == doctest::Approx(0.0));
+            CHECK(o.song_time == doctest::Approx(0.0));
+            CHECK(o.file_duration == doctest::Approx(0.0));
+            CHECK_FALSE(o.advancing);
+            CHECK(o.lyrics_loading);
+        }
+        for (const auto &o : publish_obs) {
+            CHECK(o.track_id == "b");
+            CHECK(o.position == doctest::Approx(0.0));
+            CHECK(o.file_duration == doctest::Approx(0.0));
+            CHECK_FALSE(o.advancing);
+        }
+        CHECK(playback.position() == doctest::Approx(0.0));
+        CHECK(player.format().rate == 0);
+        CHECK(player.codec().empty());
+
+        gate.release();
+        REQUIRE(wait_until([&] {
+            return player.state() == audio::Player::State::playing;
+        }));
+        CHECK(seeked_positions.empty());
+        CHECK(playback.position() < 1.5);
+        CHECK(playback.song_time() < 1.5);
+    }
+
+    SUBCASE("switching tracks while paused does not inherit paused position") {
+        playback.toggle();
+        REQUIRE(player.state() == audio::Player::State::paused);
+        REQUIRE(playback.position() >= 7.5);
+
+        lyrics_obs.clear();
+        publish_obs.clear();
+        seeked_positions.clear();
+        playback.jump(1);
+
+        assert_no_foreign_lyrics(lyrics_obs, "b", "Lyric a");
+        assert_no_foreign_lyrics(publish_obs, "b", "Lyric a");
+        for (const auto &o : lyrics_obs) {
+            CHECK(o.track_id == "b");
+            CHECK(o.position < 1.5);
+        }
+        REQUIRE(wait_until([&] {
+            return player.state() == audio::Player::State::playing;
+        }));
+        CHECK(seeked_positions.empty());
+        CHECK(playback.position() < 1.5);
+    }
+
+    SUBCASE("restore with playing snapshot preserves snapshot position instead of overwriting it with current track") {
+        auto snap = playback.remove(0);
+        REQUIRE(snap.playing);
+        REQUIRE(snap.position >= 7.5);
+        REQUIRE(wait_until([&] {
+            return player.state() == audio::Player::State::playing && !playback.lyrics().empty() && playback.lyrics().front().text == "Lyric b";
+        }));
+        seeked_positions.clear();
+        playback.seek(2.0);
+        REQUIRE(wait_until([&] {
+            return !seeked_positions.empty();
+        }));
+        REQUIRE(playback.position() < 4.0);
+
+        lyrics_obs.clear();
+        publish_obs.clear();
+        seeked_positions.clear();
+        delay_stream = true;
+        playback.restore(std::move(snap));
+
+        REQUIRE(gate.waiting());
+        REQUIRE_FALSE(lyrics_obs.empty());
+        assert_no_foreign_lyrics(lyrics_obs, "a", "Lyric b");
+        assert_no_foreign_lyrics(publish_obs, "a", "Lyric b");
+        for (const auto &o : lyrics_obs) {
+            CHECK(o.track_id == "a");
+            CHECK(o.position >= 7.5);
+            CHECK_FALSE(o.advancing);
+        }
+        CHECK(playback.position() >= 7.5);
+
+        gate.release();
+        REQUIRE(wait_until([&] {
+            return player.state() == audio::Player::State::playing && !seeked_positions.empty();
+        }));
+        CHECK(seeked_positions.back() >= 7.5);
+        CHECK(playback.position() >= 7.5);
+    }
+
+    SUBCASE("paused remove, paused restore, and clear never flash previous lyrics on publish") {
+        playback.toggle();
+        REQUIRE(player.state() == audio::Player::State::paused);
+
+        lyrics_obs.clear();
+        publish_obs.clear();
+        auto removed = playback.remove(0);
+        REQUIRE_FALSE(removed.playing);
+        REQUIRE(removed.position >= 7.5);
+        assert_no_foreign_lyrics(publish_obs, "b", "Lyric a");
+        assert_no_foreign_lyrics(lyrics_obs, "b", "Lyric a");
+        REQUIRE(wait_until([&] {
+            return !playback.lyrics().empty() && playback.lyrics().front().text == "Lyric b";
+        }));
+
+        lyrics_obs.clear();
+        publish_obs.clear();
+        playback.restore(std::move(removed));
+        REQUIRE_FALSE(publish_obs.empty());
+        assert_no_foreign_lyrics(publish_obs, "a", "Lyric b");
+        assert_no_foreign_lyrics(lyrics_obs, "a", "Lyric b");
+        CHECK(publish_obs.front().position >= 7.5);
+        CHECK(playback.position() >= 7.5);
+
+        REQUIRE(wait_until([&] {
+            return !playback.lyrics().empty() && playback.lyrics().front().text == "Lyric a";
+        }));
+        lyrics_obs.clear();
+        publish_obs.clear();
+        playback.clear();
+        REQUIRE_FALSE(publish_obs.empty());
+        REQUIRE_FALSE(lyrics_obs.empty());
+        for (const auto &o : publish_obs) {
+            CHECK(o.track_id.empty());
+            CHECK(o.first_lyric.empty());
+        }
+        CHECK(lyrics_obs.back().first_lyric.empty());
+    }
+
+    player.stop();
+}
