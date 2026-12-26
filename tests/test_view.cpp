@@ -4132,26 +4132,26 @@ TEST_CASE("Settings displays version and update actions") {
     });
     scene.shell.updates.set_endpoint(server.url() + "/releases/latest");
     scene.shell.browser.open(Page::settings);
-    scene.draw(1180, 900);
+    scene.draw(1180, 980);
     const auto *gen = scene.find("General");
     REQUIRE(gen != nullptr);
-    const auto gen_runs = scene.click(*gen, 1180, 900);
+    const auto gen_runs = scene.click(*gen, 1180, 980);
     CHECK(drew(gen_runs, std::format("v{}", app_version())));
     CHECK(drew(gen_runs, "Check for updates"));
 
     const auto *check_btn = scene.find("Check for updates");
     REQUIRE(check_btn != nullptr);
-    scene.click(*check_btn, 1180, 900);
+    scene.click(*check_btn, 1180, 980);
     REQUIRE(scene.wait_until([&] {
         return scene.shell.updates.status() != Updates::Status::checking;
     }));
-    const auto avail_runs = scene.draw(1180, 900);
+    const auto avail_runs = scene.draw(1180, 980);
     CHECK(drew(avail_runs, "Update available: v99.0.0"));
     CHECK(drew(avail_runs, "View release"));
 
     const auto *view_btn = scene.find("View release");
     REQUIRE(view_btn != nullptr);
-    scene.click(*view_btn, 1180, 900);
+    scene.click(*view_btn, 1180, 980);
     REQUIRE(scene.opened_urls.size() == 1);
     CHECK(scene.opened_urls[0] == "https://github.com/huxint/lyren/releases/tag/v99.0.0");
 }

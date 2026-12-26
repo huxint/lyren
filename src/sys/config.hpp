@@ -1,5 +1,7 @@
 #pragma once
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <expected>
 #include <filesystem>
 #include <functional>
@@ -43,10 +45,16 @@ namespace lyren {
         left
     };
 
+    inline constexpr double min_scroll_speed = 0.5, max_scroll_speed = 3.0;
+    inline double clamp_scroll_speed(double speed) {
+        return std::isfinite(speed) ? std::clamp(speed, min_scroll_speed, max_scroll_speed) : 1.0;
+    }
+
     struct Config {
         struct Interface {
             Language language = Language::zh;
             ProgressStyle progress = ProgressStyle::wave;
+            double scroll_speed = 1.0; // scroll step multiplier (0.5..3.0)
             bool close_to_background = false;
             bool check_updates = true;
         } interface;

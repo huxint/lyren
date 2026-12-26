@@ -31,6 +31,7 @@ namespace lyren {
         constexpr std::array<int, 6> frame_rates{0, 30, 60, 90, 120, 144};
         constexpr std::array<int, 5> crossfade_seconds{0, 2, 4, 6, 8};
         constexpr std::array<double, 6> playback_speeds{0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+        constexpr std::array<double, 6> scroll_speeds{0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
 
         struct Category {
             std::string_view icon, title;
@@ -1785,6 +1786,21 @@ namespace lyren {
         int language = env_.config.interface.language == Language::zh ? 0 : 1;
         if (rows.segmented("language", lyren::tr("Language"), {}, language_labels, language, true, false)) {
             shell_.set_setting("interface", "language", language == 0 ? "\"zh\"" : "\"en\"");
+        }
+        {
+            static constexpr std::array<std::string_view, 6> spd_labels{"0.5x", "0.75x", "1x", "1.5x", "2x", "3x"};
+            int spd_idx = -1;
+            const double cur_speed = clamp_scroll_speed(env_.config.interface.scroll_speed);
+            for (size_t i = 0; i < scroll_speeds.size(); ++i) {
+                if (std::abs(scroll_speeds[i] - cur_speed) < 0.01) {
+                    spd_idx = static_cast<int>(i);
+                    break;
+                }
+            }
+            if (rows.segmented("scroll-speed", lyren::tr("Scroll speed"), {}, spd_labels, spd_idx, false, false)) {
+                const double spd = scroll_speeds[static_cast<size_t>(spd_idx)];
+                shell_.set_setting("interface", "scroll_speed", std::format("{:.2f}", spd));
+            }
         }
         {
             auto name = [](int fps) {

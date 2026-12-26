@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include "temp_dir.hpp"
 
 #include "sys/config.hpp"
@@ -13,6 +14,7 @@ TEST_CASE("embedded default config parses to the built-in defaults") {
     REQUIRE(c.has_value());
     Config d;
     CHECK(c->interface.language == d.interface.language);
+    CHECK(c->interface.scroll_speed == doctest::Approx(d.interface.scroll_speed));
     CHECK(c->interface.close_to_background == d.interface.close_to_background);
     CHECK(c->interface.check_updates == d.interface.check_updates);
     CHECK(c->shortcuts == d.shortcuts);
@@ -98,12 +100,14 @@ TEST_CASE("settings are written into the config text in place") {
     d = set_config_value(d, "desktop_lyrics", "auto_hide", "true");
     d = set_config_value(d, "desktop_lyrics.island", "translation", "true");
     d = set_config_value(d, "local", "folders", "[\"/music/a\", \"/music/b\"]");
+    d = set_config_value(d, "interface", "scroll_speed", "2.00");
     d = set_config_value(d, "interface", "check_updates", "false");
     d = set_config_value(d, "shortcuts", "single_key", "false");
     d = set_config_value(d, "shortcuts", "mute", "\"Ctrl+Shift+M\"");
     d = set_config_value(d, "shortcuts", "queue", "\"\"");
     auto c = parse_config(d);
     REQUIRE(c.has_value());
+    CHECK(c->interface.scroll_speed == doctest::Approx(2.0));
     CHECK_FALSE(c->interface.check_updates);
     CHECK_FALSE(c->shortcuts.single_key);
     CHECK(c->shortcuts.mute == "Ctrl+Shift+M");
@@ -307,4 +311,26 @@ TEST_CASE("subsonic servers round-trip in TOML while preserving comments and gen
     CHECK(make_subsonic_id("Home", "https://music.example.com", servers) == "home-2");
     CHECK(make_subsonic_id("中文服务器", "https://navidrome.example.com:4533", servers) == "navidrome-example-com");
     CHECK(make_subsonic_id("", "", {}) == "server");
+}
+
+TEST_CASE("interface scroll_speed parses and clamps to [0.5, 3.0]") {
+    auto valid = parse_config("[interface]\nscroll_speed = 1.75\n");
+    REQUIRE(valid.has_value());
+    CHECK(valid->interface.scroll_speed == doctest::Approx(1.75));
+
+    auto low = parse_config("[interface]\nscroll_speed = 0.1\n");
+    REQUIRE(low.has_value());
+    CHECK(low->interface.scroll_speed == doctest::Approx(min_scroll_speed));
+
+    auto high = parse_config("[interface]\nscroll_speed = 8.0\n");
+    REQUIRE(high.has_value());
+    CHECK(high->interface.scroll_speed == doctest::Approx(max_scroll_speed));
+
+    auto neg = parse_config("[interface]\nscroll_speed = -2.0\n");
+    REQUIRE(neg.has_value());
+    CHECK(neg->interface.scroll_speed == doctest::Approx(min_scroll_speed));
+
+    CHECK(clamp_scroll_speed(std::numeric_limits<double>::quiet_NaN()) == doctest::Approx(1.0));
+    CHECK(clamp_scroll_speed(std::numeric_limits<double>::infinity()) == doctest::Approx(1.0));
+    CHECK(clamp_scroll_speed(-std::numeric_limits<double>::infinity()) == doctest::Approx(1.0));
 }

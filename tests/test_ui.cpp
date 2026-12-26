@@ -2,6 +2,7 @@
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
+#include <limits>
 #include <utility>
 
 #include "app/view/draw.hpp"
@@ -971,4 +972,78 @@ TEST_CASE("open_menu resets scroll from nested ID scopes, shadow clamps corner r
             CHECK(multi == rtl + "\n" + rtl + "!");
         }
     }
+}
+
+TEST_CASE("Ui scroll speed scales wheel, continuous, and text_area scrolling while leaving raw input intact") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    Painter painter(shaper, fonts);
+    painter.record(true);
+    std::string theme_errors;
+    Theme theme = Theme::from(Config{}, theme_errors);
+    theme.motion = 0.f;
+    Ui ui;
+    double now = 1.0;
+
+    // Clamping rejects out-of-range and non-finite multipliers.
+    ui.set_scroll_speed(0.1f);
+    CHECK(ui.scroll_speed() == doctest::Approx(0.5f));
+    ui.set_scroll_speed(9.0f);
+    CHECK(ui.scroll_speed() == doctest::Approx(3.0f));
+    ui.set_scroll_speed(std::numeric_limits<float>::quiet_NaN());
+    CHECK(ui.scroll_speed() == doctest::Approx(1.0f));
+
+    auto scroll_step = [&](Id id, float dy, bool wheel) {
+        now += 0.05;
+        FrameInput in{.x = 50.f, .y = 50.f, .inside = true, .scroll_y = dy, .wheel = wheel};
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 200.f, 200.f, now, in);
+        CHECK(ui.input().scroll_y == doctest::Approx(dy));
+        const float off = ui.begin_scroll(id, {0.f, 0.f, 200.f, 200.f}, 4000.f);
+        ui.end_scroll();
+        ui.end();
+        return off;
+    };
+
+    const Id wheel_list = ui.id("wheel-list");
+    ui.set_scroll_speed(1.0f);
+    CHECK(scroll_step(wheel_list, 100.f, true) == doctest::Approx(100.f));
+    ui.set_scroll_speed(2.0f);
+    CHECK(scroll_step(wheel_list, 100.f, true) == doctest::Approx(300.f));
+    ui.set_scroll_speed(0.5f);
+    CHECK(scroll_step(wheel_list, 100.f, true) == doctest::Approx(350.f));
+
+    const Id touch_list = ui.id("touch-list");
+    ui.set_scroll_speed(2.5f);
+    CHECK(scroll_step(touch_list, 40.f, false) == doctest::Approx(100.f));
+
+    // Multiline text_area scrolling respects scroll_speed proportionally.
+    std::string lines;
+    for (int i = 0; i < 20; ++i) {
+        if (i > 0) {
+            lines += '\n';
+        }
+        lines += "Line" + std::to_string(i);
+    }
+    const Rect area{0.f, 0.f, 180.f, 80.f};
+    auto scroll_area = [&](Id field, float speed, float dy) {
+        ui.set_scroll_speed(speed);
+        now += 0.05;
+        FrameInput in{.x = 20.f, .y = 20.f, .inside = true, .scroll_y = dy, .wheel = true};
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, 240.f, 120.f, now, in);
+        ui.text_area(field, area, lines, "", false);
+        ui.end();
+        for (const auto &r : painter.runs()) {
+            if (!r.icon && r.text == "Line4") {
+                return r.box.y;
+            }
+        }
+        return -999.f;
+    };
+    const float y_1x = scroll_area(ui.id("area-1x"), 1.0f, 44.f);
+    const float y_2x = scroll_area(ui.id("area-2x"), 2.0f, 44.f);
+    REQUIRE(y_1x > -900.f);
+    REQUIRE(y_2x > -900.f);
+    CHECK(y_1x - y_2x == doctest::Approx(44.f));
 }

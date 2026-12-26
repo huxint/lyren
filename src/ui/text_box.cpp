@@ -571,7 +571,7 @@ namespace lyren::ui {
             }
         }
         if (it.hovered && in_->scroll_y != 0) {
-            box.scroll_y += in_->scroll_y;
+            box.scroll_y += in_->scroll_y * scroll_speed_;
             in_->scroll_y = 0;
             consumed_ = true;
         }

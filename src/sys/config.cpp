@@ -72,6 +72,7 @@ namespace lyren {
         if (auto ec = glz::read<glz::opts{.format = glz::TOML}>(c, buf)) {
             return std::unexpected(glz::format_error(ec, buf));
         }
+        c.interface.scroll_speed = clamp_scroll_speed(c.interface.scroll_speed);
         return c;
     }
 

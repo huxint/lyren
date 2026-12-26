@@ -1133,7 +1133,7 @@ namespace lyren {
             if (!selecting_ && ui.now >= manual_until_) {
                 manual_ = scroll_at(static_cast<size_t>(dots_idx)) + target.gap;
             }
-            manual_ = std::clamp(manual_ + ui.input().scroll_y, 0.f, total + (has_dots ? room : 0.f));
+            manual_ = std::clamp(manual_ + ui.input().scroll_y * ui.scroll_speed(), 0.f, total + (has_dots ? room : 0.f));
             ui.input().scroll_y = 0;
             if (!selecting_) {
                 manual_until_ = ui.now + 3;

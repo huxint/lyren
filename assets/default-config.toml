@@ -6,6 +6,8 @@
 language = "zh"
 # wave | line: wave ripples through the played part, line keeps it flat
 progress = "wave"
+# Scroll speed multiplier (0.5 to 3.0).
+scroll_speed = 1.0
 # Keep playing in the background when the window is closed; relaunching brings it back.
 close_to_background = false
 # Check GitHub Releases for new versions on startup.

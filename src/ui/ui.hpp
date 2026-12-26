@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <flat_map>
 #include <functional>
@@ -301,6 +303,12 @@ namespace lyren::ui {
 
         // Scrollable viewport: draw the content shifted up by the returned offset, then call end_scroll(), which
         // draws the scrollbar. Wheel scrolling is smoothed, touchpad scrolling keeps its momentum.
+        void set_scroll_speed(float speed) {
+            scroll_speed_ = std::isfinite(speed) ? std::clamp(speed, 0.5f, 3.0f) : 1.f;
+        }
+        float scroll_speed() const {
+            return scroll_speed_;
+        }
         float begin_scroll(Id id, Rect viewport, float content_height);
         void end_scroll();
         // smooth: glide there like the wheel does.
@@ -484,6 +492,7 @@ namespace lyren::ui {
         bool animating_ = false, redraw_ = false;
         double wake_ = std::numeric_limits<double>::infinity();
         bool wheel_taken_ = false;
+        float scroll_speed_ = 1.f;
         std::flat_map<Id, Anim> anims_;
         std::flat_map<Id, Following> springs_;
         std::flat_map<Id, Scroll> scrolls_;

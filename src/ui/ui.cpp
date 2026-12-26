@@ -421,24 +421,25 @@ namespace lyren::ui {
         bool input = in_->scroll_y != 0 || in_->scroll_stop;
         if (input && !wheel_taken_ && hovering(view)) {
             wheel_taken_ = consumed_ = true;
+            const float dy = in_->scroll_y * scroll_speed_;
             if (in_->wheel) {
                 if (s.smooth) {
                     // Time since the last frame belongs to the old target, including after a frame stall.
                     step_scroll(s);
-                    if ((s.target - s.motion.value) * in_->scroll_y < 0) {
+                    if ((s.target - s.motion.value) * dy < 0) {
                         s.target = s.motion.value;
                     }
                 } else {
                     s.target = s.motion.value, s.motion.velocity = 0, s.last_frame = now - 1 / 120.0;
                 }
-                s.target = std::clamp(s.target + in_->scroll_y, 0., max);
+                s.target = std::clamp(s.target + dy, 0., max);
                 s.smooth = true, s.coasting = false;
-            } else if (in_->scroll_y != 0) {
+            } else if (dy != 0) {
                 // Follow the fingers. A reversal starts a fresh velocity estimate instead of flinging the old way.
                 const double dt = now - s.last_input;
-                const double v = in_->scroll_y / std::clamp(dt, 1 / 240.0, 1 / 30.0);
+                const double v = dy / std::clamp(dt, 1 / 240.0, 1 / 30.0);
                 s.motion.velocity = !s.smooth && !s.coasting && dt < 0.1 && v * s.motion.velocity > 0 ? std::lerp(s.motion.velocity, v, 1 - std::exp(-dt / 0.018)) : v;
-                s.motion.value = s.target = std::clamp(s.motion.value + in_->scroll_y, 0., max);
+                s.motion.value = s.target = std::clamp(s.motion.value + dy, 0., max);
                 s.smooth = s.coasting = false;
                 s.last_input = now;
             }

@@ -864,6 +864,10 @@ namespace lyren {
 
     void App::apply_config() {
         set_language(config_.config.interface.language);
+        const float scroll_speed = static_cast<float>(clamp_scroll_speed(config_.config.interface.scroll_speed));
+        main_.ui.set_scroll_speed(scroll_speed);
+        overlay_.ui.set_scroll_speed(scroll_speed);
+        tray_surface_.ui.set_scroll_speed(scroll_speed);
         std::string errors;
         ui::Theme next = ui::Theme::from(config_.config, errors, shell_.theme_env);
         const bool startup = !theme_ready_;
