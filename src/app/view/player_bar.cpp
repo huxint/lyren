@@ -40,7 +40,8 @@ namespace lyren {
         l.card = {strip.x + margin, strip.y + margin, strip.w - 2 * margin, strip.h - 2 * margin};
         Rect r = l.card.inset(12, 0);
         // Both sides are equally wide, so the transport stands dead-centre in the window.
-        const float side = std::clamp(std::round(l.card.w * 0.27f), 184.f, 300.f);
+        const float max_side = std::max(0.f, std::floor((r.w - 120.f) * 0.5f));
+        const float side = std::min(max_side, std::clamp(std::round(l.card.w * 0.29f), 216.f, 340.f));
         l.left = ui::cut_left(r, side);
         l.tools = ui::cut_right(r, side);
         l.centre = r;
@@ -584,9 +585,29 @@ namespace lyren {
         const Track *track = playback_.current();
         const bool compact = shell_.compact();
 
-        // Group 1: Volume (a narrow window keeps only its icon, and the wheel turns it over either).
-        const float slider_w = ui.spring(ui.id("volume-w"), compact ? 0.f : 72.f, pace::glide);
-        const float vol_k = std::clamp(slider_w / 72.f, 0.f, 1.f);
+        const float keep = 1 - shell_.stage.immersive();
+        const float stage_shown = smooth01((stage - 0.7f) / 0.3f);
+        const bool has_t = playback_.has_translation(), has_r = playback_.has_romanization();
+        const float aux_target = track && (has_t || has_r) ? stage_shown : 0.f;
+        const float aux_present = ui.spring(ui.id("stage-aux-present"), aux_target, 220);
+        const bool has_comments = track != nullptr && provider(*track).capabilities.comments[0];
+        const float comment_target = stage_shown > 0.f && has_comments ? stage_shown : 0.f;
+        const float comment_present = ui.spring(ui.id("stage-comment-present"), comment_target, 220);
+        const auto smode = playback_.sleep_mode();
+        const bool sleep_active = smode != Playback::SleepMode::off;
+        const bool sleep_here = sleep_active && stage < 0.7f;
+        const float sleep_target = sleep_here ? 1.f : 0.f;
+        const float sleep_present = ui.spring(ui.id("sleep-present"), sleep_target, 240);
+        const bool has_quality = track != nullptr && track->source != Source::local;
+
+        // Group 1: Volume (compresses or folds to icon-only before any tool or quality control drops out).
+        constexpr float min_slider_w = 36.f;
+        const float target_slots = (3.f + (track ? comment_target : 0.f) + sleep_target) * keep + aux_target;
+        const float expanded_tools_w = 46.f + target_slots * 34.f + (has_quality && keep > 0.5f ? 32.f : 0.f);
+        const float slider_room = r.w - expanded_tools_w;
+        const float target_slider_w = compact || slider_room < min_slider_w ? 0.f : std::min(72.f, std::floor(slider_room));
+        const float slider_w = ui.spring(ui.id("volume-w"), target_slider_w, pace::glide);
+        const float vol_k = std::clamp(slider_w / min_slider_w, 0.f, 1.f);
         const float btn = std::lerp(28.f, 32.f, vol_k);
         const float step = std::lerp(30.f, 34.f, vol_k);
         const float group_gap = std::lerp(8.f, 12.f, vol_k);
@@ -612,10 +633,6 @@ namespace lyren {
 
         // Group 2: Right-sliding panels (queue + stage comments), play mode, stage lyric translation, desktop lyrics,
         // and the active page-mode sleep indicator. Immersive fullscreen keeps only translation beside volume.
-        const float keep = 1 - shell_.stage.immersive();
-        const float stage_shown = smooth01((stage - 0.7f) / 0.3f);
-        const bool has_t = playback_.has_translation(), has_r = playback_.has_romanization();
-        const float aux_present = ui.spring(ui.id("stage-aux-present"), track && (has_t || has_r) ? stage_shown : 0.f, 220);
         p.rect({std::round(speaker.x - group_gap * 0.5f), std::round(cy - 7), 1, 14}, t.line(0.75f * std::max(keep, std::clamp(aux_present, 0.f, 1.f))));
         float x = speaker.x - group_gap;
         // A tool that steps aside in immersive fullscreen: it fades out within the first half of the way, so the row
@@ -634,8 +651,6 @@ namespace lyren {
             }
         });
 
-        const bool has_comments = track != nullptr && provider(*track).capabilities.comments[0];
-        const float comment_present = ui.spring(ui.id("stage-comment-present"), stage_shown > 0.f && has_comments ? stage_shown : 0.f, 220);
         leaving(track ? comment_present : 0.f, [&](Rect at) {
             const bool on = shell_.comments_open(track->source, Subject::song, track->id, true);
             if (ui.icon_button(ui.id("comments"), at, "message-square", 16, on, lyren::tr("Comments"))) {
@@ -694,13 +709,9 @@ namespace lyren {
         });
         {
             // While on normal pages, an active sleep timer surfaces here (on the stage it sits in the left slot with its countdown).
-            const auto smode = playback_.sleep_mode();
-            const bool active = smode != Playback::SleepMode::off;
-            const bool show_here = active && stage < 0.7f;
-            const float present = ui.spring(ui.id("sleep-present"), show_here ? 1.f : 0.f, 240);
-            if (present > 0.01f) {
-                Fade appear(p, std::clamp(present, 0.f, 1.f));
-                ui::Enabled there(ui, show_here && present >= 0.5f, 1);
+            if (sleep_present > 0.01f) {
+                Fade appear(p, std::clamp(sleep_present, 0.f, 1.f));
+                ui::Enabled there(ui, sleep_here && sleep_present >= 0.5f, 1);
                 const Rect at{x - btn, cy - btn * 0.5f, btn, btn};
                 SmallText<64> tip_buf;
                 std::string_view tip;
@@ -718,20 +729,20 @@ namespace lyren {
                 } else {
                     tip = lyren::tr("Sleep timer");
                 }
-                if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 16, active, tip)) {
+                if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 16, sleep_active, tip)) {
                     open_sleep_menu(ui, at);
                 }
             }
-            x -= step * std::clamp(present, 0.f, 1.f) * keep;
+            x -= step * std::clamp(sleep_present, 0.f, 1.f) * keep;
         }
-        if (track && track->source != Source::local) {
+        if (has_quality) {
             const float avail = x - r.x;
             const std::string_view label = quality_label();
             const auto st = t.style(type::caption, t.text_dim, text::medium);
             constexpr float pad_x = 8.f;
             const float label_w = std::ceil(p.measure(label, st)) + pad_x * 2.f;
             const bool show_text = stage < 0.7f && label_w <= avail;
-            const bool show_icon = !show_text && avail >= btn;
+            const bool show_icon = !show_text && avail + 0.5f >= btn;
             const float shown = (show_text || show_icon) ? smooth01((keep - 0.5f) / 0.5f) : 0.f;
             if (shown > 0.01f) {
                 Fade appear(p, shown);

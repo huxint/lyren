@@ -3445,7 +3445,7 @@ TEST_CASE("Playback reloads active non-local tracks at live position on quality 
     CHECK(local_reqs == 1);
     playback.stop();
 
-    // 3. Live audio playback, paused reload, and trial-clip timeline transitions.
+    // 3. Failed, ended, live, paused, and trial-clip quality transitions.
     auto wait_until = [&](auto &&pred, std::chrono::milliseconds limit = 3000ms) {
         if (pred()) {
             return true;
@@ -3466,7 +3466,22 @@ TEST_CASE("Playback reloads active non-local tracks at live position on quality 
         return pred();
     };
 
+    // Failed streams leave active_index() < 0; changing quality skips reload and clears stale stream_spec_.
     delay_netease = false;
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/missing-stream.mp3", .level = "lossless", .format = "flac", .bitrate = 1000};
+    playback.play({online}, 0);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::failed;
+    }));
+    CHECK(playback.active_index() < 0);
+    CHECK(playback.level() == "lossless");
+    const size_t reqs_before_failed = netease_reqs.size();
+    set_quality(Quality::higher);
+    CHECK(netease_reqs.size() == reqs_before_failed);
+    CHECK(playback.level().empty());
+    CHECK(playback.stream_spec().format.empty());
+    CHECK(playback.stream_spec().bitrate == 0);
+
     netease_reqs.clear();
     next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "standard"};
     playback.play({online}, 0);
@@ -3536,12 +3551,23 @@ TEST_CASE("Playback reloads active non-local tracks at live position on quality 
     CHECK(playback.position() == doctest::Approx(5.0).epsilon(0.5));
     CHECK(playback.song_time() == doctest::Approx(15.0).epsilon(0.5));
 
+    // Rapid double mid-fetch quality switch on a trial clip preserves pending_trial_start_ and file position.
+    delay_netease = true;
     next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "exhigh", .trial_start = 10.0, .trial = true};
     seeks_before = seeked_positions.size();
+    set_quality(Quality::standard);
+    REQUIRE(netease_gate.waiting());
+    CHECK(playback.song_time() == doctest::Approx(15.0).epsilon(0.5));
     set_quality(Quality::exhigh);
+    REQUIRE(netease_gate.waiting());
+    CHECK(playback.song_time() == doctest::Approx(15.0).epsilon(0.5));
+    delay_netease = false;
+    netease_gate.release();
     REQUIRE(wait_until([&] {
         return seeked_positions.size() > seeks_before && player.state() == audio::Player::State::paused;
     }));
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.level() == "exhigh");
     CHECK(playback.position() == doctest::Approx(5.0).epsilon(0.5));
     CHECK(playback.song_time() == doctest::Approx(15.0).epsilon(0.5));
 
@@ -3561,6 +3587,22 @@ TEST_CASE("Playback reloads active non-local tracks at live position on quality 
     }));
     CHECK(playback.position() == doctest::Approx(0.0).epsilon(0.25));
     CHECK(playback.song_time() == doctest::Approx(30.0).epsilon(0.25));
+
+    // Ended streams (after_track sleep timer) leave active_index() < 0; changing quality skips reload and clears stale stream_spec_.
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/tone.flac", .level = "lossless", .format = "flac", .bitrate = 1000};
+    playback.play({Track{.id = "q3", .title = "Short", .artist = "Artist", .duration = 1}}, 0);
+    playback.set_sleep_after_track();
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::ended;
+    }));
+    CHECK(playback.active_index() < 0);
+    CHECK(playback.level() == "lossless");
+    const size_t reqs_before_ended = netease_reqs.size();
+    set_quality(Quality::standard);
+    CHECK(netease_reqs.size() == reqs_before_ended);
+    CHECK(playback.level().empty());
+    CHECK(playback.stream_spec().format.empty());
+    CHECK(playback.stream_spec().bitrate == 0);
 
     player.stop();
 }

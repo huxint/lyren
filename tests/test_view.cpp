@@ -5094,3 +5094,114 @@ TEST_CASE("search_page rebinds source and tab state in the same frame after inli
     CHECK(drew(err_click, "Could not search NAS"));
     CHECK_FALSE(drew(err_click, "Could not search NetEase"));
 }
+
+TEST_CASE("player bar quality switcher stays visible across widths, sleep timer, and stage, and audio info picker updates quality") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(0)}, .current = 0});
+    scene.config().playback.lyric_fallback = false;
+    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "", .level = "lossless"};
+    };
+    scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+        co_return std::vector<LyricLine>{{.time = 1.0, .text = "Original", .translation = "Translated", .romanization = "Romanized"}};
+    };
+    scene.shell.playback.jump(0);
+    REQUIRE(scene.shell.playback.has_translation());
+    REQUIRE(scene.shell.playback.has_romanization());
+
+    auto find_bar_quality = [&](std::span<const ui::Painter::Run> runs, float w, float h) -> const ui::Painter::Run * {
+        const ui::Rect strip{0, h - PlayerBar::height, w, PlayerBar::height};
+        const auto bar_l = PlayerBar::layout(strip);
+        for (const auto &run : runs) {
+            if (run.box.y < strip.y) {
+                continue;
+            }
+            if ((!run.icon && run.text == "Lossless") || (run.icon && run.text == "audio-lines")) {
+                CHECK(run.box.x >= bar_l.tools.x - 1.f);
+                CHECK(run.box.right() <= bar_l.tools.right() + 1.f);
+                CHECK_FALSE(overlaps(run.box, bar_l.centre));
+                return &run;
+            }
+        }
+        return nullptr;
+    };
+
+    // 1. Minimum width (720px, compact), with and without an active sleep timer.
+    scene.draw(720, 600);
+    const auto r720 = scene.draw(720, 600);
+    CHECK(scene.shell.compact());
+    CHECK(find_bar_quality(r720, 720, 600) != nullptr);
+
+    scene.shell.playback.set_sleep_after_track();
+    scene.draw(720, 600);
+    const auto r720s = scene.draw(720, 600);
+    CHECK(find_bar_quality(r720s, 720, 600) != nullptr);
+
+    // 2. Non-compact desktop widths across the 900px/888px hysteresis breakpoint, with and without sleep timer.
+    scene.shell.playback.cancel_sleep_timer();
+    scene.draw(1180, 760);
+    scene.draw(900, 760);
+    const auto r900 = scene.draw(900, 760);
+    CHECK_FALSE(scene.shell.compact());
+    const auto *q900 = find_bar_quality(r900, 900, 760);
+    REQUIRE(q900 != nullptr);
+    const auto qmenu = scene.click(*q900, 900, 760);
+    CHECK(drew(qmenu, "Standard (128 kbps)"));
+    const auto *std_item = scene.find("Standard (128 kbps)");
+    REQUIRE(std_item != nullptr);
+    scene.click(*std_item, 900, 760);
+    REQUIRE(scene.setting_changes.size() == 1);
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"playback", "quality", "\"standard\""});
+
+    scene.shell.playback.set_sleep_after_track();
+    for (float w : {900.f, 888.f}) {
+        CAPTURE(w);
+        scene.draw(w, 760);
+        const auto runs = scene.draw(w, 760);
+        CHECK_FALSE(scene.shell.compact());
+        CHECK(find_bar_quality(runs, w, 760) != nullptr);
+    }
+
+    // 3. Stage with BOTH comments and secondary lyrics present across narrow, breakpoint, default, and wide widths.
+    scene.shell.playback.cancel_sleep_timer();
+    scene.shell.stage.show(true);
+    auto has_bar_icon = [](std::span<const ui::Painter::Run> runs, float h, std::string_view name) {
+        return std::ranges::any_of(runs, [&](const ui::Painter::Run &run) {
+            return run.icon && run.text == name && run.box.y >= h - PlayerBar::height;
+        });
+    };
+    for (auto [w, h] : std::array<std::pair<float, float>, 4>{{{1180.f, 760.f}, {1920.f, 1080.f}, {900.f, 760.f}, {720.f, 600.f}}}) {
+        CAPTURE(w);
+        scene.draw(w, h);
+        const auto runs = scene.draw(w, h);
+        CHECK(has_bar_icon(runs, h, "message-square"));
+        CHECK(has_bar_icon(runs, h, "languages"));
+        CHECK(find_bar_quality(runs, w, h) != nullptr);
+    }
+
+    // 4. Audio Info modal quality picker on Stage opens the quality menu and writes the selected tier.
+    scene.draw(1180, 760);
+    const auto stage_runs = scene.draw(1180, 760);
+    REQUIRE(drew(stage_runs, "Lossless"));
+    const auto *fmt = scene.find("Lossless");
+    REQUIRE(fmt != nullptr);
+    const auto info_runs = scene.click(*fmt, 1180, 760);
+    REQUIRE(scene.ui.modal_open());
+    const auto *qkey = scene.find("Audio quality");
+    REQUIRE(qkey != nullptr);
+    const ui::Painter::Run *modal_qbtn = nullptr;
+    for (const auto &run : info_runs) {
+        if (!run.icon && run.text == "Lossless" && run.box.x > qkey->box.right() && std::abs(run.box.y - qkey->box.y) < 20.f) {
+            modal_qbtn = &run;
+            break;
+        }
+    }
+    REQUIRE(modal_qbtn != nullptr);
+    const auto modal_menu = scene.click(*modal_qbtn, 1180, 760);
+    CHECK(drew(modal_menu, "Hi-Res (FLAC 24-bit)"));
+    const auto *hires_item = scene.find("Hi-Res (FLAC 24-bit)");
+    REQUIRE(hires_item != nullptr);
+    scene.click(*hires_item, 1180, 760);
+    REQUIRE(scene.setting_changes.size() == 2);
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"playback", "quality", "\"hires\""});
+}

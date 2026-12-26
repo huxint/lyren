@@ -220,13 +220,16 @@ namespace lyren {
                 invalidate_gapless();
                 prefetch_ = {};
             }
-            if (const Track *cur = current(); cur && cur->source != Source::local && active_index() >= 0) {
+            const Track *cur = current();
+            if (cur && cur->source != Source::local && active_index() >= 0) {
                 const bool was_playing = want_play_;
-                const std::optional<double> prev_trial = trial_ ? std::optional{clip_start_} : std::nullopt;
                 const double file_pos = position();
                 const double song_pos = pending_song_seek_ ? *pending_song_seek_ : (timeline().duration() > 0 ? timeline().to_song(file_pos) : clip_start_ + file_pos);
-                start(song_pos, was_playing, skip_direction_, true, prev_trial);
+                start(song_pos, was_playing, skip_direction_, true);
                 return;
+            }
+            if (!cur || cur->source != Source::local) {
+                stream_spec_ = {};
             }
         }
         if (previous &&
@@ -791,6 +794,7 @@ namespace lyren {
         env_.loop.cancel(std::exchange(prefetch_timer_, 0));
         want_play_ = fetching_ = false;
         pending_song_seek_.reset();
+        pending_trial_start_.reset();
         resume_at_ = last_pos_ = resume_at;
         trial_ = false, clip_start_ = 0, highlight_from_ = highlight_to_ = 0;
         stream_spec_ = {};
@@ -1232,7 +1236,7 @@ namespace lyren {
         lyrics_task_.await_suspend({}).resume();
     }
 
-    void Playback::start(double at, bool play, int direction, bool song_position, std::optional<double> prev_trial_start) {
+    void Playback::start(double at, bool play, int direction, bool song_position) {
         if (!current()) {
             return;
         }
@@ -1242,16 +1246,18 @@ namespace lyren {
         retried_ = counted_ = false;
         want_play_ = play;
         fetching_ = true;
+        if (song_position) {
+            pending_song_seek_ = at;
+            pending_trial_start_ = trial_ ? std::optional{clip_start_} : pending_trial_start_;
+        } else {
+            pending_song_seek_.reset();
+            pending_trial_start_.reset();
+        }
         // The old stream's window no longer applies until the new one arrives.
         trial_ = false, clip_start_ = 0, highlight_from_ = highlight_to_ = 0;
         stream_spec_ = {};
         fallback_source_.reset();
         last_pos_ = at;
-        if (song_position) {
-            pending_song_seek_ = at;
-        } else {
-            pending_song_seek_.reset();
-        }
         resume_at_ = 0;
         if (!same_track_key(prefetch_.key, *current())) {
             invalidate_gapless();
@@ -1267,7 +1273,7 @@ namespace lyren {
         if (dropped_lyrics && on_lyrics) {
             on_lyrics();
         }
-        stream_task_ = load_track(*current(), prev_trial_start);
+        stream_task_ = load_track(*current());
         stream_task_.await_suspend({}).resume();
         touch();
     }
@@ -1284,7 +1290,7 @@ namespace lyren {
         return audio::Spool::url(env_.http, s.url, std::move(cache_key), std::move(on_cached));
     }
 
-    Task<void> Playback::load_track(Track t, std::optional<double> prev_trial_start) {
+    Task<void> Playback::load_track(Track t) {
         std::shared_ptr<audio::Spool> spool;
         Stream s;
         const Quality quality = env_.config.playback.quality;
@@ -1350,13 +1356,14 @@ namespace lyren {
         double at = last_pos_;
         if (pending_song_seek_) {
             const double target = *pending_song_seek_;
-            if (s.trial && (!prev_trial_start || *prev_trial_start != s.trial_start)) {
+            if (s.trial && (!pending_trial_start_ || *pending_trial_start_ != s.trial_start)) {
                 at = 0;
             } else {
                 at = timeline().duration() > 0 ? timeline().to_file(target) : std::max(0.0, target - clip_start_);
             }
         }
         pending_song_seek_.reset();
+        pending_trial_start_.reset();
         last_pos_ = at;
         apply_gain();
         listen_started_ = local_listen_started_ = player_.played_seconds();
@@ -1405,6 +1412,7 @@ namespace lyren {
         skip_direction_ = 1;
         last_pos_ = resume_at_ = 0;
         pending_song_seek_.reset();
+        pending_trial_start_.reset();
         Stream s = std::move(prefetch_.stream);
         prefetch_ = {};
         clip_start_ = s.trial_start;
