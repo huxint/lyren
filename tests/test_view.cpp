@@ -2195,6 +2195,49 @@ TEST_CASE("desktop lyrics style switching, floating options, and island controls
         CHECK_FALSE(scene.shell.desktop.enabled());
     }
 
+    SUBCASE("the settings preview stands in sample lyrics only while nothing plays and stays apart from the overlay") {
+        constexpr std::string_view sample = "Neon rain across the street", waiting = "Dawn waits past the last light";
+        Scene scene({.motion = 1.0});
+        scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+            co_return Stream{.url = "", .level = "lossless"};
+        };
+        scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
+            co_return std::vector<LyricLine>{{.time = 0.0, .text = "First real line"}};
+        };
+        scene.shell.browser.open(Page::settings);
+        scene.draw(1180, 760);
+        const auto *lyrics_tab = scene.find("Lyrics");
+        REQUIRE(lyrics_tab != nullptr);
+        scene.click(*lyrics_tab, 1180, 760);
+        for (int i = 0; i < 4; ++i) {
+            scene.draw(1180, 760);
+        }
+        const auto *settled = scene.find(sample);
+        REQUIRE(settled != nullptr);
+        const float alpha = settled->alpha;
+        CHECK(scene.find(waiting) != nullptr);
+        CHECK_FALSE(scene.ui.animating());
+
+        // The overlay drawn between two frames of the page keeps its own words, and neither restarts the other's change.
+        for (int i = 0; i < 3; ++i) {
+            scene.draw_desktop();
+        }
+        CHECK(scene.find("Nothing playing") != nullptr);
+        CHECK(scene.find(sample) == nullptr);
+        scene.draw_dt(1180, 760, 0.016);
+        const auto *steady = scene.find(sample);
+        REQUIRE(steady != nullptr);
+        CHECK(steady->alpha == alpha);
+        CHECK_FALSE(scene.ui.animating());
+
+        scene.shell.playback.play({test::Service::song(0)}, 0);
+        for (int i = 0; i < 3; ++i) {
+            scene.draw(1180, 760);
+        }
+        CHECK(scene.find("First real line") != nullptr);
+        CHECK(scene.find(sample) == nullptr);
+    }
+
     SUBCASE("floating mode honors single-line, left alignment, and auto-hide click-through") {
         Scene scene;
         scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {

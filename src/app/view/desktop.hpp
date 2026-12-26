@@ -30,7 +30,9 @@ namespace lyren {
         void set_island(bool island);
         void save(SavedStateView &to) const;
         void invalidate_text_layout() {
-            island_.wrapped.clear();
+            for (auto &text : island_.text) {
+                text.wrapped.clear();
+            }
         }
         // The overlay's content on a surface w by h; returns where it takes input.
         ui::Rect draw(ui::Ui &ui, float w, float h);
@@ -69,7 +71,14 @@ namespace lyren {
             DesktopSnap snap;
             bool locked = false, dragging = false, visible = false;
             float grab_x = 0, grab_y = 0;
-            FloatingLines lines;
+            std::array<FloatingLines, 2> lines; // in the settings preview, and on the desktop
+        };
+
+        struct IslandText {
+            LineChange line;
+            float wrapped_width = 0;
+            uint8_t wrapped_feat = 0;
+            std::vector<std::string_view> wrapped; // slices of line.shown.text
         };
 
         struct IslandState {
@@ -78,19 +87,19 @@ namespace lyren {
             bool moving = false, dragged = false;
             float grab_x = 0, grab_y = 0, from_x = 0, from_y = 0;
             bool seeking = false;
-            float seek_v = 0; // normalized song position, [0, 1]
-            LineChange line;
-            float wrapped_width = 0;
-            uint8_t wrapped_feat = 0;
-            std::vector<std::string_view> wrapped; // slices of line.shown.text
+            float seek_v = 0;               // normalized song position, [0, 1]
+            std::array<IslandText, 2> text; // in the settings preview, and on the desktop
         };
 
+        // The lyrics to show and the time in them. With nothing playing, settings previews two sample lines, the first
+        // of them half sung, so that its colours, size and alignment have words to act on.
+        std::pair<const std::vector<LyricLine> &, double> shown_lyrics(bool movable);
         // Handles scroll-wheel volume adjustment on the overlay and draws a transient volume pill.
         void handle_scroll_volume(ui::Ui &ui, ui::Rect panel, bool enabled);
         void draw_volume_pill(ui::Ui &ui, float center, float y);
         // A line of floating lyrics, outlined; a word-timed live line lights up from color to rest as it is sung.
-        void floating_text(ui::Ui &ui, float anchor, float baseline, std::string_view text, const LyricLine *live, float size, float max_width, ui::Color color, ui::Color rest,
-                           float focus, LyricAlign align = LyricAlign::center, uint8_t features = 0, float outline_scale = 1.f);
+        void floating_text(ui::Ui &ui, float anchor, float baseline, std::string_view text, const LyricLine *live, double now, float size, float max_width, ui::Color color,
+                           ui::Color rest, float focus, LyricAlign align = LyricAlign::center, uint8_t features = 0, float outline_scale = 1.f);
 
         bool enabled_ = false, is_island_ = false, overlay_closing_ = false;
         float overlay_alpha_ = 0.f;
@@ -98,6 +107,7 @@ namespace lyren {
         IslandState island_;
         double volume_shown_at_ = -10, volume_first_at_ = -10;
         std::vector<ui::Painter::Lift> lyric_lifts_; // the wave under a word-timed line
+        std::vector<LyricLine> sample_;
     };
 
 } // namespace lyren

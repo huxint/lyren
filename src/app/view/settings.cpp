@@ -1417,17 +1417,21 @@ namespace lyren {
         auto &p = ui.painter();
         auto &desktop = shell_.desktop;
 
-        // The lyrics as they show on the desktop, then the choice of style. The stage is as tall as the island opened, so
-        // pointing at the island moves nothing under it. Turning lyrics on belongs to the player bar and its shortcut.
-        constexpr float edge = 12, island_open_h = 250;
-        const Rect stage = rows.row(island_open_h + 2 * edge + lyrics_extra_h_, true, false);
+        // The choice of style, then the lyrics as they show on the desktop. Turning them on belongs to the player bar and
+        // its shortcut.
         {
             const std::array styles{lyren::tr("Floating lyrics"), lyren::tr("Dynamic Island")};
             int style = desktop.is_island() ? 1 : 0;
-            if (rows.segmented("lyric-style", lyren::tr("Display style"), {}, styles, style, false, true)) {
+            if (rows.segmented("lyric-style", lyren::tr("Display style"), {}, styles, style, true, false)) {
                 desktop.set_island(style == 1);
             }
         }
+        const bool island = desktop.is_island();
+        const float island_k = ui.anim(ui.id("lyric-style-k"), island ? 1.f : 0.f, pace::arrive, ui::ease::emphasized);
+        // Room for the island opened, or for two lines of floating lyrics, so that pointing at the island or changing the
+        // number of lines moves nothing below. Only large text and translations need more.
+        constexpr float pad = 20, island_h = 274, floating_h = 184;
+        const Rect stage = rows.row(std::round(std::lerp(std::max(floating_h, lyrics_h_ + 2 * pad), island_h, island_k)) + 2 * pad, false, true).inset(pad);
         if (GnomeExtension *ext = shell_.gnome_extension; ext && ext->available()) {
             using S = GnomeExtension::Status;
             const S st = ext->status();
@@ -1479,8 +1483,6 @@ namespace lyren {
                 }
             }
         }
-        const bool island = desktop.is_island();
-        const float island_k = ui.anim(ui.id("lyric-style-k"), island ? 1.f : 0.f, pace::arrive, ui::ease::emphasized);
         const float style_in = island ? island_k : 1 - island_k;
         // Sliders preview their value while held and only write the setting on release.
         auto preview = shell_.stage_theme();
@@ -1491,26 +1493,22 @@ namespace lyren {
         }
 
         if (rows.visible(stage)) {
-            // A plain ground, down over the next row's hairline. In a light theme only the white words need a dark one.
+            // A plain ground. In a light theme only the white words need a dark one.
             const auto &t = ui.theme();
-            const float depth = t.dark ? 0.2f : std::lerp(0.72f, 0.04f, island_k);
-            p.rect({stage.x, stage.y, stage.w, stage.h + 1}, t.bg.mix(t.text, depth), {rows.radius, rows.radius, 0, 0});
+            p.rect(stage, t.bg.mix(t.text, t.dark ? 0.2f : std::lerp(0.84f, 0.04f, island_k)), t.radius_sheet());
             ui.push_clip(stage);
             UseTheme on_desktop(ui, preview);
-            float extra_h = 0;
             if (island_k < 1) {
                 Fade fade(p, 1 - island_k);
-                extra_h = std::round((1 - island_k) * std::max(0.f, desktop.floating(ui, stage, false).h - island_open_h));
+                if (const float h = desktop.floating(ui, stage, false).h; h != std::exchange(lyrics_h_, h)) {
+                    ui.redraw();
+                }
             }
             if (island_k > 0) {
                 Fade fade(p, island_k);
                 desktop.island(ui, stage, false);
             }
             ui.pop_clip();
-            if (extra_h != lyrics_extra_h_) {
-                lyrics_extra_h_ = extra_h;
-                ui.redraw();
-            }
         }
     }
 

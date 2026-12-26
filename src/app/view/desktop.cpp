@@ -93,6 +93,19 @@ namespace lyren {
         }
     }
 
+    std::pair<const std::vector<LyricLine> &, double> DesktopLyrics::shown_lyrics(bool movable) {
+        if (movable || playback_.current()) {
+            return {playback_.lyrics(), playback_.lyric_time()};
+        }
+        const std::string_view first = lyren::tr("Neon rain across the street"), second = lyren::tr("Dawn waits past the last light");
+        if (sample_.empty() || sample_.front().text != first) {
+            // Sung up to the middle long ago, with the rest an hour away: nothing in it moves.
+            const auto middle = static_cast<uint32_t>(utf8::truncate_bytes(first, first.size() / 2).size()), end = static_cast<uint32_t>(first.size());
+            sample_ = {{.time = 0, .text = std::string(first), .words = {{0, 0, 0, middle}, {3'600'000, 0, middle, end}}}, {.time = 7200, .text = std::string(second)}};
+        }
+        return {sample_, 60};
+    }
+
     void DesktopLyrics::handle_scroll_volume(ui::Ui &ui, Rect panel, bool enabled) {
         if (!enabled || !ui.pointing(panel)) {
             return;
@@ -182,14 +195,14 @@ namespace lyren {
         const bool art = options.cover, ring = art && options.progress;
         const Track *track = playback_.current();
         const auto clock = playback_.timeline();
-        const double elapsed = playback_.position(), song_now = clock.to_song(elapsed), now = song_now + playback_.lyric_offset_seconds();
-        const int at = lyric_at(playback_.lyrics(), now + lyric_lead);
-        const LyricLine *line = at >= 0 ? &playback_.lyrics()[static_cast<size_t>(at)] : nullptr;
+        const double elapsed = playback_.position(), song_now = clock.to_song(elapsed);
+        const auto [lyrics, now] = shown_lyrics(movable);
+        const int at = lyric_at(lyrics, now + lyric_lead);
+        const LyricLine *line = at >= 0 ? &lyrics[static_cast<size_t>(at)] : nullptr;
         const std::string_view text = line ? std::string_view(line->text) : track ? std::string_view(track->title) : lyren::tr("Nothing playing");
         const std::string_view trans = options.translation && line ? std::string_view(line->translation) : std::string_view{};
         const bool timed = line && !line->words.empty();
-        auto &c = island_.line;
-        auto &lines = island_.wrapped;
+        auto &[c, wrapped_width, wrapped_feat, lines] = island_.text[movable];
         if (text != c.shown.text || timed != c.shown.timed || trans != c.shown.trans) {
             lines.clear();
             c.prev = std::exchange(c.shown, {std::string(text), {}, std::string(trans), timed});
@@ -199,8 +212,8 @@ namespace lyren {
         if (playback_.playing()) {
             if (line && lyric_moving(*line, now)) {
                 ui.keep_animating();
-            } else if (const auto next = static_cast<size_t>(at + 1); next < playback_.lyrics().size()) {
-                ui.wake(ui.now + playback_.wall_seconds(playback_.lyrics()[next].time - lyric_lead - now));
+            } else if (const auto next = static_cast<size_t>(at + 1); next < lyrics.size()) {
+                ui.wake(ui.now + playback_.wall_seconds(lyrics[next].time - lyric_lead - now));
             }
         }
         const double duration = clock.duration();
@@ -237,17 +250,17 @@ namespace lyren {
         const bool pointed = island_.moving ? was > 0.5f : (ui.pointing(hit.inset(-2)) || island_.seeking);
         // It opens once the pointer rests on it, so passing over it on the way to something else leaves it be, and
         // closes a moment after the pointer leaves, so slipping past its edge does not.
-        const float rest = ui.anim(ui.id("island-rest"), pointed ? 1 : 0, pointed ? 220 : 180, ease::linear);
+        const float rest = ui.anim(ui.id("island-rest"), pointed ? 1 : 0, pointed ? 120 : 160, ease::linear);
         const bool opened = rest >= 1 || (rest > 0 && was > 0.5f);
-        const float k = ui.spring(ui.id("island-open"), opened ? 1 : 0, 480, 0.08f);
+        const float k = ui.spring(ui.id("island-open"), opened ? 1 : 0, 340, 0.08f);
         const float open = std::clamp(k, 0.f, 1.f);
         const Rect panel = place(k, false);
         const float center = panel.x + panel.w / 2, top = panel.y;
         const Rect pill{center - pill_w / 2, top, pill_w, pill_h};
         const Rect card{center - open_w / 2, top, open_w, open_h};
-        if (open > 0 && lyric_text && (lines.empty() || island_.wrapped_feat != lyric_feat || island_.wrapped_width != open_w)) {
-            island_.wrapped_feat = lyric_feat;
-            island_.wrapped_width = open_w;
+        if (open > 0 && lyric_text && (lines.empty() || wrapped_feat != lyric_feat || wrapped_width != open_w)) {
+            wrapped_feat = lyric_feat;
+            wrapped_width = open_w;
             lines.clear();
             p.wrap_into(lines, c.shown.text, 16, open_w - 2 * pad, lyric_feat, true);
         }
@@ -391,7 +404,7 @@ namespace lyren {
                 if (current && line && timed) {
                     target = std::clamp(lyric_sung_x(p, *line, value, line_size, 8, now, lyric_feat) - avail * 0.6f, 0.f, overflow);
                 } else if (current && line) {
-                    const double from = line->time, to = static_cast<size_t>(at + 1) < playback_.lyrics().size() ? playback_.lyrics()[static_cast<size_t>(at + 1)].time : from + 5;
+                    const double from = line->time, to = static_cast<size_t>(at + 1) < lyrics.size() ? lyrics[static_cast<size_t>(at + 1)].time : from + 5;
                     target = overflow * smooth01((static_cast<float>((now + lyric_lead - from) / std::max(to - from, 0.5)) - 0.15f) / 0.6f);
                 }
                 return ui.spring(ui::sub_id(ui.id("island-slide"), std::bit_cast<uint64_t>(since)), target, 700);
@@ -540,8 +553,8 @@ namespace lyren {
         return panel;
     }
 
-    void DesktopLyrics::floating_text(ui::Ui &ui, float anchor, float baseline, std::string_view text, const LyricLine *live, float size, float max_width, ui::Color color,
-                                      ui::Color rest, float focus, LyricAlign align, uint8_t features, float outline_scale) {
+    void DesktopLyrics::floating_text(ui::Ui &ui, float anchor, float baseline, std::string_view text, const LyricLine *live, double now, float size, float max_width,
+                                      ui::Color color, ui::Color rest, float focus, LyricAlign align, uint8_t features, float outline_scale) {
         if (text.empty() || max_width <= 0.f) {
             return;
         }
@@ -558,7 +571,6 @@ namespace lyren {
         float front = 0;
         lyric_lifts_.clear();
         if (sung) {
-            const double now = playback_.lyric_time();
             front = lyric_sung_x(p, *live, text, font, soft, now, features);
             if (t.motion > 0) {
                 fill_lyric_wave(lyric_lifts_, p.shape(live->text, {.size = font, .features = features}), *live, text, font, now, focus);
@@ -600,24 +612,24 @@ namespace lyren {
 
         Fade opacity_fade(p, t.lyric_opacity);
         const Track *track = playback_.current();
-        const double now = playback_.lyric_time();
+        const auto [lyrics, now] = shown_lyrics(movable);
         const LyricAux aux = shell_.stage.aux();
         const bool show_roma = wants_romanization(aux);
         const bool show_trans = wants_translation(aux);
         // The waiting row anticipates the cue; promotion follows the actual start of the line.
-        const int at = lyric_at(playback_.lyrics(), now);
-        const LyricLine *line = at >= 0 ? &playback_.lyrics()[static_cast<size_t>(at)] : nullptr;
+        const int at = lyric_at(lyrics, now);
+        const LyricLine *line = at >= 0 ? &lyrics[static_cast<size_t>(at)] : nullptr;
         const std::string_view text = line ? std::string_view(line->text) : track ? std::string_view(track->title) : lyren::tr("Nothing playing");
         const std::string_view roma0 = line && show_roma ? std::string_view(line->romanization) : std::string_view{};
         const std::string_view trans0 = line && show_trans ? std::string_view(line->translation) : std::string_view{};
         const size_t next = static_cast<size_t>(at + 1);
-        const LyricLine *following = next < playback_.lyrics().size() ? &playback_.lyrics()[next] : nullptr;
+        const LyricLine *following = next < lyrics.size() ? &lyrics[next] : nullptr;
         const std::array<std::string_view, 2> texts{text, following ? std::string_view(following->text) : !line && track ? std::string_view(track->artist) : std::string_view{}};
         const std::array<std::string_view, 2> romas{roma0, following && show_roma ? std::string_view(following->romanization) : std::string_view{}};
         const std::array<std::string_view, 2> trans{trans0, following && show_trans ? std::string_view(following->translation) : std::string_view{}};
         const bool timed = line && !line->words.empty();
         const uint64_t serial = playback_.lyrics_serial();
-        auto &c = floating_.lines;
+        auto &c = floating_.lines[movable];
         if (serial != c.serial || at != c.line || texts[0] != c.shown[0].text || texts[1] != c.shown[1].text || romas[0] != c.shown[0].roma || romas[1] != c.shown[1].roma ||
             trans[0] != c.shown[0].trans || trans[1] != c.shown[1].trans || timed != c.shown[0].timed) {
             // Sequential lines carry the preview into the current row; jumps and replacements cross-fade.
@@ -724,16 +736,16 @@ namespace lyren {
             const uint8_t weight = static_cast<uint8_t>((active ? text::semibold : 0) | text::lyrics);
             const ui::Color lead_color = active ? (shown.timed || line ? sung : t.lyric_text) : t.lyric_text;
             const float halo = active ? 1.f : 0.45f;
-            floating_text(ui, anchor, baseline, live ? std::string_view(live->text) : std::string_view(shown.text), active ? live : nullptr, size, text_max_w, lead_color,
+            floating_text(ui, anchor, baseline, live ? std::string_view(live->text) : std::string_view(shown.text), active ? live : nullptr, now, size, text_max_w, lead_color,
                           t.lyric_text, pose.focus, align, weight, halo);
             float sub_y = top + line_height;
             if (!shown.roma.empty()) {
-                floating_text(ui, anchor, sub_y + roma_sz * 1.05f, shown.roma, nullptr, roma_sz, text_max_w, t.lyric_text.with_alpha(active ? 0.72f : 0.56f), t.lyric_text, 0,
+                floating_text(ui, anchor, sub_y + roma_sz * 1.05f, shown.roma, nullptr, now, roma_sz, text_max_w, t.lyric_text.with_alpha(active ? 0.72f : 0.56f), t.lyric_text, 0,
                               align, text::lyrics, halo * 0.6f);
                 sub_y += std::round(roma_sz * 1.3f);
             }
             if (!shown.trans.empty()) {
-                floating_text(ui, anchor, sub_y + sub * 1.05f, shown.trans, nullptr, sub, text_max_w, t.lyric_text.with_alpha(active ? 0.82f : 0.65f), t.lyric_text, 0, align,
+                floating_text(ui, anchor, sub_y + sub * 1.05f, shown.trans, nullptr, now, sub, text_max_w, t.lyric_text.with_alpha(active ? 0.82f : 0.65f), t.lyric_text, 0, align,
                               text::lyrics, halo * 0.7f);
             }
             p.set_zoom(1);
@@ -749,13 +761,13 @@ namespace lyren {
         ui.push_clip({area.x, panel.y + tools_height, area.w, panel.h - tools_height});
         if (!two_lines) {
             if (change < 1) {
-                draw(c.prev[0], c.advance && at > 0 ? &playback_.lyrics()[static_cast<size_t>(at - 1)] : nullptr, depart(c.from[0]), true);
+                draw(c.prev[0], c.advance && at > 0 ? &lyrics[static_cast<size_t>(at - 1)] : nullptr, depart(c.from[0]), true);
             }
             c.pose[0] = Pose{0.22f, 0, 0.96f, 0}.mix(singing, enter);
             c.pose[1] = waiting;
         } else if (c.advance) {
             if (change < 1) {
-                draw(c.prev[0], at > 0 ? &playback_.lyrics()[static_cast<size_t>(at - 1)] : nullptr, depart(c.from[0]), true);
+                draw(c.prev[0], at > 0 ? &lyrics[static_cast<size_t>(at - 1)] : nullptr, depart(c.from[0]), true);
             }
             c.pose[0] = c.from[1].mix(singing, enter);
             c.pose[1] = Pose{1.16f, 0, 0.70f, 0}.mix(waiting, queued);

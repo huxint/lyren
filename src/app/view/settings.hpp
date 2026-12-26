@@ -47,7 +47,7 @@ namespace lyren {
         double tab_since_ = -10;
         bool rail_ = true;
         SharedSlot title_slot_;
-        float lyrics_extra_h_ = 0; // extra space for large lyrics with translations
+        float lyrics_h_ = 0; // of the floating lyrics in the preview
         std::array<float, 5> heights_{};
         StringMap<float> sliders_; // values being dragged, written on release
         std::optional<audio::EqSettings> eq_draft_;
