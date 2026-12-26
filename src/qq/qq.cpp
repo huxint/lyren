@@ -2314,9 +2314,15 @@ namespace lyren::qq {
         });
     }
 
+    namespace {
+        bool is_own_uid(const Client &client, std::string_view uid) {
+            const auto &own_id = client.get("musicid"), &own_enc = client.get("encrypt_uin");
+            return uid.empty() || uid == own_id || (!own_enc.empty() && uid == own_enc);
+        }
+    } // namespace
+
     Task<Result<std::pair<Card, std::vector<Card>>>> Qq::user_playlists(std::string uid) {
-        const auto &own_id = client.get("musicid"), &own_enc = client.get("encrypt_uin");
-        const bool own = uid.empty() || uid == own_id || (!own_enc.empty() && uid == own_enc);
+        const bool own = is_own_uid(client, uid);
         if (!own) {
             std::pair<Card, std::vector<Card>> out{{.source = Source::qq}, {}};
             StringHashSet seen;
@@ -2339,7 +2345,7 @@ namespace lyren::qq {
             co_return out;
         }
         auto out = co_await ok(parse_user_playlists(
-            co_await client.call({{"music.musicasset.PlaylistBaseRead", "GetPlaylistByUin", std::format(R"({{"uin":{}}})", glz::write_json(own_id).value())}})));
+            co_await client.call({{"music.musicasset.PlaylistBaseRead", "GetPlaylistByUin", std::format(R"({{"uin":{}}})", glz::write_json(client.get("musicid")).value())}})));
         auto favorites = co_await ok(co_await collected_playlists());
         out.second.insert(out.second.end(), std::make_move_iterator(favorites.begin()), std::make_move_iterator(favorites.end()));
         co_return out;
@@ -2584,8 +2590,9 @@ namespace lyren::qq {
 
     Task<Result<Profile>> Qq::profile(std::string uid) {
         const uint64_t gen = client.session_gen;
-        const bool own = uid == client.get("musicid");
+        const bool own = is_own_uid(client, uid);
         const auto &target = own ? client.get("encrypt_uin") : uid;
+        const std::string profile_id = uid.empty() ? client.get("musicid") : uid;
         std::optional<Profile> profile;
         if (!target.empty()) {
             const auto quoted = glz::write_json(target).value();
@@ -2593,7 +2600,7 @@ namespace lyren::qq {
                 parse_profile(co_await client.call({{"music.UnifiedHomepage.UnifiedHomepageSrv", "GetHomepageHeader", std::format(R"({{"uin":{},"IsQueryTabDetail":0}})", quoted)},
                                                     {"music.recommend.UserProfileSettingSvr", "GetProfileReport", std::format(R"({{"VisitAccount":{}}})", quoted)}},
                                                    Comm::android),
-                              uid);
+                              profile_id);
             if (gen != client.session_gen || !own || (parsed && !parsed->name.empty() && !parsed->avatar.empty())) {
                 co_return parsed;
             }
@@ -2636,7 +2643,7 @@ namespace lyren::qq {
             }
         }
         // The signed-in account's own lists take no host; anyone else is named by the encrypted ID.
-        std::string host = uid == client.get("musicid") ? "" : std::format(R"(,"HostUin":{})", glz::write_json(uid).value());
+        std::string host = is_own_uid(client, uid) ? "" : std::format(R"(,"HostUin":{})", glz::write_json(uid).value());
         co_return parse_people(
             co_await client.call({{"music.concern.RelationList", fans ? "GetFansList" : "GetFollowUserList", std::format(R"({{"From":{},"Size":30{}}})", from, host)}}), from);
     }

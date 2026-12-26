@@ -628,7 +628,24 @@ namespace lyren::subsonic {
         if (const int y = json::count(json::field(song, "year")); y > 0) {
             push("Year", std::to_string(y));
         }
-        push("Label", json::text(song, "recordLabels"));
+        std::string labels;
+        const auto &raw_labels = json::field(song, "recordLabels");
+        for (const auto &item : json::array(raw_labels)) {
+            auto name = json::text(item, "name");
+            if (name.empty()) {
+                name = json::text(item);
+            }
+            if (!name.empty()) {
+                if (!labels.empty()) {
+                    labels += " / ";
+                }
+                labels += name;
+            }
+        }
+        if (labels.empty()) {
+            labels = json::text(raw_labels);
+        }
+        push("Label", std::move(labels));
         if (const int bpm = json::count(json::field(song, "bpm")); bpm > 0) {
             push("BPM", std::to_string(bpm));
         }
@@ -636,10 +653,11 @@ namespace lyren::subsonic {
     }
 
     Task<Result<Stream>> Subsonic::stream(Track track, Quality quality) {
-        const auto creds = current_creds();
-        if (creds.url.empty()) {
+        if (!logged_in()) {
             co_return std::unexpected("Connect your Subsonic server first");
         }
+        const uint64_t gen = session_gen_;
+        const auto creds = current_creds();
         Stream out;
         Query q{{"id", track.id}};
         int max_kbps = 0;
@@ -670,6 +688,9 @@ namespace lyren::subsonic {
                 out.sample_rate = json::count(json::field(song, "samplingRate"));
                 out.bit_depth = json::count(json::field(song, "bitDepth"));
             }
+        }
+        if (gen != session_gen_) {
+            co_return std::unexpected("Subsonic session changed; retry the action");
         }
         if (transcode) {
             q.emplace_back("maxBitRate", std::to_string(max_kbps));
@@ -1159,8 +1180,10 @@ namespace lyren::subsonic {
         if (card.title.empty()) {
             card.title = std::move(name);
         }
-        if (!card.id.empty() && hidden) {
-            (void)co_await call("updatePlaylist", {{"playlistId", card.id}, {"public", "false"}}, net::Retry::never);
+        if (!card.id.empty() && (!card.hidden || *card.hidden != hidden)) {
+            if (co_await call("updatePlaylist", {{"playlistId", card.id}, {"public", hidden ? "false" : "true"}}, net::Retry::never)) {
+                card.hidden = hidden;
+            }
         }
         co_return card;
     }

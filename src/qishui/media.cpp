@@ -14,14 +14,14 @@ namespace lyren::qishui {
     std::vector<LyricLine> parse_lyrics(std::string_view text, std::string_view format, std::string_view translation, std::string_view romanization) {
         auto lines = format == "krc" ? lyren::parse_krc(text) : lyren::parse_timed_lrc(text);
         if (!translation.empty() && !lines.empty() && !lyren::has_translation(lines)) {
-            auto trans = lyren::parse_lyrics(translation);
+            auto trans = lyren::parse_timed_lrc(translation);
             for (auto &line : trans) {
                 line.translation = std::move(line.text);
             }
             lyren::merge_lyric_aux(lines, trans);
         }
         if (!romanization.empty() && !lines.empty() && !lyren::has_romanization(lines)) {
-            auto roma = lyren::parse_lyrics(romanization);
+            auto roma = lyren::parse_timed_lrc(romanization);
             for (auto &line : roma) {
                 line.romanization = std::move(line.text);
             }

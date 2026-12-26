@@ -35,6 +35,7 @@ namespace lyren::ncm {
             Str name, picUrl;
         };
         struct NPrivilege {
+            uint64_t id = 0;
             int st = 0, fee = 0, payed = 0;
             std::optional<bool> cs;
         };
@@ -136,6 +137,7 @@ namespace lyren::ncm {
         };
         struct PlaylistReply {
             std::optional<NPlaylistDetail> playlist;
+            std::optional<std::vector<NPrivilege>> privileges;
         };
         struct SongsReply {
             std::optional<std::vector<NSong>> songs;
@@ -427,7 +429,33 @@ namespace lyren::ncm {
             return fee == 4 ? Entitlement::paid_album : fee == 1 ? Entitlement::vip : Entitlement::free;
         }
 
-        Track track(const NSong &s, const std::optional<NPrivilege> &ext_priv = {}) {
+        void attach_privileges(std::vector<NSong> &songs, const std::vector<NPrivilege> &privs) {
+            std::unordered_map<uint64_t, const NPrivilege *> by_id;
+            bool indexed = false;
+            for (size_t i = 0; i < songs.size(); ++i) {
+                if (songs[i].privilege) {
+                    continue;
+                }
+                if (i < privs.size() && (privs[i].id == 0 || privs[i].id == songs[i].id)) {
+                    songs[i].privilege = privs[i];
+                    continue;
+                }
+                if (!indexed) {
+                    indexed = true;
+                    by_id.reserve(privs.size());
+                    for (const auto &p : privs) {
+                        if (p.id) {
+                            by_id.try_emplace(p.id, &p);
+                        }
+                    }
+                }
+                if (auto it = by_id.find(songs[i].id); it != by_id.end()) {
+                    songs[i].privilege = *it->second;
+                }
+            }
+        }
+
+        Track track(const NSong &s) {
             Track t{.id = std::to_string(s.id), .title = s.name.value_or("")};
             if (const auto &ar = s.ar ? s.ar : s.artists) {
                 set_track_artists(
@@ -451,23 +479,21 @@ namespace lyren::ncm {
                 }
             }
             t.duration = static_cast<int>((s.dt > 0 ? s.dt : s.duration) / 1000);
-            const auto &priv = s.privilege ? s.privilege : ext_priv;
-            if (priv && priv->cs.value_or(false)) {
+            if (s.privilege && s.privilege->cs.value_or(false)) {
                 t.cloud = true;
             }
-            t.entitlement = entitlement_of(s.fee, priv);
+            t.entitlement = entitlement_of(s.fee, s.privilege);
             return t;
         }
 
-        std::vector<Track> tracks_of(const std::optional<std::vector<NSong>> &songs, const std::optional<std::vector<NPrivilege>> &privs = {}) {
+        std::vector<Track> tracks_of(const std::optional<std::vector<NSong>> &songs) {
             std::vector<Track> out;
             if (!songs) {
                 return out;
             }
             out.reserve(songs->size());
-            for (size_t i = 0; i < songs->size(); ++i) {
-                const std::optional<NPrivilege> ep = privs && i < privs->size() ? std::optional<NPrivilege>((*privs)[i]) : std::nullopt;
-                out.push_back(track((*songs)[i], ep));
+            for (const auto &s : *songs) {
+                out.push_back(track(s));
             }
             return out;
         }
@@ -632,11 +658,7 @@ namespace lyren::ncm {
                 auto r = co_await ok(parse<SongsReply>(co_await client.call("/api/v3/song/detail", std::format(R"("c":{})", glz::write_json(c).value()), Api::weapi)));
                 if (r.songs) {
                     if (r.privileges) {
-                        for (size_t i = 0; i < r.songs->size() && i < r.privileges->size(); ++i) {
-                            if (!(*r.songs)[i].privilege) {
-                                (*r.songs)[i].privilege = (*r.privileges)[i];
-                            }
-                        }
+                        attach_privileges(*r.songs, *r.privileges);
                     }
                     songs.append_range(std::views::as_rvalue(*r.songs));
                 }
@@ -898,6 +920,9 @@ namespace lyren::ncm {
         if (!r.playlist) {
             co_return std::unexpected("NetEase Music returned no playlist details");
         }
+        if (r.playlist->tracks && r.privileges) {
+            attach_privileges(*r.playlist->tracks, *r.privileges);
+        }
         PlaylistInfo info = playlist_detail(*r.playlist);
         const auto &p = *r.playlist;
         const auto ids = p.trackIds ? std::span(*p.trackIds) : std::span<const NTrackId>{};
@@ -990,6 +1015,7 @@ namespace lyren::ncm {
                     s.avatar = https(r.avatarUrl.value_or(""));
                     break;
                 case 803:
+                    uid_.clear();
                     s.state = QrState::confirmed;
                     break;
                 default:
@@ -1007,14 +1033,16 @@ namespace lyren::ncm {
         if (reply.code == 301 || (r && !r->profile)) {
             if (login == client.get("MUSIC_U")) {
                 client.clear_login();
+                uid_.clear();
             }
             co_return std::unexpected("NetEase Music session expired; scan again to sign in");
         }
-        co_return std::move(r).transform([](const AccountReply &r) {
-            return Account{.id = std::to_string(r.profile->userId),
-                           .name = r.profile->nickname.value_or(""),
-                           .avatar = https(r.profile->avatarUrl.value_or("")),
-                           .vip = r.profile->vipType > 0};
+        co_return std::move(r).transform([this, &login](const AccountReply &r) {
+            std::string id = std::to_string(r.profile->userId);
+            if (login == client.get("MUSIC_U")) {
+                uid_ = r.profile->userId ? id : std::string{};
+            }
+            return Account{.id = std::move(id), .name = r.profile->nickname.value_or(""), .avatar = https(r.profile->avatarUrl.value_or("")), .vip = r.profile->vipType > 0};
         });
     }
 
@@ -1023,6 +1051,7 @@ namespace lyren::ncm {
         co_await client.call("/api/logout", "", Api::eapi, net::Retry::never);
         if (login == client.get("MUSIC_U")) {
             client.clear_login();
+            uid_.clear();
         }
     }
 
@@ -1270,8 +1299,14 @@ namespace lyren::ncm {
     }
 
     Task<Result<std::pair<Card, std::vector<Card>>>> Netease::user_playlists(std::string uid) {
+        if (uid.empty()) {
+            uid = uid_;
+        }
+        if (uid.empty()) {
+            co_return std::unexpected("Sign in to NetEase Music and try again");
+        }
         std::pair<Card, std::vector<Card>> out;
-        const bool own = uid.empty() || uid == client.get("uid");
+        const bool own = !uid_.empty() && uid == uid_;
         bool more = true;
         for (int offset = 0, page = 0; more && page < 100; offset += 100, ++page) {
             auto r = co_await ok(parse_user_playlists(
@@ -1406,7 +1441,10 @@ namespace lyren::ncm {
 
     Task<Result<AlbumInfo>> Netease::album(std::string id) {
         auto r = co_await ok(parse<AlbumReply>(co_await client.call("/api/v1/album/" + id, "", Api::weapi)));
-        AlbumInfo out{.id = id, .thread = id, .tracks = tracks_of(r.songs, r.privileges)};
+        if (r.songs && r.privileges) {
+            attach_privileges(*r.songs, *r.privileges);
+        }
+        AlbumInfo out{.id = id, .thread = id, .tracks = tracks_of(r.songs)};
         if (const auto &a = r.album) {
             out.title = a->name.value_or("");
             out.artist = names(a->artists);

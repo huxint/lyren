@@ -95,7 +95,7 @@ namespace lyren::qishui {
                 result.artist_id = json::text(people.front(), "id");
             }
             const auto &status = json::field(value, "status");
-            if (status.is_number() && json::count(status) < 0) {
+            if (status.is_number() && json::number(status) < 0) {
                 result.entitlement = Entitlement::unplayable;
             } else if (json::boolean(json::field(json::field(value, "label_info"), "only_vip_playable"))) {
                 result.entitlement = Entitlement::vip;

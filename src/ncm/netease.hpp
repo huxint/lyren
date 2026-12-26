@@ -126,6 +126,7 @@ namespace lyren::ncm {
 
     private:
         std::string qr_key_;
+        std::string uid_;
     };
 
 } // namespace lyren::ncm

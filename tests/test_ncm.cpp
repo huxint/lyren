@@ -586,3 +586,107 @@ TEST_CASE("NetEase song credits, entitlement tiers, and cloud quota with deletio
     REQUIRE(test::run(loop, provider.features.cloud.remove(cloud->tracks)));
     CHECK_FALSE(cloud_del_body.empty());
 }
+
+TEST_CASE("NetEase playlist attaches top-level privileges and user_playlists tracks own account ID") {
+    using namespace lyren;
+    std::atomic<int> playlist_mode = 0;
+    std::atomic<int> user_pl_calls = 0;
+    test::Server server([&](std::string_view req) {
+        if (req.contains("/playlist/detail")) {
+            if (playlist_mode == 0) {
+                return test::ok(R"({"code":200,"playlist":{"id":100,"name":"CloudMix","tracks":[
+                    {"id":1,"name":"CloudSong","dt":180000,"fee":0},
+                    {"id":2,"name":"BlockedSong","dt":180000,"fee":0},
+                    {"id":3,"name":"BoughtVip","dt":180000,"fee":1}
+                ]},"privileges":[
+                    {"id":3,"st":0,"fee":1,"payed":1,"cs":false},
+                    {"id":1,"st":0,"fee":0,"payed":0,"cs":true},
+                    {"id":2,"st":-200,"fee":0,"payed":0,"cs":false}
+                ]})");
+            }
+            return test::ok(R"({"code":200,"playlist":{"id":101,"name":"SparseMix",
+                "tracks":[{"id":1,"name":"InlineCloud","dt":180000,"fee":0}],
+                "trackIds":[{"id":1},{"id":2}]
+            },"privileges":[
+                {"id":1,"st":0,"fee":0,"payed":0,"cs":true}
+            ]})");
+        }
+        if (req.contains("/v3/song/detail")) {
+            return test::ok(R"({"code":200,"songs":[{"id":2,"name":"FetchedBlocked","dt":180000,"fee":0}],
+                "privileges":[{"id":2,"st":-200,"fee":0,"payed":0,"cs":false}]})");
+        }
+        if (req.contains("/nuser/account/get")) {
+            return test::ok(R"({"code":200,"profile":{"userId":123,"nickname":"Me","vipType":0}})");
+        }
+        if (req.contains("/user/playlist")) {
+            ++user_pl_calls;
+            return test::ok(R"({"code":200,"more":false,"playlist":[
+                {"id":10,"name":"OwnList","creator":{"userId":123}},
+                {"id":20,"name":"OtherList","creator":{"userId":456}}
+            ]})");
+        }
+        return test::ok(R"({"code":200})");
+    });
+
+    Loop loop;
+    net::Http http;
+    Netease provider(loop, http, server.url());
+    provider.session()["MUSIC_U"] = "tok";
+
+    // Direct tracks_of path attaches out-of-order top-level privileges by ID.
+    auto direct = test::run(loop, provider.playlist({.id = "100"}));
+    REQUIRE(direct);
+    REQUIRE(direct->tracks.size() == 3);
+    CHECK(direct->tracks[0].cloud);
+    CHECK(direct->tracks[0].entitlement == Entitlement::free);
+    CHECK_FALSE(direct->tracks[1].cloud);
+    CHECK(direct->tracks[1].entitlement == Entitlement::unplayable);
+    CHECK_FALSE(direct->tracks[2].cloud);
+    CHECK(direct->tracks[2].entitlement == Entitlement::free);
+
+    // Sparse trackIds path attaches top-level privileges to inline songs and song_details privileges to fetched songs.
+    playlist_mode = 1;
+    auto sparse = test::run(loop, provider.playlist({.id = "101"}));
+    REQUIRE(sparse);
+    REQUIRE(sparse->tracks.size() == 2);
+    CHECK(sparse->tracks[0].cloud);
+    CHECK(sparse->tracks[0].entitlement == Entitlement::free);
+    CHECK(sparse->tracks[1].entitlement == Entitlement::unplayable);
+
+    // Unknown uid rejects empty requests without emitting invalid JSON.
+    CHECK_FALSE(test::run(loop, provider.user_playlists("")));
+    CHECK(user_pl_calls == 0);
+
+    // account() records uid_, so own playlists are marked non-collectable while another user's remain collectable.
+    auto acct = test::run(loop, provider.account());
+    REQUIRE(acct);
+    CHECK(acct->id == "123");
+
+    auto own = test::run(loop, provider.user_playlists("123"));
+    REQUIRE(own);
+    REQUIRE(own->second.size() == 2);
+    CHECK(own->second[0].owned);
+    CHECK_FALSE(own->second[0].collectable);
+    CHECK_FALSE(own->second[1].owned);
+    CHECK(own->second[1].collectable);
+
+    auto own_empty = test::run(loop, provider.user_playlists(""));
+    REQUIRE(own_empty);
+    REQUIRE(own_empty->second.size() == 2);
+    CHECK_FALSE(own_empty->second[0].collectable);
+
+    auto other = test::run(loop, provider.user_playlists("456"));
+    REQUIRE(other);
+    REQUIRE(other->second.size() == 2);
+    CHECK(other->second[1].owned);
+    CHECK(other->second[1].collectable);
+
+    // logout() clears uid_, rejecting subsequent empty uid requests.
+    test::run(loop, [&]() -> Task<int> {
+        co_await provider.logout();
+        co_return 0;
+    }());
+    const int before_logout_check = user_pl_calls.load();
+    CHECK_FALSE(test::run(loop, provider.user_playlists("")));
+    CHECK(user_pl_calls == before_logout_check);
+}

@@ -1358,3 +1358,63 @@ TEST_CASE("QQ liked playlist falls back to track art, prefers album pmid, and ac
     REQUIRE(logo_list);
     CHECK(logo_list->cover == "https://example.com/logo.jpg");
 }
+
+TEST_CASE("QQ profile, people, and user_playlists recognize own encrypt_uin alongside musicid") {
+    std::vector<std::string> people_bodies;
+    std::atomic<int> account_hits = 0;
+    std::atomic<int> own_playlist_hits = 0;
+    test::Server server([&](std::string_view req) {
+        const auto body = http_body(req);
+        if (body.contains("GetHomepageHeader")) {
+            return test::ok(R"({"code":0,"req_0":{"code":10000},"req_1":{"code":10000}})");
+        }
+        if (body.contains("get_user_baseinfo_v2")) {
+            ++account_hits;
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"code":0,"map_userinfo":{"123":{"nick":"自己","headurl":"https://a/me.jpg"}}}}})");
+        }
+        if (body.contains("GetFollowUserList") || body.contains("GetFansList")) {
+            people_bodies.emplace_back(body);
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"Total":0,"HasMore":false,"List":[]}}})");
+        }
+        if (body.contains("GetPlaylistByUin")) {
+            ++own_playlist_hits;
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"v_playlist":[{"dirId":201,"dirName":"我喜欢","songNum":1}]}}})");
+        }
+        if (body.contains("GetPlaylistFavInfo_v2")) {
+            return test::ok(R"({"code":0,"req_0":{"code":0,"data":{"total":0,"hasmore":0,"v_list":[]}}})");
+        }
+        return test::ok(R"({"code":0,"req_0":{"code":0,"data":{}}})");
+    });
+
+    Loop loop;
+    net::Http http;
+    qq::Qq provider(loop, http, server.url() + '/');
+    provider.session() = {{"musicid", "123"}, {"musickey", "key"}, {"encrypt_uin", "enc-me"}};
+    provider.client.refresh_session = [](bool) -> Task<Result<void>> {
+        co_return Result<void>{};
+    };
+
+    // Own encrypt_uin falls back to account() on failed profile header, whereas another user's fails directly.
+    auto own_prof = run(loop, provider.profile("enc-me"));
+    REQUIRE(own_prof);
+    CHECK(own_prof->name == "自己");
+    CHECK(account_hits == 1);
+
+    auto other_prof = run(loop, provider.profile("enc-other"));
+    CHECK_FALSE(other_prof);
+    CHECK(account_hits == 1);
+
+    // Own encrypt_uin and empty uid omit HostUin in people(); another user sends HostUin.
+    REQUIRE(run(loop, provider.people("enc-me", false, "")));
+    REQUIRE(run(loop, provider.people("", true, "")));
+    REQUIRE(run(loop, provider.people("enc-other", false, "")));
+    REQUIRE(people_bodies.size() == 3);
+    CHECK_FALSE(people_bodies[0].contains("HostUin"));
+    CHECK_FALSE(people_bodies[1].contains("HostUin"));
+    CHECK(people_bodies[2].contains(R"("HostUin":"enc-other")"));
+
+    // Own encrypt_uin routes user_playlists() to GetPlaylistByUin.
+    auto own_lists = run(loop, provider.user_playlists("enc-me"));
+    REQUIRE(own_lists);
+    CHECK(own_playlist_hits == 1);
+}

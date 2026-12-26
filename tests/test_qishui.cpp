@@ -845,3 +845,27 @@ TEST_CASE("Qishui discards empty-URI cover prefixes and falls back to track art 
     CHECK(detail->tracks[1].cover == "https://p3-luna.byteimg.com/img/ies-music/t2.jpg~tplv-x-resize:{size}:{size}.png");
     CHECK(detail->cover == detail->tracks[1].cover);
 }
+
+TEST_CASE("Qishui marks negative-status tracks unplayable and parses timed auxiliary lyrics") {
+    auto tracks = qishui::parse_search(parse_json(R"({"result_groups":[{"id":"tracks","has_more":false,"data":[
+        {"entity":{"track":{"id":"1","name":"Removed","status":-1,"label_info":{"only_vip_playable":true}}}},
+        {"entity":{"track":{"id":"2","name":"VipOnly","status":0,"label_info":{"only_vip_playable":true}}}},
+        {"entity":{"track":{"id":"3","name":"FreeSong","status":0}}}
+    ]}]})"),
+                                       SearchKind::tracks);
+    REQUIRE(tracks);
+    REQUIRE(tracks->batch.tracks.size() == 3);
+    CHECK(tracks->batch.tracks[0].entitlement == Entitlement::unplayable);
+    CHECK(tracks->batch.tracks[1].entitlement == Entitlement::vip);
+    CHECK(tracks->batch.tracks[2].entitlement == Entitlement::free);
+
+    auto lyrics = qishui::parse_lyrics("[1600,1080]夢<1600,500>な<2100,580>らば\n[2880,1000]どれほど", "lrc", "[1600,1080]若这一切\n[2880,1000]有多好",
+                                       "[1600,1080]yume naraba\n[2880,1000]dore hodo");
+    REQUIRE(lyrics.size() == 2);
+    CHECK(lyrics[0].text == "夢ならば");
+    CHECK(lyrics[0].translation == "若这一切");
+    CHECK(lyrics[0].romanization == "yume naraba");
+    CHECK(lyrics[1].text == "どれほど");
+    CHECK(lyrics[1].translation == "有多好");
+    CHECK(lyrics[1].romanization == "dore hodo");
+}

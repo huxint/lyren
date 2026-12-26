@@ -67,9 +67,12 @@ TEST_CASE("Bodian keeps large resource IDs and server page boundaries") {
         test::Server server([&](std::string_view request) {
             requests.emplace_back(request);
             if (request.contains("pn=1&rn=100")) {
-                return test::ok(R"({"code":200,"data":{"total":102,"list":[{"id":1,"name":"一"},{"id":2,"name":"二"}]}})");
+                return test::ok(R"({"code":200,"data":{"total":3,"list":[{"id":1,"name":"一"},{"id":2,"name":"二"}]}})");
             }
-            return test::ok(R"({"code":200,"data":{"total":102,"list":[{"id":3,"name":"三"}]}})");
+            if (request.contains("pn=2&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":3,"list":[{"id":3,"name":"三"}]}})");
+            }
+            return test::ok(R"({"code":200,"data":{"total":3,"list":[]}})");
         });
         Loop loop;
         net::Http http;
@@ -700,4 +703,88 @@ TEST_CASE("Bodian liked playlist falls back to img field and first non-empty tra
     REQUIRE(detail);
     REQUIRE(detail->tracks.size() == 2);
     CHECK(detail->cover == "https://img/track2.jpg");
+}
+
+TEST_CASE("Bodian multi-page tracks, charts, and collections follow server-capped page sizes") {
+    std::atomic<int> track_pages = 0, bang_pages = 0, coll_pages = 0, short_pages = 0;
+    test::Server server([&](std::string_view req) {
+        if (req.starts_with("GET /service/album/music/55?")) {
+            ++track_pages;
+            if (req.contains("pn=1&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":5,"resultList":[{"id":1,"name":"A"},{"id":2,"name":"B"}]}})");
+            }
+            if (req.contains("pn=2&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":5,"resultList":[{"id":3,"name":"C"},{"id":4,"name":"D"}]}})");
+            }
+            if (req.contains("pn=3&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":5,"resultList":[{"id":5,"name":"E"}]}})");
+            }
+            return test::ok(R"({"code":200,"data":{"total":5,"resultList":[]}})");
+        }
+        if (req.starts_with("GET /service/album/music/56?")) {
+            ++short_pages;
+            if (req.contains("pn=1&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":10,"resultList":[{"id":1,"name":"A"},{"id":2,"name":"B"}]}})");
+            }
+            return test::ok(R"({"code":200,"data":{"total":10,"resultList":[]}})");
+        }
+        if (req.starts_with("GET /service/bang/17/musics?")) {
+            ++bang_pages;
+            if (req.contains("pn=1&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"id":17,"name":"热歌榜","total":5,"musics":[{"id":11,"name":"A"},{"id":12,"name":"B"}]}})");
+            }
+            if (req.contains("pn=2&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":5,"musics":[{"id":13,"name":"C"},{"id":14,"name":"D"}]}})");
+            }
+            if (req.contains("pn=3&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":5,"musics":[{"id":15,"name":"E"}]}})");
+            }
+            return test::ok(R"({"code":200,"data":{"total":5,"musics":[]}})");
+        }
+        if (req.starts_with("GET /service/collect/4/list?")) {
+            ++coll_pages;
+            if (req.contains("pn=1&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":5,"playLists":[{"id":101,"name":"P1"},{"id":201,"sourceType":6,"name":"A1"}]}})");
+            }
+            if (req.contains("pn=2&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":5,"playLists":[{"id":102,"name":"P2"},{"id":202,"sourceType":6,"name":"A2"}]}})");
+            }
+            if (req.contains("pn=3&rn=100")) {
+                return test::ok(R"({"code":200,"data":{"total":5,"playLists":[{"id":103,"name":"P3"}]}})");
+            }
+            return test::ok(R"({"code":200,"data":{"total":5,"playLists":[]}})");
+        }
+        return test::ok(R"({"code":500,"msg":"unexpected"})");
+    });
+
+    Loop loop;
+    net::Http http;
+    bodian::Bodian provider(loop, http, server.url() + '/');
+    provider.session() = {{"uid", "42"}, {"token", "tok"}, {"devid", "dev"}};
+
+    auto album_tracks = run(loop, provider.tracks({.kind = CardKind::album, .source = Source::bodian, .id = "55"}));
+    REQUIRE(album_tracks);
+    CHECK(album_tracks->size() == 5);
+    CHECK(track_pages == 3);
+
+    auto short_album = run(loop, provider.tracks({.kind = CardKind::album, .source = Source::bodian, .id = "56"}));
+    REQUIRE(short_album);
+    CHECK(short_album->size() == 2);
+    CHECK(short_pages == 2);
+
+    auto chart = run(loop, provider.playlist({.kind = CardKind::playlist, .source = Source::bodian, .id = "top:17"}));
+    REQUIRE(chart);
+    CHECK(chart->tracks.size() == 5);
+    CHECK(chart->count == 5);
+    CHECK(bang_pages == 3);
+
+    auto saved_pl = run(loop, provider.collected_playlists());
+    REQUIRE(saved_pl);
+    CHECK(saved_pl->size() == 3);
+    CHECK(coll_pages == 3);
+
+    auto saved_alb = run(loop, provider.collected_albums());
+    REQUIRE(saved_alb);
+    CHECK(saved_alb->size() == 2);
+    CHECK(coll_pages == 6);
 }

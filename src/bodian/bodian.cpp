@@ -535,10 +535,21 @@ namespace lyren::bodian {
         template <glz::string_literal Key = "resultList">
         Task<Result<std::vector<Track>>> all_tracks(Client &client, std::string path, Query query = {}, bool sign = false) {
             std::vector<Track> out;
-            for (int offset = 0, page_n = 0; offset >= 0 && page_n < 100; ++page_n) {
-                auto page = co_await ok(co_await track_page<Key>(client, path, query, offset, 100, sign));
-                out.insert(out.end(), std::make_move_iterator(page.tracks.begin()), std::make_move_iterator(page.tracks.end()));
-                offset = page.next_offset;
+            int fetched = 0;
+            for (int pn = 1; pn <= 100; ++pn) {
+                auto q = query;
+                q.emplace_back("pn", std::to_string(pn));
+                q.emplace_back("rn", "100");
+                auto page = co_await ok(parse_page<Song, Key>(co_await client.call({.path = path, .query = std::move(q), .sign = sign})));
+                if (!page.items || page.items->empty()) {
+                    break;
+                }
+                fetched += static_cast<int>(page.items->size());
+                auto tracks = tracks_of(std::move(page.items));
+                out.insert(out.end(), std::make_move_iterator(tracks.begin()), std::make_move_iterator(tracks.end()));
+                if (fetched >= *page.total) {
+                    break;
+                }
             }
             co_return out;
         }
@@ -826,16 +837,19 @@ namespace lyren::bodian {
             if (!first.total || *first.total < 0 || (!first.musics && *first.total != 0)) {
                 co_return std::unexpected("Could not parse server response");
             }
-            PlaylistInfo info{.title = take(first.name),
-                              .cover = take(first.pic),
-                              .count = *first.total,
-                              .commentable = false,
-                              .collectable = false,
-                              .tracks = tracks_of(std::move(first.musics))};
-            for (int offset = !info.tracks.empty() && 100 < *first.total ? 100 : -1, page_n = 0; offset >= 0 && page_n < 100; ++page_n) {
-                auto page = co_await ok(co_await track_page<"musics">(client, path, {}, offset, 100));
-                info.tracks.insert(info.tracks.end(), std::make_move_iterator(page.tracks.begin()), std::make_move_iterator(page.tracks.end()));
-                offset = page.next_offset;
+            int fetched = first.musics ? static_cast<int>(first.musics->size()) : 0;
+            int total = *first.total;
+            PlaylistInfo info{
+                .title = take(first.name), .cover = take(first.pic), .count = total, .commentable = false, .collectable = false, .tracks = tracks_of(std::move(first.musics))};
+            for (int pn = 2; fetched > 0 && fetched < total && pn <= 100; ++pn) {
+                auto page = co_await ok(parse_page<Song, "musics">(co_await client.call({.path = path, .query = {{"pn", std::to_string(pn)}, {"rn", "100"}}})));
+                if (!page.items || page.items->empty()) {
+                    break;
+                }
+                fetched += static_cast<int>(page.items->size());
+                total = *page.total;
+                auto tracks = tracks_of(std::move(page.items));
+                info.tracks.insert(info.tracks.end(), std::make_move_iterator(tracks.begin()), std::make_move_iterator(tracks.end()));
             }
             if (info.cover.empty()) {
                 info.cover = std::string(first_track_cover(info.tracks));
@@ -1383,14 +1397,16 @@ namespace lyren::bodian {
 
     Task<Result<std::vector<Card>>> Bodian::collections(CardKind kind) {
         std::vector<Card> out;
-        for (int offset = 0, page_n = 0; offset >= 0 && page_n < 100; ++page_n) {
+        int fetched = 0;
+        for (int pn = 1; pn <= 100; ++pn) {
             auto page = co_await ok(parse_page<Collected, "playLists">(
                 co_await client.call({.path = "service/collect/4/list",
-                                      .query = {{"userId", client.get("uid")}, {"fromUid", client.get("uid")}, {"pn", std::to_string(offset / 100 + 1)}, {"rn", "100"}},
+                                      .query = {{"userId", client.get("uid")}, {"fromUid", client.get("uid")}, {"pn", std::to_string(pn)}, {"rn", "100"}},
                                       .sign = true})));
             if (!page.items || page.items->empty()) {
                 break;
             }
+            fetched += static_cast<int>(page.items->size());
             for (auto &item : *page.items) {
                 const bool album = item.sourceType == 6 || item.albumId != 0;
                 if ((kind == CardKind::album) != album) {
@@ -1416,7 +1432,9 @@ namespace lyren::bodian {
                                                  .isPrivate = item.isPrivate}));
                 }
             }
-            offset = 100 < *page.total - offset ? offset + 100 : -1;
+            if (fetched >= *page.total) {
+                break;
+            }
         }
         co_return out;
     }
@@ -1431,13 +1449,24 @@ namespace lyren::bodian {
 
     Task<Result<std::vector<Card>>> Bodian::followed_artists() {
         std::vector<Card> out;
-        for (int offset = 0, page_n = 0; offset >= 0 && page_n < 100; ++page_n) {
-            auto reply = co_await client.call({.path = "service/collect/7/list",
-                                               .query = {{"userId", client.get("uid")}, {"fromUid", client.get("uid")}, {"pn", std::to_string(offset / 100 + 1)}, {"rn", "100"}},
-                                               .sign = true});
-            auto page = co_await ok(card_page<Artist, "artistList">(reply, offset, 100, artist_card));
-            out.insert(out.end(), std::make_move_iterator(page.cards.begin()), std::make_move_iterator(page.cards.end()));
-            offset = page.next_offset;
+        int fetched = 0;
+        for (int pn = 1; pn <= 100; ++pn) {
+            auto page = co_await ok(parse_page<Artist, "artistList">(
+                co_await client.call({.path = "service/collect/7/list",
+                                      .query = {{"userId", client.get("uid")}, {"fromUid", client.get("uid")}, {"pn", std::to_string(pn)}, {"rn", "100"}},
+                                      .sign = true})));
+            if (!page.items || page.items->empty()) {
+                break;
+            }
+            fetched += static_cast<int>(page.items->size());
+            for (auto &item : *page.items) {
+                if (resource_id(item)) {
+                    out.push_back(artist_card(std::move(item)));
+                }
+            }
+            if (fetched >= *page.total) {
+                break;
+            }
         }
         co_return out;
     }
