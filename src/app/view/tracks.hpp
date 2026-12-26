@@ -24,6 +24,7 @@ namespace lyren {
         // Clears per-frame active-list tracking before the page draws.
         void begin_frame() {
             active_tracks_.reset();
+            active_source_size_ = 0;
         }
         // Header actions, scroll extents and rows all use the same ordering.
         TrackView prepare(ui::Id id, const std::vector<Track> &tracks, uint64_t version);
@@ -34,7 +35,7 @@ namespace lyren {
 
         // Keyboard navigation on the track list drawn this frame.
         bool has_list() const {
-            return active_tracks_ && browser_.route().serial == view_route_serial_ && !active_tracks_->empty();
+            return active_tracks_ && browser_.route().serial == view_route_serial_ && active_tracks_->source.size() == active_source_size_ && !active_tracks_->empty();
         }
         bool handle_key(ui::Ui &ui, const wl::KeyEvent &key);
         void select_all();
@@ -87,6 +88,7 @@ namespace lyren {
 
         int playing_selection_ = -1; // single-selected row that was active on the last frame
         std::optional<TrackView> active_tracks_;
+        size_t active_source_size_ = 0;
         ui::Id active_scroll_id_ = 0;
         float active_view_h_ = 0;
         float active_rows_top_rel_ = 0;

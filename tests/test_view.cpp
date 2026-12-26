@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -3026,7 +3027,7 @@ TEST_CASE("tray popup anchors cleanly around screen edges, controls playback, an
     gfx::select_driver(GpuChoice::integrated);
     Scene scene({.queue = {test::Service::song(0), test::Service::song(1)}, .current = 0});
     scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
-        co_return Stream{.url = "http://127.0.0.1:1/track.mp3"};
+        co_return Stream{.url = "", .level = "lossless"};
     };
     scene.draw();
     TrayMenu menu(scene.shell);
@@ -4651,4 +4652,310 @@ TEST_CASE("liked songs cover falls back past failed URLs, updates profile card, 
     scene.draw(1180, 760);
     scene.draw(1180, 760);
     CHECK(std::ranges::any_of(scene.painter.prims(), is_card_image));
+}
+
+TEST_CASE("player bar seek preview fades out safely after clearing queue and stage art stays finite at tiny height") {
+    gfx::select_driver(GpuChoice::integrated);
+    // 1. Hover progress bar so seek-preview is active, then clear queue while the preview bubble fades out.
+    Scene scene({.motion = 1.0, .queue = {test::Service::song(0)}, .current = 0});
+    scene.draw_dt(1180, 760, 0.02);
+
+    const ui::Rect strip{0, 760 - PlayerBar::height, 1180, PlayerBar::height};
+    const auto bar_l = PlayerBar::layout(strip);
+    const ui::Rect centre = ui::center(bar_l.centre, std::min(std::max(120.f, bar_l.centre.w - 16.f), 600.f), bar_l.centre.h);
+    const auto clock_st = scene.ui.theme().style(ui::type::micro, scene.ui.theme().faint(), text::tabular_nums);
+    const float clock_w = std::ceil(std::max(scene.painter.measure("3:20", clock_st), scene.painter.measure("0:00", clock_st))) + 2;
+    const ui::Rect rail = ui::Rect{centre.x + clock_w, bar_l.card.y + 46, centre.w - 2 * clock_w, 20}.inset(10, 0);
+    scene.point(rail.x + rail.w * 0.5f, rail.y + rail.h * 0.5f);
+    std::span<const ui::Painter::Run> hovered;
+    for (int i = 0; i < 8; ++i) {
+        hovered = scene.draw_dt(1180, 760, 0.03);
+    }
+    REQUIRE(drew(hovered, "1:40"));
+
+    scene.shell.playback.clear();
+    REQUIRE(scene.shell.playback.current() == nullptr);
+    for (int i = 0; i < 8; ++i) {
+        scene.draw_dt(1180, 760, 0.03);
+    }
+
+    // 2. Stage art at heights where large.cover.w == 72 (and smaller) must never divide 0/0 into NaN.
+    Scene stage_scene({.queue = {test::Service::song(0)}, .current = 0});
+    stage_scene.shell.stage.show(true);
+    for (float page_h : {272.f, 200.f}) {
+        const float win_h = page_h + Scene::titlebar + PlayerBar::height;
+        stage_scene.draw(1180, win_h);
+        stage_scene.draw(1180, win_h);
+        for (const auto &pr : stage_scene.painter.prims()) {
+            for (float v : pr.rect) {
+                CHECK(std::isfinite(v));
+            }
+            for (float v : pr.radii) {
+                CHECK(std::isfinite(v));
+            }
+        }
+        for (const auto &run : stage_scene.painter.runs()) {
+            CHECK(std::isfinite(run.box.x));
+            CHECK(std::isfinite(run.box.y));
+            CHECK(std::isfinite(run.box.w));
+            CHECK(std::isfinite(run.box.h));
+        }
+    }
+}
+
+TEST_CASE("radio Next in Dynamic Island and tray popup refreshes the track before drawing the heart button") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene;
+    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "", .level = "lossless"};
+    };
+    scene.draw();
+    const Track liked_song = test::Service::song(1);
+    const Track next_song = test::Service::song(0);
+    REQUIRE(scene.shell.library.liked(liked_song));
+    REQUIRE_FALSE(scene.shell.library.liked(next_song));
+
+    // Synchronously replace the radio queue on skip(1), invalidating pointers into the previous queue buffer.
+    scene.shell.playback.on_radio_skip = [&](SourceKey src) {
+        scene.shell.playback.play_radio(std::move(src), {next_song}, 0);
+    };
+
+    // 1. Dynamic Island.
+    scene.shell.desktop.set_island(true);
+    scene.shell.playback.play_radio(Source::netease, {liked_song}, 0);
+    const ui::Rect pill = scene.draw_desktop(1280, 720);
+    const ui::FrameInput hover{.x = pill.x + pill.w * 0.5f, .y = pill.y + pill.h * 0.5f, .inside = true};
+    scene.draw_desktop(1280, 720, hover, 0.5);
+    scene.draw_desktop(1280, 720, hover, 1.0);
+    REQUIRE(scene.find("heart-fill", true) != nullptr);
+    const auto *island_next = scene.find("skip-forward", true);
+    REQUIRE(island_next != nullptr);
+    {
+        const float nx = island_next->box.x + island_next->box.w * 0.5f;
+        const float ny = island_next->box.y + island_next->box.h * 0.5f;
+        ui::FrameInput click{.x = nx, .y = ny, .inside = true};
+        click.actions = {{.x = nx, .y = ny, .button = BTN_LEFT, .press = true}, {.x = nx, .y = ny, .button = BTN_LEFT, .press = false}};
+        scene.draw_desktop(1280, 720, std::move(click), 0.05);
+    }
+    REQUIRE(scene.shell.playback.current() != nullptr);
+    CHECK(scene.shell.playback.current()->id == next_song.id);
+    CHECK(scene.find("heart", true) != nullptr);
+    CHECK(scene.find("heart-fill", true) == nullptr);
+
+    // 2. TrayMenu.
+    scene.shell.playback.play_radio(Source::netease, {liked_song}, 0);
+    TrayMenu menu(scene.shell);
+    ui::Ui tray_ui;
+    double now = 1.0;
+    auto tray_frame = [&](ui::FrameInput in = {}) {
+        now += 1.0;
+        scene.painter.begin(1, 0, 0);
+        tray_ui.begin(scene.painter, scene.theme(), 1920, 1080, now, in);
+        const auto action = menu.draw(tray_ui, 1920, 1080);
+        tray_ui.end();
+        in.consumed();
+        return action;
+    };
+    menu.open(1860, 1060, true, now);
+    CHECK(tray_frame() == TrayMenu::Action::none);
+    REQUIRE(scene.find("heart-fill", true) != nullptr);
+    const auto *tray_next = scene.find("skip-forward-fill", true);
+    REQUIRE(tray_next != nullptr);
+    {
+        const float nx = tray_next->box.x + tray_next->box.w * 0.5f;
+        const float ny = tray_next->box.y + tray_next->box.h * 0.5f;
+        ui::FrameInput click{.x = nx, .y = ny, .inside = true};
+        click.actions = {{.x = nx, .y = ny, .button = BTN_LEFT, .press = true}, {.x = nx, .y = ny, .button = BTN_LEFT, .press = false}};
+        CHECK(tray_frame(std::move(click)) == TrayMenu::Action::none);
+    }
+    REQUIRE(scene.shell.playback.current() != nullptr);
+    CHECK(scene.shell.playback.current()->id == next_song.id);
+    CHECK(scene.find("heart", true) != nullptr);
+    CHECK(scene.find("heart-fill", true) == nullptr);
+}
+
+TEST_CASE("multi-section artist bio renders every section without underflow or out-of-bounds reads") {
+    gfx::select_driver(GpuChoice::integrated);
+    struct BioService : test::Service {
+        Task<Result<std::vector<std::pair<std::string, std::string>>>> artist_intro(std::string) override {
+            co_return std::vector<std::pair<std::string, std::string>>{
+                {"Early career", "First line of biography.\nSecond line of biography.\nThird line of biography."},
+                {"Discography", "Short closing note."},
+            };
+        }
+    } bio;
+    bio.capabilities.artist_intro = true;
+
+    Scene scene;
+    scene.shell.env.providers.add({.source = Source::subsonic, .instance = "bio", .provider = &bio});
+    scene.shell.browser.open(Card{.kind = CardKind::artist, .source = Source::subsonic, .instance = "bio", .id = "art-bio", .title = "Bio Artist"});
+    scene.draw();
+    const auto *about_tab = scene.find("About");
+    REQUIRE(about_tab != nullptr);
+    const auto runs = scene.click(*about_tab);
+    CHECK(drew(runs, "Early career"));
+    CHECK(drew(runs, "First line of biography."));
+    CHECK(drew(runs, "Third line of biography."));
+    CHECK(drew(runs, "Discography"));
+    CHECK(drew(runs, "Short closing note."));
+}
+
+TEST_CASE("settings font picker modal stays valid after leaving settings releases font cache") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.dark = true});
+    scene.shell.browser.open(Page::settings);
+    scene.draw(1180, 760);
+    for (int i = 0; i < 6; ++i) {
+        scene.wheel(760, 420, 140.f, 1180, 760, 0.05);
+    }
+    scene.draw(1180, 760);
+
+    const auto *numeric_lbl = scene.find("Numeric font");
+    REQUIRE(numeric_lbl != nullptr);
+    const auto pill = std::ranges::find_if(scene.painter.runs(), [&](const auto &run) {
+        return !run.icon && run.text == "Follow UI font" && std::abs(run.box.y - numeric_lbl->box.y) < 30.f;
+    });
+    REQUIRE(pill != scene.painter.runs().end());
+    scene.click(*pill, 1180, 760);
+    REQUIRE(scene.ui.modal_open());
+
+    // External navigation leaves Settings (calling settings.release_cache()) before Ui::end() draws the modal.
+    scene.shell.browser.open(Page::recommend);
+    scene.draw(1180, 760);
+    CHECK(scene.ui.modal_open());
+    // Filtering inside the still-open modal re-iterates its retained font snapshot without UAF.
+    scene.type("a", 1180, 760);
+    CHECK(scene.ui.modal_open());
+}
+
+TEST_CASE("unliking on sorted liked page with same-frame Ctrl+A does not read stale track indices out of bounds") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.queue = {test::Service::song(1)}, .current = 0});
+    scene.shell.library.toggle_like(test::Service::song(0));
+    scene.shell.browser.open(Page::liked);
+    scene.draw();
+    scene.draw();
+    REQUIRE(scene.shell.browser.route().list != nullptr);
+    const size_t initial_count = scene.shell.browser.route().list->tracks.size();
+    REQUIRE(initial_count >= 3);
+
+    // Sort by Title so Tracks::prepare() populates view_order_ (projected TrackView).
+    const auto *title_hdr = scene.find("Title");
+    REQUIRE(title_hdr != nullptr);
+    scene.click(*title_hdr);
+
+    // 1. Unlike via bottom player-bar heart (runs in Stage::art after Tracks::list) + Ctrl+A in the same frame.
+    const ui::Painter::Run *bar_heart = nullptr;
+    for (const auto &run : scene.painter.runs()) {
+        if (run.icon && run.text == "heart-fill" && run.box.y > 680.f) {
+            bar_heart = &run;
+            break;
+        }
+    }
+    REQUIRE(bar_heart != nullptr);
+    {
+        const float hx = bar_heart->box.x + bar_heart->box.w * 0.5f;
+        const float hy = bar_heart->box.y + bar_heart->box.h * 0.5f;
+        ui::FrameInput in{.x = hx, .y = hy, .inside = true, .mods = wl::mod_ctrl};
+        in.actions = {{.x = hx, .y = hy, .button = BTN_LEFT, .press = true}, {.x = hx, .y = hy, .button = BTN_LEFT, .press = false}};
+        in.keys = {{.keysym = XKB_KEY_a, .mods = wl::mod_ctrl, .pressed = true}};
+        scene.step(1180, 760, std::move(in), 1.0);
+    }
+    CHECK(scene.shell.browser.route().list->tracks.size() == initial_count - 1);
+    scene.draw();
+
+    // 2. Unlike via a row heart + Ctrl+A in the same frame.
+    const ui::Painter::Run *row_heart = nullptr;
+    for (const auto &run : scene.painter.runs()) {
+        if (run.icon && run.text == "heart-fill" && run.box.x > 800.f && run.box.y > 220.f && run.box.y < 640.f) {
+            row_heart = &run;
+            break;
+        }
+    }
+    REQUIRE(row_heart != nullptr);
+    {
+        const float hx = row_heart->box.x + row_heart->box.w * 0.5f;
+        const float hy = row_heart->box.y + row_heart->box.h * 0.5f;
+        ui::FrameInput in{.x = hx, .y = hy, .inside = true, .mods = wl::mod_ctrl};
+        in.actions = {{.x = hx, .y = hy, .button = BTN_LEFT, .press = true}, {.x = hx, .y = hy, .button = BTN_LEFT, .press = false}};
+        in.keys = {{.keysym = XKB_KEY_a, .mods = wl::mod_ctrl, .pressed = true}};
+        scene.step(1180, 760, std::move(in), 1.0);
+    }
+    CHECK(scene.shell.browser.route().list->tracks.size() == initial_count - 2);
+
+    // On the next frame, Ctrl+A cleanly selects all remaining tracks.
+    scene.draw();
+    scene.key(XKB_KEY_a, wl::mod_ctrl);
+    CHECK(scene.shell.browser.selection().chosen.size() == initial_count - 2);
+}
+
+TEST_CASE("subsonic own profile overview preserves server instance for playlists shelf") {
+    gfx::select_driver(GpuChoice::integrated);
+    test::Service server;
+    Scene scene;
+    const SourceKey sk{Source::subsonic, "work"};
+    scene.shell.env.providers.add({.source = Source::subsonic, .instance = "work", .provider = &server});
+    spawn(scene.shell.library.load(sk));
+    REQUIRE(scene.shell.browser.open_own_profile(sk));
+    scene.draw();
+    const auto overview = scene.draw();
+    CHECK(drew(overview, "Mixtape 1"));
+}
+
+TEST_CASE("playlist editor preserves unknown privacy on rename and retains in-flight privacy toggle") {
+    gfx::select_driver(GpuChoice::integrated);
+    struct PrivacyService : test::Service {
+        std::vector<std::pair<std::string, PlaylistUpdate>> updates;
+        Task<Result<void>> update_playlist(std::string id, PlaylistUpdate update) override {
+            updates.emplace_back(std::move(id), std::move(update));
+            co_return Result<void>{};
+        }
+    } server;
+    server.capabilities.playlist_privacy_edit = true;
+
+    Scene scene;
+    const SourceKey sk{Source::subsonic, "priv"};
+    scene.shell.env.providers.add({.source = Source::subsonic, .instance = "priv", .provider = &server});
+    spawn(scene.shell.library.load(sk));
+    scene.draw();
+
+    // 1. Metadata fails (initial_hidden unknown): renaming must not silently send update.hidden = false.
+    server.on_playlist = [](Card) -> Task<Result<PlaylistInfo>> {
+        co_return std::unexpected("offline");
+    };
+    scene.shell.dialogs.edit_playlist(scene.ui, Card{.source = Source::subsonic, .instance = "priv", .id = "pl-1", .title = "Secret Mix", .owned = true});
+    scene.draw();
+    scene.type("New ");
+    const auto *save = scene.find("Save changes");
+    REQUIRE(save != nullptr);
+    scene.click(*save);
+    REQUIRE(server.updates.size() == 1);
+    CHECK(server.updates[0].first == "pl-1");
+    CHECK(server.updates[0].second.name == "New Secret Mix");
+    CHECK_FALSE(server.updates[0].second.hidden.has_value());
+
+    // 2. User toggles Private while load_playlist_meta is in flight: late response must not overwrite it.
+    test::Gate meta_gate;
+    server.on_playlist = [&](Card) -> Task<Result<PlaylistInfo>> {
+        co_await meta_gate;
+        co_return PlaylistInfo{.hidden = false};
+    };
+    scene.shell.dialogs.edit_playlist(scene.ui, Card{.source = Source::subsonic, .instance = "priv", .id = "pl-2", .title = "Mix", .owned = true});
+    scene.draw();
+    REQUIRE(meta_gate.waiting());
+    const auto *priv_lbl = scene.find("Private playlist");
+    const auto *priv_sub = scene.find("Only you can see it");
+    REQUIRE(priv_lbl != nullptr);
+    REQUIRE(priv_sub != nullptr);
+    const float toggle_x = 1180.f * 0.5f + 420.f * 0.5f - 28.f - 20.f;
+    const float toggle_y = (priv_lbl->box.y + priv_sub->box.bottom()) * 0.5f;
+    scene.click(toggle_x, toggle_y);
+    meta_gate.release();
+    scene.draw();
+    save = scene.find("Save changes");
+    REQUIRE(save != nullptr);
+    scene.click(*save);
+    REQUIRE(server.updates.size() == 2);
+    CHECK(server.updates[1].first == "pl-2");
+    CHECK(server.updates[1].second.hidden == true);
 }

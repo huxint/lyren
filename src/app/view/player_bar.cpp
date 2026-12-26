@@ -480,7 +480,8 @@ namespace lyren {
             chorus_buf = small_trf<32>("Chorus {}", std::string_view(raw_time));
         }
         const std::string_view time_label = in_chorus ? std::string_view(chorus_buf) : std::string_view(raw_time);
-        const LyricLine *line = playback_.line_at(*playback_.current(), at);
+        const Track *cur = playback_.current();
+        const LyricLine *line = cur ? playback_.line_at(*cur, at) : nullptr;
         const std::string_view words = line ? std::string_view(line->text) : std::string_view{};
         const auto time_style = t.style(type::caption, in_chorus ? t.accent : t.text_dim, (in_chorus ? text::medium : 0) | text::tabular_nums);
         const auto words_style = t.style(type::label, t.text, text::medium);

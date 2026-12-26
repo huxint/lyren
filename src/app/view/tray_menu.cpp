@@ -164,6 +164,7 @@ namespace lyren {
                     playback_.skip(1);
                 }
             }
+            track = playback_.current();
             if (track) {
                 heart(ui, ui.id("tray-like"), {card.right() - pad - 30.f, mid_y - 15.f, 30.f, 30.f}, *track, 16);
             }

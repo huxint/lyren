@@ -55,7 +55,9 @@ namespace lyren::pages_detail {
         for (size_t i = 0; i < sections.size(); ++i) {
             const auto &[head, text] = sections[i];
             const size_t start = wrapped.size();
-            p.wrap_lines_into(wrapped, text, body.size, w);
+            for (auto part : std::views::split(text, '\n')) {
+                p.wrap_into(wrapped, std::string_view(part.begin(), part.end()), body.size, w);
+            }
             ends.push_back(wrapped.size());
             content += (head.empty() ? 0 : head_h) + static_cast<float>(wrapped.size() - start) * lh;
             content += i + 1 < sections.size() ? gap : tail;

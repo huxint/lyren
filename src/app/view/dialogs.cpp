@@ -60,6 +60,7 @@ namespace lyren {
         std::string initial_about;
         std::optional<bool> initial_hidden;
         bool hidden = false;
+        bool hidden_dirty = false;
         bool make_public = false;
         bool about_known = false;
         bool loading_meta = false;
@@ -110,7 +111,9 @@ namespace lyren {
                 }
                 if (res->hidden.has_value() && !st->initial_hidden.has_value()) {
                     st->initial_hidden = res->hidden;
-                    st->hidden = *res->hidden;
+                    if (!st->hidden_dirty) {
+                        st->hidden = *res->hidden;
+                    }
                 }
             }
             env_.redraw();
@@ -166,7 +169,9 @@ namespace lyren {
             } else {
                 ui.label({r.x, y + 6, r.w - 60, 20}, lyren::tr("Private playlist"), t.style(type::body, t.text));
                 ui.label({r.x, y + 28, r.w - 60, 18}, lyren::tr("Only you can see it"), t.style(type::caption, t.text_dim));
-                ui.toggle(ui.id("playlist-hidden"), {r.right() - 40, y + 15, 40, 22}, state->hidden);
+                if (ui.toggle(ui.id("playlist-hidden"), {r.right() - 40, y + 15, 40, 22}, state->hidden)) {
+                    state->hidden_dirty = true;
+                }
             }
         }
         const auto name = trim(state->name);
@@ -197,7 +202,7 @@ namespace lyren {
             if (with_about && state->about_known && state->about != state->initial_about) {
                 update.about = state->about;
             }
-            if (!create && caps.playlist_privacy_edit && (!state->initial_hidden.has_value() || state->hidden != *state->initial_hidden)) {
+            if (!create && caps.playlist_privacy_edit && (state->initial_hidden ? state->hidden != *state->initial_hidden : state->hidden_dirty)) {
                 update.hidden = state->hidden;
             } else if (ncm_make_public && state->make_public) {
                 update.hidden = false;

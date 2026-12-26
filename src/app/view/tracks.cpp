@@ -598,6 +598,7 @@ namespace lyren {
         ui::cut_top(r, 4);
 
         active_tracks_.emplace(shown);
+        active_source_size_ = tracks.size();
         active_scroll_id_ = scroll_target_id;
         active_view_h_ = host ? host->viewport.h : r.h;
         active_rows_top_rel_ = host ? (host->list_top_rel + 42.f) : 0.f;
@@ -729,6 +730,7 @@ namespace lyren {
         }
         if (toggled_like) {
             library_.toggle_like(std::move(*toggled_like));
+            active_tracks_.reset();
         }
         if (deferred_nav) {
             deferred_nav();

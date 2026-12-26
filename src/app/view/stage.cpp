@@ -44,7 +44,7 @@ namespace lyren {
             ui::cut_left(body, 48);
             const float base = std::lerp(380.f, 440.f, std::clamp((body.h - 700.f) / 160.f, 0.f, 1.f));
             const float max_side = std::lerp(base, 500.f, fs_k);
-            const float side = std::floor(std::min({left.w - 24, left.h - 136, max_side}));
+            const float side = std::max(72.f, std::floor(std::min({left.w - 24, left.h - 136, max_side})));
             // Keep a quiet right gutter for the seek timestamp on hover so long lyric lines never collide with it.
             const float lyrics_w = std::min(std::max(body.w - 48, 200.f), std::lerp(620.f, 860.f, fs_k));
             return {{left.x + (left.w - side) / 2, left.y + (left.h - side - 112) / 2, side, side}, {body.x, body.y, lyrics_w, body.h}};
@@ -332,7 +332,8 @@ namespace lyren {
         const float resting = 0.97f + 0.03f * presence;
         large.cover = ui::center(large.cover, large.cover.w * resting, large.cover.h * resting);
         const Rect staged = mix(stacked.cover, large.cover, wide);
-        const float under = smooth01((staged.w - stacked.cover.w) / (std::min(160.f, large.cover.w) - stacked.cover.w));
+        const float span = std::min(160.f, large.cover.w) - stacked.cover.w;
+        const float under = span > 0.5f ? smooth01((staged.w - stacked.cover.w) / span) : 0.f;
         const auto &player = playback_.player();
         const auto &stream_spec = playback_.stream_spec();
         const bool has_audio_info = !player.codec().empty() || !stream_spec.format.empty() || !playback_.level().empty() || playback_.fallback_source().has_value();

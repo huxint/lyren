@@ -325,7 +325,7 @@ namespace lyren {
                 font_scan_thread_.join();
                 system_fonts_ = std::move(scanned_fonts_);
             } else {
-                system_fonts_ = text::list_system_fonts();
+                system_fonts_ = std::make_shared<const std::vector<text::FontInfo>>(text::list_system_fonts());
             }
         }
         auto matches_tag = [](const text::FontInfo &f, std::string_view tag) {
@@ -352,7 +352,7 @@ namespace lyren {
         };
         const float init_w = ui.width >= 720 ? std::min(680.f, ui.width - 40) : std::min(460.f, ui.width - 40);
         const float init_h = std::min(536.f, ui.height - 64);
-        ui.open_modal(init_w, init_h, [this, &spec, matches_tag, st = State{.draft = initial, .filter = init_filter}](ui::Ui &u, Rect r) mutable {
+        ui.open_modal(init_w, init_h, [this, &spec, matches_tag, fonts = system_fonts_, st = State{.draft = initial, .filter = init_filter}](ui::Ui &u, Rect r) mutable {
             auto &p = u.painter();
             const auto &t = u.theme();
             const std::string &current = env_.config.theme.fonts.*(spec.member);
@@ -446,7 +446,7 @@ namespace lyren {
                     st.matches.push_back(nullptr); // use the default family
                 }
                 const auto match = matches_query(q);
-                for (const auto &f : *system_fonts_) {
+                for (const auto &f : *fonts) {
                     if (match(f.family) && matches_tag(f, tag)) {
                         st.matches.push_back(&f);
                     }
@@ -621,7 +621,7 @@ namespace lyren {
             // Resolve which font to showcase in the live specimen card: keyboard > hovered > staged draft.
             const text::FontInfo *draft_info = nullptr;
             if (!st.draft.empty()) {
-                if (auto it = std::ranges::find(*system_fonts_, st.draft, &text::FontInfo::family); it != system_fonts_->end()) {
+                if (auto it = std::ranges::find(*fonts, st.draft, &text::FontInfo::family); it != fonts->end()) {
                     draft_info = &*it;
                 }
             }
@@ -983,7 +983,7 @@ namespace lyren {
             } else if (!font_scan_started_) {
                 font_scan_started_ = true;
                 font_scan_thread_ = std::jthread([this] {
-                    scanned_fonts_ = text::list_system_fonts();
+                    scanned_fonts_ = std::make_shared<const std::vector<text::FontInfo>>(text::list_system_fonts());
                     font_scan_ready_.store(true, std::memory_order_release);
                 });
             }

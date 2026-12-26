@@ -993,7 +993,7 @@ namespace lyren {
 
         // 4. Playlists preview (owned first, then saved; bounded to one row so we never copy the whole library).
         if (caps.library) {
-            ensure_own_playlists(card.source);
+            ensure_own_playlists({card.source, card.instance});
             const auto limit = std::min<size_t>(static_cast<size_t>(CardGrid::columns(col_w, CardGrid::min_w)), 8);
             const auto preview = std::span<const Card>(own_preview_).first(std::min(own_preview_.size(), limit));
             const size_t total_lists = lib.playlists.empty() ? preview.size() : lib.playlists.size();

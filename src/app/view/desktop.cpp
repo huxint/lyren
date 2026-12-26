@@ -503,7 +503,7 @@ namespace lyren {
                 detail({card.right() - pad - p.measure(total, times), py + 11, 38, 0}, total, times);
 
                 // Controls: floating switch and optional like on the left, transport in the middle, hide on the right.
-                const bool can_like = track && provider(*track).capabilities.likes;
+                bool can_like = track && provider(*track).capabilities.likes;
                 const float transport = center + (can_like ? std::max(0.f, 152.f - open_w / 2) : 0.f);
                 if (button("island-previous", {transport - 64, cy - 16, 32, 32}, "skip-back")) {
                     playback_.skip(-1);
@@ -514,6 +514,8 @@ namespace lyren {
                 if (button("island-next", {transport + 32, cy - 16, 32, 32}, "skip-forward")) {
                     playback_.skip(1);
                 }
+                track = playback_.current();
+                can_like = track && provider(*track).capabilities.likes;
                 if (can_like) {
                     const bool liked = library_.liked(*track);
                     const Rect hr = unfold({card.x + pad + 34, cy - 16, 32, 32});

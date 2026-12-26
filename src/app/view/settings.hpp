@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <atomic>
+#include <memory>
 #include <optional>
 #include <string>
 #include <thread>
@@ -53,8 +54,8 @@ namespace lyren {
         std::optional<audio::EqSettings> eq_draft_;
         int eq_drag_band_ = -1;
         int eq_reset_band_ = -1;
-        std::optional<std::vector<text::FontInfo>> system_fonts_;
-        std::optional<std::vector<text::FontInfo>> scanned_fonts_;
+        std::shared_ptr<const std::vector<text::FontInfo>> system_fonts_;
+        std::shared_ptr<const std::vector<text::FontInfo>> scanned_fonts_;
         std::atomic<bool> font_scan_ready_{false};
         bool font_scan_started_ = false;
         std::jthread font_scan_thread_;
