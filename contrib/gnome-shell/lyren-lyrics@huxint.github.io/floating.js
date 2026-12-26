@@ -70,6 +70,7 @@ export class FloatingOverlay {
         this._visible = false;
         this._hovered = false;
         this._dragging = false;
+        this._dragMoved = false;
         this._dragStartX = 0;
         this._dragStartY = 0;
         this._dragOriginX = 0;
@@ -281,6 +282,7 @@ export class FloatingOverlay {
         }
         const [sx, sy] = event.get_coords();
         this._dragging = true;
+        this._dragMoved = false;
         this._dragStartX = sx;
         this._dragStartY = sy;
         this._dragOriginX = this._root.x;
@@ -298,13 +300,19 @@ export class FloatingOverlay {
             const monitor = monitorAtPoint(sx, sy);
             const pos = clampFloatingPosition(rawX, rawY, this._root.width, this._root.height, monitor, true, getScaleFactor());
             this._root.set_position(pos.x, pos.y);
-            this._savedX = pos.x;
-            this._savedY = pos.y;
+            this._dragMoved = true;
             return Clutter.EVENT_STOP;
         }
         if (type === Clutter.EventType.BUTTON_RELEASE && event.get_button() === Clutter.BUTTON_PRIMARY) {
+            const moved = this._dragMoved;
+            if (moved) {
+                this._savedX = this._root.x;
+                this._savedY = this._root.y;
+            }
             this._endDrag();
-            this._persistLayout();
+            if (moved) {
+                this._persistLayout();
+            }
             return Clutter.EVENT_STOP;
         }
         if (type === Clutter.EventType.KEY_PRESS && event.get_key_symbol() === Clutter.KEY_Escape) {
@@ -317,6 +325,7 @@ export class FloatingOverlay {
 
     _endDrag() {
         this._dragging = false;
+        this._dragMoved = false;
         if (this._stageCaptureId) {
             global.stage.disconnect(this._stageCaptureId);
             this._stageCaptureId = 0;
@@ -337,8 +346,10 @@ export class FloatingOverlay {
             return;
         }
         const scale = getScaleFactor();
-        const monitor = this._savedX !== null && this._savedY !== null
-            ? monitorAtPoint(this._savedX + Math.round(32 * scale), this._savedY + Math.round(32 * scale))
+        const anchorX = this._dragging ? this._root.x : this._savedX;
+        const anchorY = this._dragging ? this._root.y : this._savedY;
+        const monitor = anchorX !== null && anchorY !== null
+            ? monitorAtPoint(anchorX + Math.round(32 * scale), anchorY + Math.round(32 * scale))
             : primary;
         const st = this._state.style;
         const size = Math.max(16, Math.min(72, st.fontSize || 30)) * scale;
@@ -360,9 +371,9 @@ export class FloatingOverlay {
 
         const defaultX = monitor.x + Math.round((monitor.width - width) / 2);
         const defaultY = monitor.y + monitor.height - height - Math.round(56 * scale);
-        const rawX = this._savedX !== null ? this._savedX : defaultX;
-        const rawY = this._savedY !== null ? this._savedY : defaultY;
-        const pos = clampFloatingPosition(rawX, rawY, width, height, monitor, false, scale);
+        const rawX = anchorX !== null ? anchorX : defaultX;
+        const rawY = anchorY !== null ? anchorY : defaultY;
+        const pos = clampFloatingPosition(rawX, rawY, width, height, monitor, this._dragging, scale);
         this._root.set_position(pos.x, pos.y);
         this._positionToolbar();
     }
