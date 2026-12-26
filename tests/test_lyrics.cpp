@@ -208,3 +208,37 @@ TEST_CASE("romanization tracks parse across NetEase LRC/YRC, QQ QRC, and Kugou K
         CHECK(fallback_word[0].romanization == "ya kou");
     }
 }
+
+TEST_CASE("JSON credits and commas do not drop LRC translations, romanizations, or LRC fallback") {
+    SUBCASE("LRC translation and romanization with JSON credits and commas stay attached") {
+        const auto lines = parse_lyrics("[00:10.00]Hello, world\n[00:15.00]Second line\n", "{\"t\":0,\"c\":[{\"tx\":\"翻译: Alice\"}]}\n[00:10.00]你好, 世界\n[00:15.00]第二行\n",
+                                        "", "{\"t\":0,\"c\":[{\"tx\":\"罗马音: Bob\"}]}\n[00:10.00]he lo, wo ru do\n[00:15.00]se kon do\n");
+        REQUIRE(lines.size() == 2);
+        CHECK(lines[0].translation == "你好, 世界");
+        CHECK(lines[0].romanization == "he lo, wo ru do");
+        CHECK(lines[1].translation == "第二行");
+        CHECK(lines[1].romanization == "se kon do");
+    }
+
+    SUBCASE("credit-only YRC falls back to timed LRC") {
+        const auto lines = parse_lyrics("[00:10.00]Real lyric line\n", "[00:10.00]真实歌词\n", "{\"t\":0,\"c\":[{\"tx\":\"作词: Alice\"}]}\n");
+        REQUIRE(lines.size() == 1);
+        CHECK(lines[0].time == doctest::Approx(10.0));
+        CHECK(lines[0].text == "Real lyric line");
+        CHECK(lines[0].translation == "真实歌词");
+    }
+
+    SUBCASE("comma-timed secondary lyrics with leading JSON credits still parse as YRC") {
+        const auto lines = parse_lyrics("", "{\"t\":0,\"c\":[{\"tx\":\"翻译: Alice\"}]}\n[10000,2000]你好世界\n", "[10000,2000](10000,1000,0)Hello (11000,1000,0)world\n");
+        REQUIRE(lines.size() == 1);
+        CHECK(lines[0].text == "Hello world");
+        CHECK(lines[0].translation == "你好世界");
+    }
+
+    SUBCASE("QRC metadata commas fall back cleanly to plain LRC") {
+        const auto lines = parse_qrc("[ti:Song, Part 1]\n[00:10.00]Plain LRC, with comma\n");
+        REQUIRE(lines.size() == 1);
+        CHECK(lines[0].time == doctest::Approx(10.0));
+        CHECK(lines[0].text == "Plain LRC, with comma");
+    }
+}

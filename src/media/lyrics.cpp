@@ -249,6 +249,7 @@ namespace lyren {
         std::vector<LyricLine> parse_yrc(std::string_view text) {
             std::vector<LyricLine> out;
             int32_t offset = 0;
+            bool has_timed = false;
             while (!text.empty()) {
                 std::string_view line = next_line(text);
                 if (line.starts_with('{')) {
@@ -265,7 +266,11 @@ namespace lyren {
                 }
                 if (auto parsed = parse_prefix_timed_line(line, head->first, 0, '(', ')')) {
                     out.push_back(std::move(*parsed));
+                    has_timed = true;
                 }
+            }
+            if (!has_timed) {
+                return {};
             }
             sort_lines(out);
             apply_offset(out, offset);
@@ -351,8 +356,13 @@ namespace lyren {
         }
 
         bool looks_comma_timed(std::string_view text) {
-            const auto comma = text.find(',');
-            return comma != text.npos && comma > 1 && text.find('[') < comma;
+            while (!text.empty()) {
+                std::string_view line = next_line(text);
+                if (timing(line, '[', ']')) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         std::vector<LyricLine> parse_qq_text(std::string_view text) {
