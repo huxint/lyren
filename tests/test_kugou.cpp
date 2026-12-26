@@ -1330,3 +1330,167 @@ TEST_CASE("KuGou Concept Edition uses appid 3116, detects Concept VIP, and falls
     CHECK(provider.client.get("dfid").empty());
     CHECK(provider.client.get("mid") == "mid123");
 }
+
+TEST_CASE("KuGou account playlists sort globally by server position across pages, preserve public order, and resolve quality hashes on reorder") {
+    constexpr std::string_view hash_old = "11111111111111111111111111111111";
+    constexpr std::string_view hash_mid = "22222222222222222222222222222222";
+    constexpr std::string_view hash_new = "33333333333333333333333333333333";
+    constexpr std::string_view hash_q320 = "44444444444444444444444444444444";
+    constexpr std::string_view hash_tie_old = "55555555555555555555555555555555";
+    constexpr std::string_view hash_tie_new = "66666666666666666666666666666666";
+    constexpr std::string_view hash_missing = "77777777777777777777777777777777";
+
+    std::string heartbeat_body;
+    int sort_calls = 0, meta_q320_calls = 0;
+
+    test::Server server([&](std::string_view req) {
+        const auto body = req.substr(req.find("\r\n\r\n") + 4);
+        if (req.starts_with("POST /v7/get_all_list?")) {
+            return test::ok(R"({"status":1,"error_code":0,"data":{"total":2,"total_ver":5,"info":[
+                {"listid":7,"name":"我喜欢","type":0,"source":1,"is_def":2,"pic":"","list_create_userid":"42","count":301},
+                {"listid":99,"name":"收藏歌单","type":1,"source":1,"is_collect":1,"list_create_userid":"88","list_create_gid":"collection_3_88_1_0","count":2}
+            ]}})");
+        }
+        if (req.starts_with("POST /v4/get_list_all_file_v3?")) {
+            auto parsed = kugou::parse_json(body);
+            const auto listid = parsed ? json::text(*parsed, "listid") : std::string{};
+            const int page = parsed ? json::count(json::field(*parsed, "page")) : 1;
+            if (listid == "7") {
+                if (page == 1) {
+                    std::string rows;
+                    rows.reserve(16000);
+                    for (int i = 0; i < 300; ++i) {
+                        if (i > 0) {
+                            rows += ',';
+                        }
+                        rows += std::format(R"({{"hash":"{}","fileid":{},"sort":{}}})", i == 0 ? hash_old : hash_mid, i + 1, 300 - i);
+                    }
+                    return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":301,"list_ver":42,"info":[{}]}}}})", rows));
+                }
+                return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":301,"list_ver":42,"info":[
+                    {{"hash":"{}","fileid":301,"sort":0,"mixsongid":9001,"singerinfo":[{{"id":55,"name":"Top Singer"}}]}}
+                ]}}}})",
+                                            hash_new));
+            }
+            if (listid == "8") {
+                return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":4,"list_ver":9,"info":[
+                    {{"hash":"{}","fileid":10}},
+                    {{"hash":"{}","fileid":11,"sort":1,"mixsongid":0}},
+                    {{"hash":"{}","fileid":12,"sort":0}},
+                    {{"hash":"{}","fileid":13,"sort":0}}
+                ]}}}})",
+                                            hash_missing, hash_mid, hash_tie_old, hash_tie_new));
+            }
+            if (listid == "10") {
+                return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":2,"list_ver":12,"info":[
+                    {{"hash":"{}","fileid":401,"sort":1}},
+                    {{"hash":"{}","fileid":402,"sort":0}}
+                ]}}}})",
+                                            hash_q320, hash_old));
+            }
+            if (listid == "11") {
+                return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":1,"list_ver":13,"info":[
+                    {{"hash":"{}","id":99,"sort":0}}
+                ]}}}})",
+                                            hash_q320));
+            }
+        }
+        if (req.starts_with("GET /v2/get_other_list_file?")) {
+            return test::ok(std::format(R"({{"status":1,"errcode":0,"data":{{"count":2,"info":[
+                {{"hash":"{}","fileid":31,"sort":0}},
+                {{"hash":"{}","fileid":30,"sort":1}}
+            ]}}}})",
+                                        hash_new, hash_old));
+        }
+        if (req.starts_with("GET /pubsongs/v2/get_other_list_file_nofilt?")) {
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"count":2,"songs":[
+                {{"hash":"{}","fileid":31,"sort":0}},
+                {{"hash":"{}","fileid":30,"sort":1}}
+            ]}}}})",
+                                        hash_new, hash_old));
+        }
+        if (req.starts_with("POST /v3/album_audio/audio")) {
+            if (body.contains(hash_q320)) {
+                ++meta_q320_calls;
+            }
+            return test::ok(std::format(R"({{"error_code":0,"data":[
+                [{{"songname":"Old","author_name":"Old Artist","album_info":{{"sizable_cover":"http://img/old.jpg"}},"audio_info":{{"hash":"{}","audio_id":"1","timelength":180000}}}}],
+                [{{"songname":"Mid","author_name":"Mid Artist","base":{{"album_audio_id":5555}},"album_info":{{"sizable_cover":"http://img/mid.jpg"}},"audio_info":{{"hash":"{}","audio_id":"2","timelength":180000}}}}],
+                [{{"songname":"New","author_name":"Fallback","base":{{"album_audio_id":9001}},"album_info":{{"sizable_cover":"http://img/new.jpg"}},"audio_info":{{"hash":"{}","hash_320":"{}","audio_id":"3","timelength":180000}}}}],
+                [{{"songname":"TieOld","author_name":"A","audio_info":{{"hash":"{}","audio_id":"5","timelength":180000}}}}],
+                [{{"songname":"TieNew","author_name":"B","audio_info":{{"hash":"{}","audio_id":"6","timelength":180000}}}}],
+                [{{"songname":"NoSort","author_name":"C","audio_info":{{"hash":"{}","audio_id":"7","timelength":180000}}}}]
+            ]}})",
+                                        hash_old, hash_mid, hash_new, hash_q320, hash_tie_old, hash_tie_new, hash_missing));
+        }
+        if (req.starts_with("POST /recommend?")) {
+            heartbeat_body = std::string(body);
+            return test::ok(std::format(R"({{"status":1,"error_code":0,"data":{{"song_list":[{{"hash":"{}"}}]}}}})", hash_new));
+        }
+        if (req.starts_with("POST /v1/modify_song_sort?")) {
+            ++sort_calls;
+            return test::ok(R"({"status":1,"error_code":0})");
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.session() = {{"userid", "42"}, {"token", "tok"}, {"mid", "mid123"}, {"dfid", "df123"}};
+
+    // Multi-page account playlist sorts globally across pages, preserves overlays, and falls back to top track cover.
+    auto liked = test::run(loop, provider.playlist({.source = Source::kugou, .id = "account:7", .owned = true}));
+    REQUIRE_MESSAGE(liked.has_value(), (liked ? std::string{} : liked.error()));
+    REQUIRE(liked->tracks.size() == 301);
+    CHECK(liked->tracks.front().id == hash_new);
+    CHECK(liked->tracks.front().media == "9001");
+    CHECK(liked->tracks.front().artist == "Top Singer");
+    CHECK(liked->tracks.front().artist_id == "55");
+    CHECK(liked->tracks.back().id == hash_old);
+    CHECK(liked->cover == "http://img/new.jpg");
+
+    // Heartbeat samples the 30 newest/top liked songs, not the 30 oldest.
+    auto hb = test::run(loop, provider.heartbeat(std::string(hash_new), "account:7"));
+    REQUIRE(hb);
+    auto hb_json = kugou::parse_json(heartbeat_body);
+    REQUIRE(hb_json);
+    const auto cp = json::array(json::field(*hb_json, "client_playlist"));
+    REQUIRE(cp.size() == 30);
+    CHECK(json::text(cp.front(), "hash") == "33333333333333333333333333333333");
+    CHECK(std::ranges::none_of(cp, [](const json::Value &v) {
+        return json::text(v, "hash") == "11111111111111111111111111111111";
+    }));
+
+    // Ties on equal `sort` break newest-first by `fileid`, rows missing `sort` sink, and mixsongid=0 preserves metadata media.
+    auto tied = test::run(loop, provider.tracks({.source = Source::kugou, .id = "account:8", .owned = true}));
+    REQUIRE(tied);
+    REQUIRE(tied->size() == 4);
+    CHECK((*tied)[0].id == hash_tie_new);
+    CHECK((*tied)[1].id == hash_tie_old);
+    CHECK((*tied)[2].id == hash_mid);
+    CHECK((*tied)[2].media == "5555");
+    CHECK((*tied)[3].id == hash_missing);
+
+    // Public and collected playlists already arrive in display order and must not be reversed.
+    auto pub = test::run(loop, provider.tracks({.source = Source::kugou, .id = "8888"}));
+    REQUIRE(pub);
+    REQUIRE(pub->size() == 2);
+    CHECK((*pub)[0].id == hash_new);
+    CHECK((*pub)[1].id == hash_old);
+
+    auto col = test::run(loop, provider.tracks({.source = Source::kugou, .id = "account:99"}));
+    REQUIRE(col);
+    REQUIRE(col->size() == 2);
+    CHECK((*col)[0].id == hash_new);
+    CHECK((*col)[1].id == hash_old);
+
+    // Reorder resolves quality hashes via metadata() and refuses entries lacking fileid before writing.
+    REQUIRE(test::run(loop, provider.reorder_playlist("account:10", {{.id = std::string(hash_new)}, {.id = std::string(hash_old)}})));
+    CHECK(meta_q320_calls == 1);
+    CHECK(sort_calls == 1);
+
+    auto bad_reorder = test::run(loop, provider.reorder_playlist("account:11", {{.id = std::string(hash_new)}}));
+    CHECK_FALSE(bad_reorder);
+    CHECK(sort_calls == 1);
+}

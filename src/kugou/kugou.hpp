@@ -90,9 +90,16 @@ namespace lyren::kugou {
 
     private:
         Task<Result<Track>> song_detail(std::string hash, uint64_t album_id = 0);
+        struct TrackOverlay {
+            std::string media, artist, artist_id;
+            std::vector<ArtistRef> artists;
+        };
         struct PlaylistEntry {
             std::string hash;
             uint64_t fileid = 0;
+            std::optional<int64_t> sort;
+            size_t index = 0;
+            TrackOverlay overlay;
         };
         struct PlaylistSnapshot {
             int list_ver = 0;
@@ -106,7 +113,7 @@ namespace lyren::kugou {
         Task<Result<std::string>> resolve_playlist_gid(std::string_view id);
         Task<Result<CommentTarget>> resolve_comment_target(Subject subject, std::string_view id, bool need_song_ids);
         Task<Result<std::string>> resolve_song_mixsongid(std::string hash);
-        Task<Result<PlaylistSnapshot>> account_playlist_snapshot(std::string_view listid);
+        Task<Result<PlaylistSnapshot>> account_playlist_snapshot(std::string_view listid, bool with_overlays = false);
         Task<Result<std::vector<PlaylistEntry>>> account_playlist_entries(std::string_view listid);
         Task<Result<std::vector<Track>>> collection_tracks(std::string_view gid);
         Task<Result<std::vector<Track>>> metadata(std::span<const std::string> hashes, uint64_t album_id = 0, bool allow_missing = false);

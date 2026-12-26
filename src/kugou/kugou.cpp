@@ -6,6 +6,7 @@
 #include <charconv>
 #include <chrono>
 #include <format>
+#include <limits>
 #include <ranges>
 #include <unordered_set>
 
@@ -317,18 +318,37 @@ namespace lyren::kugou {
             map[std::string(key)] = std::move(value);
         }
 
-        struct TrackOverlay {
-            std::string media, artist, artist_id;
-            std::vector<ArtistRef> artists;
-        };
-
-        TrackOverlay row_overlay(const Value &row) {
-            Track artists;
-            apply_artists(artists, field(row, "singerinfo"), "id", "name");
-            return {text(row, "mixsongid"), std::move(artists.artist), std::move(artists.artist_id), std::move(artists.artists)};
+        std::optional<int64_t> row_sort(const Value &row) {
+            const auto &v = field(row, "sort");
+            if (const auto *n = v.get_if<int64_t>()) {
+                return *n;
+            }
+            if (const auto *n = v.get_if<uint64_t>()) {
+                return *n <= static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) ? std::optional<int64_t>(static_cast<int64_t>(*n)) : std::nullopt;
+            }
+            if (const auto *s = v.get_if<std::string>()) {
+                int64_t out = 0;
+                const auto [end, ec] = std::from_chars(s->data(), s->data() + s->size(), out);
+                if (ec == std::errc{} && end == s->data() + s->size()) {
+                    return out;
+                }
+            }
+            return std::nullopt;
         }
 
-        void apply_overlays(std::vector<Track> &songs, std::span<TrackOverlay> overlays) {
+        template <class Overlay>
+        Overlay row_overlay(const Value &row) {
+            auto media = text(row, "mixsongid");
+            if (media == "0") {
+                media.clear();
+            }
+            Track artists;
+            apply_artists(artists, field(row, "singerinfo"), "id", "name");
+            return {std::move(media), std::move(artists.artist), std::move(artists.artist_id), std::move(artists.artists)};
+        }
+
+        template <class Overlay>
+        void apply_overlays(std::vector<Track> &songs, std::vector<Overlay> &overlays) {
             for (size_t i = 0; i < songs.size(); ++i) {
                 if (songs[i].id.empty()) {
                     continue;
@@ -1390,11 +1410,12 @@ namespace lyren::kugou {
         co_return batch;
     }
 
-    Task<Result<Kugou::PlaylistSnapshot>> Kugou::account_playlist_snapshot(std::string_view listid) {
+    Task<Result<Kugou::PlaylistSnapshot>> Kugou::account_playlist_snapshot(std::string_view listid, bool with_overlays) {
         co_await ok(co_await client.ensure_account());
         PlaylistSnapshot snapshot;
         std::unordered_set<std::string> seen_pages;
         int received = 0, total = -1;
+        size_t next_index = 0;
         for (int page = 1; page <= 100; ++page) {
             auto query = client.common();
             query.insert({{"userid", client.get("userid")}, {"token", client.get("token")}});
@@ -1439,7 +1460,11 @@ namespace lyren::kugou {
                     continue;
                 }
                 page_hashes.push_back(h);
-                page_entries.push_back({std::move(h), parse_uint64(text(first(row, {"fileid", "file_id"})))});
+                page_entries.push_back({.hash = std::move(h),
+                                        .fileid = parse_uint64(text(first(row, {"fileid", "file_id"}))),
+                                        .sort = row_sort(row),
+                                        .index = next_index++,
+                                        .overlay = with_overlays ? row_overlay<TrackOverlay>(row) : TrackOverlay{}});
             }
             if (!page_hashes.empty() && !seen_pages.insert(page_key(page_hashes)).second) {
                 co_return std::unexpected("KuGou Music playlist changed while loading; refresh it");
@@ -1450,6 +1475,21 @@ namespace lyren::kugou {
                 break;
             }
         }
+        // /v4/get_list_all_file_v3 returns pages in oldest-added (fileid) order while `sort` holds
+        // each row's 0-based global display position (0 = top). Sort globally across pages; rows
+        // missing `sort` sink after positioned rows, and ties break newest-first.
+        std::ranges::sort(snapshot.entries, [](const PlaylistEntry &a, const PlaylistEntry &b) {
+            if (a.sort.has_value() != b.sort.has_value()) {
+                return a.sort.has_value();
+            }
+            if (a.sort && *a.sort != *b.sort) {
+                return *a.sort < *b.sort;
+            }
+            if (a.fileid != b.fileid) {
+                return a.fileid > b.fileid;
+            }
+            return a.index > b.index;
+        });
         co_return snapshot;
     }
 
@@ -1512,7 +1552,7 @@ namespace lyren::kugou {
                 }
                 page_hashes.push_back(h);
                 hashes.push_back(std::move(h));
-                overlays.push_back(row_overlay(row));
+                overlays.push_back(row_overlay<TrackOverlay>(row));
             }
             if (!page_hashes.empty() && !seen_pages.insert(page_key(page_hashes)).second) {
                 break;
@@ -1592,8 +1632,8 @@ namespace lyren::kugou {
                     co_return co_await collection_tracks(it->second);
                 }
             }
-            auto entries = co_await account_playlist_entries(listid);
-            if ((!entries || entries->empty()) && !card.owned && card.id != liked_list_id_) {
+            auto snapshot = co_await account_playlist_snapshot(listid, true);
+            if ((!snapshot || snapshot->entries.empty()) && !card.owned && card.id != liked_list_id_) {
                 std::string collected_gid;
                 (void)co_await visit_playlists(client, [&](const Value &row, std::string_view row_id, int) {
                     if (count(field(row, "source")) == 2 || row_id != listid) {
@@ -1609,13 +1649,18 @@ namespace lyren::kugou {
                     co_return co_await collection_tracks(collected_gid);
                 }
             }
-            auto resolved_entries = co_await ok(std::move(entries));
+            auto resolved = co_await ok(std::move(snapshot));
             std::vector<std::string> hashes;
-            hashes.reserve(resolved_entries.size());
-            for (auto &entry : resolved_entries) {
+            std::vector<TrackOverlay> overlays;
+            hashes.reserve(resolved.entries.size());
+            overlays.reserve(resolved.entries.size());
+            for (auto &entry : resolved.entries) {
                 hashes.push_back(std::move(entry.hash));
+                overlays.push_back(std::move(entry.overlay));
             }
-            co_return co_await resolve_tracks(hashes);
+            auto songs = co_await ok(co_await metadata(hashes, 0, true));
+            apply_overlays(songs, overlays);
+            co_return songs;
         }
         if (!numeric_id(card.id)) {
             co_return std::unexpected("Invalid KuGou Music playlist ID");
@@ -1658,7 +1703,7 @@ namespace lyren::kugou {
                 }
                 batch.push_back(h);
                 hashes.push_back(std::move(h));
-                overlays.push_back(row_overlay(row));
+                overlays.push_back(row_overlay<TrackOverlay>(row));
             }
             if (!batch.empty() && !seen_pages.insert(page_key(batch)).second) {
                 co_return std::unexpected("KuGou Music returned inconsistent playlist pagination");
@@ -2355,6 +2400,15 @@ namespace lyren::kugou {
                 info.collected = true;
             }
             info.tracks = std::move(songs);
+            if (info.cover.empty()) {
+                if (auto it = std::ranges::find_if(info.tracks,
+                                                   [](const Track &t) {
+                                                       return !t.cover.empty();
+                                                   });
+                    it != info.tracks.end()) {
+                    info.cover = it->cover;
+                }
+            }
             info.count = std::max(info.count, static_cast<int>(info.tracks.size()));
             co_return info;
         }
@@ -2784,27 +2838,76 @@ namespace lyren::kugou {
                 return true;
             });
         }
+        std::vector<std::string> targets;
+        targets.reserve(tracks.size());
+        for (const auto &track : tracks) {
+            targets.push_back(hash_id(track.id));
+        }
+        constexpr size_t unmatched = std::numeric_limits<size_t>::max();
+        std::vector<size_t> matched(targets.size(), unmatched);
         std::vector<bool> used(snapshot.entries.size(), false);
-        Value::array_t data;
-        data.reserve(tracks.size());
-        for (size_t sort = 0; sort < tracks.size(); ++sort) {
-            const std::string target = hash_id(tracks[sort].id);
-            if (target.empty()) {
+        bool has_unmatched_target = false;
+        for (size_t pos = 0; pos < targets.size(); ++pos) {
+            if (targets[pos].empty()) {
                 continue;
             }
             for (size_t i = 0; i < snapshot.entries.size(); ++i) {
-                if (!used[i] && snapshot.entries[i].hash == target) {
+                if (!used[i] && snapshot.entries[i].hash == targets[pos]) {
                     used[i] = true;
-                    if (!snapshot.entries[i].fileid) {
-                        co_return std::unexpected("KuGou Music returned no playlist entry ID for this song");
-                    }
-                    data.emplace_back(Value{{"fileid", snapshot.entries[i].fileid}, {"sort", sort + 1}});
+                    matched[pos] = i;
                     break;
                 }
             }
+            if (matched[pos] == unmatched) {
+                has_unmatched_target = true;
+            }
+        }
+        // Quality or retired hashes in playlist entries may resolve to a canonical Track::id via metadata().
+        if (has_unmatched_target) {
+            std::vector<size_t> unused_entries;
+            std::vector<std::string> unused_hashes;
+            for (size_t i = 0; i < snapshot.entries.size(); ++i) {
+                if (!used[i]) {
+                    unused_entries.push_back(i);
+                    unused_hashes.push_back(snapshot.entries[i].hash);
+                }
+            }
+            if (!unused_hashes.empty()) {
+                auto resolved = co_await ok(co_await metadata(unused_hashes, 0, true));
+                for (size_t pos = 0; pos < targets.size(); ++pos) {
+                    if (matched[pos] != unmatched || targets[pos].empty()) {
+                        continue;
+                    }
+                    for (size_t k = 0; k < resolved.size(); ++k) {
+                        const size_t idx = unused_entries[k];
+                        if (!used[idx] && !resolved[k].id.empty() && resolved[k].id == targets[pos]) {
+                            used[idx] = true;
+                            matched[pos] = idx;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        Value::array_t data;
+        data.reserve(snapshot.entries.size());
+        uint64_t sort = 0;
+        for (size_t idx : matched) {
+            if (idx == unmatched) {
+                continue;
+            }
+            if (!snapshot.entries[idx].fileid) {
+                co_return std::unexpected("KuGou Music returned no playlist entry ID for this song");
+            }
+            data.emplace_back(Value{{"fileid", snapshot.entries[idx].fileid}, {"sort", sort++}});
         }
         if (data.empty()) {
             co_return Result<void>{};
+        }
+        for (size_t i = 0; i < snapshot.entries.size(); ++i) {
+            if (!used[i] && snapshot.entries[i].fileid) {
+                data.emplace_back(Value{{"fileid", snapshot.entries[i].fileid}, {"sort", sort++}});
+            }
         }
         Value body{{"listid", parse_uint64(listid)}, {"list_ver", list_ver}, {"type", 0}, {"data", std::move(data)}};
         co_return co_await client.write_cloud("https://gateway.kugou.com/v1/modify_song_sort", json::write(body), false);
