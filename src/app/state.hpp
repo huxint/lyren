@@ -54,5 +54,7 @@ namespace lyren {
     void save_state(const SavedStateView &s, StateCache *cache = nullptr, uint64_t queue_ver = 0, uint64_t recent_ver = 0);
     // coalesced background atomic replace (never blocks UI thread)
     void save_state_async(const SavedStateView &s, StateCache *cache = nullptr, uint64_t queue_ver = 0, uint64_t recent_ver = 0);
+    // Drops queued async writes and waits for any in-flight state write to finish (used before purging state_dir).
+    void cancel_state_writes();
 
 } // namespace lyren

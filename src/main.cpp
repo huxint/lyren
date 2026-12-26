@@ -15,9 +15,11 @@
 
 #include "app/app.hpp"
 #include "app/model/updates.hpp"
+#include "app/state.hpp"
 #include "core/log.hpp"
 #include "gfx/context.hpp"
 #include "media/types.hpp"
+#include "sys/gnome_extension.hpp"
 #include "sys/mpris.hpp"
 #include "sys/paths.hpp"
 
@@ -46,17 +48,20 @@ int main(int argc, char **argv) {
     std::vector<std::string> initial_uris;
     std::optional<lyren::RemoteCommand> remote_cmd;
     bool scripted = false;
+    bool purge_cli = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
         if (a == "--help" || a == "-h") {
-            std::println("Usage: lyren [--version] [--toggle | --next | --prev | --lyrics | --open URL|PATH] [--debug] [--script FILE] [URL|PATH...]");
+            std::println("Usage: lyren [--version] [--toggle | --next | --prev | --lyrics | --open URL|PATH | --purge] [--debug] [--script FILE] [URL|PATH...]");
             return 0;
         }
         if (a == "--version" || a == "-v") {
             std::println("lyren {}", lyren::app_version());
             return 0;
         }
-        if (a == "--debug") {
+        if (a == "--purge") {
+            purge_cli = true;
+        } else if (a == "--debug") {
             lyren::log::min_level = lyren::log::Level::debug;
         } else if (a == "--toggle") {
             remote_cmd = lyren::RemoteCommand::toggle;
@@ -125,6 +130,20 @@ int main(int argc, char **argv) {
 
     lyren::Loop loop;
     lyren::Bus bus(loop);
+    if (purge_cli) {
+        if (lyren::instance_running(bus)) {
+            std::println(stderr, "lyren: another instance is running; quit it first or use Settings -> General -> User data");
+            return 1;
+        }
+        lyren::GnomeExtension::uninstall_sync(bus);
+        const bool ok = lyren::paths::remove_user_data_dirs(lyren::paths::user_data_dirs());
+        if (!ok) {
+            std::println(stderr, "lyren: some user data directories could not be removed");
+            return 1;
+        }
+        std::println("lyren: all user data and configuration removed");
+        return 0;
+    }
     if (remote_cmd) {
         if (!bus.get() || !lyren::send_remote_command(bus, *remote_cmd)) {
             std::println(stderr, "lyren: no running instance responded");
@@ -145,7 +164,17 @@ int main(int argc, char **argv) {
         read(sfd, &info, sizeof info);
         loop.quit();
     });
-    lyren::App app(loop, bus, std::move(config), std::move(script), std::move(initial_uris));
-    loop.run();
+    bool purge = false;
+    {
+        lyren::App app(loop, bus, std::move(config), std::move(script), std::move(initial_uris));
+        loop.run();
+        purge = app.purge_requested();
+    }
+    if (purge) {
+        // App and all background workers/SQLite handles are now destroyed; remove owned directories cleanly.
+        lyren::cancel_state_writes();
+        lyren::GnomeExtension::uninstall_sync(bus);
+        lyren::paths::remove_user_data_dirs(lyren::paths::user_data_dirs());
+    }
     return 0;
 }

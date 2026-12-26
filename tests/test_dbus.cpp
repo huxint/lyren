@@ -17,6 +17,7 @@
 #include "sys/bus.hpp"
 #include "sys/gnome_extension.hpp"
 #include "sys/lyrics_bus.hpp"
+#include "sys/paths.hpp"
 #include "sys/portal_shortcuts.hpp"
 #include "sys/tray.hpp"
 
@@ -1082,4 +1083,46 @@ TEST_CASE("gnome extension installs embedded files, auto-enables after relogin, 
 
     sd_bus_slot_unref(srv_slot);
     sd_bus_release_name(srv_bus.get(), mock_bus.c_str());
+}
+
+TEST_CASE("remove_user_data_dirs deletes all owned directories without following symlinks") {
+    const std::filesystem::path base = std::filesystem::temp_directory_path() / std::format("lyren-purge-test-{}", ::getpid());
+    std::filesystem::remove_all(base);
+    struct Cleanup {
+        std::filesystem::path p;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } cleanup{base};
+
+    const auto cfg = base / "config" / "lyren";
+    const auto st = base / "state" / "lyren";
+    const auto cache = base / "cache" / "lyren";
+    const auto ext_src = base / "repo-ext";
+    const auto ext_link = base / "data" / "gnome-shell" / "extensions" / "lyren-lyrics@huxint.github.io";
+
+    std::filesystem::create_directories(cfg / "themes");
+    std::filesystem::create_directories(st);
+    std::filesystem::create_directories(cache / "audio");
+    std::filesystem::create_directories(ext_src);
+    std::filesystem::create_directories(ext_link.parent_path());
+    std::ofstream(cfg / "config.toml") << "a = 1\n";
+    std::ofstream(cfg / "themes" / "custom.toml") << "b = 2\n";
+    std::ofstream(st / "lyren.db") << "db";
+    std::ofstream(st / "credentials") << "cred";
+    std::ofstream(cache / "audio" / "track") << "pcm";
+    std::ofstream(ext_src / "metadata.json") << "{}";
+    std::filesystem::create_directory_symlink(ext_src, ext_link);
+
+    const paths::UserDataDirs dirs{.config = cfg, .state = st, .cache = cache, .gnome_extension = ext_link};
+    CHECK(paths::remove_user_data_dirs(dirs));
+    CHECK_FALSE(std::filesystem::exists(cfg));
+    CHECK_FALSE(std::filesystem::exists(st));
+    CHECK_FALSE(std::filesystem::exists(cache));
+    CHECK_FALSE(std::filesystem::exists(std::filesystem::symlink_status(ext_link)));
+    // Symlink target outside user extensions dir must remain untouched.
+    CHECK(std::filesystem::is_regular_file(ext_src / "metadata.json"));
+    // Repeated removal when already absent is a clean no-op.
+    CHECK(paths::remove_user_data_dirs(dirs));
 }

@@ -274,6 +274,14 @@ namespace lyren {
                            [this] {
                                open_external(config_.path.string());
                            },
+                       .purge_data =
+                           [this] {
+                               if (!script_.empty()) {
+                                   return log::info("purge user data requested");
+                               }
+                               purge_on_exit_ = true;
+                               loop_.quit();
+                           },
                        .open_url =
                            [this](std::string_view url) {
                                open_external(url);
@@ -793,7 +801,11 @@ namespace lyren {
         gnome_ext_.reset();
         lyrics_bus_.reset();
         tray_.reset();
-        shell_.save(window_ ? std::optional{window_->normal_size()} : std::optional{std::pair{saved_w_, saved_h_}}, true);
+        if (!purge_on_exit_) {
+            shell_.save(window_ ? std::optional{window_->normal_size()} : std::optional{std::pair{saved_w_, saved_h_}}, true);
+        } else {
+            player_.stop();
+        }
         if (lyrics_) {
             close_desktop_lyrics();
         }

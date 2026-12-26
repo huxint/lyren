@@ -47,6 +47,10 @@ namespace lyren {
         App(Loop &loop, Bus &bus, ConfigFile config, std::vector<std::string> script, std::vector<std::string> initial_uris = {});
         ~App();
 
+        bool purge_requested() const {
+            return purge_on_exit_;
+        }
+
     private:
         struct TextStack {
             text::Fonts fonts;
@@ -146,6 +150,7 @@ namespace lyren {
         text::FontSpec loaded_fonts_;
         std::optional<text::FontSpec> font_preview_;
         bool closing_ = false;
+        bool purge_on_exit_ = false;
         std::unique_ptr<wl::Window> window_;
         std::unique_ptr<wl::LayerSurface> lyrics_;
         std::unique_ptr<wl::LayerSurface> tray_menu_;

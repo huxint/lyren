@@ -16,6 +16,16 @@ namespace lyren::paths {
     std::filesystem::path cache_dir();
     // XDG_DATA_HOME (default ~/.local/share), without creating it or adding a subdirectory.
     std::filesystem::path data_home();
+    // Exact directories owned by Lyren (without creating them), used for full uninstall cleanup.
+    struct UserDataDirs {
+        std::filesystem::path config;
+        std::filesystem::path state;
+        std::filesystem::path cache;
+        std::filesystem::path gnome_extension;
+    };
+    UserDataDirs user_data_dirs();
+    // Removes all Lyren-owned directories (unlinking symlinks without deleting symlink targets).
+    bool remove_user_data_dirs(const UserDataDirs &dirs);
     // XDG user export directories with a "Lyren" subdirectory (not created until written to).
     std::filesystem::path pictures_dir();
     std::filesystem::path music_dir();

@@ -89,6 +89,7 @@ namespace lyren {
       preview_fonts_(std::move(d.preview_fonts)),
       open_config_(std::move(d.open_config)),
       desktop_changed_(std::move(d.desktop_changed)),
+      purge_data_(std::move(d.purge_data)),
       open_url_(std::move(d.open_url)),
       list_outputs_(std::move(d.list_outputs)) {
         set_language(env.config.interface.language);

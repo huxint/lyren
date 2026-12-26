@@ -73,7 +73,7 @@ Lyren 遵循 XDG Base Directory 规范，首次启动自动生成默认配置文
 单实例运行模式下，重复启动会唤起已有窗口；也可通过命令行控制运行中实例或打开链接与本地文件:
 
 ```sh
-lyren [--toggle | --next | --prev | --lyrics | --open URL|PATH] [--debug] [--script FILE] [URL|PATH...]
+lyren [--toggle | --next | --prev | --lyrics | --open URL|PATH | --purge] [--debug] [--script FILE] [URL|PATH...]
 ```
 
 ### 默认快捷键

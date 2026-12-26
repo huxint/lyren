@@ -476,4 +476,14 @@ namespace lyren {
         }
     }
 
+    void GnomeExtension::uninstall_sync(Bus &bus, std::string_view bus_name) {
+        if (!bus.get() || bus_name.empty()) {
+            return;
+        }
+        const std::string dest(bus_name);
+        const std::string id(uuid);
+        sd_bus_set_method_call_timeout(bus.get(), 2'000'000);
+        sd_bus_call_method(bus.get(), dest.c_str(), ext_obj_path, ext_iface, "UninstallExtension", nullptr, nullptr, "s", id.c_str());
+    }
+
 } // namespace lyren

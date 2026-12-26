@@ -71,6 +71,8 @@ namespace lyren {
         void install();
         void set_enabled(bool on);
         void uninstall();
+        // Best-effort synchronous UninstallExtension call on shutdown/purge so GNOME Shell drops its enabled-extensions entry.
+        static void uninstall_sync(Bus &bus, std::string_view bus_name = "org.gnome.Shell.Extensions");
 
     private:
         friend struct GnomeExtCalls;

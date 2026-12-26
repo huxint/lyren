@@ -82,4 +82,7 @@ namespace lyren {
     // answered.
     bool hand_over_to_running(Bus &bus, std::span<const std::string> uris = {});
 
+    // True when an instance currently owns org.mpris.MediaPlayer2.lyren on the session bus.
+    bool instance_running(Bus &bus);
+
 } // namespace lyren

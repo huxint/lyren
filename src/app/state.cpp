@@ -181,6 +181,14 @@ namespace lyren {
                 write_state_file(path, text);
             }
 
+            void cancel_and_wait() {
+                std::unique_lock lk(m_);
+                pending_.reset();
+                done_cv_.wait(lk, [this] {
+                    return !writing_;
+                });
+            }
+
         private:
             struct Pending {
                 std::filesystem::path path;
@@ -231,6 +239,10 @@ namespace lyren {
 
     void save_state_async(const SavedStateView &s, StateCache *cache, uint64_t queue_ver, uint64_t recent_ver) {
         state_writer().enqueue(paths::state_dir() / "state.json", format_state(s, cache, queue_ver, recent_ver));
+    }
+
+    void cancel_state_writes() {
+        state_writer().cancel_and_wait();
     }
 
 } // namespace lyren

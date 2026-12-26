@@ -952,5 +952,11 @@
   "Failed to install GNOME Shell extension: {}": "安装 GNOME 扩展失败: {}",
   "Failed to enable GNOME Shell extension": "启用 GNOME 扩展失败",
   "Failed to disable GNOME Shell extension": "停用 GNOME 扩展失败",
-  "Install the GNOME Shell extension in Settings to use desktop lyrics": "请在设置中安装 GNOME 扩展以使用桌面歌词"
+  "Install the GNOME Shell extension in Settings to use desktop lyrics": "请在设置中安装 GNOME 扩展以使用桌面歌词",
+  "User data": "用户数据",
+  "Delete config, accounts, local playlists, cache, and GNOME extension, then quit": "删除配置, 账号, 本地歌单, 缓存与 GNOME 扩展并退出",
+  "Delete all": "清除全部",
+  "Delete all user data": "清除所有用户数据",
+  "This permanently removes Lyren's config, saved accounts, local playlists, listening history, cache, and GNOME Shell extension, then quits Lyren. Exported files in your Pictures and Music folders are kept.": "将永久删除 Lyren 的配置, 登录凭据, 本地歌单, 听歌记录, 缓存与 GNOME 扩展并立即退出. 导出到图片和音乐目录的文件不会被删除",
+  "Delete and quit": "清除并退出"
 }

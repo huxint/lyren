@@ -1914,8 +1914,17 @@ namespace lyren {
                         false)) {
             shell_.show_shortcuts(ui);
         }
-        if (rows.button("config-file", lyren::tr("Config file"), lyren::tr("Corner radius and custom color overrides live here"), lyren::tr("Open"), "file-cog", false, true)) {
+        if (rows.button("config-file", lyren::tr("Config file"), lyren::tr("Corner radius and custom color overrides live here"), lyren::tr("Open"), "file-cog", false, false)) {
             shell_.open_config();
+        }
+        if (rows.button("purge-data", lyren::tr("User data"), lyren::tr("Delete config, accounts, local playlists, cache, and GNOME extension, then quit"), lyren::tr("Delete all"),
+                        "trash", false, true)) {
+            ui.confirm(std::string(lyren::tr("Delete all user data")),
+                       std::string(lyren::tr("This permanently removes Lyren's config, saved accounts, local playlists, listening history, cache, and GNOME Shell extension, then "
+                                             "quits Lyren. Exported files in your Pictures and Music folders are kept.")),
+                       std::string(lyren::tr("Delete and quit")), "trash", [this] {
+                           shell_.purge_data();
+                       });
         }
 
         // About & version status card.
