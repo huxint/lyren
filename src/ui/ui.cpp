@@ -971,7 +971,7 @@ namespace lyren::ui {
     }
 
     void Ui::tooltip(Id id, Rect anchor, std::string_view text, bool immediate) {
-        if (text.empty()) {
+        if (text.empty() || menu_open()) {
             return;
         }
         tip_asked_ = true;

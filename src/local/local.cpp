@@ -1211,7 +1211,7 @@ namespace lyren::local {
             if (ext.starts_with('.')) {
                 ext.erase(0, 1);
             }
-            Stream s{.url = paths::file_uri(p), .level = ascii_upper(ext)};
+            Stream s{.url = paths::file_uri(p), .format = std::move(ext)};
             if (const ReplayGain rg = read_local_replaygain(p); rg.valid) {
                 s.gain = rg.gain;
                 s.peak = rg.peak;

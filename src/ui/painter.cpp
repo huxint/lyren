@@ -392,7 +392,7 @@ namespace lyren::ui {
     }
 
     void Painter::arc(Rect r, float thickness, float start, float sweep, Color color) {
-        if (r.w <= 0 || r.h <= 0 || color.a * alpha_ <= 1.f / 512.f) {
+        if (r.w <= 0 || r.h <= 0 || sweep <= 0 || color.a * alpha_ <= 1.f / 512.f) {
             return;
         }
         const float x0 = (r.x + ox_) * scale_, y0 = (r.y + oy_) * scale_, x1 = (r.right() + ox_) * scale_, y1 = (r.bottom() + oy_) * scale_;

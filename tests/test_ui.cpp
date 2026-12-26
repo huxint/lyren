@@ -651,6 +651,17 @@ TEST_CASE("tooltips refresh text in place, honour immediate mode, and keyed toas
     CHECK_FALSE(drew_text("Sleep timer set for 15 min"));
     CHECK_FALSE(drew_text("Sleep timer set for 30 min"));
     CHECK(count_text("Copied to clipboard") == 1);
+
+    // 4. An open menu hides the tip of the button it came from, which would cover its first items.
+    tip_frame(fresh_id, "Shuffle", true, 1.0);
+    CHECK(drew_text("Shuffle"));
+    std::vector<MenuItem> items;
+    items.push_back({.label = "Save queue", .action = [] {}});
+    ui.open_menu(btn.x, btn.bottom(), std::move(items));
+    tip_frame(fresh_id, "Shuffle", false, 0.2);
+    tip_frame(fresh_id, "Shuffle", false, 0.2);
+    CHECK(drew_text("Save queue"));
+    CHECK_FALSE(drew_text("Shuffle"));
 }
 
 TEST_CASE("same-frame button click keeps focus granted to a newly opened modal editor while outside press still blurs") {
