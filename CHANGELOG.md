@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.1.12](https://github.com/huxint/lyren/compare/v0.1.11...v0.1.12) (2026-12-26)
+
+
+### Features
+
+* **desktop,dbus:** add GNOME Wayland fallback, dbusmenu tray, and lyrics presenter extension ([e7b5ffd](https://github.com/huxint/lyren/commit/e7b5ffd867dcb6d50bc8d92801d640a1080db9b5))
+* **gnome,ui:** manage bundled GNOME Shell lyrics extension from Settings ([8b8236d](https://github.com/huxint/lyren/commit/8b8236deda410c9ffd9980e9add078613065f3c5))
+* **nix:** support Nix and NixOS flake ([#42](https://github.com/huxint/lyren/issues/42)) ([4709a1b](https://github.com/huxint/lyren/commit/4709a1b4e806f8f131f6bb7b92e64da8fec09aa0))
+* **settings,cli:** add full user data purge on exit and --purge flag ([5df7367](https://github.com/huxint/lyren/commit/5df7367f4b555e4cacbf9d5548cbfc1f3650e4c3))
+* **ui,desktop:** preview sample lyrics in settings and tune Dynamic Island hover ([05a3f27](https://github.com/huxint/lyren/commit/05a3f27fcc032ff69c6409e19344f5e3e413d928))
+
+
+### Bug Fixes
+
+* **audio:** support ScopedFtzDaz on aarch64 and non-x86 targets ([4b7d0d1](https://github.com/huxint/lyren/commit/4b7d0d12fa048ba1195f9ea83989a644ae54d25d))
+* **gnome,sys:** harden extension D-Bus lifecycle and purge teardown ([1f5209d](https://github.com/huxint/lyren/commit/1f5209d5d89d2dc6abfbb6d12d7eabe5178bdd86))
+* **ui,gfx:** smooth stage cover sizing and lift 255 px clip-feather cap ([b368267](https://github.com/huxint/lyren/commit/b3682671e6c90ed2ef5d61586b0f8eb1e323eed1))
+* **ui,local:** suppress tooltips over menus, guard zero arcs, and set local stream format ([9ccacf7](https://github.com/huxint/lyren/commit/9ccacf72f447a96ca59bb7157dc8571bcbcb670d))
+* **ui:** prevent retry button from overlapping empty-list error detail ([34f062c](https://github.com/huxint/lyren/commit/34f062c00ea4789846543508d302c1478df56fd7))
+
+
+### Refactoring
+
+* **ui:** replace metadata pills with inline text and refine layout spacing ([7adebdd](https://github.com/huxint/lyren/commit/7adebdd0c718d8b410e3d58120e6f510a2650fdb))
+* **ui:** simplify recommend Bento cards and preserve titles at narrow widths ([d5d40c1](https://github.com/huxint/lyren/commit/d5d40c1bdd1e5fdf8b89ddad5accfe30b4034711))
+
 ## [0.1.11](https://github.com/huxint/lyren/compare/v0.1.10...v0.1.11) (2026-12-23)
 
 
