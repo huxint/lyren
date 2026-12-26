@@ -927,6 +927,7 @@ TEST_CASE("gnome extension installs embedded files, auto-enables after relogin, 
 
     struct MockShell {
         bool known = false;
+        bool allow_disable = true;
         int state = 99; // UNINSTALLED
         int enable_calls = 0;
         int disable_calls = 0;
@@ -976,6 +977,9 @@ TEST_CASE("gnome extension installs embedded files, auto-enables after relogin, 
             }
             auto &s = *static_cast<MockShell *>(u);
             ++s.disable_calls;
+            if (!s.allow_disable) {
+                return sd_bus_reply_method_return(m, "b", 0);
+            }
             if (s.known) {
                 s.state = 2; // INACTIVE
             }
@@ -1049,12 +1053,10 @@ TEST_CASE("gnome extension installs embedded files, auto-enables after relogin, 
     CHECK(mock.enable_calls == 2);
     REQUIRE(toggled_events == std::vector<bool>{true});
 
-    // 3. Local drift (modified file + stale extra file) is flagged outdated() and cleaned up by install().
+    // 3. Stale extra file alone flags outdated() and install() cleans it up.
     {
         std::ofstream stale(ext_dir / "obsolete.js");
         stale << "old";
-        std::ofstream edited(ext_dir / "stylesheet.css", std::ios::app);
-        edited << "\n/* drift */\n";
     }
     ext->refresh();
     REQUIRE(run_until(loop, [&] {
@@ -1064,12 +1066,28 @@ TEST_CASE("gnome extension installs embedded files, auto-enables after relogin, 
     CHECK_FALSE(ext->outdated());
     CHECK_FALSE(std::filesystem::exists(ext_dir / "obsolete.js"));
 
-    // 4. Disable toggle calls DisableExtension and fires on_toggled(false).
+    // 3b. Transitional GNOME Shell state (ACTIVATING = 8) does not falsely flip enabled -> disabled.
+    mock.state = 8;
+    ext->refresh();
+    pump_for(loop, 40ms);
+    CHECK(ext->status() == GnomeExtension::Status::enabled);
+    mock.state = 1;
+
+    // 4. DisableExtension returning false keeps enabled status and does NOT emit on_toggled(false); returning true disables cleanly.
+    mock.allow_disable = false;
+    ext->set_enabled(false);
+    REQUIRE(run_until(loop, [&] {
+        return !ext->busy() && mock.disable_calls == 1;
+    }));
+    CHECK(ext->status() == GnomeExtension::Status::enabled);
+    CHECK(toggled_events == std::vector<bool>{true});
+
+    mock.allow_disable = true;
     ext->set_enabled(false);
     REQUIRE(run_until(loop, [&] {
         return !ext->busy() && ext->status() == GnomeExtension::Status::disabled;
     }));
-    CHECK(mock.disable_calls == 1);
+    CHECK(mock.disable_calls == 2);
     CHECK(toggled_events == std::vector<bool>{true, false});
 
     // 5. Uninstall calls UninstallExtension, removes user files, and returns to not_installed.

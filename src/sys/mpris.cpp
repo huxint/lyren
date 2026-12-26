@@ -440,6 +440,7 @@ namespace lyren {
         if (!bus.get()) {
             return false;
         }
+        sd_bus_set_method_call_timeout(bus.get(), 2'000'000);
         sd_bus_message *reply = nullptr;
         int has = 0;
         if (sd_bus_call_method(bus.get(), "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "NameHasOwner", nullptr, &reply, "s", name) >= 0 && reply) {

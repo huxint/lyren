@@ -12,7 +12,6 @@
 
 #include "core/i18n.hpp"
 #include "core/log.hpp"
-#include "sys/paths.hpp"
 
 namespace lyren {
 
@@ -25,7 +24,10 @@ namespace lyren {
         constexpr int ext_state_inactive = 2;
         constexpr int ext_state_error = 3;
         constexpr int ext_state_out_of_date = 4;
+        constexpr int ext_state_downloading = 5;
         constexpr int ext_state_initialized = 6;
+        constexpr int ext_state_deactivating = 7;
+        constexpr int ext_state_activating = 8;
         constexpr int ext_state_uninstalled = 99;
 
         bool read_variant_int(sd_bus_message *m, int &out) {
@@ -59,6 +61,11 @@ namespace lyren {
             return false;
         }
 
+        bool read_bool_reply(sd_bus_message *m) {
+            int ok = 0;
+            return !sd_bus_message_is_method_error(m, nullptr) && sd_bus_message_read(m, "b", &ok) >= 0 && ok != 0;
+        }
+
         bool file_matches(const std::filesystem::path &path, std::string_view expected) {
             std::error_code ec;
             if (std::filesystem::file_size(path, ec) != expected.size() || ec) {
@@ -81,17 +88,13 @@ namespace lyren {
         static int on_name_has_owner(sd_bus_message *m, void *u, sd_bus_error *) {
             GnomeExtension &e = self(u);
             e.check_slot_.reset();
-            int has = 0;
-            if (!sd_bus_message_is_method_error(m, nullptr)) {
-                sd_bus_message_read(m, "b", &has);
-            }
-            e.set_shell_available(has != 0);
+            e.set_shell_available(read_bool_reply(m));
             return 0;
         }
 
         static int on_state_changed(sd_bus_message *, void *u, sd_bus_error *) {
             GnomeExtension &e = self(u);
-            if (e.shell_available_) {
+            if (e.shell_available_ && !e.busy_) {
                 e.refresh();
             }
             return 0;
@@ -127,20 +130,18 @@ namespace lyren {
                 }
                 sd_bus_message_exit_container(m);
             }
-            e.apply_shell_state(known, state, std::move(err));
+            e.apply_shell_state(known, state, err);
             return 0;
         }
 
-        static int on_enable_reply(sd_bus_message *m, void *u, sd_bus_error *, bool from_install) {
+        static int on_enable_reply(sd_bus_message *m, void *u, sd_bus_error *) {
             GnomeExtension &e = self(u);
             e.action_slot_.reset();
             e.busy_ = false;
-            int ok = 0;
-            const bool dbus_err = sd_bus_message_is_method_error(m, nullptr) || sd_bus_message_read(m, "b", &ok) < 0;
-            if (!dbus_err && ok) {
+            const bool from_install = std::exchange(e.installing_, false);
+            if (read_bool_reply(m)) {
                 e.set_pending_enable(false);
                 e.status_ = GnomeExtension::Status::enabled;
-                e.error_detail_.clear();
                 if (e.h_.on_toggled) {
                     e.h_.on_toggled(true);
                 }
@@ -160,19 +161,11 @@ namespace lyren {
             return 0;
         }
 
-        static int on_enable_install(sd_bus_message *m, void *u, sd_bus_error *err) {
-            return on_enable_reply(m, u, err, true);
-        }
-
-        static int on_enable_direct(sd_bus_message *m, void *u, sd_bus_error *err) {
-            return on_enable_reply(m, u, err, false);
-        }
-
         static int on_disable_reply(sd_bus_message *m, void *u, sd_bus_error *) {
             GnomeExtension &e = self(u);
             e.action_slot_.reset();
             e.busy_ = false;
-            if (sd_bus_message_is_method_error(m, nullptr)) {
+            if (!read_bool_reply(m)) {
                 e.notify(std::string(tr("Failed to disable GNOME Shell extension")), true);
             } else if (e.h_.on_toggled) {
                 e.h_.on_toggled(false);
@@ -181,15 +174,20 @@ namespace lyren {
             return 0;
         }
 
-        static int on_uninstall_reply(sd_bus_message *, void *u, sd_bus_error *) {
+        static int on_uninstall_reply(sd_bus_message *m, void *u, sd_bus_error *) {
             GnomeExtension &e = self(u);
             e.action_slot_.reset();
             e.busy_ = false;
-            e.remove_user_files();
-            if (e.h_.on_toggled) {
-                e.h_.on_toggled(false);
+            const bool shell_ok = read_bool_reply(m);
+            const bool files_ok = paths::remove_path(e.ext_dir_);
+            if (!files_ok && !shell_ok) {
+                e.notify(std::string(tr("Failed to uninstall GNOME Shell extension")), true);
+            } else {
+                if (e.h_.on_toggled) {
+                    e.h_.on_toggled(false);
+                }
+                e.notify(std::string(tr("GNOME Shell extension uninstalled")));
             }
-            e.notify(std::string(tr("GNOME Shell extension uninstalled")));
             e.refresh();
             return 0;
         }
@@ -205,7 +203,7 @@ namespace lyren {
         if (!custom_root) {
             install_root = paths::data_home() / "gnome-shell" / "extensions";
         }
-        std::filesystem::path ext_dir = install_root / std::string(uuid);
+        std::filesystem::path ext_dir = install_root / uuid;
         std::filesystem::path pending_flag = custom_root ? (install_root / ".lyren-pending-enable") : (paths::state_dir() / "gnome-extension-pending");
 
         std::unique_ptr<GnomeExtension> ext(new GnomeExtension(bus, std::move(h), std::move(ext_dir), std::move(pending_flag), std::move(bus_name)));
@@ -235,10 +233,19 @@ namespace lyren {
         if (!on_disk_) {
             return;
         }
-        for (const auto &f : gnome_extension_files()) {
+        const auto files = gnome_extension_files();
+        for (const auto &f : files) {
             if (!file_matches(ext_dir_ / std::string(f.name), f.content)) {
                 outdated_ = true;
-                break;
+                return;
+            }
+        }
+        // Flag stale extra files left over from older versions as needing an update too.
+        size_t count = 0;
+        for (const auto &_ : std::filesystem::directory_iterator(ext_dir_, ec)) {
+            if (++count > files.size()) {
+                outdated_ = true;
+                return;
             }
         }
     }
@@ -259,26 +266,16 @@ namespace lyren {
                 return err;
             }
         }
-        // Remove stale files left over from older versions of the extension.
         for (const auto &entry : std::filesystem::directory_iterator(ext_dir_, ec)) {
             const std::string name = entry.path().filename().string();
             const bool keep = std::ranges::any_of(files, [&](const EmbeddedExtensionFile &f) {
                 return f.name == name;
             });
             if (!keep) {
-                std::filesystem::remove_all(entry.path(), ec);
+                paths::remove_path(entry.path());
             }
         }
         return {};
-    }
-
-    void GnomeExtension::remove_user_files() {
-        std::error_code ec;
-        if (std::filesystem::is_symlink(std::filesystem::symlink_status(ext_dir_, ec))) {
-            std::filesystem::remove(ext_dir_, ec);
-        } else {
-            std::filesystem::remove_all(ext_dir_, ec);
-        }
     }
 
     void GnomeExtension::set_pending_enable(bool on) {
@@ -301,18 +298,16 @@ namespace lyren {
         if (!available) {
             query_slot_.reset();
             action_slot_.reset();
-            busy_ = false;
+            busy_ = installing_ = false;
             status_ = Status::unavailable;
-            error_detail_.clear();
             notify_change();
             return;
         }
         refresh();
     }
 
-    void GnomeExtension::apply_shell_state(bool known, int state, std::string err) {
+    void GnomeExtension::apply_shell_state(bool known, int state, std::string_view err) {
         scan_disk();
-        error_detail_ = std::move(err);
         if (!known || state == ext_state_uninstalled) {
             status_ = on_disk_ ? Status::relogin : Status::not_installed;
             notify_change();
@@ -326,8 +321,14 @@ namespace lyren {
         }
         if (state == ext_state_error || state == ext_state_out_of_date) {
             set_pending_enable(false);
+            if (!err.empty()) {
+                log::warn("gnome extension error: {}", err);
+            }
             status_ = Status::error;
             notify_change();
+            return;
+        }
+        if (state == ext_state_activating || state == ext_state_deactivating || state == ext_state_downloading) {
             return;
         }
         // Inactive / initialized: if the user just installed before re-logging in, auto-enable once now.
@@ -335,7 +336,8 @@ namespace lyren {
         notify_change();
         if (has_pending_enable() && !busy_) {
             set_pending_enable(false);
-            call_enable(false);
+            installing_ = false;
+            call_action("EnableExtension", GC::on_enable_reply, "Failed to enable GNOME Shell extension");
         }
     }
 
@@ -347,8 +349,7 @@ namespace lyren {
             return;
         }
         query_slot_.reset();
-        if (sd_bus_call_method_async(bus_.get(), std::out_ptr(query_slot_), bus_name_.c_str(), ext_obj_path, ext_iface, "GetExtensionInfo", GC::on_get_info, this, "s",
-                                     std::string(uuid).c_str()) < 0) {
+        if (sd_bus_call_method_async(bus_.get(), std::out_ptr(query_slot_), bus_name_.c_str(), ext_obj_path, ext_iface, "GetExtensionInfo", GC::on_get_info, this, "s", uuid) < 0) {
             apply_shell_state(false, 0, {});
             return;
         }
@@ -372,7 +373,8 @@ namespace lyren {
             notify_change();
             return;
         }
-        call_enable(true);
+        installing_ = true;
+        call_action("EnableExtension", GC::on_enable_reply, "Failed to enable GNOME Shell extension");
     }
 
     void GnomeExtension::set_enabled(bool on) {
@@ -385,13 +387,18 @@ namespace lyren {
                 return;
             }
             if (on_disk_ && outdated_) {
-                write_files();
+                if (std::string err = write_files(); !err.empty()) {
+                    log::warn("gnome extension update failed: {}", err);
+                    notify(trf("Failed to install GNOME Shell extension: {}", err), true);
+                    return;
+                }
                 scan_disk();
             }
-            call_enable(false);
+            installing_ = false;
+            call_action("EnableExtension", GC::on_enable_reply, "Failed to enable GNOME Shell extension");
         } else {
             set_pending_enable(false);
-            call_disable();
+            call_action("DisableExtension", GC::on_disable_reply, "Failed to disable GNOME Shell extension");
         }
     }
 
@@ -401,64 +408,32 @@ namespace lyren {
         }
         set_pending_enable(false);
         if (status_ == Status::relogin || status_ == Status::not_installed) {
-            remove_user_files();
-            if (h_.on_toggled) {
-                h_.on_toggled(false);
+            if (!paths::remove_path(ext_dir_)) {
+                notify(std::string(tr("Failed to uninstall GNOME Shell extension")), true);
+            } else {
+                if (h_.on_toggled) {
+                    h_.on_toggled(false);
+                }
+                notify(std::string(tr("GNOME Shell extension uninstalled")));
             }
-            notify(std::string(tr("GNOME Shell extension uninstalled")));
             refresh();
             return;
         }
-        call_uninstall();
+        call_action("UninstallExtension", GC::on_uninstall_reply, "Failed to uninstall GNOME Shell extension");
     }
 
-    void GnomeExtension::call_enable(bool from_install) {
+    void GnomeExtension::call_action(const char *method, sd_bus_message_handler_t cb, const char *fail_msg) {
         if (!bus_.get()) {
+            installing_ = false;
             return;
         }
         busy_ = true;
         notify_change();
         action_slot_.reset();
-        const sd_bus_message_handler_t cb = from_install ? GC::on_enable_install : GC::on_enable_direct;
-        if (sd_bus_call_method_async(bus_.get(), std::out_ptr(action_slot_), bus_name_.c_str(), ext_obj_path, ext_iface, "EnableExtension", cb, this, "s",
-                                     std::string(uuid).c_str()) < 0) {
-            busy_ = false;
-            notify(std::string(tr("Failed to enable GNOME Shell extension")), true);
+        if (sd_bus_call_method_async(bus_.get(), std::out_ptr(action_slot_), bus_name_.c_str(), ext_obj_path, ext_iface, method, cb, this, "s", uuid) < 0) {
+            busy_ = installing_ = false;
+            notify(std::string(tr(fail_msg)), true);
             notify_change();
-            return;
-        }
-        bus_.arm();
-    }
-
-    void GnomeExtension::call_disable() {
-        if (!bus_.get()) {
-            return;
-        }
-        busy_ = true;
-        notify_change();
-        action_slot_.reset();
-        if (sd_bus_call_method_async(bus_.get(), std::out_ptr(action_slot_), bus_name_.c_str(), ext_obj_path, ext_iface, "DisableExtension", GC::on_disable_reply, this, "s",
-                                     std::string(uuid).c_str()) < 0) {
-            busy_ = false;
-            notify(std::string(tr("Failed to disable GNOME Shell extension")), true);
-            notify_change();
-            return;
-        }
-        bus_.arm();
-    }
-
-    void GnomeExtension::call_uninstall() {
-        if (!bus_.get()) {
-            return;
-        }
-        busy_ = true;
-        notify_change();
-        action_slot_.reset();
-        if (sd_bus_call_method_async(bus_.get(), std::out_ptr(action_slot_), bus_name_.c_str(), ext_obj_path, ext_iface, "UninstallExtension", GC::on_uninstall_reply, this, "s",
-                                     std::string(uuid).c_str()) < 0) {
-            busy_ = false;
-            remove_user_files();
-            refresh();
             return;
         }
         bus_.arm();
@@ -481,9 +456,8 @@ namespace lyren {
             return;
         }
         const std::string dest(bus_name);
-        const std::string id(uuid);
         sd_bus_set_method_call_timeout(bus.get(), 2'000'000);
-        sd_bus_call_method(bus.get(), dest.c_str(), ext_obj_path, ext_iface, "UninstallExtension", nullptr, nullptr, "s", id.c_str());
+        sd_bus_call_method(bus.get(), dest.c_str(), ext_obj_path, ext_iface, "UninstallExtension", nullptr, nullptr, "s", uuid);
     }
 
 } // namespace lyren

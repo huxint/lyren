@@ -36,6 +36,12 @@ namespace {
         }
         return std::nullopt;
     }
+
+    bool purge_all_data(lyren::Bus &bus) {
+        lyren::cancel_state_writes();
+        lyren::GnomeExtension::uninstall_sync(bus);
+        return lyren::paths::remove_user_data_dirs(lyren::paths::user_data_dirs());
+    }
 } // namespace
 
 // --debug     debug logging
@@ -113,6 +119,20 @@ int main(int argc, char **argv) {
     if (scripted && script.empty()) {
         return 0;
     }
+    if (purge_cli) {
+        lyren::Loop loop;
+        lyren::Bus bus(loop);
+        if (lyren::instance_running(bus)) {
+            std::println(stderr, "lyren: another instance is running; quit it first or use Settings -> General -> User data");
+            return 1;
+        }
+        if (!purge_all_data(bus)) {
+            std::println(stderr, "lyren: some user data directories could not be removed");
+            return 1;
+        }
+        std::println("lyren: all user data and configuration removed");
+        return 0;
+    }
     mallopt(M_ARENA_MAX, 2);
 
     // Signals arrive through the loop; threads created later inherit the blocked mask.
@@ -130,20 +150,6 @@ int main(int argc, char **argv) {
 
     lyren::Loop loop;
     lyren::Bus bus(loop);
-    if (purge_cli) {
-        if (lyren::instance_running(bus)) {
-            std::println(stderr, "lyren: another instance is running; quit it first or use Settings -> General -> User data");
-            return 1;
-        }
-        lyren::GnomeExtension::uninstall_sync(bus);
-        const bool ok = lyren::paths::remove_user_data_dirs(lyren::paths::user_data_dirs());
-        if (!ok) {
-            std::println(stderr, "lyren: some user data directories could not be removed");
-            return 1;
-        }
-        std::println("lyren: all user data and configuration removed");
-        return 0;
-    }
     if (remote_cmd) {
         if (!bus.get() || !lyren::send_remote_command(bus, *remote_cmd)) {
             std::println(stderr, "lyren: no running instance responded");
@@ -170,11 +176,8 @@ int main(int argc, char **argv) {
         loop.run();
         purge = app.purge_requested();
     }
-    if (purge) {
-        // App and all background workers/SQLite handles are now destroyed; remove owned directories cleanly.
-        lyren::cancel_state_writes();
-        lyren::GnomeExtension::uninstall_sync(bus);
-        lyren::paths::remove_user_data_dirs(lyren::paths::user_data_dirs());
+    if (purge && !purge_all_data(bus)) {
+        lyren::log::warn("some user data directories could not be removed");
     }
     return 0;
 }

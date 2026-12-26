@@ -138,6 +138,7 @@ namespace lyren {
         void run_script(size_t line);
 
         Loop &loop_;
+        Bus &bus_;
         ConfigFile config_;
         Clock::time_point start_ = Clock::now(), last_input_ = start_;
         ui::Theme theme_, theme_from_, frame_theme_, stage_theme_, lyrics_theme_, tray_theme_;

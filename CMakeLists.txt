@@ -55,7 +55,11 @@ const std::size_t icon_source_count = std::size(icon_sources);
     @ONLY)
 
 # GNOME Shell extension: embed files under contrib/gnome-shell so Lyren can install/update it from Settings.
-file(GLOB GNOME_EXT_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/contrib/gnome-shell/lyren-lyrics@huxint.github.io/*)
+file(
+    GLOB GNOME_EXT_FILES CONFIGURE_DEPENDS
+    ${CMAKE_SOURCE_DIR}/contrib/gnome-shell/lyren-lyrics@huxint.github.io/*.js
+    ${CMAKE_SOURCE_DIR}/contrib/gnome-shell/lyren-lyrics@huxint.github.io/*.json
+    ${CMAKE_SOURCE_DIR}/contrib/gnome-shell/lyren-lyrics@huxint.github.io/*.css)
 list(SORT GNOME_EXT_FILES)
 set(gnome_ext_arrays "")
 set(gnome_ext_entries "")

@@ -102,10 +102,13 @@ namespace lyren {
     }
 
     void Bus::watch_color_scheme(std::move_only_function<void(bool dark)> on_change) {
-        if (!bus_) {
+        scheme_read_slot_.reset();
+        portal_owner_slot_.reset();
+        scheme_slot_.reset();
+        on_scheme_ = std::move(on_change);
+        if (!bus_ || !on_scheme_) {
             return;
         }
-        on_scheme_ = std::move(on_change);
         sd_bus_add_match_async(
             bus_, std::out_ptr(scheme_slot_),
             "type='signal',sender='org.freedesktop.portal.Desktop',path='/org/freedesktop/portal/desktop',interface='org.freedesktop.portal.Settings',"

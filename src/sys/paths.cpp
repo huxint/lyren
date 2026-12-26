@@ -140,34 +140,31 @@ namespace lyren::paths {
             .config = system_path(SD_PATH_USER_CONFIGURATION, "lyren"),
             .state = system_path(SD_PATH_USER_STATE_PRIVATE, "lyren"),
             .cache = system_path(SD_PATH_USER_STATE_CACHE, "lyren"),
-            .gnome_extension = data_home() / "gnome-shell" / "extensions" / "lyren-lyrics@huxint.github.io",
+            .gnome_extension = data_home() / "gnome-shell" / "extensions" / gnome_extension_uuid,
         };
     }
+    bool remove_path(const std::filesystem::path &path) {
+        if (path.empty()) {
+            return true;
+        }
+        std::error_code ec;
+        const auto st = std::filesystem::symlink_status(path, ec);
+        if (ec || st.type() == std::filesystem::file_type::not_found) {
+            return !ec || ec == std::errc::no_such_file_or_directory;
+        }
+        if (std::filesystem::is_symlink(st)) {
+            std::filesystem::remove(path, ec);
+        } else {
+            std::filesystem::remove_all(path, ec);
+        }
+        return !ec;
+    }
     bool remove_user_data_dirs(const UserDataDirs &dirs) {
-        bool ok = true;
-        auto remove_entry = [&](const std::filesystem::path &p) {
-            if (p.empty()) {
-                return;
-            }
-            std::error_code ec;
-            const auto st = std::filesystem::symlink_status(p, ec);
-            if (ec || st.type() == std::filesystem::file_type::not_found) {
-                return;
-            }
-            if (std::filesystem::is_symlink(st)) {
-                std::filesystem::remove(p, ec);
-            } else {
-                std::filesystem::remove_all(p, ec);
-            }
-            if (ec) {
-                ok = false;
-            }
-        };
-        remove_entry(dirs.gnome_extension);
-        remove_entry(dirs.cache);
-        remove_entry(dirs.state);
-        remove_entry(dirs.config);
-        return ok;
+        const bool a = remove_path(dirs.gnome_extension);
+        const bool b = remove_path(dirs.cache);
+        const bool c = remove_path(dirs.state);
+        const bool d = remove_path(dirs.config);
+        return a && b && c && d;
     }
     std::filesystem::path pictures_dir() {
         auto dir = xdg_user_dir("XDG_PICTURES_DIR", "Pictures");

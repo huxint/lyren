@@ -1431,59 +1431,34 @@ namespace lyren {
         if (GnomeExtension *ext = shell_.gnome_extension; ext && ext->available()) {
             using S = GnomeExtension::Status;
             const S st = ext->status();
-            const bool busy = ext->busy();
-            const bool outdated = ext->outdated();
             const bool in_user_dir = ext->installed_in_user_dir();
-            std::string_view hint;
-            switch (st) {
-                case S::not_installed:
-                    hint = lyren::tr("Install to show desktop lyrics on GNOME");
-                    break;
-                case S::relogin:
-                    hint = lyren::tr("Installed, log out and back in to activate");
-                    break;
-                case S::enabled:
-                    hint = outdated && in_user_dir ? lyren::tr("Update available, takes effect after re-login") : lyren::tr("Active for desktop lyrics");
-                    break;
-                case S::disabled:
-                    hint = lyren::tr("Installed, currently disabled");
-                    break;
-                case S::error:
-                    hint = lyren::tr("Failed to load in GNOME Shell");
-                    break;
-                case S::unavailable:
-                    break;
-            }
+            const bool show_update = st == S::enabled && ext->outdated() && in_user_dir;
+            const std::string_view hint = st == S::not_installed ? lyren::tr("Install to show desktop lyrics on GNOME")
+                                          : st == S::relogin     ? lyren::tr("Installed, log out and back in to activate")
+                                          : st == S::enabled     ? lyren::tr(show_update ? "Update available, takes effect after re-login" : "Active for desktop lyrics")
+                                          : st == S::disabled    ? lyren::tr("Installed, currently disabled")
+                                                                 : lyren::tr("Failed to load in GNOME Shell");
             const Rect rr = rows.row(68, true, true);
             if (rows.visible(rr)) {
-                const auto &t = ui.theme();
-                if (busy) {
-                    rows.caption(rr, lyren::tr("GNOME Shell extension"), hint, 24.f);
-                    ui.spinner(ui::center({rr.right() - 40, rr.y, 20, rr.h}, 16, 16), t.text_dim, 2);
-                } else if (st == S::not_installed) {
-                    const auto label = lyren::tr("Install");
+                const auto title = lyren::tr("GNOME Shell extension");
+                if (ext->busy()) {
+                    rows.caption(rr, title, hint, 24.f);
+                    ui.spinner(ui::center({rr.right() - 40, rr.y, 20, rr.h}, 16, 16), ui.theme().text_dim, 2);
+                } else if (st == S::not_installed || st == S::relogin) {
+                    const bool install = st == S::not_installed;
+                    const auto label = lyren::tr(install ? "Install" : "Uninstall");
                     const float bw = ui.button_width(label, true);
-                    rows.caption(rr, lyren::tr("GNOME Shell extension"), hint, bw);
-                    if (ui.button(ui.id("gnome-ext-install"), {rr.right() - 20 - bw, rr.y + (rr.h - control::medium) / 2, bw, control::medium}, label, ui::ButtonKind::primary,
-                                  "download")) {
-                        ext->install();
-                    }
-                } else if (st == S::relogin) {
-                    const auto label = lyren::tr("Uninstall");
-                    const float bw = ui.button_width(label, true);
-                    rows.caption(rr, lyren::tr("GNOME Shell extension"), hint, bw);
-                    if (ui.button(ui.id("gnome-ext-uninstall"), {rr.right() - 20 - bw, rr.y + (rr.h - control::medium) / 2, bw, control::medium}, label, ui::ButtonKind::secondary,
-                                  "trash")) {
-                        ext->uninstall();
+                    rows.caption(rr, title, hint, bw);
+                    if (ui.button(ui.id(install ? "gnome-ext-install" : "gnome-ext-uninstall"), {rr.right() - 20 - bw, rr.y + (rr.h - control::medium) / 2, bw, control::medium},
+                                  label, install ? ui::ButtonKind::primary : ui::ButtonKind::secondary, install ? "download" : "trash")) {
+                        install ? ext->install() : ext->uninstall();
                     }
                 } else {
-                    const bool show_update = st == S::enabled && outdated && in_user_dir;
                     const auto upd_label = lyren::tr("Update");
                     const float upd_w = show_update ? ui.button_width(upd_label, true) : 0.f;
                     const float del_w = in_user_dir ? control::medium : 0.f;
                     constexpr float tog_w = 44.f;
-                    const float ctrl_w = tog_w + (del_w > 0 ? del_w + 10.f : 0.f) + (upd_w > 0 ? upd_w + 8.f : 0.f);
-                    rows.caption(rr, lyren::tr("GNOME Shell extension"), hint, ctrl_w);
+                    rows.caption(rr, title, hint, tog_w + (del_w > 0 ? del_w + 10.f : 0.f) + (upd_w > 0 ? upd_w + 8.f : 0.f));
                     float right = rr.right() - 20;
                     bool on = st == S::enabled;
                     if (ui.toggle(ui.id("gnome-ext-toggle"), {right - tog_w, rr.y + (rr.h - 24) / 2, tog_w, 24}, on)) {
@@ -1491,17 +1466,15 @@ namespace lyren {
                     }
                     right -= tog_w + 10.f;
                     if (in_user_dir) {
-                        const Rect del_r{right - del_w, rr.y + (rr.h - control::medium) / 2, del_w, control::medium};
-                        if (ui.icon_button(ui.id("gnome-ext-uninstall"), del_r, "trash", 15, false, lyren::tr("Uninstall"))) {
+                        if (ui.icon_button(ui.id("gnome-ext-uninstall"), {right - del_w, rr.y + (rr.h - control::medium) / 2, del_w, control::medium}, "trash", 15, false,
+                                           lyren::tr("Uninstall"))) {
                             ext->uninstall();
                         }
                         right -= del_w + 8.f;
                     }
-                    if (show_update) {
-                        const Rect upd_r{right - upd_w, rr.y + (rr.h - control::medium) / 2, upd_w, control::medium};
-                        if (ui.button(ui.id("gnome-ext-update"), upd_r, upd_label, ui::ButtonKind::secondary, "refresh-cw")) {
-                            ext->install();
-                        }
+                    if (show_update && ui.button(ui.id("gnome-ext-update"), {right - upd_w, rr.y + (rr.h - control::medium) / 2, upd_w, control::medium}, upd_label,
+                                                 ui::ButtonKind::secondary, "refresh-cw")) {
+                        ext->install();
                     }
                 }
             }

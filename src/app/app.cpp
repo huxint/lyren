@@ -201,6 +201,7 @@ namespace lyren {
 
     App::App(Loop &loop, Bus &bus, ConfigFile config, std::vector<std::string> script, std::vector<std::string> initial_uris)
     : loop_(loop),
+      bus_(bus),
       config_(std::move(config)),
       display_(loop),
       gpu_(display_.display),
@@ -793,6 +794,7 @@ namespace lyren {
 
     App::~App() {
         closing_ = true;
+        bus_.watch_color_scheme({});
         shell_.global_shortcuts = nullptr;
         shell_.gnome_extension = nullptr;
         shell_.playback.on_publish = nullptr;

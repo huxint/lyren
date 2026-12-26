@@ -8,6 +8,9 @@
 #include <string_view>
 
 #include "sys/bus.hpp"
+#include "sys/paths.hpp"
+
+struct sd_bus_error;
 
 namespace lyren {
 
@@ -24,7 +27,7 @@ namespace lyren {
     // enable/disable/uninstall via the org.gnome.Shell.Extensions D-Bus interface.
     class GnomeExtension {
     public:
-        static constexpr std::string_view uuid = "lyren-lyrics@huxint.github.io";
+        static constexpr const char *uuid = paths::gnome_extension_uuid;
 
         enum class Status : uint8_t {
             unavailable,   // org.gnome.Shell.Extensions is not on the session bus
@@ -63,9 +66,6 @@ namespace lyren {
         bool installed_in_user_dir() const {
             return on_disk_;
         }
-        const std::string &error_detail() const {
-            return error_detail_;
-        }
 
         void refresh();
         void install();
@@ -85,14 +85,11 @@ namespace lyren {
 
         void scan_disk();
         std::string write_files();
-        void remove_user_files();
         void set_pending_enable(bool on);
         bool has_pending_enable() const;
         void set_shell_available(bool available);
-        void apply_shell_state(bool known, int state, std::string err);
-        void call_enable(bool from_install);
-        void call_disable();
-        void call_uninstall();
+        void apply_shell_state(bool known, int state, std::string_view err);
+        void call_action(const char *method, int (*cb)(sd_bus_message *, void *, sd_bus_error *), const char *fail_msg);
         void notify_change();
         void notify(std::string msg, bool is_error = false);
 
@@ -102,11 +99,11 @@ namespace lyren {
         std::filesystem::path pending_flag_;
         std::string bus_name_;
         Status status_ = Status::unavailable;
-        std::string error_detail_;
         bool shell_available_ = false;
         bool on_disk_ = false;
         bool outdated_ = false;
         bool busy_ = false;
+        bool installing_ = false;
 
         SdBusSlot owner_slot_;
         SdBusSlot check_slot_;
