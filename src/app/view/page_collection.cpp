@@ -700,8 +700,7 @@ namespace lyren {
                 case Page::daily: {
                     built_in_art(p, t, cov, 0.98f, t.radius_l(), "");
                     const float day_fs = std::round(std::lerp(std::lerp(type::numeral + 8, 42.f, lay.ck), 32.f, lay.sk));
-                    ui.label(cov, small_format<8>("{:02}", static_cast<unsigned>(browser_.today().day())), t.style(day_fs, white, text::semibold | text::tabular_nums),
-                             Align::center);
+                    ui.label(cov, int_text(static_cast<unsigned>(browser_.today().day())), t.style(day_fs, white, text::semibold), Align::center);
                     break;
                 }
                 default: {

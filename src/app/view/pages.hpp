@@ -76,10 +76,11 @@ namespace lyren {
         std::string_view daily_artists_preview(const Browser::TrackList *daily);
         void draw_bento_sleeve(ui::Ui &ui, std::pair<float, float> center, float size, float angle, std::string_view url, ui::Color top_c, ui::Color bot_c, bool ring);
         void draw_bento_daily(ui::Ui &ui, ui::Rect r, std::string_view day, std::string_view month, std::string_view title, const Browser::TrackList *daily,
-                              std::span<const std::string_view> covers, bool stacked);
-        void draw_bento_fm(ui::Ui &ui, ui::Rect r, std::string_view title, bool stacked);
-        void draw_bento_radar(ui::Ui &ui, ui::Rect r, std::string_view title, bool stacked);
-        void draw_bento_releases(ui::Ui &ui, ui::Rect r, std::string_view title, std::span<const std::string_view> covers, bool stacked);
+                              std::span<const std::string_view> covers);
+        void draw_bento_fm(ui::Ui &ui, ui::Rect r, std::string_view title);
+        void draw_bento_radar(ui::Ui &ui, ui::Rect r, std::string_view title);
+        void draw_bento_releases(ui::Ui &ui, ui::Rect r, std::string_view title, std::span<const std::string_view> covers);
+        void draw_bento_text(ui::Ui &ui, ui::Rect card, std::string_view title, std::string_view sub, float right);
         // "Play all" and "Shuffle" from x; returns where the next button goes.
         float play_buttons(ui::Ui &ui, float x, float y, TrackView tracks, float height = ui::control::large, float compact = 0.f);
         float collection_button(ui::Ui &ui, float x, float y, float height, float compact);

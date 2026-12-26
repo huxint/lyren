@@ -826,6 +826,10 @@ TEST_CASE("recommend Bento cards split direct playback from navigation and displ
     for (const auto &box : narrow_boxes) {
         CHECK(box.right() <= page_right);
     }
+    // The artwork gives way to the titles.
+    for (std::string_view title : {"Daily mix", "Personal FM", "Radar", "New releases"}) {
+        CHECK_FALSE(find_card_title(anim.painter.runs(), title)->cut);
+    }
     CHECK_FALSE(anim.ui.animating());
 
     // Dragging up across the sidebar unfold boundary (760 -> 905 -> 920 -> 1280) stays medium until after unfold.

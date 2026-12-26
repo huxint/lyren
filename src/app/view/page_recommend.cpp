@@ -17,6 +17,12 @@ namespace lyren {
     using namespace pages_detail;
 
     namespace {
+        constexpr float bento_pad = 20.f;
+
+        ui::TextStyle bento_title(const ui::Theme &t) {
+            return t.style(type::heading + 1.f, t.text, text::semibold);
+        }
+
         // Shared borderless tonal Bento card surface using Theme::card_bg — zero box outlines or drop shadows.
         void draw_bento_surface(ui::Painter &p, const ui::Theme &t, Rect card, float radius, float hot) {
             p.rect(card, t.card_bg(hot), radius);
@@ -287,16 +293,35 @@ namespace lyren {
         }
     }
 
+    // A card's title over at most two lines, centred on its height and ending before right.
+    void Pages::draw_bento_text(ui::Ui &ui, Rect card, std::string_view title, std::string_view sub, float right) {
+        const auto &t = ui.theme();
+        const auto title_st = bento_title(t), sub_st = t.style(type::caption, t.text_dim);
+        const float x = card.x + bento_pad, w = std::max(72.f, right - x);
+        const float title_h = std::max(24.f, std::ceil(title_st.size * 1.35f)), line_h = std::max(18.f, std::ceil(sub_st.size * 1.45f));
+        auto &lines = rec_.hero_wrap;
+        lines.clear();
+        ui.painter().wrap_into(lines, sub, sub_st.size, w);
+        const size_t shown = std::min(lines.size(), 2uz);
+        float y = std::round(card.y + (card.h - title_h - 4.f - static_cast<float>(shown) * line_h) * 0.5f);
+        ui.label({x, y, w, title_h}, title, title_st);
+        y += title_h + 4.f;
+        for (size_t i = 0; i < shown; ++i, y += line_h) {
+            // The last line takes all that is left, so what does not fit ends in an ellipsis.
+            const char *end = i + 1 == shown ? sub.data() + sub.size() : lines[i].data() + lines[i].size();
+            ui.label({x, y, w, line_h}, {lines[i].data(), end}, sub_st);
+        }
+    }
+
     void Pages::draw_bento_daily(ui::Ui &ui, Rect r, std::string_view day, std::string_view month, std::string_view title, const Browser::TrackList *daily,
-                                 std::span<const std::string_view> covers, bool stacked) {
+                                 std::span<const std::string_view> covers) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const ui::Id card_id = ui.id("hero-daily"), play_id = ui.id("hero-daily-play");
         const float fs_k = std::clamp(t.font_size / 14.f, 1.f, 1.45f);
         const float tall_k = smooth01((r.h / fs_k - 156.f) / 96.f);
-        const float compact_pad = stacked ? 18.f : 20.f;
-        const float pad_x = std::lerp(compact_pad, 24.f, tall_k);
-        const Rect btn_compact{r.x + compact_pad + 5.f, r.bottom() - 18.f - 36.f, 36.f, 36.f};
+        const float pad_x = std::lerp(bento_pad, 24.f, tall_k);
+        const Rect btn_compact{r.x + bento_pad + 5.f, r.bottom() - 18.f - 36.f, 36.f, 36.f};
         const Rect btn_tall{r.x + 24.f, r.bottom() - 20.f - 40.f, 40.f, 40.f};
         const Rect btn_base = mix(btn_compact, btn_tall, tall_k);
 
@@ -315,8 +340,8 @@ namespace lyren {
         const bool playing = is_hero_active(Page::daily) && playback_.playing();
         const bool loading = is_hero_loading(Page::daily);
 
-        // Architectural double-framed calendar leaf morphs smoothly between compact and featured sizes.
-        const Rect cal_compact{card.x + compact_pad, card.y + 18.f, 46.f, 50.f};
+        // The calendar leaf morphs smoothly between compact and featured sizes.
+        const Rect cal_compact{card.x + bento_pad, card.y + 18.f, 46.f, 50.f};
         const Rect cal_tall{card.x + 24.f, card.y + 22.f, 54.f, 58.f};
         const Rect cal = mix(cal_compact, cal_tall, tall_k);
 
@@ -362,24 +387,22 @@ namespace lyren {
             ui.pop_clip();
         }
 
-        const float cal_r = std::min(t.radius, 10.f);
-        const ui::Color cal_fill = t.dark ? t.accent.with_alpha(0.13f + 0.04f * hot) : t.surface.mix(t.accent, 0.06f + 0.04f * hot);
-        p.rect(cal, cal_fill, cal_r, t.accent.with_alpha(t.dark ? 0.34f : 0.26f), 1.f);
-        p.rect(cal.inset(3.5f), {}, std::max(2.f, cal_r - 3.f), t.accent.with_alpha(0.16f), 1.f);
-        const float month_h = std::lerp(16.f, 19.f, tall_k);
-        ui.label({cal.x, cal.y + 2.f, cal.w, month_h}, month, {.size = std::min(t.fs(type::micro), 11.f), .color = t.accent.with_alpha(0.92f), .features = text::semibold},
-                 Align::center);
-        p.rect({cal.x + 8.f, cal.y + month_h + 1.f, cal.w - 16.f, 1.f}, t.accent.with_alpha(0.16f));
-        const Rect day_r{cal.x, cal.y + month_h + 2.f, cal.w, cal.h - month_h - 4.f};
-        const float day_compact_fs = std::min(t.fs(19.f), 21.f), day_tall_fs = std::min(t.fs(23.f), 25.f);
-        if (tall_k <= 0.01f || tall_k >= 0.99f) {
-            ui.label(day_r, day, {.size = tall_k >= 0.99f ? day_tall_fs : day_compact_fs, .color = t.accent, .features = text::semibold | text::tabular_nums}, Align::center);
-        } else {
-            const float s = std::lerp(day_compact_fs / day_tall_fs, 1.f, tall_k);
-            p.set_zoom(s, day_r.x + day_r.w * 0.5f, day_r.y + day_r.h * 0.5f);
-            ui.label(day_r, day, {.size = day_tall_fs, .color = t.accent, .features = text::semibold | text::tabular_nums}, Align::center);
-            p.set_zoom(1);
+        // The month on a band of the accent, the day on the paper under it, each centred by eye on its own part.
+        const float cal_r = std::min(t.radius, 10.f), band_h = std::round(std::lerp(17.f, 20.f, tall_k));
+        const Rect band{cal.x, cal.y, cal.w, band_h}, paper{cal.x, cal.y + band_h, cal.w, cal.h - band_h};
+        p.rect(band, t.accent, {cal_r, cal_r, 0, 0});
+        p.rect(paper, t.dark ? t.surface.mix(t.text, 0.13f) : t.elevated, {0, 0, cal_r, cal_r});
+        auto stamp = [&](Rect in, std::string_view s, const ui::TextStyle &st) {
+            p.text(in.x + (in.w - p.measure(s, st)) * 0.5f, in.y + in.h * 0.5f + st.size * 0.36f, s, st);
+        };
+        stamp(band, month, {.size = std::min(t.fs(type::micro), 11.f), .color = t.on_accent(), .features = text::medium});
+        const float day_compact_fs = std::min(t.fs(20.f), 22.f), day_tall_fs = std::min(t.fs(24.f), 26.f);
+        const bool morphing = tall_k > 0.01f && tall_k < 0.99f;
+        if (morphing) {
+            p.set_zoom(std::lerp(day_compact_fs / day_tall_fs, 1.f, tall_k), paper.x + paper.w * 0.5f, paper.y + paper.h * 0.5f);
         }
+        stamp(paper, day, {.size = morphing || tall_k >= 0.99f ? day_tall_fs : day_compact_fs, .color = t.text, .features = text::semibold});
+        p.set_zoom(1);
 
         // Two-phase L-curve glides the text stack around the calendar leaf without ever crossing through it.
         const std::string_view preview = daily_artists_preview(daily);
@@ -422,12 +445,11 @@ namespace lyren {
         }
     }
 
-    void Pages::draw_bento_fm(ui::Ui &ui, Rect r, std::string_view title, bool stacked) {
+    void Pages::draw_bento_fm(ui::Ui &ui, Rect r, std::string_view title) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &lib = shelf();
         const ui::Id card_id = ui.id("hero-fm"), play_id = ui.id("hero-fm-play");
-        // Shared optical action rail across FM, Radar, and Releases: 36px circle, 18px right inset.
         constexpr float btn_d = 36.f, right_pad = 18.f;
         const Rect btn_base{r.right() - right_pad - btn_d, r.y + (r.h - btn_d) * 0.5f, btn_d, btn_d};
 
@@ -454,11 +476,12 @@ namespace lyren {
         const float art_a = smooth01((card.w - 235.f) / 38.f);
         float text_right = btn_r.x - 14.f;
         if (art_a > 0.01f) {
-            const float max_sleeve = std::min(card.h * 0.72f, std::max(52.f, (card.w - 172.f) * 0.46f));
-            const float sleeve_s = std::clamp(max_sleeve, 52.f, 92.f);
+            // A sleeve with its record half out, as large as the title leaves room for.
+            const float art_gap = std::clamp(card.w * 0.045f, 16.f, 38.f);
+            const float room = btn_r.x - art_gap - 30.f - card.x - bento_pad - p.measure(title, bento_title(t));
+            const float sleeve_s = std::clamp(std::min(room / 1.612f, card.h * 0.72f), 40.f, 92.f);
             const float vd = sleeve_s * 0.90f;
             const float total_art_w = sleeve_s + vd * 0.68f + 12.f;
-            const float art_gap = std::clamp(card.w * 0.045f, 16.f, 38.f);
             const float sleeve_x = btn_r.x - art_gap - total_art_w;
             const float sleeve_y = card.y + (card.h - sleeve_s) * 0.5f;
             text_right = std::lerp(btn_r.x - 14.f, sleeve_x - 14.f, art_a);
@@ -492,7 +515,7 @@ namespace lyren {
                         bars[i] = std::clamp(base_bars[i] * (0.55f + 0.75f * band), 0.14f, 0.96f);
                     }
                 }
-                const float bar_w = sleeve_s < 56.f ? 1.8f : 2.2f;
+                const float bar_w = std::max(1.4f, sleeve_s * 0.0255f);
                 draw_waveform_bars(p, sleeve.inset(sleeve_s * 0.17f, sleeve_s * 0.22f), bars, bar_w, bar_w, t.text_dim.with_alpha(0.62f).mix(t.accent, hot * 0.65f));
             }
             if (live_art > 0.01f && fm_track && !fm_track->cover.empty()) {
@@ -503,40 +526,8 @@ namespace lyren {
             ui.pop_clip();
         }
 
-        const float pad_x = stacked ? 18.f : 20.f;
-        const float tx = card.x + pad_x;
-        const float tw = std::max(72.f, text_right - tx);
-        const float title_fs = stacked ? type::heading + 1.f : type::title - 1.f;
-        const auto title_st = t.style(title_fs, t.text, text::semibold);
-        const float title_h = std::max(24.f, std::ceil(title_st.size * 1.35f));
-        const float sub_h = std::max(18.f, std::ceil(t.fs(type::caption) * 1.4f));
-        const auto live_st = t.style(type::micro, playing ? t.accent : t.text_dim, text::semibold);
-        const float live_tw = std::ceil(p.measure("LIVE", live_st));
-        const float badge_w = live_tw + 30.f;
-        const float title_w = std::ceil(p.measure(title, title_st));
-        const bool inline_badge = title_w + 10.f + badge_w <= tw;
-
-        const float stack_h = title_h + 4.f + sub_h + (inline_badge ? 0.f : 28.f);
-        const float top_y = std::round(card.y + (card.h - stack_h) * 0.5f);
-        ui.label({tx, top_y, inline_badge ? title_w + 1.f : tw, title_h}, title, title_st);
-        if (on_air && fm_track && !fm_track->title.empty()) {
-            const auto track_line = fm_track->artist.empty() ? small_format<96>("{}", fm_track->title) : small_format<96>("{} · {}", fm_track->title, fm_track->artist);
-            ui.label({tx, top_y + title_h + 4.f, tw, sub_h}, track_line, t.style(type::caption, t.text_dim));
-        } else {
-            ui.label({tx, top_y + title_h + 4.f, tw, sub_h}, lyren::tr("A station that learns your taste"), t.style(type::caption, t.text_dim));
-        }
-
-        // LIVE pill sits neatly inline beside the title when wide, and tucks beneath the subtitle when narrow.
-        const Rect badge =
-            inline_badge ? Rect{tx + title_w + 10.f, std::round(top_y + (title_h - 20.f) * 0.5f), badge_w, 20.f} : Rect{tx, top_y + title_h + 4.f + sub_h + 8.f, badge_w, 20.f};
-        const ui::Color badge_bg = playing ? t.accent.with_alpha(t.dark ? 0.22f : 0.14f) : t.fill(1.25f);
-        p.rect(badge, badge_bg, 6.f);
-        if (playing) {
-            live_equalizer(ui, ui.id("hero-fm-eq"), {badge.x + 8.f, badge.y + 5.f, 10.f, 10.f}, t.accent);
-        } else {
-            p.icon("radio", {badge.x + 7.f, badge.y + 4.f, 12.f, 12.f}, t.text_dim.mix(t.accent, hot * 0.5f));
-        }
-        ui.label({badge.x + 22.f, badge.y, live_tw + 2.f, badge.h}, "LIVE", live_st);
+        const auto track_line = on_air && fm_track ? small_format<256>("{}{}{}", fm_track->title, fm_track->artist.empty() ? "" : " · ", fm_track->artist) : SmallText<256>{};
+        draw_bento_text(ui, card, title, track_line.len ? std::string_view(track_line) : lyren::tr("A station that learns your taste"), text_right);
 
         draw_hero_play_button(ui, play_id, btn_r, btn_it, playing, loading, false, 15.f);
 
@@ -547,14 +538,14 @@ namespace lyren {
         }
     }
 
-    void Pages::draw_bento_radar(ui::Ui &ui, Rect r, std::string_view title, bool stacked) {
+    void Pages::draw_bento_radar(ui::Ui &ui, Rect r, std::string_view title) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const ui::Id card_id = ui.id("hero-radar"), play_id = ui.id("hero-radar-play");
-        const float row_k = ui.spring(ui.id("hero-radar-row"), stacked ? 1.f : 0.f, 220.f);
-        constexpr float btn_d = 36.f, right_pad = 18.f, bottom_pad = 16.f;
-        const float btn_y = std::lerp(r.bottom() - bottom_pad - btn_d, r.y + (r.h - btn_d) * 0.5f, row_k);
-        const Rect btn_base{r.right() - right_pad - btn_d, btn_y, btn_d, btn_d};
+        // The play button is the hub: rings spread from it and a sweep turns around it.
+        constexpr float btn_d = 36.f;
+        const float hub = std::clamp(r.w * 0.25f, 48.f, 64.f);
+        const Rect btn_base{r.right() - hub - btn_d * 0.5f, r.y + (r.h - btn_d) * 0.5f, btn_d, btn_d};
 
         const auto btn_it = ui.interact(play_id, btn_base);
         const auto card_it = ui.interact(card_id, r);
@@ -565,88 +556,49 @@ namespace lyren {
         visual_it.hovered |= btn_it.hovered;
         const auto [hot, down] = ui.feel(card_id, visual_it, pace::steady);
         const Rect card = Rect{r.x, r.y - 1.5f * hot, r.w, r.h}.inset(down * 0.9f);
-        const float radius = t.radius_l();
-        draw_bento_surface(p, t, card, radius, hot);
+        draw_bento_surface(p, t, card, t.radius_l(), hot);
 
         const bool playing = is_hero_active(Page::radar) && playback_.playing();
-        const bool loading = is_hero_loading(Page::radar);
         const Rect btn_r{btn_base.x, btn_base.y - 1.5f * hot, btn_base.w, btn_base.h};
 
-        // Acoustic radar rings + symmetric waveform bars + inertial sweep sector + center vinyl compass.
-        const float art_a = smooth01((card.w - 165.f) / 30.f);
-        float art_guard = btn_r.x - 14.f;
-        if (art_a > 0.01f) {
-            const float sc = std::clamp(std::min(card.h / 120.f, card.w / 210.f), 0.78f, std::lerp(1.04f, 0.88f, row_k));
-            const float rcx_sq = card.right() - std::clamp(card.w * 0.28f, 54.f, 82.f);
-            const float rcx_row = btn_r.x - 16.f - 52.f * sc;
-            const float rcx = std::lerp(rcx_sq, rcx_row, row_k);
-            const float rcy = card.y + card.h * std::lerp(0.47f, 0.50f, row_k);
-            art_guard = std::lerp(btn_r.x - 14.f, rcx - std::lerp(30.f, 54.f, row_k) * sc - 8.f, art_a);
-
-            const float raw_dt = rec_.radar_at >= 0.0 ? std::max(0.f, static_cast<float>(ui.now - rec_.radar_at)) : 0.f;
-            rec_.radar_at = ui.now;
-            const float target_v = t.motion > 0.f ? (playing ? 1.25f : visual_it.hovered ? 0.85f : 0.f) : 0.f;
-            if (raw_dt > 0.f) {
-                rec_.radar_speed += (target_v - rec_.radar_speed) * (1.f - std::exp(-raw_dt * (target_v > rec_.radar_speed ? 8.f : 6.f)));
-                if (target_v == 0.f && rec_.radar_speed < 0.01f) {
-                    rec_.radar_speed = 0.f;
-                }
-                if (rec_.radar_speed > 0.f) {
-                    rec_.radar_angle = std::fmod(rec_.radar_angle + rec_.radar_speed * std::min(raw_dt, 0.05f), 2.f * std::numbers::pi_v<float>);
-                }
+        const float raw_dt = rec_.radar_at >= 0.0 ? std::max(0.f, static_cast<float>(ui.now - rec_.radar_at)) : 0.f;
+        rec_.radar_at = ui.now;
+        const float target_v = t.motion > 0.f ? (playing ? 1.25f : visual_it.hovered ? 0.85f : 0.f) : 0.f;
+        if (raw_dt > 0.f) {
+            rec_.radar_speed += (target_v - rec_.radar_speed) * (1.f - std::exp(-raw_dt * (target_v > rec_.radar_speed ? 8.f : 6.f)));
+            if (target_v == 0.f && rec_.radar_speed < 0.01f) {
+                rec_.radar_speed = 0.f;
             }
-            if (rec_.radar_speed > 0.f || target_v > 0.f) {
-                ui.wake(ui.now + 0.033);
+            if (rec_.radar_speed > 0.f) {
+                rec_.radar_angle = std::fmod(rec_.radar_angle + rec_.radar_speed * std::min(raw_dt, 0.05f), 2.f * std::numbers::pi_v<float>);
             }
-
-            ui.push_clip(card);
-            Fade art_fade(p, art_a);
-            for (const auto &[rad, k] : std::array<std::pair<float, float>, 4>{{{24.f * sc, 1.0f}, {38.f * sc, 0.75f}, {52.f * sc, 0.52f}, {66.f * sc, 0.32f}}}) {
-                p.rect({rcx - rad, rcy - rad, rad * 2.f, rad * 2.f}, {}, rad, t.text.with_alpha((t.dark ? 0.15f : 0.17f) * k * (1.f + 0.32f * hot)), 1.f);
-            }
-            static constexpr std::array<float, 6> wave_h{0.26f, 0.48f, 0.80f, 0.42f, 0.62f, 0.28f};
-            draw_waveform_bars(p, {rcx - 54.f * sc, rcy - 10.f * sc, 28.f * sc, 20.f * sc}, wave_h, 1.8f, 2.2f * sc, t.text_dim.with_alpha(0.36f + 0.18f * hot));
-            draw_waveform_bars(p, {rcx + 26.f * sc, rcy - 10.f * sc, 28.f * sc, 20.f * sc}, wave_h, 1.8f, 2.2f * sc, t.text_dim.with_alpha(0.36f + 0.18f * hot));
-
-            constexpr float sector = 0.78f;
-            const float gain = 1.35f * (1.f + 0.35f * hot);
-            for (int b = 0; b < 7; ++b) {
-                const float r_out = (22.f + static_cast<float>(b) * 5.2f) * sc;
-                const float radial_fade = 1.f - static_cast<float>(b) * 0.10f;
-                p.arc({rcx - r_out, rcy - r_out, r_out * 2.f, r_out * 2.f}, 5.6f * sc, rec_.radar_angle, sector, t.accent.with_alpha(0.085f * radial_fade * gain));
-                p.arc({rcx - r_out, rcy - r_out, r_out * 2.f, r_out * 2.f}, 5.6f * sc, rec_.radar_angle + sector * 0.52f, sector * 0.48f,
-                      t.accent.with_alpha(0.075f * radial_fade * gain));
-            }
-            const float lead_a = rec_.radar_angle + sector;
-            const float ray_r0 = 16.f * sc, ray_r1 = 56.f * sc, ray_len = ray_r1 - ray_r0, ray_rm = (ray_r0 + ray_r1) * 0.5f;
-            const float rx = rcx + std::sin(lead_a) * ray_rm, ry = rcy - std::cos(lead_a) * ray_rm;
-            p.rect({rx - 0.85f, ry - ray_len * 0.5f, 1.7f, ray_len}, t.accent.with_alpha(0.46f * gain), 0.85f, {}, 0, lead_a);
-
-            const float cd = 32.f * sc;
-            p.rect({rcx - cd * 0.5f, rcy - cd * 0.5f, cd, cd}, ink, cd * 0.5f, t.dark ? white.with_alpha(0.22f) : ui::Color{0.2f, 0.2f, 0.2f, 0.75f}, 1.f);
-            p.rect({rcx - 2.f * sc, rcy - 7.f * sc, 4.f * sc, 14.f * sc}, t.accent, 2.f * sc, {}, 0, lead_a);
-            p.rect({rcx - 3.f * sc, rcy - 3.f * sc, 6.f * sc, 6.f * sc}, t.elevated, 3.f * sc);
-            ui.pop_clip();
+        }
+        if (rec_.radar_speed > 0.f || target_v > 0.f) {
+            ui.wake(ui.now + 0.033);
         }
 
-        const float pad_x = stacked ? 18.f : 20.f;
-        const float tx = card.x + pad_x;
-        const float title_fs = (!stacked && card.w < 236.f) ? type::heading : type::heading + 1.f;
-        const float title_h = std::max(24.f, std::ceil(t.fs(title_fs) * 1.35f));
-        const float tw = std::max(72.f, art_guard - tx);
-        const auto sub_st = t.style(type::caption, t.text_dim);
-        rec_.hero_wrap.clear();
-        p.wrap_into(rec_.hero_wrap, lyren::tr("Favorites and new discoveries"), sub_st.size, tw);
-        const float sub_lh = std::max(18.f, std::ceil(sub_st.size * 1.45f));
-        const size_t max_lines = std::min<size_t>(2, rec_.hero_wrap.size());
-        const float stack_h = title_h + 4.f + static_cast<float>(max_lines) * sub_lh;
-        const float top_y = std::round(std::lerp(card.y + 18.f, card.y + (card.h - stack_h) * 0.5f, row_k));
-        ui.label({tx, top_y, std::max(tw, card.w - pad_x * 2.f), title_h}, title, t.style(title_fs, t.text, text::semibold));
-        for (size_t i = 0; i < max_lines; ++i) {
-            ui.label({tx, top_y + title_h + 4.f + static_cast<float>(i) * sub_lh, tw, sub_lh}, rec_.hero_wrap[i], sub_st);
+        const float cx = btn_r.x + btn_d * 0.5f, cy = btn_r.y + btn_d * 0.5f;
+        ui.push_clip(card);
+        for (const auto &[rad, k] : std::array<std::pair<float, float>, 4>{{{29.f, 1.f}, {42.f, 0.75f}, {55.f, 0.52f}, {68.f, 0.32f}}}) {
+            p.rect({cx - rad, cy - rad, rad * 2.f, rad * 2.f}, {}, rad, t.text.with_alpha((t.dark ? 0.15f : 0.17f) * k * (1.f + 0.32f * hot)), 1.f);
         }
+        constexpr float sector = 0.78f, sweep_r = 55.f;
+        const float gain = 1.35f * (1.f + 0.35f * hot);
+        for (int b = 0; b < 6; ++b) {
+            const float r_out = sweep_r - static_cast<float>(b) * 5.2f;
+            const float radial_fade = 0.5f + static_cast<float>(b) * 0.10f;
+            const Rect ring{cx - r_out, cy - r_out, r_out * 2.f, r_out * 2.f};
+            p.arc(ring, 5.6f, rec_.radar_angle, sector, t.accent.with_alpha(0.085f * radial_fade * gain));
+            p.arc(ring, 5.6f, rec_.radar_angle + sector * 0.52f, sector * 0.48f, t.accent.with_alpha(0.075f * radial_fade * gain));
+        }
+        const float lead_a = rec_.radar_angle + sector;
+        const float ray_r0 = btn_d * 0.5f, ray_len = sweep_r - ray_r0, ray_rm = (ray_r0 + sweep_r) * 0.5f;
+        const float rx = cx + std::sin(lead_a) * ray_rm, ry = cy - std::cos(lead_a) * ray_rm;
+        p.rect({rx - 0.85f, ry - ray_len * 0.5f, 1.7f, ray_len}, t.accent.with_alpha(0.46f * gain), 0.85f, {}, 0, lead_a);
+        ui.pop_clip();
 
-        draw_hero_play_button(ui, play_id, btn_r, btn_it, playing, loading, false, 15.f);
+        draw_bento_text(ui, card, title, lyren::tr("Favorites and new discoveries"), cx - sweep_r - 10.f);
+        draw_hero_play_button(ui, play_id, btn_r, btn_it, playing, is_hero_loading(Page::radar), false, 15.f);
 
         if (btn_it.clicked) {
             play_hero(Page::radar);
@@ -655,38 +607,26 @@ namespace lyren {
         }
     }
 
-    void Pages::draw_bento_releases(ui::Ui &ui, Rect r, std::string_view title, std::span<const std::string_view> covers, bool stacked) {
+    void Pages::draw_bento_releases(ui::Ui &ui, Rect r, std::string_view title, std::span<const std::string_view> covers) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const ui::Id card_id = ui.id("hero-releases");
-        const float row_k = ui.spring(ui.id("hero-rel-row"), stacked ? 1.f : 0.f, 220.f);
         const auto card_it = ui.interact(card_id, r);
         if (card_it.hovered) {
             ui.cursor = wl::Cursor::pointer;
         }
         const auto [hot, down] = ui.feel(card_id, card_it, pace::steady);
         const Rect card = Rect{r.x, r.y - 1.5f * hot, r.w, r.h}.inset(down * 0.9f);
-        const float radius = t.radius_l();
-        draw_bento_surface(p, t, card, radius, hot);
+        draw_bento_surface(p, t, card, t.radius_l(), hot);
 
-        constexpr float btn_d = 36.f, right_pad = 18.f, bottom_pad = 16.f;
-        const float disc_y = std::lerp(card.bottom() - bottom_pad - btn_d, card.y + (card.h - btn_d) * 0.5f, row_k);
-        const Rect disc{card.right() - right_pad - btn_d, disc_y, btn_d, btn_d};
-
-        // Fanned new-release covers + peeking vinyl, generously scaled while keeping clean separation from the chevron button.
+        // Two fanned covers and a record behind them, as large as the title leaves room for.
         const float art_a = smooth01((card.w - 175.f) / 30.f);
-        float art_guard = disc.x - 14.f;
+        float text_right = card.right() - bento_pad;
         if (art_a > 0.01f) {
-            const float ms_w = (card.w - 108.f) * std::lerp(0.44f, 0.42f, row_k);
-            const float ms_h = card.h * std::lerp(0.62f, 0.64f, row_k);
-            const float ms = std::clamp(std::min(ms_w, ms_h), 50.f, 76.f);
-            const float mx_sq = disc.x - ms * 0.62f - 8.f;
-            const float my_sq = std::clamp(card.y + card.h * 0.44f, card.y + ms * 0.58f + 6.f, card.bottom() - ms * 0.58f - 6.f);
-            const float mx_row = disc.x - 16.f - ms * 0.84f;
-            const float my_row = card.y + card.h * 0.50f;
-            const float mx = std::lerp(mx_sq, mx_row, row_k);
-            const float my = std::lerp(my_sq, my_row, row_k);
-            art_guard = std::lerp(disc.x - 14.f, mx - ms * 0.68f - 8.f, art_a);
+            const float room = card.w - 2.f * bento_pad - p.measure(title, bento_title(t)) - 14.f;
+            const float ms = std::clamp(std::min(room / 1.46f, card.h * 0.64f), 40.f, 80.f);
+            const float mx = card.right() - bento_pad - ms * 0.82f, my = card.y + card.h * 0.5f;
+            text_right = std::lerp(text_right, mx - ms * 0.64f - 10.f, art_a);
 
             ui.push_clip(card);
             Fade art_fade(p, art_a);
@@ -702,38 +642,7 @@ namespace lyren {
             draw_bento_sleeve(ui, {mx + ms * 0.04f, my - ms * 0.05f}, ms, 0.07f + 0.03f * hot, c0, fb0_t, fb0_b, false);
             ui.pop_clip();
         }
-
-        const float pad_x = stacked ? 18.f : 20.f;
-        const float tx = card.x + pad_x;
-        const float title_fs = (!stacked && card.w < 236.f) ? type::heading : type::heading + 1.f;
-        const float title_h = std::max(24.f, std::ceil(t.fs(title_fs) * 1.35f));
-        const float tw = std::max(72.f, art_guard - tx);
-        const float top_y = card.y + (stacked ? 16.f : 18.f);
-        ui.label({tx, top_y, tw, title_h}, title, t.style(title_fs, t.text, text::semibold));
-
-        const auto sub_st = t.style(type::caption, t.text_dim);
-        rec_.hero_wrap.clear();
-        p.wrap_into(rec_.hero_wrap, lyren::tr("Latest songs and albums"), sub_st.size, tw);
-        const float sub_lh = std::max(18.f, std::ceil(sub_st.size * 1.45f));
-        const size_t max_lines = std::min<size_t>(2, rec_.hero_wrap.size());
-        for (size_t i = 0; i < max_lines; ++i) {
-            ui.label({tx, top_y + title_h + 3.f + static_cast<float>(i) * sub_lh, tw, sub_lh}, rec_.hero_wrap[i], sub_st);
-        }
-
-        const auto new_st = t.style(type::micro, t.accent, text::semibold);
-        const float new_w = std::ceil(p.measure("NEW", new_st)) + 16.f;
-        const float badge_y = std::lerp(disc.y + (disc.h - 20.f) * 0.5f, card.bottom() - 16.f - 20.f, row_k);
-        const Rect badge{tx, badge_y, new_w, 20.f};
-        p.rect(badge, t.accent.with_alpha(t.dark ? 0.22f : 0.14f), 6.f);
-        ui.label(badge, "NEW", new_st, Align::center);
-
-        const ui::Color disc_rest = t.control_bg();
-        const ui::Color disc_bg = disc_rest.mix(t.text, (t.dark ? 0.08f : 0.045f) * hot);
-        const ui::Color disc_edge = t.surface_edge((t.dark ? 2.6f : 2.8f) + 1.8f * hot);
-        p.rect(disc, disc_bg, disc.w * 0.5f, disc_edge, 1.f);
-        const Rect ic = ui::center(disc, 15.f, 15.f);
-        const ui::Color ic_fg = (t.dark ? t.text.with_alpha(0.85f) : t.text.with_alpha(0.75f)).mix(t.text, hot);
-        p.icon("chevron-right", {ic.x + 1.5f * hot, ic.y, ic.w, ic.h}, ic_fg);
+        draw_bento_text(ui, card, title, lyren::tr("Latest songs and albums"), text_right);
 
         if (card_it.clicked) {
             browser_.open(Page::releases);
@@ -979,21 +888,19 @@ namespace lyren {
                 if (cr.bottom() < clip.y || cr.y > clip.bottom()) {
                     continue;
                 }
-                const bool stacked = mode == 0 || (hero_count == 3 && mode == 2 && i > 0);
                 const std::string_view title = lyren::tr(entry.title);
                 switch (entry.page) {
                     case Page::daily:
-                        draw_bento_daily(ui, cr, small_format<8>("{:02}", static_cast<unsigned>(today.day())), month_short(today.month()), title, daily_list, daily_covers,
-                                         stacked);
+                        draw_bento_daily(ui, cr, int_text(static_cast<unsigned>(today.day())), month_short(today.month()), title, daily_list, daily_covers);
                         break;
                     case Page::fm:
-                        draw_bento_fm(ui, cr, title, stacked);
+                        draw_bento_fm(ui, cr, title);
                         break;
                     case Page::radar:
-                        draw_bento_radar(ui, cr, title, stacked);
+                        draw_bento_radar(ui, cr, title);
                         break;
                     case Page::releases:
-                        draw_bento_releases(ui, cr, title, release_covers, stacked);
+                        draw_bento_releases(ui, cr, title, release_covers);
                         break;
                     default:
                         break;
