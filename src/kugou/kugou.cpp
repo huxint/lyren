@@ -308,7 +308,7 @@ namespace lyren::kugou {
                 return true;
             }
             const auto owner = text(row, "list_create_userid");
-            return count(field(row, "is_collect")) != 1 && (owner.empty() || owner == "0" || owner == self_uid);
+            return count(field(row, "type")) != 1 && count(field(row, "is_collect")) != 1 && (owner.empty() || owner == "0" || owner == self_uid);
         }
 
         void put_bounded(StringHashMap<std::string> &map, std::string_view key, std::string value, size_t limit = 256) {
@@ -3277,20 +3277,36 @@ namespace lyren::kugou {
             true));
         const auto &data = response_data(parsed);
         const auto rows = array(field(data, "songs").is_array() ? field(data, "songs") : field(data, "list"));
-        std::vector<std::string> hashes;
-        hashes.reserve(rows.size());
+        struct RecentEntry {
+            std::string hash;
+            uint64_t played_at = 0;
+        };
+        std::vector<RecentEntry> entries;
+        entries.reserve(rows.size());
         for (const auto &row : rows) {
+            // op=0 marks a deletion tombstone in KuGou's playhistory log.
+            if (!field(row, "op").is_null() && count(field(row, "op"), -1) == 0) {
+                continue;
+            }
             const auto &info = field(row, "info").is_object() ? field(row, "info") : row;
             auto h = hash_id(text(first(info, {"hash", "filehash", "Hash"})));
             if (!h.empty()) {
-                hashes.push_back(std::move(h));
+                entries.push_back({std::move(h), parse_uint64(text(row, "ot"))});
             }
         }
-        if (hashes.empty()) {
+        if (entries.empty()) {
             co_return std::vector<Track>{};
         }
-        if (hashes.size() > 200) {
-            hashes.resize(200);
+        std::ranges::stable_sort(entries, [](const RecentEntry &a, const RecentEntry &b) {
+            return a.played_at > b.played_at;
+        });
+        std::vector<std::string> hashes;
+        hashes.reserve(std::min<size_t>(entries.size(), 200));
+        for (auto &entry : entries) {
+            if (hashes.size() == 200) {
+                break;
+            }
+            hashes.push_back(std::move(entry.hash));
         }
         co_return co_await resolve_tracks(hashes);
     }

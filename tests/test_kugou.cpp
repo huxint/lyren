@@ -1494,3 +1494,52 @@ TEST_CASE("KuGou account playlists sort globally by server position across pages
     CHECK_FALSE(bad_reorder);
     CHECK(sort_calls == 1);
 }
+
+TEST_CASE("KuGou recent plays filter deletion tombstones and sort newest-played first, and type=1 playlists are treated as collected") {
+    constexpr std::string_view hash_old = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    constexpr std::string_view hash_new = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+    constexpr std::string_view hash_del = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+
+    test::Server server([&](std::string_view req) {
+        if (req.starts_with("POST /playhistory/v1/get_songs")) {
+            return test::ok(std::format(R"({{"status":1,"errcode":0,"data":{{"songs":[
+                {{"op":1,"ot":1700000100,"info":{{"hash":"{}"}}}},
+                {{"op":0,"ot":1700000300,"info":{{"hash":"{}"}}}},
+                {{"op":1,"ot":1700000200,"info":{{"hash":"{}"}}}}
+            ]}}}})",
+                                        hash_old, hash_del, hash_new));
+        }
+        if (req.starts_with("POST /v7/get_all_list?")) {
+            return test::ok(R"({"status":1,"error_code":0,"data":{"total":2,"total_ver":1,"info":[
+                {"listid":1,"name":"我喜欢","type":0,"source":1,"is_def":2,"count":1},
+                {"listid":2,"name":"收藏单","type":1,"source":1,"list_create_userid":0,"list_create_gid":"collection_3_99_2_0","count":2}
+            ]}})");
+        }
+        if (req.starts_with("POST /v3/album_audio/audio")) {
+            return test::ok(std::format(R"({{"error_code":0,"data":[
+                [{{"songname":"Old","author_name":"A","audio_info":{{"hash":"{}","audio_id":"1","timelength":180000}}}}],
+                [{{"songname":"New","author_name":"B","audio_info":{{"hash":"{}","audio_id":"2","timelength":180000}}}}],
+                [{{"songname":"Deleted","author_name":"C","audio_info":{{"hash":"{}","audio_id":"3","timelength":180000}}}}]
+            ]}})",
+                                        hash_old, hash_new, hash_del));
+        }
+        return test::ok(R"({"status":0,"error_code":1})");
+    });
+
+    Loop loop;
+    net::Http http;
+    kugou::Kugou provider(loop, http, server.url());
+    provider.session() = {{"userid", "42"}, {"token", "tok"}, {"mid", "mid123"}, {"dfid", "df123"}};
+
+    auto recent = test::run(loop, provider.recent_plays());
+    REQUIRE(recent);
+    REQUIRE(recent->size() == 2);
+    CHECK((*recent)[0].id == hash_new);
+    CHECK((*recent)[1].id == hash_old);
+
+    auto lists = test::run(loop, provider.user_playlists("42"));
+    REQUIRE(lists);
+    REQUIRE(lists->second.size() == 1);
+    CHECK_FALSE(lists->second[0].owned);
+    CHECK(lists->second[0].collectable);
+}
