@@ -749,6 +749,17 @@ namespace lyren::audio {
         return boundary_write_.load(std::memory_order_relaxed) - boundary_read_.load(std::memory_order_seq_cst) < boundary_slots;
     }
 
+    bool Output::has_boundary(uint64_t generation) const {
+        const uint32_t br = boundary_read_.load(std::memory_order_seq_cst);
+        const uint32_t bw = boundary_write_.load(std::memory_order_relaxed);
+        for (uint32_t i = br; i != bw; ++i) {
+            if (boundaries_[i % boundary_slots].generation == generation) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     void Output::mark_boundary(uint64_t generation, float next_gain) {
         contract_assert(can_mark_boundary());
         const uint32_t bw = boundary_write_.load(std::memory_order_relaxed);
@@ -758,7 +769,7 @@ namespace lyren::audio {
 
     void Output::cancel_boundary(uint64_t generation, uint64_t drain_sequence) {
         cancel_boundary_seq_.store(drain_sequence, std::memory_order_relaxed);
-        cancel_boundary_gen_.store(generation, std::memory_order_release);
+        cancel_boundary_gen_.store(generation, std::memory_order_seq_cst);
     }
 
     void Output::process() {
@@ -890,7 +901,7 @@ namespace lyren::audio {
                 const Boundary bnd = boundaries_[br % boundary_slots];
                 if (bnd.pos <= r) {
                     boundary_read_.store(br + 1, std::memory_order_seq_cst);
-                    if (cancel_boundary_gen_.load(std::memory_order_acquire) == bnd.generation) {
+                    if (cancel_boundary_gen_.load(std::memory_order_seq_cst) == bnd.generation) {
                         pending_boundary_drain_ = true;
                         pending_boundary_drain_seq_ = cancel_boundary_seq_.load(std::memory_order_relaxed);
                         break;

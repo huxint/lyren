@@ -985,6 +985,35 @@ TEST_CASE("Player gapless splicing transitions cleanly, cancels on clear_next, a
         CHECK(cancel_elapsed >= 1.25); // played past the 1.0 s crossfade point to A's true 1.5 s EOF
         player.stop();
     }
+
+    SUBCASE("set_speed after splicing cancels next track cleanly and finishes track A without advancing") {
+        int advances = 0;
+        player.on_gapless_advance = [&] {
+            ++advances;
+        };
+        player.open_file(LYREN_TEST_DATA "/tone.flac", true);
+        REQUIRE(run_until([&] {
+            return player.state() == Player::State::playing || player.state() == Player::State::failed;
+        }));
+        if (player.state() == Player::State::failed && player.error() == "PipeWire is not running") {
+            return;
+        }
+        REQUIRE(player.state() == Player::State::playing);
+        player.queue_next({.spool = Spool::file(LYREN_TEST_DATA "/tone.flac"), .gain = 1.f});
+        const auto wait_splice = loop.after(std::chrono::milliseconds(400), [&] {
+            loop.quit();
+        });
+        loop.run();
+        loop.cancel(wait_splice);
+        player.set_speed(1.5f);
+        REQUIRE(run_until([&] {
+            return player.state() == Player::State::ended || player.state() == Player::State::failed;
+        }));
+        CHECK(player.state() == Player::State::ended);
+        CHECK(advances == 0);
+        player.set_speed(1.0f);
+        player.stop();
+    }
 }
 
 TEST_CASE("Opus decoder handles 48 kHz output, pre-skip, EOS seeking, chaining, and truncation") {
@@ -1661,12 +1690,16 @@ TEST_CASE("WSOLA Tempo bypasses at 1x, scales duration accurately, and preserves
 
         bnd_tempo.push(src.data(), a_frames);
         bnd_tempo.mark_boundary(42, 0.75f);
+        CHECK(bnd_tempo.has_boundary(42));
+        CHECK_FALSE(bnd_tempo.has_boundary(99));
         drain();
         CHECK_FALSE(saw_boundary); // track A's WSOLA lookahead tail has not finished emerging yet
+        CHECK(bnd_tempo.has_boundary(42));
         bnd_tempo.push(src.data() + a_frames * 2, b_frames);
         bnd_tempo.finish();
         drain();
         CHECK(saw_boundary);
+        CHECK_FALSE(bnd_tempo.has_boundary(42));
         CHECK(before_boundary == a_frames / 2);
     }
 }

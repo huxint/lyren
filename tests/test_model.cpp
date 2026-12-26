@@ -2880,3 +2880,78 @@ TEST_CASE("Playback track switches isolate previous position, transport state, a
 
     player.stop();
 }
+
+TEST_CASE("Playback retries once on HTTP 403 stream failure and releases spool when retries are exhausted") {
+    std::ifstream input(LYREN_TEST_DATA "/tone.opus", std::ios::binary);
+    const std::string opus{std::istreambuf_iterator<char>(input), {}};
+    REQUIRE(opus.size() > 1024);
+
+    test::Server server([&](std::string_view req) {
+        if (req.starts_with("GET /ok")) {
+            return test::ok(opus);
+        }
+        return std::string("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+    });
+
+    ModelRig<> rig;
+    bool allow_second = true;
+    int stream_calls = 0;
+    rig.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        const int n = ++stream_calls;
+        if (n == 2 && allow_second) {
+            co_return Stream{.url = server.url() + "/ok"};
+        }
+        co_return Stream{.url = server.url() + "/expired"};
+    };
+
+    audio::Player player(rig.loop, rig.http);
+    SavedState saved;
+    Playback playback(rig.env, player, true, saved);
+
+    auto wait_until = [&](auto &&pred, std::chrono::milliseconds limit = 3000ms) {
+        if (pred()) {
+            return true;
+        }
+        bool expired = false;
+        const auto guard = rig.loop.after(limit, [&] {
+            expired = true;
+            rig.loop.quit();
+        });
+        while (!expired && !pred()) {
+            const auto tick = rig.loop.after(10ms, [&] {
+                rig.loop.quit();
+            });
+            rig.loop.run();
+            rig.loop.cancel(tick);
+        }
+        rig.loop.cancel(guard);
+        return pred();
+    };
+
+    SUBCASE("a single HTTP 403 stream failure fetches a fresh URL and recovers") {
+        playback.play({make_track("exp-1")}, 0);
+        REQUIRE(wait_until([&] {
+            const auto st = player.state();
+            return stream_calls >= 2 && (st == audio::Player::State::playing || st == audio::Player::State::ended || st == audio::Player::State::failed);
+        }));
+        CHECK(stream_calls == 2);
+        if (player.state() == audio::Player::State::failed && player.error() == "PipeWire is not running") {
+            return;
+        }
+        CHECK((player.state() == audio::Player::State::playing || player.state() == audio::Player::State::ended));
+        CHECK(rig.env.notices.empty());
+    }
+
+    SUBCASE("repeated HTTP 403 stops after one retry and surfaces a failure notice") {
+        allow_second = false;
+        playback.play({make_track("exp-2")}, 0);
+        REQUIRE(wait_until([&] {
+            return player.state() == audio::Player::State::failed && !rig.env.notices.empty();
+        }));
+        CHECK(stream_calls == 2);
+        CHECK_FALSE(playback.playing());
+        CHECK(player.spool() == nullptr);
+    }
+
+    player.stop();
+}

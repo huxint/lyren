@@ -135,6 +135,7 @@ namespace lyren::audio {
         void write(const float *samples, size_t frames); // writes pre-processed interleaved frames into the ring
         void finish(uint64_t sequence);                  // end of stream after the last write
         bool can_mark_boundary() const;
+        bool has_boundary(uint64_t generation) const;
         // Marks the current write position as a gapless track transition into generation with its loudness gain.
         void mark_boundary(uint64_t generation, float next_gain);
         // Cancels an unconsumed boundary for generation so playback drains cleanly at that track's end instead.

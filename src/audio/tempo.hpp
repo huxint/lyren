@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -39,6 +40,9 @@ namespace lyren::audio {
         }
         bool can_mark_boundary() const {
             return boundaries_.size() < boundaries_.capacity();
+        }
+        bool has_boundary(uint64_t generation) const {
+            return std::ranges::contains(boundaries_, generation, &Boundary::generation);
         }
 
         // Feeds interleaved source frames and synthesizes any ready output frames.

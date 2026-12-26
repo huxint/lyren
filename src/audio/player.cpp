@@ -91,6 +91,10 @@ namespace lyren::audio {
                                    return;
                                }
                                log::warn("playback failed: {}", err);
+                               const uint64_t cur_gen = gen_;
+                               if (state_ == State::playing || state_ == State::paused) {
+                                   last_pos_ = position();
+                               }
                                cancel_next(nullptr, true);
                                if (spool_) {
                                    spool_->close();
@@ -100,6 +104,9 @@ namespace lyren::audio {
                                out_.set_active(false, true);
                                push(CmdStop{});
                                changed();
+                               if (cur_gen == gen_) {
+                                   spool_.reset();
+                               }
                            });
                        },
                    .exclusive_fallback =
@@ -331,8 +338,9 @@ namespace lyren::audio {
             return;
         }
         speed_ = speed;
-        cancel_next();
-        cancelled_next_gen_ = 0;
+        if (const auto gen = cancel_next()) {
+            cancelled_next_gen_ = gen;
+        }
         push(CmdSetSpeed{gen_, speed});
     }
 
@@ -405,11 +413,19 @@ namespace lyren::audio {
                     return;
                 }
                 log::warn("playback failed: {}", error);
+                if (state_ == State::playing || state_ == State::paused) {
+                    last_pos_ = position();
+                }
                 state_ = State::failed;
                 error_ = error;
-                spool_.reset();
+                if (spool_) {
+                    spool_->close();
+                }
                 out_.set_active(false, true);
                 changed();
+                if (gen == gen_) {
+                    spool_.reset();
+                }
             });
         };
 
@@ -526,16 +542,43 @@ namespace lyren::audio {
             return true;
         };
 
+        auto drain_at_boundary = [&] {
+            fade_out.reset();
+            dec.reset();
+            spool.reset();
+            active_key.reset();
+            tempo.reset();
+            gen = prev->gen;
+            sequence = prev->seq;
+            // A seek during this drain still needs the audible track's spool and key.
+            decoded_frames = 0;
+            tempo_flushed = false;
+            done = true;
+        };
+
         auto handle_seek_or_speed = [&](uint64_t cmd_gen, bool seeking, double seconds, uint64_t cmd_seq, float new_speed) {
             if (!seeking) {
                 speed = new_speed;
             }
             queued.reset();
-            if (prev && cmd_gen == prev->gen && !restore_prev()) {
-                out_.cancel_boundary(gen, prev->seq);
-                done = true;
-                fail(cmd_gen, "Could not resume audio after seeking");
-                return;
+            if (prev && cmd_gen == prev->gen) {
+                if (!seeking) {
+                    if (!dec) {
+                        return;
+                    }
+                    out_.cancel_boundary(gen, prev->seq);
+                    if (!tempo.has_boundary(gen) && !out_.has_boundary(gen)) {
+                        // The realtime thread already crossed into the next track; let .transitioned end track A cleanly.
+                        drain_at_boundary();
+                        return;
+                    }
+                }
+                if (!restore_prev()) {
+                    out_.cancel_boundary(gen, prev->seq);
+                    done = true;
+                    fail(cmd_gen, "Could not resume audio after seeking");
+                    return;
+                }
             }
             fade_out.reset();
             if (!dec || cmd_gen != gen) {
@@ -622,7 +665,8 @@ namespace lyren::audio {
                                    if (queued && queued->gen == c.gen) {
                                        queued.reset();
                                    } else if (prev && gen == c.gen) {
-                                       if (prev->crossfade || !tempo.bypass()) {
+                                       out_.cancel_boundary(c.gen, prev->seq);
+                                       if ((prev->crossfade || !tempo.bypass()) && (tempo.has_boundary(c.gen) || out_.has_boundary(c.gen))) {
                                            // A pre-spliced crossfade (or stretched tail) has not reached track A's true EOF yet:
                                            // restore track A at the audible position and discard the mixed suffix so track A plays to its real end.
                                            uint64_t audible = out_.position();
@@ -634,19 +678,8 @@ namespace lyren::audio {
                                                return;
                                            }
                                        }
-                                       // Pure gapless boundary at track A's real EOF (or recovery fallback): drain cleanly at the boundary.
-                                       out_.cancel_boundary(c.gen, prev->seq);
-                                       fade_out.reset();
-                                       dec.reset();
-                                       spool.reset();
-                                       active_key.reset();
-                                       tempo.reset();
-                                       gen = prev->gen;
-                                       sequence = prev->seq;
-                                       // A seek during this drain still needs the audible track's spool and key.
-                                       decoded_frames = 0;
-                                       tempo_flushed = false;
-                                       done = true;
+                                       // Pure gapless boundary at track A's real EOF (or already crossed / recovery fallback): drain cleanly at the boundary.
+                                       drain_at_boundary();
                                    }
                                },
                                [&](CmdOpen &c) {
