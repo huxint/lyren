@@ -95,6 +95,22 @@ namespace lyren::ui {
     // Cluster boundary nearest to x (em).
     static size_t offset_at(const text::Shaped &sh, size_t size, float x) {
         auto &gs = sh.glyphs;
+        if (gs.size() >= 2 && gs.front().cluster > gs.back().cluster) {
+            size_t left_edge = size;
+            for (size_t i = 0; i < gs.size();) {
+                size_t j = i + 1;
+                while (j < gs.size() && gs[j].cluster == gs[i].cluster) {
+                    ++j;
+                }
+                const float end = j < gs.size() ? gs[j].x : sh.width;
+                if (x < (gs[i].x + end) / 2) {
+                    return left_edge;
+                }
+                left_edge = gs[i].cluster;
+                i = j;
+            }
+            return 0;
+        }
         for (size_t i = 0; i < gs.size();) {
             size_t j = i + 1;
             while (j < gs.size() && gs[j].cluster == gs[i].cluster) {
@@ -377,6 +393,8 @@ namespace lyren::ui {
         if (clear.clicked) {
             text.clear();
             box.edit = {};
+            box.preedit.clear();
+            box.preedit_cursor = -1;
             focus = id;
         }
         auto hit = [&](float px, float) {
@@ -574,9 +592,10 @@ namespace lyren::ui {
             auto x_of = [&](size_t byte) {
                 return inner.x + x_at(sh, part.size(), std::clamp(byte, line.from, line.to) - line.from) * st.size;
             };
-            if (focused && e.has_selection() && sel_lo <= line.to && sel_hi > line.from) {
+            const bool has_nl = line.to < shown.size() && shown[line.to] == '\n';
+            if (focused && e.has_selection() && (sel_lo < line.to || (has_nl && sel_lo == line.to)) && sel_hi > line.from) {
                 float left = x_of(sel_lo);
-                float right = sel_hi > line.to ? inner.right() : x_of(sel_hi);
+                float right = has_nl && sel_hi > line.to ? inner.right() : x_of(sel_hi);
                 if (left > right) {
                     std::swap(left, right);
                 }

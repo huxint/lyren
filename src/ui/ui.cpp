@@ -24,12 +24,15 @@ namespace lyren::ui {
         return true;
     }
 
-    Id Ui::id(std::string_view s) const {
-        Id h = ids_.back();
+    static Id hash_id(Id seed, std::string_view s) {
         for (unsigned char c : s) {
-            h = (h ^ c) * fnv_prime;
+            seed = (seed ^ c) * fnv_prime;
         }
-        return h;
+        return seed;
+    }
+
+    Id Ui::id(std::string_view s) const {
+        return hash_id(ids_.back(), s);
     }
 
     Id Ui::id(uint64_t n) const {
@@ -582,7 +585,7 @@ namespace lyren::ui {
         menu_sel_ = -1;
         menu_has_ptr_ = menu_scroll_to_sel_ = menu_activate_ = false;
         menu_rect_ = {};
-        scroll_to(id("menu-scroll"), 0, false);
+        scroll_to(hash_id(ids_.front(), "menu-scroll"), 0, false);
         redraw_ = true;
     }
 
@@ -652,7 +655,7 @@ namespace lyren::ui {
         std::move_only_function<void()> chosen;
         {
             Enabled live(*this, open, 1.f);
-            const Id scroll_id = id("menu-scroll");
+            const Id scroll_id = hash_id(ids_.front(), "menu-scroll");
             float off = scrollable ? begin_scroll(scroll_id, view, h - pad * 2) : 0.f;
             if (scrollable && open && std::exchange(menu_scroll_to_sel_, false) && menu_sel_ >= 0 && menu_sel_ < static_cast<int>(menu_.size())) {
                 float sel_top = 0.f;

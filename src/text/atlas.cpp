@@ -24,6 +24,9 @@ namespace lyren::text {
     }
 
     bool Atlas::Sheet::place(int w, int h, uint16_t &x, uint16_t &y) {
+        if (w > static_cast<int>(size) || h > static_cast<int>(size)) {
+            return false;
+        }
         Shelf *best = nullptr;
         for (auto &s : shelves) {
             if (h <= s.h && s.h <= h + h / 4 + 2 && s.x + w <= static_cast<int>(size) && (!best || s.h < best->h)) {
@@ -98,6 +101,9 @@ namespace lyren::text {
         // One pixel of empty border keeps neighbours from bleeding in.
         const size_t texel = sheet.format == VK_FORMAT_R8_UNORM ? 1 : 4;
         int pw = w + 2, ph = h + 2;
+        if (pw > static_cast<int>(sheet.max) || ph > static_cast<int>(sheet.max)) {
+            return {};
+        }
         uint16_t x = 0, y = 0;
         if (!sheet.place(pw, ph, x, y)) {
             clear(sheet);

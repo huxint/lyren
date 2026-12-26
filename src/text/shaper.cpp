@@ -53,14 +53,18 @@ namespace lyren::text {
             while (j < text.size()) {
                 size_t k = j;
                 char32_t cp = utf8::decode(text, k);
-                if (!joins_run(cp)) {
+                if (cp == ' ' || cp == '\t') {
+                    if (chosen && fonts_.is_color(face)) {
+                        break;
+                    }
+                } else if (!joins_run(cp)) {
                     // Shown as an emoji: anything from the emoji blocks of plane 1, or a character followed by VS16 (UTF-8: EF B8 8F).
                     const bool vs16 = k + 2 < text.size() && static_cast<unsigned char>(text[k]) == 0xef && static_cast<unsigned char>(text[k + 1]) == 0xb8 &&
                                       static_cast<unsigned char>(text[k + 2]) == 0x8f;
                     bool emoji = (cp >= 0x1f000 && cp < 0x20000) || vs16;
                     hb_codepoint_t gid = 0;
                     const uint16_t f = !emoji && override_hb && hb_font_get_nominal_glyph(override_hb, cp, &gid) ? override_face : fonts_.face_for(cp, features, emoji);
-                    if (chosen && f != face) {
+                    if (chosen ? f != face : (j > start && fonts_.is_color(f))) {
                         break;
                     }
                     face = f, chosen = true;

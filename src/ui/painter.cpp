@@ -281,9 +281,9 @@ namespace lyren::ui {
         if (clipped_out_rotated(x0, y0, x1, y1, angle, pad)) {
             return;
         }
-        const float rad = radius * scale_;
         const float cy = (y0 + y1) * 0.5f;
         const float hx = (x1 - x0) * 0.5f, hy = (y1 - y0) * 0.5f;
+        const float rad = std::clamp(radius * scale_, 0.f, std::min(hx, hy));
         const float rot_ry = angle == 0.f ? hy : (std::abs(std::sin(angle)) * hx + std::abs(std::cos(angle)) * hy);
         const float sh_min_y = cy - rot_ry - pad, sh_max_y = cy + rot_ry + pad;
         auto emit_strip = [&](const std::array<float, 4> &clip) {

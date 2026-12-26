@@ -4959,3 +4959,29 @@ TEST_CASE("playlist editor preserves unknown privacy on rename and retains in-fl
     CHECK(server.updates[1].first == "pl-2");
     CHECK(server.updates[1].second.hidden == true);
 }
+
+TEST_CASE("atlas sheet rejects oversized glyph widths before allocating a new shelf") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene;
+    const auto &under = scene.shaper.shape("_");
+    REQUIRE(under.glyphs.size() == 1);
+    REQUIRE(under.width > 0.f);
+    const auto &g = under.glyphs[0];
+
+    // Width exceeds initial 1024px sheet while height stays well under 1024px: must grow sheet to 2048px, never upload OOB.
+    REQUIRE(scene.atlas.size() == 1024);
+    const auto &grown = scene.atlas.glyph(g.face, g.gid, 1400.f / under.width, 0);
+    CHECK(scene.atlas.size() == 2048);
+    CHECK(grown.w > 1024);
+    CHECK(grown.w <= 2048);
+    CHECK(grown.h < 1024);
+    scene.painter.begin(1, 0, 0);
+    const auto img = scene.g.renderer.render_offscreen(64, 64, scene.painter.prims());
+    REQUIRE(img.data);
+
+    // Width exceeding the 2048px maximum returns an empty entry without wiping the sheet or issuing OOB uploads.
+    scene.atlas.begin_frame();
+    const auto &too_wide = scene.atlas.glyph(g.face, g.gid, 3200.f / under.width, 0);
+    CHECK(too_wide.w == 0);
+    CHECK_FALSE(scene.atlas.reset());
+}

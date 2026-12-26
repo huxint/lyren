@@ -793,3 +793,182 @@ TEST_CASE("skeletons share one window-space shimmer band invariant to origin and
     CHECK((still[0].info[2] & gfx::flag_shimmer) == 0u);
     CHECK(still[0].color == still[1].color);
 }
+
+TEST_CASE("open_menu resets scroll from nested ID scopes, shadow clamps corner radius, and text controls handle RTL, soft-wrap selection, and IME clear") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    Painter painter(shaper, fonts);
+    painter.record(true);
+    std::string theme_errors;
+    Theme theme = Theme::from(Config{}, theme_errors);
+    theme.motion = 0.f;
+    Ui ui;
+    double now = 1.0;
+
+    // 1. Reopening a tall menu from a nested push_id() scope resets the root menu-scroll offset.
+    {
+        auto make_tall = [] {
+            std::vector<MenuItem> items;
+            for (int i = 0; i < 14; ++i) {
+                items.push_back({"music", "Item " + std::to_string(i), [] {}});
+            }
+            return items;
+        };
+        auto step_menu = [&](FrameInput in) {
+            now += 0.1;
+            painter.begin(1.f, 0.f, 0.f);
+            ui.begin(painter, theme, 360.f, 180.f, now, in);
+            ui.end();
+        };
+        ui.open_menu(40.f, 20.f, make_tall());
+        step_menu({});
+        step_menu({.keys = {key(XKB_KEY_End)}});
+        REQUIRE(ui.scroll_offset(ui.id("menu-scroll")) > 100.f);
+
+        ui.push_id(ui.id("nested-row"));
+        ui.open_menu(40.f, 20.f, make_tall());
+        ui.pop_id();
+        step_menu({});
+        CHECK(ui.scroll_offset(ui.id("menu-scroll")) == doctest::Approx(0.f));
+        CHECK(std::ranges::any_of(painter.runs(), [](const Painter::Run &r) {
+            return !r.icon && r.text == "Item 0";
+        }));
+        step_menu({.keys = {key(XKB_KEY_Escape)}});
+        CHECK_FALSE(ui.menu_open());
+    }
+
+    // 2. Painter::shadow clamps radii to min(half_size.x, half_size.y) in buffer pixels.
+    {
+        painter.begin(2.f, 0.f, 0.f);
+        painter.shadow({10.f, 20.f, 74.f, 30.f}, 24.f, 18.f, {0.f, 0.f, 0.f, 0.6f});
+        REQUIRE(painter.prims().size() == 1);
+        CHECK(painter.prims()[0].radii[0] == doctest::Approx(30.f));
+    }
+
+    // 3. Clearing a text_box clears active IME preedit along with the committed text.
+    {
+        std::string text = "hello";
+        const Rect box{0.f, 0.f, 220.f, 36.f};
+        const Id field = ui.id("ime-box");
+        auto run_box = [&](FrameInput in) {
+            now += 0.1;
+            painter.begin(1.f, 0.f, 0.f);
+            ui.begin(painter, theme, 300.f, 100.f, now, in);
+            ui.text_box(field, box, text, "Placeholder");
+            ui.end();
+        };
+        ui.focus = field;
+        FrameInput compose;
+        compose.preedit = "nihao";
+        compose.preedit_cursor = 5;
+        run_box(std::move(compose));
+        auto has_preedit_underline = [&] {
+            return std::ranges::any_of(painter.prims(), [](const gfx::Prim &p) {
+                return p.info[0] == std::to_underlying(gfx::Kind::rect) && std::abs(p.rect[3] - 1.f) < 0.01f && p.rect[2] > 5.f;
+            });
+        };
+        REQUIRE(has_preedit_underline());
+
+        const float cx = box.right() - box.h * 0.5f, cy = box.y + box.h * 0.5f;
+        FrameInput click_clear{.x = cx, .y = cy, .inside = true};
+        click_clear.actions = {{.x = cx, .y = cy, .button = BTN_LEFT, .press = true}, {.x = cx, .y = cy, .button = BTN_LEFT, .press = false}};
+        run_box(std::move(click_clear));
+        CHECK(text.empty());
+        CHECK_FALSE(has_preedit_underline());
+        CHECK(std::ranges::any_of(painter.runs(), [](const Painter::Run &r) {
+            return !r.icon && r.text == "Placeholder";
+        }));
+    }
+
+    // 4. text_area does not paint a phantom selection bar on the line above a soft-wrapped selection, while hard newlines still highlight.
+    {
+        const float body_sz = theme.fs(type::body);
+        const float line_h = std::round(body_sz * 1.55f);
+        const float wrap_w = std::ceil(painter.measure("alpha ", {.size = body_sz})) + 4.f;
+        const Rect area{0.f, 0.f, wrap_w, line_h * 3.f};
+
+        auto selection_ys = [&](std::string &text, Id field, float click_x0, float click_y0, float click_x1, float click_y1) {
+            ui.copy.reset();
+            FrameInput in{.x = click_x1, .y = click_y1, .inside = true};
+            in.actions = {{.x = click_x0, .y = click_y0, .button = BTN_LEFT, .press = true}, {.x = click_x1, .y = click_y1, .button = BTN_LEFT, .press = false}};
+            in.keys = {key(XKB_KEY_c, wl::mod_ctrl)};
+            now += 0.1;
+            painter.begin(1.f, 0.f, 0.f);
+            ui.begin(painter, theme, 300.f, 200.f, now, in);
+            ui.text_area(field, area, text, "", false);
+            ui.end();
+            std::vector<float> ys;
+            for (const auto &p : painter.prims()) {
+                if (p.info[0] == std::to_underlying(gfx::Kind::rect) && std::abs(p.rect[3] - line_h) < 0.5f && p.rect[2] > 2.f) {
+                    ys.push_back(p.rect[1]);
+                }
+            }
+            return ys;
+        };
+
+        std::string wrapped = "alpha beta";
+        const auto soft_ys = selection_ys(wrapped, ui.id("soft-area"), 1.f, line_h + 4.f, wrap_w - 2.f, line_h + 4.f);
+        CHECK(ui.copy == "beta");
+        REQUIRE(soft_ys.size() == 1);
+        CHECK(soft_ys[0] == doctest::Approx(line_h));
+
+        std::string hard = "alpha\nbeta";
+        const auto hard_ys = selection_ys(hard, ui.id("hard-area"), wrap_w - 2.f, 4.f, wrap_w - 2.f, line_h + 4.f);
+        CHECK(ui.copy == "\nbeta");
+        REQUIRE(hard_ys.size() == 2);
+        CHECK(hard_ys[0] == doctest::Approx(0.f));
+        CHECK(hard_ys[1] == doctest::Approx(line_h));
+    }
+
+    // 5. RTL pointer hit-testing and multiline Up/Down respect visual right-to-left cluster order.
+    {
+        const std::string rtl = "שלום";
+        const auto &sh = shaper.shape(rtl);
+        if (sh.glyphs.size() >= 2 && sh.glyphs.front().cluster > sh.glyphs.back().cluster) {
+            const float label_sz = theme.fs(type::label);
+            const Rect box{0.f, 0.f, 240.f, 36.f};
+            const float inner_x = 14.f;
+            const float right_edge = inner_x + sh.width * label_sz + 4.f;
+            auto click_and_commit = [&](std::string &text, Id field, float px, std::string_view add) {
+                FrameInput in{.x = px, .y = 18.f, .inside = true};
+                in.actions = {{.x = px, .y = 18.f, .button = BTN_LEFT, .press = true}, {.x = px, .y = 18.f, .button = BTN_LEFT, .press = false}};
+                in.commit = std::string(add);
+                now += 0.1;
+                painter.begin(1.f, 0.f, 0.f);
+                ui.begin(painter, theme, 300.f, 100.f, now, in);
+                ui.text_box(field, box, text, "");
+                ui.end();
+            };
+
+            std::string left_click = rtl;
+            click_and_commit(left_click, ui.id("rtl-left"), inner_x, "!");
+            CHECK(left_click == rtl + "!");
+
+            std::string right_click = rtl;
+            click_and_commit(right_click, ui.id("rtl-right"), right_edge, "!");
+            CHECK(right_click == "!" + rtl);
+
+            // Multiline Down from visual left edge of line 0 lands at logical end of line 1.
+            std::string multi = rtl + "\n" + rtl;
+            const Id area_id = ui.id("rtl-area");
+            const Rect area{0.f, 0.f, 240.f, 100.f};
+            FrameInput in{.x = 0.5f, .y = 6.f, .inside = true};
+            in.actions = {{.x = 0.5f, .y = 6.f, .button = BTN_LEFT, .press = true}, {.x = 0.5f, .y = 6.f, .button = BTN_LEFT, .press = false}};
+            in.keys = {key(XKB_KEY_Down)};
+            now += 0.1;
+            painter.begin(1.f, 0.f, 0.f);
+            ui.begin(painter, theme, 300.f, 120.f, now, in);
+            ui.text_area(area_id, area, multi, "", false);
+            ui.end();
+
+            FrameInput commit;
+            commit.commit = "!";
+            now += 0.1;
+            painter.begin(1.f, 0.f, 0.f);
+            ui.begin(painter, theme, 300.f, 120.f, now, commit);
+            ui.text_area(area_id, area, multi, "", false);
+            ui.end();
+            CHECK(multi == rtl + "\n" + rtl + "!");
+        }
+    }
+}

@@ -24,7 +24,10 @@ namespace lyren::gfx {
         return s;
     }
 
+    static std::atomic<GpuChoice> chosen_gpu{GpuChoice::integrated};
+
     void select_driver(GpuChoice gpu) {
+        chosen_gpu.store(gpu, std::memory_order_relaxed);
         // The integrated GPU is the one the firmware used for the boot display.
         std::string vendor;
         for (int i = 0; i < 8 && vendor.empty(); ++i) {
@@ -99,12 +102,13 @@ namespace lyren::gfx {
         vkEnumeratePhysicalDevices(instance, &n, nullptr);
         std::vector<VkPhysicalDevice> devices(n);
         vkEnumeratePhysicalDevices(instance, &n, devices.data());
-        auto device_rank = [](VkPhysicalDeviceType type) {
+        const bool prefer_discrete = chosen_gpu.load(std::memory_order_relaxed) == GpuChoice::discrete;
+        auto device_rank = [prefer_discrete](VkPhysicalDeviceType type) {
             switch (type) {
-                case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
-                    return 4;
                 case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU:
-                    return 3;
+                    return prefer_discrete ? 4 : 3;
+                case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+                    return prefer_discrete ? 3 : 4;
                 case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU:
                     return 2;
                 case VK_PHYSICAL_DEVICE_TYPE_CPU:

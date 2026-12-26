@@ -86,6 +86,7 @@ float shadow_x(float x, float y, float sigma, float corner, vec2 half_size) {
     return integral.y - integral.x;
 }
 float rounded_box_shadow(vec2 p, vec2 half_size, float sigma, float corner) {
+    corner = clamp(corner, 0.0, max(min(half_size.x, half_size.y), 0.0));
     float low = p.y - half_size.y, high = p.y + half_size.y;
     float start = clamp(-3.0 * sigma, low, high), end = clamp(3.0 * sigma, low, high);
     float step = (end - start) / 4.0, y = start + step * 0.5, value = 0.0;

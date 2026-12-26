@@ -321,3 +321,34 @@ TEST_CASE("opening-punctuation kinsoku and single-pass balanced line wrapping") 
     REQUIRE(greedy_long.size() >= 5);
     CHECK(balanced_long == greedy_long);
 }
+
+TEST_CASE("color emoji runs break around ASCII spaces and tabs so spaces keep normal text advance") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    const uint16_t emoji_face = fonts.face_for(U'\U0001F3B5', 0, true);
+    if (!fonts.is_color(emoji_face)) {
+        return;
+    }
+    const uint16_t text_face = fonts.face_for(U'h');
+    const float normal_space = shaper.shape(" ").width;
+
+    for (std::string_view sample : {"🎵 hello", "🎵 🎶", " 🎵", "🎵\thello", "❤️ hello"}) {
+        CAPTURE(sample);
+        const auto &shaped = shaper.shape(sample);
+        for (const auto &g : shaped.glyphs) {
+            if (g.cluster < sample.size() && (sample[g.cluster] == ' ' || sample[g.cluster] == '\t')) {
+                CHECK_FALSE(fonts.is_color(g.face));
+            }
+        }
+    }
+
+    const auto &after_emoji = shaper.shape("🎵 hello");
+    const auto space_it = std::ranges::find_if(after_emoji.glyphs, [](const text::Glyph &g) {
+        return g.cluster == 4;
+    });
+    REQUIRE(space_it != after_emoji.glyphs.end());
+    CHECK(space_it->face == text_face);
+    const size_t idx = static_cast<size_t>(space_it - after_emoji.glyphs.begin());
+    const float space_adv = (idx + 1 < after_emoji.glyphs.size() ? after_emoji.glyphs[idx + 1].x : after_emoji.width) - space_it->x;
+    CHECK(space_adv == doctest::Approx(normal_space).epsilon(0.05));
+}
