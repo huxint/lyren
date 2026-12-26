@@ -4985,3 +4985,112 @@ TEST_CASE("atlas sheet rejects oversized glyph widths before allocating a new sh
     CHECK(too_wide.w == 0);
     CHECK_FALSE(scene.atlas.reset());
 }
+
+TEST_CASE("search_page rebinds source and tab state in the same frame after inline switches") {
+    gfx::select_driver(GpuChoice::integrated);
+    bool nas_fail = false;
+    test::Service nas;
+    nas.capabilities.search = {true, true, true, false, false};
+    nas.on_search = [&](std::string, SearchKind kind, int, int) -> Task<Result<Batch>> {
+        if (nas_fail) {
+            co_return std::unexpected("offline");
+        }
+        if (kind == SearchKind::tracks) {
+            Track t = test::Service::song(0);
+            t.source = Source::subsonic;
+            t.instance = "nas";
+            t.id = "nas-1";
+            t.title = "NAS Track";
+            co_return Batch{.tracks = {std::move(t)}, .total = 1};
+        }
+        co_return Batch{};
+    };
+
+    Scene scene;
+    scene.service.on_search = [](std::string, SearchKind kind, int, int) -> Task<Result<Batch>> {
+        if (kind == SearchKind::tracks) {
+            Batch out{.total = 30};
+            for (int i = 0; i < 30; ++i) {
+                Track t = test::Service::song(i);
+                t.id = std::format("tr-{}", i);
+                t.title = std::format("Track {}", i);
+                out.tracks.push_back(std::move(t));
+            }
+            co_return out;
+        }
+        if (kind == SearchKind::albums) {
+            co_return Batch{.cards = {Card{.kind = CardKind::album, .id = "alb-1", .title = "Album One"}}, .total = 1};
+        }
+        if (kind == SearchKind::users) {
+            co_return Batch{.cards = {Card{.kind = CardKind::user, .id = "u-1", .title = "NetEase User"}}, .total = 1};
+        }
+        co_return Batch{};
+    };
+    scene.shell.env.providers.add({.source = Source::subsonic, .instance = "nas", .name = "Home NAS", .short_name = "NAS", .provider = &nas});
+
+    auto click_once = [&](const ui::Painter::Run &run) {
+        const float x = run.box.x + run.box.w * 0.5f;
+        const float y = run.box.y + run.box.h * 0.5f;
+        ui::FrameInput in{.x = x, .y = y, .inside = true};
+        in.actions = {{.x = x, .y = y, .button = BTN_LEFT, .press = true}, {.x = x, .y = y, .button = BTN_LEFT, .press = false}};
+        return scene.step(1180, 760, std::move(in), 1.0);
+    };
+
+    scene.shell.browser.query = "night";
+    scene.shell.browser.search();
+    const auto initial = scene.draw();
+    REQUIRE(drew(initial, "Track 0"));
+
+    // Scroll Tracks down so Track 0 leaves the viewport.
+    for (int i = 0; i < 6; ++i) {
+        scene.wheel(600, 420, 120.f, 1180, 760, 0.05);
+    }
+    scene.point(0, 0);
+    const auto scrolled = scene.draw();
+    REQUIRE_FALSE(drew(scrolled, "Track 0"));
+
+    // 1. Clicking Albums rebinds scroll & shown on the click frame itself without clamping Tracks' saved scroll to 0.
+    const auto *albums_tab = scene.find("Albums");
+    REQUIRE(albums_tab != nullptr);
+    const auto album_click = click_once(*albums_tab);
+    CHECK(scene.shell.browser.search_tab() == 1);
+    CHECK(drew(album_click, "1 albums found"));
+    CHECK_FALSE(drew(album_click, "30 songs found"));
+    CHECK(drew(album_click, "Album One"));
+
+    const auto *tracks_tab = scene.find("Tracks");
+    REQUIRE(tracks_tab != nullptr);
+    const auto back_tracks = scene.click(*tracks_tab);
+    CHECK(scene.shell.browser.search_tab() == 0);
+    CHECK_FALSE(drew(back_tracks, "Track 0"));
+
+    // 2. Switching from NetEase Users tab to NAS via inline switcher re-resolves source, tab_enabled, and shown on the click frame.
+    const auto *users_tab = scene.find("Users");
+    REQUIRE(users_tab != nullptr);
+    const auto users_view = scene.click(*users_tab);
+    REQUIRE(scene.shell.browser.search_tab() == 4);
+    REQUIRE(drew(users_view, "NetEase User"));
+
+    const auto *nas_btn = scene.find("NAS");
+    REQUIRE(nas_btn != nullptr);
+    const auto nas_click = click_once(*nas_btn);
+    CHECK(scene.shell.browser.search_source() == SourceKey{Source::subsonic, "nas"});
+    CHECK(scene.shell.browser.search_tab() == 0);
+    CHECK(drew(nas_click, "1 songs found"));
+    CHECK(drew(nas_click, "NAS Track"));
+    CHECK_FALSE(drew(nas_click, "NetEase User"));
+    CHECK(std::ranges::none_of(nas_click, [](const ui::Painter::Run &run) {
+        return !run.icon && run.text == "Playlists" && run.box.x >= 220.f;
+    }));
+    CHECK_FALSE(drew(nas_click, "Users"));
+
+    // 3. Error subtitle immediately names the newly switched source on the click frame.
+    nas_fail = true;
+    scene.shell.browser.search_on(Source::netease, "err");
+    scene.draw();
+    nas_btn = scene.find("NAS");
+    REQUIRE(nas_btn != nullptr);
+    const auto err_click = click_once(*nas_btn);
+    CHECK(drew(err_click, "Could not search NAS"));
+    CHECK_FALSE(drew(err_click, "Could not search NetEase"));
+}

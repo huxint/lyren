@@ -3267,3 +3267,106 @@ TEST_CASE("Accounts keeps importing active across arrived and erases credentials
     CHECK(get(readded.session(), "password").empty());
     CHECK(get(readded.session(), "url").empty());
 }
+
+TEST_CASE("Browser move_track and reorder disown stale load_list and guard reload_list during saves") {
+    struct ReorderService : test::Service {
+        std::vector<Track> server_tracks = {make_track("t1"), make_track("t2"), make_track("t3")};
+        test::Gate *playlist_gate = nullptr;
+        test::Gate *reorder_gate = nullptr;
+        test::Gate *tracks_gate = nullptr;
+        int playlist_calls = 0;
+
+        Task<Result<PlaylistInfo>> playlist(Card) override {
+            ++playlist_calls;
+            auto snapshot = server_tracks;
+            if (playlist_gate) {
+                co_await *playlist_gate;
+            }
+            co_return PlaylistInfo{.title = "Mix", .tracks = std::move(snapshot)};
+        }
+        Task<Result<void>> reorder_playlist(std::string, std::vector<Track> tracks) override {
+            if (reorder_gate) {
+                co_await *reorder_gate;
+            }
+            server_tracks = std::move(tracks);
+            co_return Result<void>{};
+        }
+        Task<Result<std::vector<Track>>> tracks(Card) override {
+            if (tracks_gate) {
+                co_await *tracks_gate;
+            }
+            co_return server_tracks;
+        }
+    };
+
+    ModelRig<ReorderService> rig;
+    Library library(rig.env);
+    spawn(library.load(Source::netease));
+    REQUIRE(library.shelf(Source::netease).account.has_value());
+    Social social(rig.env, library);
+    Browser browser(rig.env, library, social, Source::netease);
+
+    const Card card{.kind = CardKind::playlist, .source = Source::netease, .id = "pl-1", .title = "Mix", .owned = true};
+    browser.open(Page::playlist, card);
+    auto list = browser.route().list;
+    REQUIRE(list != nullptr);
+    REQUIRE(list->tracks.size() == 3);
+    CHECK(rig.service.playlist_calls == 1);
+
+    // Start a background SWR refresh that captures the pre-reorder order.
+    test::Gate stale_load, save_gate, readback_gate;
+    rig.service.playlist_gate = &stale_load;
+    list->stale = true;
+    browser.ensure();
+    REQUIRE(stale_load.waiting());
+    CHECK(list->refreshing);
+    CHECK(rig.service.playlist_calls == 2);
+
+    // Reorder track 0 to 2 while SWR is in flight; reload_list() must be ignored while saving_order is active.
+    rig.service.reorder_gate = &save_gate;
+    rig.service.tracks_gate = &readback_gate;
+    browser.move_track(list, card, 0, 2);
+    REQUIRE(save_gate.waiting());
+    CHECK(list->saving_order);
+    CHECK_FALSE(list->refreshing);
+    CHECK(std::ranges::equal(list->tracks, std::array{"t2", "t3", "t1"}, {}, &Track::id));
+
+    browser.reload_list();
+    CHECK(rig.service.playlist_calls == 2);
+
+    // Stale SWR finishes with pre-reorder tracks; bumped list->gen discards it.
+    stale_load.release();
+    CHECK(std::ranges::equal(list->tracks, std::array{"t2", "t3", "t1"}, {}, &Track::id));
+
+    save_gate.release();
+    REQUIRE(readback_gate.waiting());
+    readback_gate.release();
+    CHECK_FALSE(list->saving_order);
+    CHECK(std::ranges::equal(list->tracks, std::array{"t2", "t3", "t1"}, {}, &Track::id));
+
+    // reload_list() is also guarded while library.writing() is active for this playlist.
+    rig.service.playlist_gate = nullptr;
+    REQUIRE(library.begin_write(card));
+    browser.reload_list();
+    CHECK(rig.service.playlist_calls == 2);
+    library.finish_write(card);
+    browser.reload_list();
+    CHECK(rig.service.playlist_calls == 3);
+}
+
+TEST_CASE("Browser close_local_playlist purges forward stack after stepping back") {
+    ModelRig<> rig;
+    Library library(rig.env);
+    Social social(rig.env, library);
+    Browser browser(rig.env, library, social, Source::netease);
+
+    browser.open(Page::recommend);
+    browser.open(Page::local_playlist, Card{.kind = CardKind::playlist, .source = Source::local, .id = "local:1", .title = "Local Mix", .owned = true});
+    REQUIRE(browser.route().page == Page::local_playlist);
+    REQUIRE(browser.can_go_back());
+
+    browser.close_local_playlist("local:1");
+    CHECK(browser.route().page == Page::recommend);
+    CHECK_FALSE(browser.can_go_forward());
+    CHECK_FALSE(browser.forward());
+}

@@ -248,10 +248,11 @@ namespace lyren {
         const auto &t = ui.theme();
         const Rect body = page_frame(r);
         const auto &entries = env_.providers.entries();
-        const auto &source = browser_.search_source();
-        const auto &sk = env_.providers.contains(source.source, source.instance) ? source : browser_.active_key();
-        const auto &search_provider = env_.provider(sk.source, sk.instance);
-        const std::string_view source_short = source_short_label(env_.providers, sk.source, sk.instance);
+        auto resolve_source = [&]() -> const SourceKey & {
+            const auto &source = browser_.search_source();
+            return env_.providers.contains(source.source, source.instance) ? source : browser_.active_key();
+        };
+        const SourceKey *sk = &resolve_source();
         const std::array<std::string_view, 5> tabs = {lyren::tr("Tracks"), lyren::tr("Albums"), lyren::tr("Artists"), lyren::tr("Playlists"), lyren::tr("Users")};
         const std::array kinds = {lyren::tr("songs"), lyren::tr("albums"), lyren::tr("artists"), lyren::tr("playlists"), lyren::tr("users")};
 
@@ -259,7 +260,7 @@ namespace lyren {
         int active_src_idx = 0;
         for (const auto &entry : entries) {
             if (std::ranges::any_of(entry.provider->capabilities.search, std::identity{})) {
-                if (entry.source == sk.source && entry.instance == sk.instance) {
+                if (entry.source == sk->source && entry.instance == sk->instance) {
                     active_src_idx = static_cast<int>(searchable.size());
                 }
                 if (searchable.size() < searchable.capacity()) {
@@ -269,10 +270,6 @@ namespace lyren {
         }
 
         const auto heading = small_format<128>("\"{}\"", browser_.searched());
-        int &tab = browser_.search_tab();
-        const auto tab_enabled = search_provider.capabilities.search;
-        const ui::Id scroll = search_scroll_id(ui, tab);
-        Listing &shown = browser_.results(tab);
 
         // Native proportional Lyren segmented switcher aligned with the page title; collapses to a native chip menu when narrow.
         float title_max_w = body.w;
@@ -298,9 +295,10 @@ namespace lyren {
                 }
                 title_max_w = std::max(100.f, sw_x - body.x - 20.f);
             } else {
-                const float cw = std::min(ui.chip_width(source_short, true, true), std::max(84.f, body.w - 140.f));
+                const std::string_view chip_short = source_short_label(env_.providers, sk->source, sk->instance);
+                const float cw = std::min(ui.chip_width(chip_short, true, true), std::max(84.f, body.w - 140.f));
                 const Rect pill{body.right() - cw, sw_y + (control::medium - 30.f) / 2, cw, 30.f};
-                if (ui.chip(ui.id("search-source"), pill, source_short, true, "chevron-down", platform(sk.source).logo)) {
+                if (ui.chip(ui.id("search-source"), pill, chip_short, true, "chevron-down", platform(sk->source).logo)) {
                     std::vector<ui::MenuItem> menu;
                     menu.reserve(searchable.size());
                     for (size_t i = 0; i < searchable.size(); ++i) {
@@ -319,15 +317,28 @@ namespace lyren {
             }
         }
 
+        sk = &resolve_source();
+        const auto &search_provider = env_.provider(sk->source, sk->instance);
+        const std::string_view source_short = source_short_label(env_.providers, sk->source, sk->instance);
+        int &tab = browser_.search_tab();
+        const auto tab_enabled = search_provider.capabilities.search;
+
+        const Rect tab_bar{body.x, r.y + 96.f, body.w, 38};
+        p.rect({tab_bar.x, tab_bar.bottom() - 1, tab_bar.w, 1}, t.line());
+        constexpr float tab_act_h = 30.f;
+        const float initial_action_w = browser_.results(tab).error.empty() ? tab_act_h : ui.button_width(lyren::tr("Retry"), true);
+        if (page_tabs(ui, ui.id("search-tabs"), {tab_bar.x, tab_bar.y, std::max(0.f, tab_bar.w - initial_action_w - 10.f), tab_bar.h}, tabs, tab, tab_enabled)) {
+            browser_.ensure();
+        }
+        const ui::Id scroll = search_scroll_id(ui, tab);
+        Listing &shown = browser_.results(tab);
+
         ui.label({body.x, r.y + 28, title_max_w, 38}, heading, t.style(type::display, t.text, text::semibold));
         const auto sub_text = shown.loaded                             ? small_trf<96>("{}{} {} found", shown.more() ? lyren::tr("About ") : "", shown.total, kinds[tab])
                               : !shown.loading && !shown.error.empty() ? small_trf<96>("Could not search {}", source_short)
                                                                        : small_trf<96>("Searching {}", source_short);
         ui.label({body.x, r.y + 70, body.w, 20}, sub_text, t.style(type::label, t.text_dim));
 
-        const Rect tab_bar{body.x, r.y + 96.f, body.w, 38};
-        p.rect({tab_bar.x, tab_bar.bottom() - 1, tab_bar.w, 1}, t.line());
-        constexpr float tab_act_h = 30.f;
         const float action_w = shown.error.empty() ? tab_act_h : ui.button_width(lyren::tr("Retry"), true);
         const Rect action_r{tab_bar.right() - action_w, tab_bar.y + (tab_bar.h - tab_act_h) / 2, action_w, tab_act_h};
         auto reload = [&] {
@@ -346,9 +357,6 @@ namespace lyren {
             }
         } else if (ui.button(ui.id("search-refresh"), action_r, lyren::tr("Retry"), ui::ButtonKind::secondary, "refresh-cw")) {
             reload();
-        }
-        if (page_tabs(ui, ui.id("search-tabs"), {tab_bar.x, tab_bar.y, std::max(0.f, action_r.x - 10 - tab_bar.x), tab_bar.h}, tabs, tab, tab_enabled)) {
-            browser_.ensure();
         }
 
         // Tab content slides toward the tab or platform that was picked.
