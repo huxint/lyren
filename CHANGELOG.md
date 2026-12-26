@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.1.13](https://github.com/huxint/lyren/compare/v0.1.12...v0.1.13) (2026-12-26)
+
+
+### Features
+
+* **playback,ui:** switch audio quality from the active track instead of Settings ([89919f4](https://github.com/huxint/lyren/commit/89919f464768c490b540a8a68bb990d850810945))
+* **ui,settings:** add configurable mouse scroll speed ([05aece7](https://github.com/huxint/lyren/commit/05aece773f1470f2e8a3093146e2b662732c37fd))
+
+
+### Bug Fixes
+
+* **audio,playback:** restore HTTP 403 URL retry and guard gapless speed changes ([8d9e032](https://github.com/huxint/lyren/commit/8d9e0320020067d8faa4bf7570722486be64efa3))
+* **browser,view:** guard playlist reorder/close_local_playlist and rebind search_page switches ([7860f88](https://github.com/huxint/lyren/commit/7860f88be2c9a1bbc545bb599988dddc7ad77dc6))
+* **gnome-shell:** preserve pre-drag position when Escape cancels floating drag ([b5576db](https://github.com/huxint/lyren/commit/b5576db477aead568eebedbca3a52dba77782ffd))
+* **kugou:** filter playhistory tombstones, sort recent plays by time, and classify type=1 playlists as collected ([eaed429](https://github.com/huxint/lyren/commit/eaed4297c850db6e471d5ee31e35b1f3f67af38f))
+* **kugou:** sort account playlists by server position and fix reorder/heartbeat ([#45](https://github.com/huxint/lyren/issues/45)) ([8489a74](https://github.com/huxint/lyren/commit/8489a7462ec0de2c6200f5f8c678e26f935f789f))
+* **liked,providers:** resolve liked songs cover across all platforms ([f201913](https://github.com/huxint/lyren/commit/f20191322ab546a32aecd7b4e9b143f831cd09e0))
+* **lyrics:** require timed lines in YRC and bracket timing detection ([3df2fa9](https://github.com/huxint/lyren/commit/3df2fa9acf6c793fef9b3a02eab0685fdc97a0a4))
+* **model:** fix import co_await crash, teardown race, credential erasure, pins swap, and comments tab ([9e8ba39](https://github.com/huxint/lyren/commit/9e8ba3970ab70582ee06cc88a3ddd46e0f920361))
+* **playback,ui:** keep quality switcher visible across widths and preserve trial reload state ([b20dfb5](https://github.com/huxint/lyren/commit/b20dfb502ee83fc733e14b273790aecd4c2df864))
+* **playback:** isolate previous track position and lyrics on track switch ([#46](https://github.com/huxint/lyren/issues/46)) ([abb25cf](https://github.com/huxint/lyren/commit/abb25cf11c92783864e601cdc047ee7117feb77b))
+* **providers:** fix privileges, uid tracking, lyrics, auth, credits, and pagination ([fef214f](https://github.com/huxint/lyren/commit/fef214fac9beaf5f1a1978e2b235cc6ec6bcf142))
+* **ui,text,gfx:** fix atlas bounds, emoji spacing, RTL hit-test, menus, shadows, and GPU choice ([b55ac99](https://github.com/huxint/lyren/commit/b55ac9937407d0afe76892c2c735f77bd0b80748))
+* **view:** prevent null derefs, UAFs, OOB reads, and stale state ([09ee0dd](https://github.com/huxint/lyren/commit/09ee0dd7f0de55d48bf538bc7f9b07739042c739))
+
 ## [0.1.12](https://github.com/huxint/lyren/compare/v0.1.11...v0.1.12) (2026-12-26)
 
 
