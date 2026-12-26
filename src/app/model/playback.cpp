@@ -214,8 +214,23 @@ namespace lyren {
         if (previous && pb.normalize != previous->normalize) {
             apply_gain();
         }
-        if (previous && (pb.speed != previous->speed || pb.crossfade != previous->crossfade || pb.normalize != previous->normalize || pb.quality != previous->quality ||
-                         pb.trial != previous->trial)) {
+        const bool quality_changed = previous && pb.quality != previous->quality;
+        if (quality_changed) {
+            if (prefetch_.quality != pb.quality) {
+                invalidate_gapless();
+                prefetch_ = {};
+            }
+            if (const Track *cur = current(); cur && cur->source != Source::local && active_index() >= 0) {
+                const bool was_playing = want_play_;
+                const std::optional<double> prev_trial = trial_ ? std::optional{clip_start_} : std::nullopt;
+                const double file_pos = position();
+                const double song_pos = pending_song_seek_ ? *pending_song_seek_ : (timeline().duration() > 0 ? timeline().to_song(file_pos) : clip_start_ + file_pos);
+                start(song_pos, was_playing, skip_direction_, true, prev_trial);
+                return;
+            }
+        }
+        if (previous &&
+            (pb.speed != previous->speed || pb.crossfade != previous->crossfade || pb.normalize != previous->normalize || quality_changed || pb.trial != previous->trial)) {
             invalidate_gapless();
             schedule_prefetch();
             publish();
@@ -1217,7 +1232,7 @@ namespace lyren {
         lyrics_task_.await_suspend({}).resume();
     }
 
-    void Playback::start(double at, bool play, int direction) {
+    void Playback::start(double at, bool play, int direction, bool song_position, std::optional<double> prev_trial_start) {
         if (!current()) {
             return;
         }
@@ -1232,7 +1247,11 @@ namespace lyren {
         stream_spec_ = {};
         fallback_source_.reset();
         last_pos_ = at;
-        pending_song_seek_.reset();
+        if (song_position) {
+            pending_song_seek_ = at;
+        } else {
+            pending_song_seek_.reset();
+        }
         resume_at_ = 0;
         if (!same_track_key(prefetch_.key, *current())) {
             invalidate_gapless();
@@ -1248,7 +1267,7 @@ namespace lyren {
         if (dropped_lyrics && on_lyrics) {
             on_lyrics();
         }
-        stream_task_ = load_track(*current());
+        stream_task_ = load_track(*current(), prev_trial_start);
         stream_task_.await_suspend({}).resume();
         touch();
     }
@@ -1265,7 +1284,7 @@ namespace lyren {
         return audio::Spool::url(env_.http, s.url, std::move(cache_key), std::move(on_cached));
     }
 
-    Task<void> Playback::load_track(Track t) {
+    Task<void> Playback::load_track(Track t, std::optional<double> prev_trial_start) {
         std::shared_ptr<audio::Spool> spool;
         Stream s;
         const Quality quality = env_.config.playback.quality;
@@ -1328,7 +1347,15 @@ namespace lyren {
         stream_spec_ = {.level = std::move(s.level), .format = std::move(s.format), .bitrate = s.bitrate, .sample_rate = s.sample_rate, .bit_depth = s.bit_depth};
         highlight_from_ = s.highlight_from, highlight_to_ = s.highlight_to;
         track_gain_ = s.gain, track_peak_ = s.peak;
-        const double at = pending_song_seek_ ? timeline().to_file(*pending_song_seek_) : last_pos_;
+        double at = last_pos_;
+        if (pending_song_seek_) {
+            const double target = *pending_song_seek_;
+            if (s.trial && (!prev_trial_start || *prev_trial_start != s.trial_start)) {
+                at = 0;
+            } else {
+                at = timeline().duration() > 0 ? timeline().to_file(target) : std::max(0.0, target - clip_start_);
+            }
+        }
         pending_song_seek_.reset();
         last_pos_ = at;
         apply_gain();

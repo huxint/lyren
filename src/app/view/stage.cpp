@@ -516,6 +516,9 @@ namespace lyren {
                     if (fit.clicked) {
                         show_audio_info(ui);
                     }
+                    if (fit.right_clicked && song.source != Source::local) {
+                        shell_.bar.open_quality_menu(ui, fit.px, fit.py);
+                    }
                 }
                 const ui::Color ink = t.faint().mix(t.text.with_alpha(0.86f), fhot);
                 const float fw = line(x, format_y, format, fs, t.fs(type::caption), ink, cap.w);
@@ -1527,7 +1530,8 @@ namespace lyren {
             const auto &player = playback_.player();
             const auto &spec = playback_.stream_spec();
             const auto fmt = player.format();
-            std::string quality = playback_.level().empty() ? "—" : std::string(quality_name(playback_.level()));
+            const bool can_switch_quality = track != nullptr && track->source != Source::local;
+            std::string quality = playback_.level().empty() ? (can_switch_quality ? std::string(shell_.bar.quality_label()) : "—") : std::string(quality_name(playback_.level()));
             if (playback_.trial()) {
                 quality += std::format(" ({})", lyren::tr("Preview"));
             }
@@ -1636,7 +1640,29 @@ namespace lyren {
             for (size_t i = 0; i < rows.size(); ++i) {
                 const float kw = std::min(r.w * 0.44f, std::ceil(p.measure(rows[i].first, key_st)) + 8);
                 u.label({r.x, y, kw, row_h}, rows[i].first, key_st);
-                u.label({r.x + kw + 8, y, std::max(0.f, r.w - kw - 8), row_h}, rows[i].second, rows[i].second == "—" ? empty_st : val_st, Align::right);
+                if (i == 1 && can_switch_quality) {
+                    const float max_vw = std::max(0.f, r.w - kw - 8.f);
+                    const float tw = std::min(std::ceil(p.measure(rows[i].second, val_st)), std::max(0.f, max_vw - 30.f));
+                    const float bw = std::min(max_vw, tw + 30.f);
+                    const Rect btn{r.right() - bw, y + 4.f, bw, row_h - 8.f};
+                    const ui::Id qid = u.id("audio-info-quality");
+                    const auto it = u.interact(qid, btn);
+                    if (it.hovered) {
+                        u.cursor = wl::Cursor::pointer;
+                    }
+                    const auto [hot, down] = u.feel(qid, it, ui::pace::quick);
+                    const Rect box = btn.inset(down * 0.8f);
+                    if (hot > 0.005f) {
+                        p.rect(box, t.fill((1.15f + 0.55f * down) * hot), t.round(box.h));
+                    }
+                    u.label({box.x + 8.f, box.y, std::max(0.f, box.w - 28.f), box.h}, rows[i].second, val_st, Align::right);
+                    p.icon("chevron-down", {box.right() - 18.f, box.y + (box.h - 12.f) / 2.f, 12.f, 12.f}, t.text_dim.mix(t.text, hot));
+                    if (it.clicked) {
+                        shell_.bar.open_quality_menu(u, btn.x, btn.bottom() + 6.f);
+                    }
+                } else {
+                    u.label({r.x + kw + 8, y, std::max(0.f, r.w - kw - 8), row_h}, rows[i].second, rows[i].second == "—" ? empty_st : val_st, Align::right);
+                }
                 if (i + 1 < rows.size()) {
                     p.rect({r.x, y + row_h - 1, r.w, 1}, t.line(0.5f));
                 }

@@ -3370,3 +3370,197 @@ TEST_CASE("Browser close_local_playlist purges forward stack after stepping back
     CHECK_FALSE(browser.can_go_forward());
     CHECK_FALSE(browser.forward());
 }
+
+TEST_CASE("Playback reloads active non-local tracks at live position on quality change while preserving transport state and ignoring local or idle tracks") {
+    ModelRig<> rig;
+    rig.config.playback.lyric_fallback = false;
+    rig.config.playback.quality = Quality::lossless;
+    rig.config.playback.trial = TrialMode::play;
+
+    test::Service local_srv;
+    rig.env.providers.add(Source::local, local_srv);
+
+    std::vector<Quality> netease_reqs;
+    int local_reqs = 0;
+    test::Gate netease_gate, local_gate;
+    bool delay_netease = true;
+    Stream next_stream{.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "lossless"};
+    rig.service.on_stream = [&](Track, Quality q) -> Task<Result<Stream>> {
+        netease_reqs.push_back(q);
+        if (delay_netease) {
+            co_await netease_gate;
+        }
+        co_return next_stream;
+    };
+    local_srv.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        ++local_reqs;
+        co_await local_gate;
+        co_return Stream{.url = "file://" LYREN_TEST_DATA "/tone.flac"};
+    };
+
+    audio::Player player(rig.loop, rig.http);
+    SavedState saved;
+    Playback playback(rig.env, player, true, saved);
+    std::vector<double> seeked_positions;
+    playback.on_seeked = [&](double song_at) {
+        seeked_positions.push_back(song_at);
+    };
+
+    auto set_quality = [&](Quality q) {
+        const auto prev = rig.config.playback;
+        rig.config.playback.quality = q;
+        playback.config_changed(&prev);
+    };
+
+    // 1. Mid-fetch quality switch cancels the old request, preserves pause and pending seek, while unrelated config edits do not reload.
+    const Track online{.id = "q1", .title = "Song", .artist = "Artist", .duration = 21};
+    playback.play({online}, 0);
+    REQUIRE(netease_reqs == std::vector{Quality::lossless});
+    playback.seek(8.0);
+    playback.toggle(); // pause while still fetching
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.song_time() == doctest::Approx(8.0));
+
+    set_quality(Quality::hires);
+    CHECK(netease_reqs == std::vector{Quality::lossless, Quality::hires});
+    CHECK_FALSE(playback.playing());
+    CHECK(playback.song_time() == doctest::Approx(8.0));
+
+    {
+        const auto prev = rig.config.playback;
+        rig.config.playback.crossfade = 4;
+        playback.config_changed(&prev);
+    }
+    CHECK(netease_reqs.size() == 2);
+
+    // 2. Idle/stopped tracks and active local tracks are never reloaded on quality change.
+    playback.stop();
+    set_quality(Quality::exhigh);
+    CHECK(netease_reqs.size() == 2);
+
+    const Track local_track{.id = LYREN_TEST_DATA "/tone.flac", .title = "Local", .artist = "Artist", .duration = 1, .source = Source::local};
+    playback.play({local_track}, 0);
+    REQUIRE(local_reqs == 1);
+    set_quality(Quality::standard);
+    CHECK(local_reqs == 1);
+    playback.stop();
+
+    // 3. Live audio playback, paused reload, and trial-clip timeline transitions.
+    auto wait_until = [&](auto &&pred, std::chrono::milliseconds limit = 3000ms) {
+        if (pred()) {
+            return true;
+        }
+        bool expired = false;
+        const auto guard = rig.loop.after(limit, [&] {
+            expired = true;
+            rig.loop.quit();
+        });
+        while (!expired && !pred()) {
+            const auto tick = rig.loop.after(10ms, [&] {
+                rig.loop.quit();
+            });
+            rig.loop.run();
+            rig.loop.cancel(tick);
+        }
+        rig.loop.cancel(guard);
+        return pred();
+    };
+
+    delay_netease = false;
+    netease_reqs.clear();
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "standard"};
+    playback.play({online}, 0);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::playing || player.state() == audio::Player::State::failed;
+    }));
+    if (player.state() == audio::Player::State::failed && player.error() == "PipeWire is not running") {
+        player.stop();
+        return;
+    }
+    REQUIRE(player.state() == audio::Player::State::playing);
+
+    size_t seeks_before = seeked_positions.size();
+    playback.seek(8.0);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before;
+    }));
+    REQUIRE(playback.song_time() >= 7.5);
+
+    // Switching quality while playing reloads at the live position and keeps playing.
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "lossless"};
+    seeks_before = seeked_positions.size();
+    set_quality(Quality::lossless);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before && player.state() == audio::Player::State::playing;
+    }));
+    CHECK(playback.playing());
+    CHECK(playback.level() == "lossless");
+    CHECK(playback.song_time() >= 7.5);
+    CHECK(netease_reqs.back() == Quality::lossless);
+
+    // Switching quality while paused keeps the track paused at the same position.
+    playback.toggle();
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::paused;
+    }));
+    const double paused_at = playback.song_time();
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "hires"};
+    seeks_before = seeked_positions.size();
+    set_quality(Quality::hires);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before && player.state() == audio::Player::State::paused;
+    }));
+    CHECK_FALSE(playback.playing());
+    CHECK(player.state() == audio::Player::State::paused);
+    CHECK(playback.level() == "hires");
+    CHECK(playback.song_time() == doctest::Approx(paused_at).epsilon(0.5));
+
+    // Trial clip (trial_start = 10s, file_pos = 5s -> song_time = 15s):
+    // staying in the same clip window keeps file_pos = 5s; upgrading to a full stream seeks to song_time = 15s;
+    // falling onto a different trial window restarts cleanly at clip start instead of jumping past EOF.
+    const Track long_song{.id = "q2", .title = "Trial Song", .artist = "Artist", .duration = 180};
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "standard", .trial_start = 10.0, .trial = true};
+    playback.play({long_song}, 0);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::playing;
+    }));
+    playback.toggle();
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::paused;
+    }));
+    seeks_before = seeked_positions.size();
+    playback.seek(15.0);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before;
+    }));
+    CHECK(playback.position() == doctest::Approx(5.0).epsilon(0.5));
+    CHECK(playback.song_time() == doctest::Approx(15.0).epsilon(0.5));
+
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "exhigh", .trial_start = 10.0, .trial = true};
+    seeks_before = seeked_positions.size();
+    set_quality(Quality::exhigh);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before && player.state() == audio::Player::State::paused;
+    }));
+    CHECK(playback.position() == doctest::Approx(5.0).epsilon(0.5));
+    CHECK(playback.song_time() == doctest::Approx(15.0).epsilon(0.5));
+
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "lossless", .trial_start = 0.0, .trial = false};
+    seeks_before = seeked_positions.size();
+    set_quality(Quality::lossless);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before && player.state() == audio::Player::State::paused;
+    }));
+    CHECK(playback.position() == doctest::Approx(15.0).epsilon(0.5));
+    CHECK(playback.song_time() == doctest::Approx(15.0).epsilon(0.5));
+
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "master", .trial_start = 30.0, .trial = true};
+    set_quality(Quality::master);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::paused && playback.level() == "master";
+    }));
+    CHECK(playback.position() == doctest::Approx(0.0).epsilon(0.25));
+    CHECK(playback.song_time() == doctest::Approx(30.0).epsilon(0.25));
+
+    player.stop();
+}

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <format>
 #include <numbers>
 
 #include "app/view/draw.hpp"
@@ -16,6 +17,23 @@ namespace lyren {
     namespace ease = ui::ease;
     namespace type = ui::type;
     namespace pace = ui::pace;
+
+    namespace {
+        struct QualityTier {
+            Quality value;
+            std::string_view name;
+            std::string_view spec;
+            std::string_view toml;
+        };
+        constexpr std::array<QualityTier, 6> quality_tiers{{
+            {Quality::standard, "Standard", "128 kbps", "\"standard\""},
+            {Quality::higher, "High", "192 kbps", "\"higher\""},
+            {Quality::exhigh, "Very high", "320 kbps", "\"exhigh\""},
+            {Quality::lossless, "Lossless", "FLAC 16-bit", "\"lossless\""},
+            {Quality::hires, "Hi-Res", "FLAC 24-bit", "\"hires\""},
+            {Quality::master, "Master", "24-bit / 192 kHz", "\"master\""},
+        }};
+    } // namespace
 
     PlayerBar::Layout PlayerBar::layout(Rect strip) {
         Layout l;
@@ -82,6 +100,31 @@ namespace lyren {
                             true});
         }
         ui.open_menu(anchor.x, anchor.y - 6, std::move(menu));
+    }
+
+    std::string_view PlayerBar::quality_label() const {
+        if (!playback_.level().empty()) {
+            return quality_name(playback_.level());
+        }
+        const auto idx = std::min(static_cast<size_t>(env_.config.playback.quality), quality_tiers.size() - 1);
+        return lyren::tr(quality_tiers[idx].name);
+    }
+
+    void PlayerBar::open_quality_menu(ui::Ui &ui, float x, float y) {
+        const Quality current = env_.config.playback.quality;
+        std::vector<ui::MenuItem> menu;
+        menu.reserve(quality_tiers.size());
+        for (const auto &tier : quality_tiers) {
+            menu.push_back({.label = std::format("{} ({})", lyren::tr(tier.name), tier.spec),
+                            .action =
+                                [this, tier] {
+                                    if (env_.config.playback.quality != tier.value) {
+                                        shell_.set_setting("playback", "quality", tier.toml);
+                                    }
+                                },
+                            .checked = current == tier.value});
+        }
+        ui.open_menu(x, y, std::move(menu));
     }
 
     void PlayerBar::stage_left(ui::Ui &ui, Rect r, float stage) {
@@ -677,6 +720,49 @@ namespace lyren {
                 }
                 if (ui.icon_button(ui.id("sleep-timer"), at, "clock", 16, active, tip)) {
                     open_sleep_menu(ui, at);
+                }
+            }
+            x -= step * std::clamp(present, 0.f, 1.f) * keep;
+        }
+        if (track && track->source != Source::local) {
+            const float avail = x - r.x;
+            const std::string_view label = quality_label();
+            const auto st = t.style(type::caption, t.text_dim, text::medium);
+            constexpr float pad_x = 8.f;
+            const float label_w = std::ceil(p.measure(label, st)) + pad_x * 2.f;
+            const bool show_text = stage < 0.7f && label_w <= avail;
+            const bool show_icon = !show_text && avail >= btn;
+            const float shown = (show_text || show_icon) ? smooth01((keep - 0.5f) / 0.5f) : 0.f;
+            if (shown > 0.01f) {
+                Fade appear(p, shown);
+                ui::Enabled there(ui, shown >= 0.5f, 1.f);
+                if (show_text) {
+                    const ui::Id qid = ui.id("audio-quality");
+                    const Rect hit{x - label_w, cy - btn * 0.5f, label_w, btn};
+                    const auto it = ui.interact(qid, hit);
+                    if (it.hovered) {
+                        ui.cursor = wl::Cursor::pointer;
+                        if (!it.held) {
+                            ui.tooltip(qid, hit, lyren::tr("Audio quality"));
+                        }
+                    }
+                    const auto [hot, down] = ui.feel(qid, it);
+                    const Rect box = hit.inset(down * 1.0f);
+                    if (hot > 0.005f) {
+                        p.rect(box, t.fill((1.25f + 0.65f * down) * hot), t.round(box.h));
+                    }
+                    auto lbl_st = st;
+                    lbl_st.color = t.text_dim.mix(t.text, hot);
+                    ui.label(box, label, lbl_st, Align::center);
+                    if (it.clicked) {
+                        open_quality_menu(ui, hit.x, hit.y - 6.f);
+                    }
+                } else {
+                    const Rect at{x - btn, cy - btn * 0.5f, btn, btn};
+                    const auto tip = small_format<64>("{}: {}", lyren::tr("Audio quality"), label);
+                    if (ui.icon_button(ui.id("audio-quality"), at, "audio-lines", 16, false, tip)) {
+                        open_quality_menu(ui, at.x, at.y - 6.f);
+                    }
                 }
             }
         }

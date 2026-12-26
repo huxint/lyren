@@ -323,7 +323,7 @@ namespace lyren {
         void advance_shuffle();
         void stop_skip_run(std::string_view reason = {});
         void replace(std::vector<Track> list, int i, bool clear_failures = true);
-        void start(double at = 0, bool play = true, int direction = 1);
+        void start(double at = 0, bool play = true, int direction = 1, bool song_position = false, std::optional<double> prev_trial_start = {});
         void step(int delta, bool automatic);
         // Stops the output and forgets the stream; the song stays current.
         void halt(double resume_at = 0);
@@ -332,7 +332,7 @@ namespace lyren {
         Task<void> report_start(Track track);
         void seek_file(double at);
         int next_index();
-        Task<void> load_track(Track t);
+        Task<void> load_track(Track t, std::optional<double> prev_trial_start = {});
         Task<void> load_lyrics(Track t);
         void start_lyrics(Track t);
         void drop_lyrics();

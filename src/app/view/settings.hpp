@@ -9,7 +9,6 @@
 
 #include "app/view/draw.hpp"
 #include "app/view/part.hpp"
-#include "audio/meter.hpp"
 #include "core/string_map.hpp"
 #include "sys/config.hpp"
 #include "text/fonts.hpp"
@@ -42,7 +41,6 @@ namespace lyren {
         void general_tab(ui::Ui &ui, Rows &rows);
         void open_font_picker(ui::Ui &ui, const FontSlot &slot);
         void theme_mock(ui::Ui &ui, ui::Rect r, const ui::ColorScheme &scheme, ui::Color accent, bool neutral);
-        void quality_header(ui::Ui &ui, ui::Rect r, int quality);
 
         int tab_ = 0, tab_dir_ = 1;
         double tab_since_ = -10;
@@ -60,8 +58,7 @@ namespace lyren {
         bool font_scan_started_ = false;
         std::jthread font_scan_thread_;
 
-        audio::Follower meter_{};
-        double meter_time_ = 0, cache_checked_ = -100, outputs_checked_ = -100;
+        double cache_checked_ = -100, outputs_checked_ = -100;
         std::vector<std::pair<std::string, std::string>> cached_outputs_;
         uint64_t audio_cache_bytes_ = 0, pinned_cache_bytes_ = 0;
         bool cache_query_pending_ = false;
