@@ -63,7 +63,7 @@
 ### 深度 Wayland 桌面集成
 - 原生 Wayland 客户端，支持 `fractional-scale` (缺失时自动回退整数缩放)、`text-input-v3`、`xdg-decoration` 及 `wlr-layer-shell` 独立桌面歌词表面 (支持浮窗 / 灵动岛、位置吸附与防误触锁定)。
 - 完整集成 MPRIS 媒体控制、StatusNotifier 系统托盘 (有 `layer-shell` 时呈现自绘 Vulkan 弹窗，无 `layer-shell` 时自动暴露 `com.canonical.dbusmenu` 原生菜单)、`lyren.Lyrics` D-Bus 逐字歌词广播、XDG `GlobalShortcuts` 全局快捷键与 `systemd` 用户凭据加密保存。
-- GNOME Wayland 桌面可安装仓库内置的配套 [GNOME Shell 桌面歌词扩展](contrib/gnome-shell/README.md)，通过 `lyren.Lyrics` 实现原生置顶悬浮歌词与顶栏歌词胶囊。
+- GNOME Wayland 桌面可在设置 -> 桌面歌词中一键安装、启停或卸载内置的 [GNOME Shell 桌面歌词扩展](contrib/gnome-shell/README.md)，通过 `lyren.Lyrics` 实现原生置顶悬浮歌词与顶栏歌词胶囊。
 
 ---
 

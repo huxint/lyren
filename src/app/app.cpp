@@ -514,6 +514,42 @@ namespace lyren {
                                                                      },
                                                              });
             shell_.global_shortcuts = global_shortcuts_.get();
+            if (!display_.layer_shell) {
+                gnome_ext_ = GnomeExtension::create(bus, {
+                                                             .on_change =
+                                                                 [this] {
+                                                                     request_redraw();
+                                                                 },
+                                                             .on_notice =
+                                                                 [this](std::string msg, bool is_error) {
+                                                                     if (is_error) {
+                                                                         log::warn("{}", msg);
+                                                                     }
+                                                                     main_.ui.toast(std::move(msg), is_error ? "triangle-alert" : "circle-check", is_error);
+                                                                     request_redraw();
+                                                                 },
+                                                             .on_toggled =
+                                                                 [this](bool active) {
+                                                                     loop_.defer([this, active] {
+                                                                         if (closing_) {
+                                                                             return;
+                                                                         }
+                                                                         if (active) {
+                                                                             seen_presenter_ = true;
+                                                                             if (!shell_.desktop.enabled()) {
+                                                                                 shell_.desktop.set_enabled(true);
+                                                                             } else {
+                                                                                 sync_desktop_lyrics(true);
+                                                                             }
+                                                                         } else if (shell_.desktop.enabled()) {
+                                                                             shell_.desktop.set_enabled(false);
+                                                                         }
+                                                                         request_redraw();
+                                                                     });
+                                                                 },
+                                                         });
+                shell_.gnome_extension = gnome_ext_.get();
+            }
             shell_.playback.on_publish = [this] {
                 update_tray();
                 sync_lyrics_bus();
@@ -750,9 +786,11 @@ namespace lyren {
     App::~App() {
         closing_ = true;
         shell_.global_shortcuts = nullptr;
+        shell_.gnome_extension = nullptr;
         shell_.playback.on_publish = nullptr;
         shell_.playback.on_lyrics = nullptr;
         shell_.playback.on_seeked = nullptr;
+        gnome_ext_.reset();
         lyrics_bus_.reset();
         tray_.reset();
         shell_.save(window_ ? std::optional{window_->normal_size()} : std::optional{std::pair{saved_w_, saved_h_}}, true);
@@ -1213,7 +1251,21 @@ namespace lyren {
             shell_.desktop.set_enabled(false);
             update_tray();
             sync_lyrics_bus();
-            if (!quiet) {
+            if (gnome_ext_ && gnome_ext_->available()) {
+                using S = GnomeExtension::Status;
+                const S st = gnome_ext_->status();
+                if (!quiet && st == S::disabled) {
+                    gnome_ext_->set_enabled(true);
+                } else if (!quiet) {
+                    if (st == S::relogin) {
+                        toast(std::string(tr("GNOME Shell extension installed; log out and back in to activate")));
+                    } else if (st == S::error) {
+                        toast(std::string(tr("Failed to load in GNOME Shell")));
+                    } else {
+                        toast(std::string(tr("Install the GNOME Shell extension in Settings to use desktop lyrics")));
+                    }
+                }
+            } else if (!quiet) {
                 toast(std::string(tr("Desktop lyrics require layer-shell or the GNOME Shell extension")));
             }
             return;

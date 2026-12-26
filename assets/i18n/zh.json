@@ -935,5 +935,22 @@
   "Classics": "经典",
   "Quiet": "安静",
   "Pause": "暂停",
-  "{} songs, updated daily": "{} 首, 每日更新"
+  "{} songs, updated daily": "{} 首, 每日更新",
+  "GNOME Shell extension": "GNOME Shell 扩展",
+  "Install": "安装",
+  "Uninstall": "卸载",
+  "Update": "更新",
+  "Install to show desktop lyrics on GNOME": "安装后可在 GNOME 显示桌面歌词",
+  "Installed, log out and back in to activate": "已安装, 注销重新登录后自动生效",
+  "Update available, takes effect after re-login": "有新版本可用, 更新后需重新登录",
+  "Active for desktop lyrics": "已启用, 正在呈现桌面歌词",
+  "Installed, currently disabled": "已安装, 当前未启用",
+  "Failed to load in GNOME Shell": "GNOME Shell 加载失败",
+  "GNOME Shell extension installed; log out and back in to activate": "GNOME 扩展已安装, 注销重新登录后自动生效",
+  "GNOME Shell extension updated; takes effect after re-login": "GNOME 扩展已更新, 重新登录后生效",
+  "GNOME Shell extension uninstalled": "已卸载 GNOME 扩展",
+  "Failed to install GNOME Shell extension: {}": "安装 GNOME 扩展失败: {}",
+  "Failed to enable GNOME Shell extension": "启用 GNOME 扩展失败",
+  "Failed to disable GNOME Shell extension": "停用 GNOME 扩展失败",
+  "Install the GNOME Shell extension in Settings to use desktop lyrics": "请在设置中安装 GNOME 扩展以使用桌面歌词"
 }

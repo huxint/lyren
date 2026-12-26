@@ -54,6 +54,39 @@ const std::size_t icon_source_count = std::size(icon_sources);
 "
     @ONLY)
 
+# GNOME Shell extension: embed files under contrib/gnome-shell so Lyren can install/update it from Settings.
+file(GLOB GNOME_EXT_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/contrib/gnome-shell/lyren-lyrics@huxint.github.io/*)
+list(SORT GNOME_EXT_FILES)
+set(gnome_ext_arrays "")
+set(gnome_ext_entries "")
+foreach(f ${GNOME_EXT_FILES})
+    get_filename_component(name ${f} NAME)
+    string(MAKE_C_IDENTIFIER ${name} id)
+    string(APPEND gnome_ext_arrays "static const unsigned char ext_${id}[] = {\n#embed \"lyren-lyrics@huxint.github.io/${name}\"\n};\n")
+    string(APPEND gnome_ext_entries "    {\"${name}\", {reinterpret_cast<const char *>(ext_${id}), sizeof(ext_${id})}},\n")
+endforeach()
+file(
+    CONFIGURE
+    OUTPUT
+    ${CMAKE_BINARY_DIR}/generated/gnome_extension_data.cpp
+    CONTENT
+    "// Generated from contrib/gnome-shell by CMakeLists.txt.
+#include \"sys/gnome_extension.hpp\"
+
+namespace lyren {
+namespace {
+${gnome_ext_arrays}
+const EmbeddedExtensionFile embedded_files[] = {
+${gnome_ext_entries}};
+} // namespace
+
+std::span<const EmbeddedExtensionFile> gnome_extension_files() {
+    return embedded_files;
+}
+} // namespace lyren
+"
+    @ONLY)
+
 # Headless services, playback and persistence.
 add_library(
     lyren_base STATIC
@@ -152,9 +185,11 @@ target_link_libraries(lyren_ui PUBLIC lyren_base PkgConfig::UI Vulkan::Headers P
 # Headless application models (no Wayland, Vulkan, image or UI dependencies).
 add_library(
     lyren_model STATIC
+    ${CMAKE_BINARY_DIR}/generated/gnome_extension_data.cpp
     src/sys/bus.cpp
     src/sys/mpris.cpp
     src/sys/lyrics_bus.cpp
+    src/sys/gnome_extension.cpp
     src/sys/tray.cpp
     src/sys/portal_shortcuts.cpp
     src/local/local.cpp
@@ -171,6 +206,7 @@ add_library(
     src/app/model/browser.cpp
     src/app/model/accounts.cpp
     src/app/model/updates.cpp)
+set_source_files_properties(${CMAKE_BINARY_DIR}/generated/gnome_extension_data.cpp PROPERTIES COMPILE_OPTIONS "--embed-dir=${CMAKE_SOURCE_DIR}/contrib/gnome-shell")
 set_source_files_properties(src/app/model/updates.cpp PROPERTIES COMPILE_DEFINITIONS "LYREN_VERSION=\"${PROJECT_VERSION}\"")
 target_link_libraries(lyren_model PUBLIC lyren_base PkgConfig::SDBUS glaze PRIVATE PkgConfig::QRENCODE PkgConfig::SQLITE3 PkgConfig::TAGLIB)
 

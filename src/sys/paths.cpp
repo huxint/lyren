@@ -132,6 +132,9 @@ namespace lyren::paths {
         static CachedXdg slot;
         return cached_xdg(slot, SD_PATH_USER_STATE_CACHE, "XDG_CACHE_HOME");
     }
+    std::filesystem::path data_home() {
+        return system_path(SD_PATH_USER_SHARED, nullptr);
+    }
     std::filesystem::path pictures_dir() {
         auto dir = xdg_user_dir("XDG_PICTURES_DIR", "Pictures");
         return dir.empty() ? cache_dir() / "pictures" : dir;

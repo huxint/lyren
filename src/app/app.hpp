@@ -21,6 +21,7 @@
 #include "net/http.hpp"
 #include "core/loop.hpp"
 #include "sys/bus.hpp"
+#include "sys/gnome_extension.hpp"
 #include "sys/lyrics_bus.hpp"
 #include "sys/portal_shortcuts.hpp"
 #include "sys/tray.hpp"
@@ -167,6 +168,7 @@ namespace lyren {
         TrayMenu tray_view_;
         std::unique_ptr<Tray> tray_;
         std::unique_ptr<LyricsBus> lyrics_bus_;
+        std::unique_ptr<GnomeExtension> gnome_ext_;
         bool seen_presenter_ = false;
         Loop::TimerId lyrics_clock_timer_ = 0;
         Loop::TimerId tray_anchor_timer_ = 0;

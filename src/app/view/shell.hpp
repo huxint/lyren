@@ -37,6 +37,7 @@
 #include "audio/player.hpp"
 #include "local/local.hpp"
 #include "sys/bus.hpp"
+#include "sys/gnome_extension.hpp"
 #include "sys/portal_shortcuts.hpp"
 #include "ui/layout.hpp"
 #include "ui/shortcuts.hpp"
@@ -175,6 +176,7 @@ namespace lyren {
         Updates updates;
         local::LocalProvider *local = nullptr;
         GlobalShortcuts *global_shortcuts = nullptr;
+        GnomeExtension *gnome_extension = nullptr;
 
         Chrome chrome;
         Pages pages;

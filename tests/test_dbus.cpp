@@ -4,14 +4,18 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <vector>
 
 #include "core/loop.hpp"
 #include "sys/bus.hpp"
+#include "sys/gnome_extension.hpp"
 #include "sys/lyrics_bus.hpp"
 #include "sys/portal_shortcuts.hpp"
 #include "sys/tray.hpp"
@@ -898,4 +902,184 @@ TEST_CASE("lyrics bus publishes word-timed lines, filters minor clock drift, pre
     CHECK(show_n == 1);
 
     sd_bus_slot_unref(mslot);
+}
+
+TEST_CASE("gnome extension installs embedded files, auto-enables after relogin, detects updates, and uninstalls cleanly") {
+    REQUIRE(gnome_extension_files().size() == 8);
+
+    Loop loop;
+    Bus srv_bus(loop);
+    Bus cli_bus(loop);
+    REQUIRE(srv_bus.get() != nullptr);
+    REQUIRE(cli_bus.get() != nullptr);
+
+    const std::string mock_bus = std::format("lyren.test.GnomeExt{}", ::getpid());
+    const std::filesystem::path tmp_root = std::filesystem::temp_directory_path() / std::format("lyren-gnome-ext-test-{}", ::getpid());
+    std::filesystem::remove_all(tmp_root);
+    struct TempCleanup {
+        std::filesystem::path p;
+        ~TempCleanup() {
+            std::error_code ec;
+            std::filesystem::remove_all(p, ec);
+        }
+    } cleanup{tmp_root};
+
+    struct MockShell {
+        bool known = false;
+        int state = 99; // UNINSTALLED
+        int enable_calls = 0;
+        int disable_calls = 0;
+        int uninstall_calls = 0;
+
+        static int get_info(sd_bus_message *m, void *u, sd_bus_error *) {
+            const char *id = nullptr;
+            if (int r = sd_bus_message_read(m, "s", &id); r < 0) {
+                return r;
+            }
+            auto &s = *static_cast<MockShell *>(u);
+            sd_bus_message *reply = nullptr;
+            if (int r = sd_bus_message_new_method_return(m, &reply); r < 0) {
+                return r;
+            }
+            int r = sd_bus_message_open_container(reply, 'a', "{sv}");
+            if (r >= 0 && s.known) {
+                r = sd_bus_message_append(reply, "{sv}", "state", "d", static_cast<double>(s.state));
+            }
+            if (r >= 0) {
+                r = sd_bus_message_close_container(reply);
+            }
+            if (r >= 0) {
+                r = sd_bus_send(sd_bus_message_get_bus(m), reply, nullptr);
+            }
+            sd_bus_message_unref(reply);
+            return r < 0 ? r : 1;
+        }
+
+        static int enable(sd_bus_message *m, void *u, sd_bus_error *) {
+            const char *id = nullptr;
+            if (int r = sd_bus_message_read(m, "s", &id); r < 0) {
+                return r;
+            }
+            auto &s = *static_cast<MockShell *>(u);
+            ++s.enable_calls;
+            if (s.known) {
+                s.state = 1; // ACTIVE
+            }
+            return sd_bus_reply_method_return(m, "b", static_cast<int>(s.known));
+        }
+
+        static int disable(sd_bus_message *m, void *u, sd_bus_error *) {
+            const char *id = nullptr;
+            if (int r = sd_bus_message_read(m, "s", &id); r < 0) {
+                return r;
+            }
+            auto &s = *static_cast<MockShell *>(u);
+            ++s.disable_calls;
+            if (s.known) {
+                s.state = 2; // INACTIVE
+            }
+            return sd_bus_reply_method_return(m, "b", 1);
+        }
+
+        static int uninstall(sd_bus_message *m, void *u, sd_bus_error *) {
+            const char *id = nullptr;
+            if (int r = sd_bus_message_read(m, "s", &id); r < 0) {
+                return r;
+            }
+            auto &s = *static_cast<MockShell *>(u);
+            ++s.uninstall_calls;
+            s.known = false;
+            s.state = 99;
+            return sd_bus_reply_method_return(m, "b", 1);
+        }
+    } mock;
+
+    static const sd_bus_vtable mock_vtable[] = {
+        SD_BUS_VTABLE_START(0),
+        SD_BUS_METHOD("GetExtensionInfo", "s", "a{sv}", MockShell::get_info, 0),
+        SD_BUS_METHOD("EnableExtension", "s", "b", MockShell::enable, 0),
+        SD_BUS_METHOD("DisableExtension", "s", "b", MockShell::disable, 0),
+        SD_BUS_METHOD("UninstallExtension", "s", "b", MockShell::uninstall, 0),
+        SD_BUS_VTABLE_END,
+    };
+
+    sd_bus_slot *srv_slot = nullptr;
+    REQUIRE(sd_bus_add_object_vtable(srv_bus.get(), &srv_slot, "/org/gnome/Shell/Extensions", "org.gnome.Shell.Extensions", mock_vtable, &mock) >= 0);
+    REQUIRE(sd_bus_request_name(srv_bus.get(), mock_bus.c_str(), 0) >= 0);
+    srv_bus.arm();
+
+    std::vector<bool> toggled_events;
+    auto ext = GnomeExtension::create(cli_bus,
+                                      {
+                                          .on_change =
+                                              [&] {
+                                                  loop.quit();
+                                              },
+                                          .on_toggled =
+                                              [&](bool active) {
+                                                  toggled_events.push_back(active);
+                                              },
+                                      },
+                                      tmp_root, mock_bus);
+    REQUIRE(ext != nullptr);
+    REQUIRE(run_until(loop, [&] {
+        return ext->available() && ext->status() == GnomeExtension::Status::not_installed;
+    }));
+
+    // 1. First install on Wayland writes all embedded files and transitions to `relogin` when GNOME Shell hasn't scanned the dir yet.
+    ext->install();
+    REQUIRE(run_until(loop, [&] {
+        return !ext->busy() && ext->status() == GnomeExtension::Status::relogin;
+    }));
+    const auto ext_dir = tmp_root / std::string(GnomeExtension::uuid);
+    CHECK(ext->installed_in_user_dir());
+    CHECK_FALSE(ext->outdated());
+    CHECK(std::filesystem::is_regular_file(ext_dir / "metadata.json"));
+    CHECK(std::filesystem::is_regular_file(ext_dir / "extension.js"));
+    CHECK(mock.enable_calls == 1);
+
+    // 2. Simulate re-login: GNOME Shell now recognizes the directory as INACTIVE (2); refresh auto-enables once and fires on_toggled(true).
+    mock.known = true;
+    mock.state = 2;
+    ext->refresh();
+    REQUIRE(run_until(loop, [&] {
+        return !ext->busy() && ext->status() == GnomeExtension::Status::enabled;
+    }));
+    CHECK(mock.enable_calls == 2);
+    REQUIRE(toggled_events == std::vector<bool>{true});
+
+    // 3. Local drift (modified file + stale extra file) is flagged outdated() and cleaned up by install().
+    {
+        std::ofstream stale(ext_dir / "obsolete.js");
+        stale << "old";
+        std::ofstream edited(ext_dir / "stylesheet.css", std::ios::app);
+        edited << "\n/* drift */\n";
+    }
+    ext->refresh();
+    REQUIRE(run_until(loop, [&] {
+        return ext->outdated();
+    }));
+    ext->install();
+    CHECK_FALSE(ext->outdated());
+    CHECK_FALSE(std::filesystem::exists(ext_dir / "obsolete.js"));
+
+    // 4. Disable toggle calls DisableExtension and fires on_toggled(false).
+    ext->set_enabled(false);
+    REQUIRE(run_until(loop, [&] {
+        return !ext->busy() && ext->status() == GnomeExtension::Status::disabled;
+    }));
+    CHECK(mock.disable_calls == 1);
+    CHECK(toggled_events == std::vector<bool>{true, false});
+
+    // 5. Uninstall calls UninstallExtension, removes user files, and returns to not_installed.
+    ext->uninstall();
+    REQUIRE(run_until(loop, [&] {
+        return !ext->busy() && ext->status() == GnomeExtension::Status::not_installed;
+    }));
+    CHECK(mock.uninstall_calls == 1);
+    CHECK_FALSE(std::filesystem::exists(ext_dir));
+    CHECK_FALSE(ext->installed_in_user_dir());
+
+    sd_bus_slot_unref(srv_slot);
+    sd_bus_release_name(srv_bus.get(), mock_bus.c_str());
 }

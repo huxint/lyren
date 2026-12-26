@@ -14,6 +14,8 @@ namespace lyren::paths {
     std::filesystem::path config_dir();
     std::filesystem::path state_dir();
     std::filesystem::path cache_dir();
+    // XDG_DATA_HOME (default ~/.local/share), without creating it or adding a subdirectory.
+    std::filesystem::path data_home();
     // XDG user export directories with a "Lyren" subdirectory (not created until written to).
     std::filesystem::path pictures_dir();
     std::filesystem::path music_dir();
