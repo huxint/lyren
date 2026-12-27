@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.1.14](https://github.com/huxint/lyren/compare/v0.1.13...v0.1.14) (2026-12-27)
+
+
+### Features
+
+* **playback,ui:** hot-swap audio quality, persist per-track speed, and polish menus ([4f6b2e6](https://github.com/huxint/lyren/commit/4f6b2e62be82bb28520ddd2053bbb66dff6b7534))
+* **playback,ui:** persist per-track audio quality, switch seamlessly, and simplify crossfade ([432381f](https://github.com/huxint/lyren/commit/432381fbbd969b39ae5c82929a9f162e886e84dd))
+* **ui,settings:** add cascading submenus, refine pickers, theme, and recommend cards ([8ef5f53](https://github.com/huxint/lyren/commit/8ef5f53755339bdd5ff4d9f9a46a361f44b2d019))
+
 ## [0.1.13](https://github.com/huxint/lyren/compare/v0.1.12...v0.1.13) (2026-12-26)
 
 
