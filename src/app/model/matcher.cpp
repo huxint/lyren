@@ -8,6 +8,7 @@
 #include <ranges>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -217,8 +218,13 @@ namespace lyren {
 
         // Packed normalized artist list in a single contiguous buffer + span offsets (1 alloc max, zero per-artist allocs).
         struct ArtistBag {
+            struct Span {
+                uint32_t offset, len;
+            };
+            static_assert(std::is_trivially_copyable_v<Span> && std::is_trivially_default_constructible_v<Span>);
+
             std::string buf;
-            std::inplace_vector<std::pair<uint32_t, uint32_t>, 12> spans;
+            std::inplace_vector<Span, 12> spans;
 
             bool empty() const {
                 return spans.empty();
@@ -227,7 +233,7 @@ namespace lyren {
                 return spans.size();
             }
             std::string_view at(size_t i) const {
-                return std::string_view(buf).substr(spans[i].first, spans[i].second);
+                return std::string_view(buf).substr(spans[i].offset, spans[i].len);
             }
         };
 
