@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <flat_map>
 #include <functional>
+#include <inplace_vector>
 #include <limits>
 #include <optional>
 #include <span>
@@ -134,7 +135,7 @@ namespace lyren::ui {
     struct MenuItem {
         std::string icon;
         std::string label;
-        std::move_only_function<void()> action; // empty + empty children = separator
+        std::move_only_function<void()> action; // empty label, action, and children = separator
         bool danger = false;
         bool checked = false;           // a trailing check marks the current choice, so the icon keeps saying what the item is
         std::vector<MenuItem> children; // non-empty => cascading submenu (opens beside parent on hover/click/Right)
@@ -279,6 +280,9 @@ namespace lyren::ui {
         // lead: an icon before the label, such as a service's mark.
         bool chip(Id id, Rect r, std::string_view label, bool selected, std::string_view icon = {}, std::string_view lead = {});
         float chip_width(std::string_view label, bool icon = false, bool lead = false);
+        // Compact content-hugging dropdown trigger pill with trailing chevron-down and optional leading icon.
+        bool select(Id id, Rect r, std::string_view label, uint8_t features = text::medium, std::string_view lead = {});
+        float select_width(std::string_view label, float min_w = 72.f, float max_w = 200.f, uint8_t features = text::medium, std::string_view lead = {});
         // A line of text that leads somewhere; it underlines under the pointer. r is cut to the text. True when clicked.
         bool link(Id id, Rect r, std::string_view s, const TextStyle &style);
         // A short note beside anchor once the pointer has rested on it. Call it while the widget is hovered.
@@ -389,9 +393,8 @@ namespace lyren::ui {
             menu_.clear();
             menu_levels_.clear();
             menu_closed_ = -1;
-            menu_hover_until_ = -1;
-            menu_hover_idx_ = -1;
-            menu_has_ptr_ = menu_activate_ = menu_sub_aim_ = false;
+            menu_hover_.reset();
+            menu_has_ptr_ = menu_ptr_moved_ = menu_activate_ = false;
             popover_ = nullptr;
             prev_layer_rects_.clear();
             pointer_layer_ = Layer::base;
@@ -471,6 +474,27 @@ namespace lyren::ui {
             bool scroll_to_sel = false;
             double opened_at = 0;
         };
+        struct MenuHover {
+            float ax = 0, ay = 0, last_x = 0; // aim-triangle apex on parent row + last x for monotonic transit tracking
+            bool aim = false, opening = false;
+            size_t level = 0;
+            int idx = -1;
+            double until = -1;
+
+            void reset() {
+                aim = opening = false;
+                idx = -1;
+                until = -1;
+            }
+            void arm(float x, float y) {
+                ax = last_x = x;
+                ay = y;
+                aim = true;
+                opening = false;
+                idx = -1;
+                until = -1;
+            }
+        };
 
         Layer layer_at(float x, float y) const;
         float animate(Id id, float target, float ms, Bezier curve, bool zero);
@@ -512,13 +536,11 @@ namespace lyren::ui {
         std::vector<Id> scroll_stack_;
         std::flat_map<Id, EditBox> edits_;
         std::vector<MenuItem> menu_;
-        std::vector<MenuLevel> menu_levels_;
+        std::inplace_vector<MenuLevel, 8> menu_levels_;
+        MenuHover menu_hover_;
         float menu_last_px_ = -1, menu_last_py_ = -1;
-        float menu_sub_ax_ = 0, menu_sub_ay_ = 0;
-        bool menu_has_ptr_ = false, menu_activate_ = false, menu_sub_aim_ = false;
-        double menu_time_ = 0, menu_closed_ = -1, menu_hover_until_ = -1;
-        size_t menu_hover_level_ = 0;
-        int menu_hover_idx_ = -1;
+        bool menu_has_ptr_ = false, menu_ptr_moved_ = false, menu_activate_ = false;
+        double menu_closed_ = -1;
         Rect popover_rect_;
         std::move_only_function<void(Ui &, Rect)> popover_;
         bool popover_interactive_ = true;

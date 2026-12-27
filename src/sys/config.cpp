@@ -68,6 +68,7 @@ namespace lyren {
             return std::unexpected(glz::format_error(ec, buf));
         }
         c.interface.scroll_speed = clamp_scroll_speed(c.interface.scroll_speed);
+        c.playback.crossfade = clamp_crossfade(c.playback.crossfade);
         return c;
     }
 

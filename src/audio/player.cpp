@@ -1,6 +1,7 @@
 #include "audio/player.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <utility>
@@ -70,6 +71,7 @@ namespace lyren::audio {
                                duration_ = static_cast<double>(info->length) / info->format.rate;
                                last_pos_ = 0;
                                spool_ = std::move(info->spool);
+                               cancel_swap();
                                push(CmdReleasePrev{gen});
                                if (on_gapless_advance) {
                                    on_gapless_advance();
@@ -96,6 +98,7 @@ namespace lyren::audio {
                                    last_pos_ = position();
                                }
                                cancel_next(nullptr, true);
+                               cancel_swap();
                                if (spool_) {
                                    spool_->close();
                                }
@@ -139,6 +142,7 @@ namespace lyren::audio {
     Player::~Player() {
         lifetime_.request_stop();
         cancel_next(nullptr, true);
+        cancel_swap();
         if (spool_) {
             spool_->close();
         }
@@ -174,6 +178,48 @@ namespace lyren::audio {
                 req = std::move(*opener_req_);
                 opener_req_.reset();
                 opener_active_spool_ = req.spool;
+            }
+            if (req.swap) {
+                if (swap_gen_.load(std::memory_order_acquire) != req.gen) {
+                    continue;
+                }
+                auto opened = open_decoder(*req.spool, req.key);
+                if (!opened) {
+                    if (swap_gen_.load(std::memory_order_acquire) == req.gen) {
+                        if (!req.spool->closed() && req.spool->error().empty()) {
+                            req.spool->invalidate_cache();
+                        }
+                        std::string err = opened.error();
+                        post([this, sgen = req.gen, err = std::move(err)]() mutable {
+                            uint64_t expected = sgen;
+                            swap_gen_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel);
+                            if (pending_swap_gen_ == sgen) {
+                                pending_swap_gen_ = 0;
+                                swap_spool_.reset();
+                                if (auto cb = std::exchange(swap_done_, nullptr)) {
+                                    cb(false, std::move(err));
+                                }
+                            }
+                        });
+                    }
+                    continue;
+                }
+                auto dec = std::move(*opened);
+                if (req.preseek_at > 0.0 && dec->format.rate > 0) {
+                    uint64_t frame = static_cast<uint64_t>(req.preseek_at * dec->format.rate);
+                    if (dec->length > 0) {
+                        frame = std::min(frame, dec->length);
+                    }
+                    if ((!dec->length || frame < dec->length) && dec->seek(frame)) {
+                        // Touch a few frames so lazy-seek containers (MP4/AAC) pull bytes around preseek_at into the Spool.
+                        std::array<float, 256> warm{};
+                        dec->read(warm.data(), warm.size() / std::max(1u, dec->format.channels));
+                    }
+                }
+                if (swap_gen_.load(std::memory_order_acquire) == req.gen) {
+                    push(CmdSwapReady{req.gen, req.target_gen, std::move(req.spool), std::move(dec), req.key, req.gain, req.offset_delta});
+                }
+                continue;
             }
             if (next_gen_.load(std::memory_order_acquire) != req.gen) {
                 continue;
@@ -228,9 +274,60 @@ namespace lyren::audio {
         }
     }
 
+    void Player::cancel_swap() {
+        const uint64_t gen = swap_gen_.exchange(0, std::memory_order_acq_rel);
+        pending_swap_gen_ = 0;
+        swap_done_ = nullptr;
+        if (!gen) {
+            swap_spool_.reset();
+            return;
+        }
+        {
+            std::lock_guard lk(opener_m_);
+            if (opener_req_ && opener_req_->swap && opener_req_->gen == gen) {
+                opener_req_.reset();
+            }
+        }
+        if (swap_spool_) {
+            swap_spool_->close();
+            swap_spool_.reset();
+        }
+    }
+
+    void Player::swap_stream(StreamSwap next) {
+        cancel_swap();
+        if (!next.spool || (state_ != State::playing && state_ != State::paused)) {
+            if (next.on_done) {
+                next.on_done(false, "No active stream");
+            }
+            return;
+        }
+        clear_next();
+        const uint64_t sgen = ++next_gen_id_;
+        pending_swap_gen_ = sgen;
+        swap_spool_ = next.spool;
+        swap_done_ = std::move(next.on_done);
+        swap_gen_.store(sgen, std::memory_order_release);
+        {
+            std::lock_guard lk(opener_m_);
+            opener_req_ = OpenReq{
+                .gen = sgen,
+                .target_gen = gen_,
+                .spool = std::move(next.spool),
+                .key = next.key,
+                .swap = true,
+                .gain = next.gain,
+                .preseek_at = std::isfinite(next.preseek_at) && next.preseek_at > 0.0 ? next.preseek_at : 0.0,
+                .offset_delta = std::isfinite(next.offset_delta) ? next.offset_delta : 0.0,
+            };
+        }
+        opener_cv_.notify_one();
+    }
+
     void Player::open(std::shared_ptr<Spool> spool, bool play, std::optional<crypto::Aes128Key> key, double start_at) {
         // Closing wakes both the decoder thread and any background next-track opener waiting for old bytes.
         cancel_next(spool.get(), true);
+        cancel_swap();
         if (spool_ && spool_.get() != spool.get()) {
             spool_->close();
         }
@@ -314,6 +411,7 @@ namespace lyren::audio {
 
     void Player::stop() {
         cancel_next(nullptr, true);
+        cancel_swap();
         if (spool_) {
             spool_->close();
         }
@@ -356,7 +454,12 @@ namespace lyren::audio {
         if (state_ == State::ended) {
             return duration_;
         }
-        double p = static_cast<double>(out_.position()) / format_.rate;
+        const uint32_t rate = active_rate_.load(std::memory_order_acquire);
+        const uint32_t eff_rate = rate ? rate : format_.rate;
+        if (!eff_rate) {
+            return last_pos_;
+        }
+        double p = static_cast<double>(out_.position()) / eff_rate;
         // Latency estimates jitter by a few milliseconds; never step backwards because of that.
         const double jitter = 0.25 * std::max(1.0, static_cast<double>(speed_));
         if (p < last_pos_ && last_pos_ - p < jitter) {
@@ -641,6 +744,7 @@ namespace lyren::audio {
                                    dec.reset(), spool.reset(), active_key.reset(), prev.reset(), queued.reset(), fade_out.reset(), tempo.release();
                                    pcm_a.clear(), pcm_a.shrink_to_fit(), pcm_b.clear(), pcm_b.shrink_to_fit();
                                    out_.release();
+                                   active_rate_.store(0, std::memory_order_release);
                                    decoded_frames = 0, tempo_flushed = false, done = true;
                                },
                                [&](CmdReleasePrev &c) {
@@ -662,6 +766,91 @@ namespace lyren::audio {
                                            queued.reset();
                                        }
                                    }
+                               },
+                               [&](CmdSwapReady &c) {
+                                   auto fail_swap = [&](std::string err) {
+                                       uint64_t expected = c.swap_gen;
+                                       if (swap_gen_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel)) {
+                                           post([this, sgen = c.swap_gen, err = std::move(err)]() mutable {
+                                               if (pending_swap_gen_ == sgen) {
+                                                   pending_swap_gen_ = 0;
+                                                   swap_spool_.reset();
+                                                   if (auto cb = std::exchange(swap_done_, nullptr)) {
+                                                       cb(false, std::move(err));
+                                                   }
+                                               }
+                                           });
+                                       }
+                                   };
+                                   if (swap_gen_.load(std::memory_order_acquire) != c.swap_gen || !c.dec || !dec || gen != c.target_gen) {
+                                       return;
+                                   }
+                                   const double live_sec = dec->format.rate > 0 ? static_cast<double>(out_.position()) / dec->format.rate : 0.0;
+                                   const double target_sec = std::max(0.0, live_sec + c.offset_delta);
+                                   uint64_t target_frame = c.dec->format.rate > 0 ? static_cast<uint64_t>(target_sec * c.dec->format.rate) : 0;
+                                   if (c.dec->length > 0) {
+                                       target_frame = std::min(target_frame, c.dec->length);
+                                   }
+                                   const bool eof = c.dec->length > 0 && target_frame == c.dec->length;
+                                   c.dec->error.clear();
+                                   if (!eof && !c.dec->seek(target_frame)) {
+                                       return fail_swap("Could not seek audio stream");
+                                   }
+                                   uint64_t expected = c.swap_gen;
+                                   if (!swap_gen_.compare_exchange_strong(expected, 0, std::memory_order_acq_rel)) {
+                                       return;
+                                   }
+                                   const bool format_changed = c.dec->format != dec->format;
+                                   if (format_changed) {
+                                       if (auto started = out_.start(c.dec->format, gen); !started) {
+                                           // Restore failed stream cleanly on error.
+                                           dec.reset();
+                                           fail(gen, std::move(started.error()));
+                                           return;
+                                       }
+                                   }
+                                   prev.reset(), queued.reset(), fade_out.reset();
+                                   if (spool && spool.get() != c.spool.get()) {
+                                       spool->close();
+                                   }
+                                   dec = std::move(c.dec);
+                                   spool = std::move(c.spool);
+                                   active_key = c.key;
+                                   decoded_frames = target_frame;
+                                   cur_gain_.store(c.gain, std::memory_order_relaxed);
+                                   out_.set_gain(c.gain);
+                                   active_rate_.store(dec->format.rate, std::memory_order_release);
+                                   tempo.configure(dec->format.rate, dec->format.channels, speed);
+                                   tempo_flushed = false;
+                                   done = eof;
+                                   out_.set_speed(speed);
+                                   out_.flush(target_frame);
+                                   if (eof) {
+                                       out_.finish(sequence);
+                                   }
+                                   const double actual_at = dec->format.rate > 0 ? static_cast<double>(target_frame) / dec->format.rate : 0.0;
+                                   log::debug("hot-swap: {} {} Hz {} ch at {:.2f}s", dec->codec, dec->format.rate, dec->format.channels, actual_at);
+                                   post([this, sgen = c.swap_gen, tgen = c.target_gen, new_spool = spool, f = dec->format, len = dec->length, codec = dec->codec, actual_at] {
+                                       if (gen_ != tgen) {
+                                           return;
+                                       }
+                                       spool_ = std::move(new_spool);
+                                       format_ = f;
+                                       codec_ = codec;
+                                       duration_ = f.rate > 0 ? static_cast<double>(len) / f.rate : 0.0;
+                                       last_pos_ = actual_at;
+                                       if (pending_swap_gen_ == sgen) {
+                                           pending_swap_gen_ = 0;
+                                           swap_spool_.reset();
+                                           if (auto cb = std::exchange(swap_done_, nullptr)) {
+                                               cb(true, {});
+                                           }
+                                       }
+                                       if (on_seeked) {
+                                           on_seeked(actual_at);
+                                       }
+                                       changed();
+                                   });
                                },
                                [&](CmdClearNext &c) {
                                    if (queued && queued->gen == c.gen) {
@@ -703,6 +892,7 @@ namespace lyren::audio {
                                        fail(gen, std::move(started.error()));
                                        return;
                                    }
+                                   active_rate_.store(dec->format.rate, std::memory_order_release);
                                    tempo.configure(dec->format.rate, dec->format.channels, speed);
                                    out_.set_speed(speed);
                                    sequence = c.seq;

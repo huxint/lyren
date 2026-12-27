@@ -487,33 +487,49 @@ TEST_CASE("context menu keyboard navigation skips separators, auto-scrolls, and 
             return items;
         };
 
-        // 1. Hover opens submenu to the right of the parent while keeping parent items visible.
+        // 1. Hover opens submenu after brief dwell to the right of the full parent box while keeping parent items visible.
         ui.open_menu(40.f, 40.f, build_menu());
         step({}, 520.f, 320.f, 0.25);
         const auto *speed_run = find_run("Speed");
         const auto *info_run = find_run("Info");
         REQUIRE(speed_run != nullptr);
         REQUIRE(info_run != nullptr);
+        const Rect speed_box = speed_run->box, info_box = info_run->box;
         CHECK(find_run("1.5x") == nullptr);
 
-        const float sx = speed_run->box.x + 20.f, sy = speed_run->box.y + speed_run->box.h * 0.5f;
-        const float iy = info_run->box.y + info_run->box.h * 0.5f;
-        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.05);
+        const float sx = speed_box.x + 20.f, sy = speed_box.y + speed_box.h * 0.5f;
+        const float iy = info_box.y + info_box.h * 0.5f;
+        // Brief sweep (<60ms) does not flash the submenu open; dwelling opens it cleanly.
+        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.02);
+        CHECK(find_run("1.5x") == nullptr);
+        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.08);
         step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.15);
         const auto *sub15 = find_run("1.5x");
         REQUIRE(sub15 != nullptr);
         CHECK(find_run("Info") != nullptr);
-        CHECK(sub15->box.x > speed_run->box.x + speed_run->box.w);
+        CHECK(sub15->box.x > 40.f + 176.f);
 
-        // Moving diagonally down-right across "Info" toward the submenu does not immediately collapse it.
-        step({.x = sx + 70.f, .y = iy, .inside = true}, 520.f, 320.f, 0.05);
+        // Moving diagonally down-right across "Info" toward the submenu keeps it open while progressing,
+        // refreshes the grace window on monotonic progress, and collapses once stationary past 220ms.
+        step({.x = sx + 70.f, .y = iy, .inside = true}, 520.f, 320.f, 0.15);
         CHECK(find_run("1.5x") != nullptr);
+        step({.x = sx + 95.f, .y = iy, .inside = true}, 520.f, 320.f, 0.15);
+        CHECK(find_run("1.5x") != nullptr);
+        step({.x = sx + 95.f, .y = iy, .inside = true}, 520.f, 320.f, 0.12);
+        CHECK(find_run("1.5x") != nullptr);
+        step({.x = sx + 95.f, .y = iy, .inside = true}, 520.f, 320.f, 0.15);
+        CHECK(find_run("1.5x") == nullptr);
+
         // Moving straight down (no horizontal progress toward submenu) closes it immediately.
-        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.05);
+        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.02);
+        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.08);
+        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.15);
+        REQUIRE(find_run("1.5x") != nullptr);
         step({.x = sx, .y = iy, .inside = true}, 520.f, 320.f, 0.05);
         CHECK(find_run("1.5x") == nullptr);
 
-        // 2. Keyboard Right opens submenu, Left returns to parent, Right + Down + Enter activates child item.
+        // 2. Keyboard Right opens submenu, Left returns to parent, clicking a submenu item clears stale kb_sel,
+        //    and Right + Down + Enter activates child item.
         FrameInput in;
         in.keys = {key(XKB_KEY_Home), key(XKB_KEY_Right)};
         step(in, 520.f, 320.f, 0.05);
@@ -527,17 +543,44 @@ TEST_CASE("context menu keyboard navigation skips separators, auto-scrolls, and 
         CHECK(chosen == "1.5x");
         CHECK_FALSE(ui.menu_open());
 
-        // 3. When anchored near the right viewport edge, the submenu flips cleanly to the left of the parent.
+        // 3. Clamped menu under stationary cursor does not auto-open row 0 submenu until pointer moves;
+        //    near the right viewport edge, the submenu flips cleanly to the left of the parent.
         ui.open_menu(480.f, 40.f, build_menu());
-        step({}, 520.f, 320.f, 0.25);
+        step({.x = 400.f, .y = 60.f, .inside = true}, 520.f, 320.f, 0.25);
         const auto *edge_speed = find_run("Speed");
         REQUIRE(edge_speed != nullptr);
-        const float ex = edge_speed->box.x + 20.f, ey = edge_speed->box.y + edge_speed->box.h * 0.5f;
-        step({.x = ex, .y = ey, .inside = true}, 520.f, 320.f, 0.05);
+        const Rect edge_box = edge_speed->box;
+        step({.x = 400.f, .y = 60.f, .inside = true}, 520.f, 320.f, 0.15);
+        CHECK(find_run("1.5x") == nullptr);
+
+        const float ex = edge_box.x + 20.f, ey = edge_box.y + edge_box.h * 0.5f;
+        step({.x = ex, .y = ey, .inside = true}, 520.f, 320.f, 0.02);
+        step({.x = ex, .y = ey, .inside = true}, 520.f, 320.f, 0.08);
         step({.x = ex, .y = ey, .inside = true}, 520.f, 320.f, 0.15);
         const auto *flipped = find_run("1.5x");
         REQUIRE(flipped != nullptr);
-        CHECK(flipped->box.x + flipped->box.w < edge_speed->box.x);
+        CHECK(flipped->box.x + flipped->box.w < edge_box.x);
+
+        // 4. Narrow viewport overlapping submenu never lets a click in the overlap fire a hidden parent item.
+        chosen.clear();
+        ui.open_menu(100.f, 40.f, build_menu());
+        step({}, 260.f, 320.f, 0.25);
+        const auto *narrow_speed = find_run("Speed");
+        REQUIRE(narrow_speed != nullptr);
+        const Rect narrow_box = narrow_speed->box;
+        FrameInput open_click{.x = narrow_box.x + 12.f, .y = narrow_box.y + narrow_box.h * 0.5f, .inside = true};
+        open_click.actions = {{.x = open_click.x, .y = open_click.y, .button = BTN_LEFT, .press = true},
+                              {.x = open_click.x, .y = open_click.y, .button = BTN_LEFT, .press = false}};
+        step(open_click, 260.f, 320.f, 0.02);
+        step({}, 260.f, 320.f, 0.15);
+        const auto *narrow_sub = find_run("1.5x");
+        REQUIRE(narrow_sub != nullptr);
+        const Rect sub_box = narrow_sub->box;
+        FrameInput pick_sub{.x = sub_box.x + 12.f, .y = sub_box.y + sub_box.h * 0.5f, .inside = true};
+        pick_sub.actions = {{.x = pick_sub.x, .y = pick_sub.y, .button = BTN_LEFT, .press = true}, {.x = pick_sub.x, .y = pick_sub.y, .button = BTN_LEFT, .press = false}};
+        step(pick_sub, 260.f, 320.f, 0.02);
+        CHECK(chosen == "1.5x");
+        CHECK_FALSE(ui.menu_open());
     }
 }
 

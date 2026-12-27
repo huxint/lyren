@@ -48,6 +48,10 @@ namespace lyren {
     inline double clamp_scroll_speed(double speed) {
         return std::isfinite(speed) ? std::clamp(speed, min_scroll_speed, max_scroll_speed) : 1.0;
     }
+    inline constexpr int max_crossfade_seconds = 12;
+    inline int clamp_crossfade(int seconds) {
+        return std::clamp(seconds, 0, max_crossfade_seconds);
+    }
 
     struct Config {
         struct Interface {
@@ -73,7 +77,6 @@ namespace lyren {
             bool exclusive = false;        // request exclusive PipeWire sink access while playing (also matches sample rate)
             bool rate_passthrough = false; // request PipeWire to match the track sample rate
             int crossfade = 0;             // crossfade duration in seconds (0 = gapless, 1..12)
-            double speed = 1.0;            // pitch-preserving playback speed (0.5..2.0)
             struct Eq {
                 bool enabled = false;
                 std::string preset = "flat";

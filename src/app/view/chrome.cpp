@@ -68,19 +68,8 @@ namespace lyren {
         platform_w = std::min(136.f, std::ceil(platform_w));
         const auto *active_entry = env_.providers.entry(browser_.active(), browser_.active_key().instance);
         const std::string_view active_short = active_entry ? lyren::tr(active_entry->short_name) : lyren::tr(platform(browser_.active()).short_name);
-        const Rect selector = ui::center(ui::cut_left(r, platform_w + 57), platform_w + 57, ctl_h);
-        const ui::Id platform_id = ui.id("platform");
-        const auto picked = ui.interact(platform_id, selector);
-        if (picked.hovered) {
-            ui.cursor = wl::Cursor::pointer;
-        }
-        const auto [hot, down] = ui.feel(platform_id, picked);
-        const Rect pill = selector.inset(down);
-        p.rect(pill, t.fill(1 + 0.85f * hot), t.round(pill.h));
-        p.icon(platform(browser_.active()).logo, {pill.x + 9, pill.y + (pill.h - 16) / 2, 16, 16}, t.text_dim.mix(t.text, hot));
-        ui.label({pill.x + 31, pill.y, platform_w + 1, pill.h}, active_short, name_style);
-        p.icon("chevron-down", {pill.right() - 21, pill.y + (pill.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
-        if (picked.clicked) {
+        const Rect selector = ui::center(ui::cut_left(r, platform_w + 64), platform_w + 64, ctl_h);
+        if (ui.select(ui.id("platform"), selector, active_short, text::medium, platform(browser_.active()).logo)) {
             std::vector<ui::MenuItem> items;
             for (const auto &entry : entries) {
                 items.push_back({.icon = std::string(platform(entry.source).logo),
@@ -763,8 +752,11 @@ namespace lyren {
                 std::vector<ui::MenuItem> menu;
                 const Card c = *playlist;
                 if (is_local) {
-                    if (auto export_items = shell_.dialogs.export_playlist_items(ui, c.title, local_playlists_.tracks(c.id)); !export_items.empty()) {
-                        menu.push_back({.icon = "download", .label = std::string(lyren::tr("Export")), .children = std::move(export_items)});
+                    if (c.count > 0) {
+                        menu.push_back(
+                            {.icon = "download", .label = std::string(lyren::tr("Export")), .children = shell_.dialogs.export_playlist_items(ui, c.title, [this, id = c.id] {
+                                 return local_playlists_.tracks(id);
+                             })});
                     } else {
                         menu.push_back({"download", std::string(lyren::tr("Export")), [&ui] {
                                             ui.toast(std::string(lyren::tr("No songs here yet")), "download");

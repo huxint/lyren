@@ -110,8 +110,8 @@ namespace lyren {
         double seek_bar(ui::Ui &ui, ui::Id id, ui::Rect row, SeekState &state);
         // Play mode cycle button (Repeat all / Repeat one / Shuffle) shared across PlayerBar and TrayMenu.
         void play_mode_button(ui::Ui &ui, ui::Id id, ui::Rect r, float icon_size);
-        // Collaborator picker items for multi-artist tracks, plus a helper that opens directly when only one is linked.
-        std::vector<ui::MenuItem> artist_menu_items(Source source, std::string_view instance, std::span<const ArtistRef> artists);
+        // Builds a "View artist" menu item (direct action for 1 artist, cascading submenu for collaborators).
+        std::optional<ui::MenuItem> view_artist_item(const Track &track);
         void open_artist_menu(ui::Ui &ui, float x, float y, Source source, std::string_view instance, std::span<const ArtistRef> artists);
         // Draws cards in responsive columns from r's top-left; returns the clicked index or -1. When play_clicked is
         // given, clicking a playable card's corner play button sets *play_clicked = true instead of opening the detail page.

@@ -2401,14 +2401,15 @@ TEST_CASE("appearance settings switch schemes by polarity and open interactive f
         // Enabling Follow system persists mode="system" and disables manual Dark/Light clicks.
         const auto *follow_lbl = scene.find("Follow system");
         REQUIRE(follow_lbl != nullptr);
-        const auto &card_box = scene.painter.runs();
-        float toggle_right = follow_lbl->box.x;
-        for (const auto &run : card_box) {
+        const ui::Rect follow_box = follow_lbl->box;
+        float toggle_right = follow_box.x;
+        for (const auto &run : scene.painter.runs()) {
             if (!run.icon && run.text == "Light") {
                 toggle_right = std::max(toggle_right, run.box.x + run.box.w);
             }
         }
-        scene.click(toggle_right, follow_lbl->box.y + follow_lbl->box.h * 0.5f, 1180, 760);
+        const float toggle_y = follow_box.y + follow_box.h * 0.5f;
+        scene.click(toggle_right, toggle_y, 1180, 760);
         CHECK(scene.setting_changes.back() == Change{"theme", "mode", "\"system\""});
         scene.config().theme.mode = ThemeMode::system;
         scene.apply_theme();
@@ -2421,7 +2422,7 @@ TEST_CASE("appearance settings switch schemes by polarity and open interactive f
 
         // Turning Follow system back off preserves the active system-resolved polarity ("dark") without flashing.
         REQUIRE(scene.ui.theme().dark);
-        scene.click(toggle_right, follow_lbl->box.y + follow_lbl->box.h * 0.5f, 1180, 760);
+        scene.click(toggle_right, toggle_y, 1180, 760);
         CHECK(scene.setting_changes.back() == Change{"theme", "mode", "\"dark\""});
     }
 
@@ -4104,7 +4105,7 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     REQUIRE(large_item != nullptr);
     scene.click(*large_item, 1180, 1080);
     CHECK_FALSE(scene.ui.menu_open());
-    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "font_size", std::to_string(15.0)});
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "font_size", "15"});
 
     // 6. Direct card play populates Browser's cache and triggers playback without leaving Recommend (opening the card
     // afterward reuses the cache with no second fetch); track rows expose hover ellipsis and clickable artist/album links.
@@ -5245,11 +5246,12 @@ TEST_CASE("stage inline quality switcher, audio info modal, and song menu show o
     scene.shell.playback.jump(1);
     scene.draw(1180, 760);
     const auto kg_runs = scene.draw(1180, 760);
-    const auto more = std::ranges::find_if(kg_runs, [](const ui::Painter::Run &run) {
+    const auto more_it = std::ranges::find_if(kg_runs, [](const ui::Painter::Run &run) {
         return run.icon && run.text == "ellipsis";
     });
-    REQUIRE(more != kg_runs.end());
-    const auto song_menu = scene.click(*more, 1180, 760);
+    REQUIRE(more_it != kg_runs.end());
+    const ui::Painter::Run more = *more_it;
+    const auto song_menu = scene.click(more, 1180, 760);
     const auto q_entry = std::ranges::find_if(song_menu, [](const ui::Painter::Run &run) {
         return !run.icon && run.text.find("Audio quality") != std::string::npos;
     });
@@ -5262,8 +5264,9 @@ TEST_CASE("stage inline quality switcher, audio info modal, and song menu show o
     CHECK_FALSE(drew(kg_qmenu, "Lossless (FLAC 16-bit)"));
     scene.key(XKB_KEY_Escape, 0, 1180, 760);
 
-    // 3b. Playback speed cascading submenu on active track keeps parent visible, sets speed, and persists to config.
-    const auto song_menu_spd = scene.click(*more, 1180, 760);
+    // 3b. Playback speed cascading submenu on active track keeps parent visible, persists per-track in lyren.db
+    //     without cluttering Stage, and resets to 1x on other songs.
+    const auto song_menu_spd = scene.click(more, 1180, 760);
     const auto spd_entry = std::ranges::find_if(song_menu_spd, [](const ui::Painter::Run &run) {
         return !run.icon && run.text.find("Playback speed") != std::string::npos;
     });
@@ -5273,9 +5276,13 @@ TEST_CASE("stage inline quality switcher, audio info modal, and song menu show o
     REQUIRE(scene.ui.menu_open());
     const auto *spd15 = scene.find("1.5x");
     REQUIRE(spd15 != nullptr);
-    scene.click(*spd15, 1180, 760);
+    const auto after_spd = scene.click(*spd15, 1180, 760);
     CHECK(scene.shell.playback.speed() == doctest::Approx(1.5f));
-    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"playback", "speed", "1.50"});
+    CHECK(scene.shell.playback.track_speed(kg_song) == doctest::Approx(1.5f));
+    CHECK(scene.shell.playback.track_speed(ncm_song) == doctest::Approx(1.0f));
+    CHECK_FALSE(drew(after_spd, "1.5x"));
+    scene.shell.playback.jump(0);
+    CHECK(scene.shell.playback.speed() == doctest::Approx(1.0f));
 
     // 4. Crossfade dropdown setting persists selected duration.
     scene.shell.stage.show(false);

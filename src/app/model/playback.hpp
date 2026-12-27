@@ -58,8 +58,10 @@ namespace lyren {
         void config_changed(const Config::Playback *previous);
         // Preferred quality for a track from lyren.db, defaulting to highest available.
         Quality track_quality(const Track &track) const;
-        // Persists and switches the active song's quality without interrupting playback while fetching.
+        // Persists and switches the active song's quality without interrupting playback while buffering.
         void set_track_quality(Quality quality);
+        // Preferred playback speed for a track from lyren.db, defaulting to 1.0x.
+        float track_speed(const Track &track) const;
         // An account left: its radio and the listen being counted for it end.
         void forget(SourceKey source);
 

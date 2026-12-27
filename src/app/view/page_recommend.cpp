@@ -341,7 +341,8 @@ namespace lyren {
         const bool loading = is_hero_loading(Page::daily);
 
         // Editorial typographic date mark: quiet accent month above crisp tabular day, aligned to the left rail in tall mode and centered over the play button when compact.
-        const Rect cal_compact{card.x + bento_pad, card.y + 18.f, 46.f, 46.f};
+        constexpr float cal_w = 46.f;
+        const float cal_x = card.x + bento_pad;
         const float month_fs = std::min(t.fs(type::caption), 13.f);
         const ui::TextStyle month_st{.size = month_fs, .color = t.accent, .features = text::medium};
         const float month_asc = p.ascent(month_fs), month_h = std::ceil(month_asc + p.descent(month_fs));
@@ -349,7 +350,7 @@ namespace lyren {
         const float day_fs = std::lerp(day_compact_fs, day_tall_fs, tall_k);
         const float date_y = std::round(std::lerp(card.y + 18.f, card.y + 22.f, tall_k));
         const float date_gap = std::lerp(3.f, 4.f, tall_k);
-        const float cal_tall_bottom = card.y + 22.f + month_h + date_gap + std::round(day_tall_fs * 0.72f);
+        const float cal_tall_bottom = card.y + 22.f + month_h + 4.f + std::round(day_tall_fs * 0.72f);
 
         // Right-side fanned album covers + peeking vinyl record scale smoothly down to narrow cards without popping.
         const float art_a = smooth01((card.w - 235.f) / 38.f);
@@ -394,14 +395,14 @@ namespace lyren {
         }
 
         const float month_w = p.measure(month, month_st);
-        const float month_x = std::lerp(cal_compact.x + (cal_compact.w - month_w) * 0.5f, card.x + 24.f, tall_k);
+        const float month_x = std::lerp(cal_x + (cal_w - month_w) * 0.5f, card.x + 24.f, tall_k);
         p.text(month_x, date_y + month_asc, month, month_st);
 
         const bool morphing = tall_k > 0.01f && tall_k < 0.99f;
         const ui::TextStyle day_st{.size = morphing || tall_k >= 0.99f ? day_tall_fs : day_compact_fs, .color = t.text, .features = text::semibold | text::tabular_nums};
         const float day_scale = morphing ? day_fs / day_tall_fs : 1.f;
         const float day_w = p.measure(day, day_st) * day_scale;
-        const float day_x = std::lerp(cal_compact.x + (cal_compact.w - day_w) * 0.5f, card.x + 24.f, tall_k);
+        const float day_x = std::lerp(cal_x + (cal_w - day_w) * 0.5f, card.x + 24.f, tall_k);
         const float day_base = date_y + month_h + date_gap + std::round(day_fs * 0.72f);
         if (morphing) {
             p.set_zoom(day_scale, day_x, day_base);
@@ -423,7 +424,7 @@ namespace lyren {
         const float stack_h = title_h + 4.f + sub_h + (preview.empty() ? 0.f : 3.f + prev_h);
         const float y_k = smooth01(tall_k / 0.55f);
         const float x_k = smooth01((tall_k - 0.35f) / 0.65f);
-        const float tx = std::round(std::lerp(cal_compact.right() + 14.f, card.x + 24.f, x_k));
+        const float tx = std::round(std::lerp(cal_x + cal_w + 14.f, card.x + 24.f, x_k));
         const float title_y = std::round(std::lerp(card.y + std::floor((card.h - stack_h) * 0.5f), cal_tall_bottom + 18.f, y_k));
         const float tw = std::max(64.f, art_left - tx);
         if (tall_k <= 0.01f || tall_k >= 0.99f) {
@@ -517,9 +518,9 @@ namespace lyren {
                 }
             }
             if (art_shown < 0.99f) {
-                Fade f(p, 1.f - art_shown);
                 const ui::Color paper = t.dark ? t.surface.mix(t.text, 0.11f) : t.surface;
                 p.rect(sleeve, paper, srad, t.surface_edge(1.1f), 1.f);
+                Fade f(p, 1.f - art_shown);
                 static constexpr std::array<float, 11> base_bars{0.18f, 0.30f, 0.46f, 0.28f, 0.66f, 0.90f, 0.54f, 0.70f, 0.34f, 0.44f, 0.20f};
                 std::array<float, 11> bars = base_bars;
                 if (playing && t.motion > 0.f) {

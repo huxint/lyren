@@ -215,13 +215,10 @@ namespace lyren {
         if (!previous || pb.eq != previous->eq) {
             player_.set_eq(pb.eq.to_settings());
         }
-        if (!previous || pb.speed != previous->speed) {
-            player_.set_speed(static_cast<float>(pb.speed));
-        }
         if (previous && pb.normalize != previous->normalize) {
             apply_gain();
         }
-        if (previous && (pb.speed != previous->speed || pb.crossfade != previous->crossfade || pb.normalize != previous->normalize || pb.trial != previous->trial)) {
+        if (previous && (pb.crossfade != previous->crossfade || pb.normalize != previous->normalize || pb.trial != previous->trial)) {
             invalidate_gapless();
             schedule_prefetch();
             publish();
@@ -274,20 +271,35 @@ namespace lyren {
             if (env_.store) {
                 env_.store->set_track_quality(*cur, quality);
             }
+            player_.cancel_swap();
             stream_task_ = {};
             publish();
             env_.redraw();
             return;
         }
+        player_.cancel_swap();
         stream_task_ = load_track(*cur, true, quality);
         stream_task_.await_suspend({}).resume();
     }
 
+    float Playback::track_speed(const Track &track) const {
+        if (env_.store) {
+            if (const auto s = env_.store->track_speed(track)) {
+                return audio::clamp_speed(*s);
+            }
+        }
+        return 1.f;
+    }
+
     void Playback::set_speed(float speed) {
-        if (std::abs(audio::clamp_speed(speed) - player_.speed()) < 1e-4f) {
+        const float clamped = audio::clamp_speed(speed);
+        if (const Track *cur = current(); cur && env_.store) {
+            env_.store->set_track_speed(*cur, clamped);
+        }
+        if (std::abs(clamped - player_.speed()) < 1e-4f) {
             return;
         }
-        player_.set_speed(speed);
+        player_.set_speed(clamped);
         invalidate_gapless();
         schedule_prefetch();
         publish();
@@ -849,6 +861,7 @@ namespace lyren {
         available_qualities_ = 0;
         fallback_source_.reset();
         stop_player();
+        player_.set_speed(current() ? track_speed(*current()) : 1.f);
     }
 
     void Playback::stop() {
@@ -1320,6 +1333,7 @@ namespace lyren {
             drop_lyrics();
         }
         stop_player();
+        player_.set_speed(track_speed(*current()));
         if (dropped_lyrics && on_lyrics) {
             on_lyrics();
         }
@@ -1419,16 +1433,70 @@ namespace lyren {
         }
         const Source eff_source = fb_source ? fb_source->source : t.source;
         const auto granted = parse_quality_level(s.level);
-        update_available_qualities(eff_source, s, quality, seamless && !trial_ && fb_source == fallback_source_);
-        if (requested && env_.store && !s.trial) {
-            env_.store->set_track_quality(t, granted.value_or(*requested));
-        }
         if (seamless) {
             const bool same_stream = s.trial == trial_ && s.trial_start == clip_start_ && fb_source == fallback_source_ &&
                                      ((!s.level.empty() && s.level == stream_spec_.level) || (granted && granted == parse_quality_level(stream_spec_.level)));
             if (same_stream) {
+                update_available_qualities(eff_source, s, quality, !trial_ && fb_source == fallback_source_);
+                if (requested && env_.store && !s.trial) {
+                    env_.store->set_track_quality(t, granted.value_or(*requested));
+                }
                 notify_quality_feedback(eff_source, *requested, false);
                 co_return env_.redraw();
+            }
+            const bool can_hot_swap = (player_.state() == State::playing || player_.state() == State::paused) && !(s.trial && (!trial_ || clip_start_ != s.trial_start));
+            if (can_hot_swap) {
+                const double offset_delta = clip_start_ - s.trial_start;
+                const double lead = player_.state() == State::playing ? 0.5 : 0.0;
+                const double preseek_at = std::max(0.0, position() + offset_delta + lead);
+                spool = open_stream_spool(stream_track, s, pin_stream);
+                invalidate_gapless();
+                player_.swap_stream({
+                    .spool = std::move(spool),
+                    .key = s.decrypt_key,
+                    .gain = gain_for(s.gain, s.peak),
+                    .preseek_at = preseek_at,
+                    .offset_delta = offset_delta,
+                    .on_done =
+                        [this, t, eff_source, req = *requested, granted, s = std::move(s), fb_source = std::move(fb_source)](bool ok, std::string err) mutable {
+                            if (!current() || !same(*current(), t)) {
+                                return;
+                            }
+                            if (!ok) {
+                                if (!err.empty()) {
+                                    env_.notify(lyren::trf("Could not switch audio quality: {}", lyren::tr(err)), "circle-alert", true);
+                                }
+                                env_.redraw();
+                                return;
+                            }
+                            update_available_qualities(eff_source, s, req, !trial_ && fb_source == fallback_source_);
+                            if (env_.store && !s.trial) {
+                                env_.store->set_track_quality(t, granted.value_or(req));
+                            }
+                            ++play_gen_;
+                            retried_ = false;
+                            if (trial_ && !s.trial) {
+                                counted_ = false;
+                            }
+                            clip_start_ = s.trial_start;
+                            trial_ = s.trial;
+                            stream_spec_ = {
+                                .level = std::move(s.level), .format = std::move(s.format), .bitrate = s.bitrate, .sample_rate = s.sample_rate, .bit_depth = s.bit_depth};
+                            fallback_source_ = std::move(fb_source);
+                            highlight_from_ = s.highlight_from, highlight_to_ = s.highlight_to;
+                            track_gain_ = s.gain, track_peak_ = s.peak;
+                            invalidate_gapless();
+                            notify_quality_feedback(eff_source, req, true);
+                            schedule_prefetch();
+                            touch();
+                            env_.redraw();
+                        },
+                });
+                co_return;
+            }
+            update_available_qualities(eff_source, s, quality, !trial_ && fb_source == fallback_source_);
+            if (requested && env_.store && !s.trial) {
+                env_.store->set_track_quality(t, granted.value_or(*requested));
             }
             const double file_pos = position();
             pending_song_seek_ = timeline().duration() > 0 ? timeline().to_song(file_pos) : clip_start_ + file_pos;
@@ -1441,6 +1509,10 @@ namespace lyren {
                 counted_ = false;
             }
         } else {
+            update_available_qualities(eff_source, s, quality, false);
+            if (requested && env_.store && !s.trial) {
+                env_.store->set_track_quality(t, granted.value_or(*requested));
+            }
             fetching_ = false;
         }
         clip_start_ = s.trial_start;
@@ -1582,7 +1654,8 @@ namespace lyren {
             .gapless_queued = false,
         };
         if (sleep_mode_ != SleepMode::after_track && mode_ != Mode::one && !radio_) {
-            if (const int i = next_index(); i >= 0 && i != current_ && same_track_key(prefetch_.key, queue_[static_cast<size_t>(i)])) {
+            if (const int i = next_index(); i >= 0 && i != current_ && same_track_key(prefetch_.key, queue_[static_cast<size_t>(i)]) &&
+                                            std::abs(track_speed(queue_[static_cast<size_t>(i)]) - player_.speed()) < 1e-4f) {
                 player_.queue_next({
                     .spool = prefetch_.spool,
                     .key = prefetch_.stream.decrypt_key,
@@ -1600,7 +1673,8 @@ namespace lyren {
         env_.loop.cancel(prefetch_timer_);
         prefetch_timer_ = 0;
         const double duration = player_.duration();
-        if (player_.state() != State::playing || duration <= 0 || prefetch_.gen == play_gen_ || !stream_task_.done() || sleep_mode_ == SleepMode::after_track) {
+        if (player_.state() != State::playing || player_.swapping() || duration <= 0 || prefetch_.gen == play_gen_ || !stream_task_.done() ||
+            sleep_mode_ == SleepMode::after_track) {
             return;
         }
         const double lead = std::max(15.0, static_cast<double>(std::clamp(env_.config.playback.crossfade, 0, 12)) + 8.0);

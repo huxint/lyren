@@ -54,6 +54,10 @@ namespace lyren {
                 contract_assert(s != nullptr && idx >= 1);
                 sqlite3_bind_int(s, idx, v);
             }
+            void bind(int idx, double v) {
+                contract_assert(s != nullptr && idx >= 1);
+                sqlite3_bind_double(s, idx, v);
+            }
             template <class... Args>
             void bind_all(const Args &...args) {
                 int i = 1;
@@ -91,6 +95,9 @@ namespace lyren {
             }
             int i32(int col) const {
                 return sqlite3_column_int(s, col);
+            }
+            double f64(int col) const {
+                return sqlite3_column_double(s, col);
             }
         };
 
@@ -299,7 +306,7 @@ namespace lyren {
         if (Stmt st(db_, "PRAGMA user_version;"); st && st.step_row()) {
             version = st.i32(0);
         }
-        if (version >= 3) {
+        if (version >= 4) {
             return;
         }
         Txn tx(db_);
@@ -400,7 +407,13 @@ namespace lyren {
                 quality TEXT NOT NULL,
                 PRIMARY KEY (source_id, track_id)
             ) WITHOUT ROWID;
-            PRAGMA user_version = 3;
+            CREATE TABLE IF NOT EXISTS track_speed_prefs (
+                source_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                speed REAL NOT NULL,
+                PRIMARY KEY (source_id, track_id)
+            ) WITHOUT ROWID;
+            PRAGMA user_version = 4;
         )SQL");
         if (ok) {
             tx.commit();
@@ -1133,6 +1146,36 @@ namespace lyren {
         Stmt up(db_, "INSERT INTO track_quality_prefs(source_id, track_id, quality) VALUES(?1, ?2, ?3) "
                      "ON CONFLICT(source_id, track_id) DO UPDATE SET quality = excluded.quality;");
         up.run(std::string_view(sid), std::string_view(track.id), quality_info(*quality).key);
+    }
+
+    std::optional<float> Store::track_speed(const Track &track) const {
+        if (!db_ || track.id.empty()) {
+            return std::nullopt;
+        }
+        const std::string sid = source_id(track.source, track.instance);
+        Stmt st(db_, "SELECT speed FROM track_speed_prefs WHERE source_id = ?1 AND track_id = ?2;");
+        if (st) {
+            st.bind_all(std::string_view(sid), std::string_view(track.id));
+            if (st.step_row()) {
+                return static_cast<float>(st.f64(0));
+            }
+        }
+        return std::nullopt;
+    }
+
+    void Store::set_track_speed(const Track &track, float speed) {
+        if (!db_ || track.id.empty()) {
+            return;
+        }
+        const std::string sid = source_id(track.source, track.instance);
+        if (!std::isfinite(speed) || std::abs(speed - 1.f) < 1e-3f) {
+            Stmt del(db_, "DELETE FROM track_speed_prefs WHERE source_id = ?1 AND track_id = ?2;");
+            del.run(std::string_view(sid), std::string_view(track.id));
+            return;
+        }
+        Stmt up(db_, "INSERT INTO track_speed_prefs(source_id, track_id, speed) VALUES(?1, ?2, ?3) "
+                     "ON CONFLICT(source_id, track_id) DO UPDATE SET speed = excluded.speed;");
+        up.run(std::string_view(sid), std::string_view(track.id), static_cast<double>(speed));
     }
 
 } // namespace lyren

@@ -394,6 +394,15 @@ namespace lyren {
         Shelf &lib = shelf(source);
         const uint64_t gen = ++lib.radio_gen;
         lib.radio_loading = true;
+        struct LoadingGuard {
+            Shelf *s;
+            uint64_t g;
+            ~LoadingGuard() {
+                if (s && s->radio_gen == g) {
+                    s->radio_loading = false;
+                }
+            }
+        } guard{&lib, gen};
         lib.radio_error.clear();
         std::string mode;
         const auto &modes = env_.provider(source).radio_modes;
@@ -405,6 +414,7 @@ namespace lyren {
         if (gen != lib.radio_gen) {
             co_return;
         }
+        guard.s = nullptr;
         lib.radio_loading = false;
         const bool pending = std::exchange(lib.radio_pending, false);
         const size_t before = lib.radio.size();

@@ -25,7 +25,6 @@ TEST_CASE("embedded default config parses to the built-in defaults") {
     CHECK(c->playback.exclusive == d.playback.exclusive);
     CHECK(c->playback.rate_passthrough == d.playback.rate_passthrough);
     CHECK(c->playback.crossfade == d.playback.crossfade);
-    CHECK(c->playback.speed == doctest::Approx(d.playback.speed));
     CHECK(c->playback.eq == d.playback.eq);
     CHECK(c->theme.dark_scheme == d.theme.dark_scheme);
     CHECK(c->theme.light_scheme == d.theme.light_scheme);
@@ -80,7 +79,6 @@ TEST_CASE("settings are written into the config text in place") {
     d = set_config_value(d, "playback", "exclusive", "true");
     d = set_config_value(d, "playback", "rate_passthrough", "true");
     d = set_config_value(d, "playback", "crossfade", "4");
-    d = set_config_value(d, "playback", "speed", "1.25");
     d = set_config_value(d, "playback.eq", "enabled", "true");
     d = set_config_value(d, "playback.eq", "preset", "\"bass\"");
     d = set_config_value(d, "playback.eq", "preamp", "-2.5");
@@ -117,7 +115,6 @@ TEST_CASE("settings are written into the config text in place") {
     CHECK(c->playback.exclusive);
     CHECK(c->playback.rate_passthrough);
     CHECK(c->playback.crossfade == 4);
-    CHECK(c->playback.speed == doctest::Approx(1.25));
     CHECK(c->playback.eq.enabled);
     CHECK(c->playback.eq.preset == "bass");
     CHECK(c->playback.eq.preamp == doctest::Approx(-2.5));
@@ -332,4 +329,10 @@ TEST_CASE("interface scroll_speed parses and clamps to [0.5, 3.0]") {
     CHECK(clamp_scroll_speed(std::numeric_limits<double>::quiet_NaN()) == doctest::Approx(1.0));
     CHECK(clamp_scroll_speed(std::numeric_limits<double>::infinity()) == doctest::Approx(1.0));
     CHECK(clamp_scroll_speed(-std::numeric_limits<double>::infinity()) == doctest::Approx(1.0));
+    auto low_cf = parse_config("[playback]\ncrossfade = -2\n");
+    REQUIRE(low_cf.has_value());
+    CHECK(low_cf->playback.crossfade == 0);
+    auto high_cf = parse_config("[playback]\ncrossfade = 20\n");
+    REQUIRE(high_cf.has_value());
+    CHECK(high_cf->playback.crossfade == max_crossfade_seconds);
 }

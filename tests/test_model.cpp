@@ -2100,7 +2100,6 @@ TEST_CASE("LocalProvider reads ReplayGain/R128 tags into Stream and auto-rescans
 TEST_CASE("Playback applies positive ReplayGain without peak and preserves runtime speed across unrelated config reloads") {
     ModelRig<> rig;
     rig.config.playback.normalize = true;
-    rig.config.playback.speed = 1.0;
 
     lyren::test::TempDir dir;
     const auto opus_pos = dir.path / "quiet.opus";
@@ -2133,7 +2132,7 @@ TEST_CASE("Playback applies positive ReplayGain without peak and preserves runti
     // Positive gain without peak must actually boost (~1.778x for +5 dB), not clamp back to 1.0x.
     CHECK(playback.applied_gain() == doctest::Approx(std::pow(10.f, 5.f / 20.f)).epsilon(0.01));
 
-    // Runtime speed (e.g. from MPRIS) survives unrelated config reloads and updates when config.playback.speed changes.
+    // Per-track playback speed survives unrelated config reloads.
     playback.set_speed(1.5f);
     CHECK(playback.speed() == doctest::Approx(1.5f));
     CHECK(playback.wall_seconds(6.0) == doctest::Approx(4.0));
@@ -2141,11 +2140,6 @@ TEST_CASE("Playback applies positive ReplayGain without peak and preserves runti
     rig.config.playback.crossfade = 4;
     playback.config_changed(&previous);
     CHECK(playback.speed() == doctest::Approx(1.5f));
-
-    previous = rig.config.playback;
-    rig.config.playback.speed = 1.25;
-    playback.config_changed(&previous);
-    CHECK(playback.speed() == doctest::Approx(1.25f));
     player.stop();
 }
 
@@ -3530,11 +3524,15 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
     }));
     REQUIRE(playback.song_time() >= 7.5);
 
-    // Switching quality while playing fetches seamlessly without stopping audio, survives lyric changes,
-    // never snaps position back to 0:00 (including across State::loading), and keeps recent count intact.
+    // Switching quality while playing hot-swaps in the background without ever dropping into State::loading,
+    // survives lyric changes, never snaps position back to 0:00, and keeps recent count intact.
     std::vector<double> observed_positions;
+    bool saw_loading = false;
     playback.on_publish = [&] {
         observed_positions.push_back(playback.song_time());
+        if (player.state() == audio::Player::State::loading) {
+            saw_loading = true;
+        }
     };
     const uint64_t recent_ver_before = playback.recent_version();
     delay_netease = true;
@@ -3553,6 +3551,7 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
     REQUIRE(wait_until([&] {
         return seeked_positions.size() > seeks_before && player.state() == audio::Player::State::playing;
     }));
+    CHECK_FALSE(saw_loading);
     CHECK(playback.playing());
     CHECK(playback.level() == "lossless");
     CHECK(playback.song_time() >= 7.5);
@@ -3563,6 +3562,17 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
     CHECK(netease_reqs.back() == Quality::lossless);
     CHECK(store.track_quality(online) == Quality::lossless);
     playback.on_publish = {};
+
+    // If the replacement quality stream fails to open/decode, the active quality keeps playing uninterrupted.
+    rig.env.notices.clear();
+    next_stream = {.url = "file:///nonexistent/lyren-bad-quality-swap.flac", .level = "hires"};
+    set_quality(Quality::hires);
+    REQUIRE(wait_until([&] {
+        return !rig.env.notices.empty();
+    }));
+    CHECK(player.state() == audio::Player::State::playing);
+    CHECK(playback.level() == "lossless");
+    CHECK(store.track_quality(online) == Quality::lossless);
 
     // Downgrade to the same tier already playing skips audio reload, caps higher tiers, and notifies why it capped;
     // signing in later clears stale available_qualities_ so higher tiers can be selected again.
@@ -3595,6 +3605,12 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
     }));
     CHECK(store.track_quality(online) == Quality::standard);
 
+    // Per-song playback speed isolation: speeding up song A persists only for song A,
+    // switching to song B resets live speed to 1.0x, and returning to song A restores 1.5x.
+    playback.set_speed(1.5f);
+    CHECK(playback.speed() == doctest::Approx(1.5f));
+    CHECK(store.track_speed(online).value_or(0.f) == doctest::Approx(1.5f));
+
     netease_reqs.clear();
     next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "master"};
     playback.play({online, song_b}, 1);
@@ -3603,6 +3619,8 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
     }));
     CHECK(netease_reqs.back() == Quality::master);
     CHECK(playback.level() == "master");
+    CHECK(playback.speed() == doctest::Approx(1.0f));
+    CHECK_FALSE(store.track_speed(song_b).has_value());
 
     next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "standard"};
     playback.jump(0);
@@ -3610,6 +3628,9 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
         return player.state() == audio::Player::State::playing && playback.level() == "standard";
     }));
     CHECK(netease_reqs.back() == Quality::standard);
+    CHECK(playback.speed() == doctest::Approx(1.5f));
+    playback.set_speed(1.0f);
+    CHECK_FALSE(store.track_speed(online).has_value());
 
     // Switching quality while paused keeps the track paused at the same position.
     seeks_before = seeked_positions.size();

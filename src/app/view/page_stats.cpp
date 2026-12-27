@@ -37,19 +37,23 @@ namespace lyren {
         const float hero_pad = std::clamp(body.w * 0.05f, 16.f, 24.f), inner_w = body.w - 2.f * hero_pad, figures_w = std::min(t.fs(264.f), inner_w);
         const std::array<std::string_view, 3> range_labels{lyren::tr("7 days"), lyren::tr("30 days"), lyren::tr("All time")};
         const size_t range_cur = static_cast<size_t>(std::clamp(stats_.range, 0, 2));
-        const auto range_st = t.style(type::label, t.text, text::medium);
-        const float seg_w = std::clamp(std::ceil(p.measure(range_labels[range_cur], range_st)) + 46.f, std::min(76.f, body.w), std::min(168.f, body.w));
+        const float range_cap = std::min(168.f, body.w);
+        const float range_w = ui.select_width(range_labels[range_cur], 76.f, range_cap);
+        float max_range_w = range_w;
+        for (std::string_view lbl : range_labels) {
+            max_range_w = std::max(max_range_w, ui.select_width(lbl, 76.f, range_cap));
+        }
         const auto recent_lbl = lyren::tr("Recently played");
         const float recent_full_w = ui.button_width(recent_lbl, true);
 
         const uint64_t visit = browser_.route().serial;
         const bool new_visit = stats_.visit != visit;
         const bool two_col = stats_.two_col.update(body.w, t.fs(840.f), 12.f, false, new_visit);
-        const bool compact_recent = stats_.compact_recent.update(body.w, seg_w + 380.f, 12.f, true, new_visit);
-        const bool stacked_hdr = stats_.stacked_hdr.update(body.w, (compact_recent ? control::medium : recent_full_w) + 10.f + seg_w + 220.f, 12.f, true, new_visit);
+        const bool compact_recent = stats_.compact_recent.update(body.w, max_range_w + 380.f, 12.f, true, new_visit);
+        const bool stacked_hdr = stats_.stacked_hdr.update(body.w, (compact_recent ? control::medium : recent_full_w) + 10.f + max_range_w + 220.f, 12.f, true, new_visit);
         if (new_visit) {
             stats_.visit = visit;
-            stats_.seg_slot.reset();
+            stats_.range_slot.reset();
             stats_.recent_slot.reset();
         }
 
@@ -99,52 +103,40 @@ namespace lyren {
         float y = r.y + 28.f - off;
         if (const float title_a = 1.f - (1.f - hdr_stack_k) * smooth01((off - 8.f) / 36.f); title_a > 0.01f) {
             Fade tf(p, title_a);
-            const float title_w = std::lerp(std::max(140.f, body.w - recent_w - 10.f - seg_w - 16.f), body.w, hdr_stack_k);
+            const float title_w = std::lerp(std::max(140.f, body.w - recent_w - 10.f - range_w - 16.f), body.w, hdr_stack_k);
             page_title(ui, {body.x, y, title_w, 66.f}, y, lyren::tr("Listening stats"), lyren::tr("Local listening across all platforms"));
         }
 
         const int hdr_mode = stacked_hdr ? 1 : 0;
-        const Rect seg_target =
-            stacked_hdr ? Rect{body.x, r.y + 100.f, std::min(seg_w, body.w - recent_w - 10.f), control::medium} : Rect{body.right() - seg_w, r.y + 32.f, seg_w, control::medium};
+        const Rect range_target = stacked_hdr ? Rect{body.x, r.y + 100.f, std::min(range_w, std::max(0.f, body.w - recent_w - 10.f)), control::medium}
+                                              : Rect{body.right() - range_w, r.y + 32.f, range_w, control::medium};
         const Rect recent_target =
-            stacked_hdr ? Rect{seg_target.right() + 10.f, r.y + 100.f, recent_w, control::medium} : Rect{seg_target.x - 10.f - recent_w, r.y + 32.f, recent_w, control::medium};
-        Rect seg_r = stats_.seg_slot.resolve(ui, seg_target, hdr_mode, 320.f);
+            stacked_hdr ? Rect{range_target.right() + 10.f, r.y + 100.f, recent_w, control::medium} : Rect{range_target.x - 10.f - recent_w, r.y + 32.f, recent_w, control::medium};
+        Rect range_r = stats_.range_slot.resolve(ui, range_target, hdr_mode, 320.f);
         Rect recent_r = stats_.recent_slot.resolve(ui, recent_target, hdr_mode, 320.f);
         const float dock_ctrl_y = r.y + (dock_h - control::medium) * 0.5f;
-        seg_r.y = std::lerp(std::max(dock_ctrl_y, seg_r.y - off), seg_r.y - off, hdr_stack_k);
+        range_r.y = std::lerp(std::max(dock_ctrl_y, range_r.y - off), range_r.y - off, hdr_stack_k);
         recent_r.y = std::lerp(std::max(dock_ctrl_y, recent_r.y - off), recent_r.y - off, hdr_stack_k);
         const bool show_recent_label = !compact_recent && recent_r.w >= recent_full_w - 12.f;
         const bool go_recent = ui.button(ui.id("stats-to-recent"), recent_r, show_recent_label ? recent_lbl : std::string_view{}, ui::ButtonKind::secondary, "history",
                                          show_recent_label ? std::string_view{} : recent_lbl);
-        {
-            const ui::Id rid = ui.id("stats-range");
-            const auto it = ui.interact(rid, seg_r);
-            if (it.hovered) {
-                ui.cursor = wl::Cursor::pointer;
+        if (ui.select(ui.id("stats-range"), range_r, range_labels[range_cur])) {
+            std::vector<ui::MenuItem> menu;
+            menu.reserve(range_labels.size());
+            for (size_t i = 0; i < range_labels.size(); ++i) {
+                menu.push_back({.label = std::string(range_labels[i]),
+                                .action =
+                                    [this, idx = static_cast<int>(i)] {
+                                        if (stats_.range != idx) {
+                                            browser_.tab_direction = idx > stats_.range ? 1 : -1;
+                                            browser_.tab_since = env_.now();
+                                            stats_.range = idx;
+                                            env_.redraw();
+                                        }
+                                    },
+                                .checked = i == range_cur});
             }
-            const auto [hot, down] = ui.feel(rid, it, pace::quick);
-            const Rect box = seg_r.inset(down);
-            p.rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
-            ui.label({box.x + 14, box.y, std::max(0.f, box.w - 44), box.h}, range_labels[range_cur], range_st);
-            p.icon("chevron-down", {box.right() - 24, box.y + (box.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
-            if (it.clicked) {
-                std::vector<ui::MenuItem> menu;
-                menu.reserve(range_labels.size());
-                for (size_t i = 0; i < range_labels.size(); ++i) {
-                    menu.push_back({.label = std::string(range_labels[i]),
-                                    .action =
-                                        [this, idx = static_cast<int>(i)] {
-                                            if (stats_.range != idx) {
-                                                browser_.tab_direction = idx > stats_.range ? 1 : -1;
-                                                browser_.tab_since = env_.now();
-                                                stats_.range = idx;
-                                                env_.redraw();
-                                            }
-                                        },
-                                    .checked = i == range_cur});
-                }
-                ui.open_menu(stacked_hdr ? seg_r.x : seg_r.right(), seg_r.bottom() + 6, std::move(menu), !stacked_hdr);
-            }
+            ui.open_menu(stacked_hdr ? range_r.x : range_r.right(), range_r.bottom() + 6, std::move(menu), !stacked_hdr);
         }
 
         auto play_count = [](int n) {

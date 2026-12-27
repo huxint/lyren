@@ -248,10 +248,6 @@ namespace lyren {
         return platform_qualities(src) != 0;
     }
 
-    void Shell::set_quality(Quality quality) {
-        playback.set_track_quality(quality);
-    }
-
     std::vector<ui::MenuItem> Shell::quality_menu_items(ui::Ui &ui) {
         const Track *track = playback.current();
         if (!can_switch_quality(track)) {
@@ -270,7 +266,7 @@ namespace lyren {
             menu.push_back({.label = std::format("{} ({})", lyren::tr(tier.name), tier.spec),
                             .action =
                                 [this, q = tier.value] {
-                                    set_quality(q);
+                                    playback.set_track_quality(q);
                                 },
                             .checked = checked == tier.value});
         }
@@ -285,36 +281,27 @@ namespace lyren {
         return menu;
     }
 
-    void Shell::open_quality_menu(ui::Ui &ui, float x, float y) {
+    void Shell::open_quality_menu(ui::Ui &ui, float x, float y, bool align_right) {
         if (auto menu = quality_menu_items(ui); !menu.empty()) {
-            ui.open_menu(x, y, std::move(menu));
+            ui.open_menu(x, y, std::move(menu), align_right);
         }
     }
 
-    void Shell::set_speed(double speed) {
-        playback.set_speed(static_cast<float>(speed));
-        set_setting("playback", "speed", std::format("{:.2f}", speed));
-    }
-
     std::vector<ui::MenuItem> Shell::speed_menu_items() {
-        static constexpr std::array<double, 6> speeds{0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+        static constexpr std::array<float, 6> speeds{0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f};
         static constexpr std::array<std::string_view, 6> labels{"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"};
-        const double cur = playback.speed();
+        const float cur = playback.speed();
         std::vector<ui::MenuItem> menu;
         menu.reserve(speeds.size());
         for (size_t i = 0; i < speeds.size(); ++i) {
             menu.push_back({.label = std::string(labels[i]),
                             .action =
                                 [this, spd = speeds[i]] {
-                                    set_speed(spd);
+                                    playback.set_speed(spd);
                                 },
-                            .checked = std::abs(speeds[i] - cur) < 0.01});
+                            .checked = std::abs(speeds[i] - cur) < 0.01f});
         }
         return menu;
-    }
-
-    void Shell::open_speed_menu(ui::Ui &ui, float x, float y, bool align_right) {
-        ui.open_menu(x, y, speed_menu_items(), align_right);
     }
 
     bool Shell::open_uri(std::string_view input) {

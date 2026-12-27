@@ -1169,20 +1169,8 @@ namespace lyren {
                                             .cover = song->cover});
             });
         }
-        {
-            std::vector<ArtistRef> list;
-            for_each_track_artist(track, [&](std::string_view id, std::string_view name) {
-                if (!id.empty()) {
-                    list.emplace_back(std::string(id), std::string(name));
-                }
-            });
-            if (list.size() == 1) {
-                items.push_back({"mic-vocal", std::string(lyren::tr("View artist")), [this, source = track.source, inst = track.instance, artist = std::move(list[0])] {
-                                     browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = artist.id, .title = artist.name});
-                                 }});
-            } else if (list.size() > 1) {
-                items.push_back({.icon = "mic-vocal", .label = std::string(lyren::tr("View artist")), .children = artist_menu_items(track.source, track.instance, list)});
-            }
+        if (auto artist_item = view_artist_item(track)) {
+            items.push_back(std::move(*artist_item));
         }
         if (env_.providers.entries().size() > 1) {
             add("arrow-left-right", "Find on other platforms", [this, &ui, song] {

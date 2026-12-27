@@ -40,8 +40,6 @@ exclusive = false
 rate_passthrough = false
 # Crossfade duration in seconds between non-album tracks (0 = off / gapless, up to 12).
 crossfade = 0
-# Pitch-preserving playback speed (0.5 to 2.0).
-speed = 1.0
 
 [playback.eq]
 enabled = false

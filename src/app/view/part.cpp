@@ -456,15 +456,32 @@ namespace lyren {
         }
     }
 
-    std::vector<ui::MenuItem> Part::artist_menu_items(Source source, std::string_view instance, std::span<const ArtistRef> artists) {
+    static std::vector<ui::MenuItem> make_artist_items(Browser &browser, Source source, std::string_view instance, std::span<const ArtistRef> artists) {
         std::vector<ui::MenuItem> pick;
         pick.reserve(artists.size());
         for (const auto &a : artists) {
-            pick.push_back({"mic-vocal", a.name, [this, source, inst = std::string(instance), a] {
-                                browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
+            pick.push_back({"mic-vocal", a.name, [&browser, source, inst = std::string(instance), a] {
+                                browser.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
                             }});
         }
         return pick;
+    }
+
+    std::optional<ui::MenuItem> Part::view_artist_item(const Track &track) {
+        std::inplace_vector<ArtistRef, 8> list;
+        for_each_track_artist(track, [&](std::string_view id, std::string_view name) {
+            if (!id.empty() && list.size() < list.capacity()) {
+                list.emplace_back(std::string(id), std::string(name));
+            }
+        });
+        if (list.empty()) {
+            return std::nullopt;
+        }
+        auto pick = make_artist_items(browser_, track.source, track.instance, list);
+        if (pick.size() == 1) {
+            return ui::MenuItem{"mic-vocal", std::string(lyren::tr("View artist")), std::move(pick[0].action)};
+        }
+        return ui::MenuItem{.icon = "mic-vocal", .label = std::string(lyren::tr("View artist")), .children = std::move(pick)};
     }
 
     void Part::open_artist_menu(ui::Ui &ui, float x, float y, Source source, std::string_view instance, std::span<const ArtistRef> artists) {
@@ -475,7 +492,7 @@ namespace lyren {
             browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = std::string(instance), .id = artists[0].id, .title = artists[0].name});
             return;
         }
-        ui.open_menu(x, y, artist_menu_items(source, instance, artists));
+        ui.open_menu(x, y, make_artist_items(browser_, source, instance, artists));
     }
 
 } // namespace lyren

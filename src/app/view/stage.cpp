@@ -336,8 +336,7 @@ namespace lyren {
         const float under = span > 0.5f ? smooth01((staged.w - stacked.cover.w) / span) : 0.f;
         const auto &player = playback_.player();
         const auto &stream_spec = playback_.stream_spec();
-        const bool has_audio_info = !player.codec().empty() || !stream_spec.format.empty() || !playback_.level().empty() || playback_.fallback_source().has_value() ||
-                                    std::abs(playback_.speed() - 1.f) > 1e-3f;
+        const bool has_audio_info = !player.codec().empty() || !stream_spec.format.empty() || !playback_.level().empty() || playback_.fallback_source().has_value();
         const float beside_title_sz = t.fs(type::title), beside_sub_sz = t.fs(type::label), beside_fmt_sz = t.fs(type::micro);
         const float ba1 = p.ascent(beside_title_sz), bd1 = p.descent(beside_title_sz);
         const float ba2 = p.ascent(beside_sub_sz), bd2 = p.descent(beside_sub_sz);
@@ -504,8 +503,6 @@ namespace lyren {
                     const auto *entry = env_.providers.entry(fb->source, fb->instance);
                     append(small_trf<48>("via {}", lyren::tr(entry ? entry->short_name : platform(fb->source).short_name)));
                 }
-                const float spd = playback_.speed();
-                const bool custom_speed = std::abs(spd - 1.f) > 1e-3f;
                 const float format_y = y + cap.gap + std::lerp(beside_fgap, 24.f * k, under);
                 const float fs = std::lerp(beside_fmt_sz, t.fs(type::caption) * k, under);
                 float cur_x = x, rem_w = cap.w;
@@ -550,25 +547,10 @@ namespace lyren {
                     rem_w = std::max(0.f, cap.w - (cur_x - x));
                 };
                 if (switchable) {
-                    caption_link(
-                        ui.id("stage-audio-quality"), quality_name(playback_.level()), lyren::tr("Audio quality"), true,
-                        [&](Rect r) {
-                            shell_.open_quality_menu(ui, r.x, r.bottom() + 6.f);
-                        },
-                        [&](Rect r, float, float) {
-                            shell_.open_quality_menu(ui, r.x, r.bottom() + 6.f);
-                        });
-                }
-                if (custom_speed) {
-                    const auto spd_txt = small_format<16>("{:g}x", spd);
-                    caption_link(
-                        ui.id("stage-speed"), spd_txt, lyren::tr("Playback speed"), true,
-                        [&](Rect r) {
-                            shell_.open_speed_menu(ui, r.x, r.bottom() + 6.f);
-                        },
-                        [&](Rect r, float, float) {
-                            shell_.open_speed_menu(ui, r.x, r.bottom() + 6.f);
-                        });
+                    auto open_q = [&](Rect r, float = 0, float = 0) {
+                        shell_.open_quality_menu(ui, r.x, r.bottom() + 6.f);
+                    };
+                    caption_link(ui.id("stage-audio-quality"), quality_name(playback_.level()), lyren::tr("Audio quality"), true, open_q, open_q);
                 }
                 caption_link(
                     ui.id("stage-audio-info"), format, lyren::tr("Audio info"), false,
@@ -1713,7 +1695,7 @@ namespace lyren {
                     u.label({box.x + 8.f, box.y, std::max(0.f, box.w - 28.f), box.h}, rows[i].second, val_st, Align::right);
                     p.icon("chevron-down", {box.right() - 18.f, box.y + (box.h - 12.f) / 2.f, 12.f, 12.f}, t.text_dim.mix(t.text, hot));
                     if (it.clicked) {
-                        shell_.open_quality_menu(u, btn.x, btn.bottom() + 6.f);
+                        shell_.open_quality_menu(u, btn.right(), btn.bottom() + 6.f, true);
                     }
                 } else {
                     u.label({r.x + kw + 8, y, std::max(0.f, r.w - kw - 8), row_h}, rows[i].second, rows[i].second == "—" ? empty_st : val_st, Align::right);

@@ -105,15 +105,44 @@ namespace lyren::ui {
         const auto *sh = label.empty() ? nullptr : &p_->shape(label, st);
         const float tw = sh ? sh->width * st.size : 0.f;
         const float lx = lead.empty() ? 0.f : 22.f;
+        const float trail = icon.empty() ? 0.f : 18.f;
+        const float max_tw = std::max(0.f, r.w - 28.f - lx - trail);
+        const float drawn_tw = std::min(tw, max_tw);
         if (!lead.empty()) {
             p_->icon(lead, {r.x + 12, r.y + (r.h - 16) / 2, 16, 16}, fg);
         }
-        if (sh) {
-            p_->text_in_shaped({r.x + 14 + lx, r.y, tw + 1, r.h}, label, *sh, st);
+        if (sh && max_tw > 0.f) {
+            p_->text_in_shaped({r.x + 14 + lx, r.y, max_tw + 1.f, r.h}, label, *sh, st);
         }
         if (!icon.empty()) {
-            p_->icon(icon, {r.x + 18 + lx + tw, r.y + (r.h - 14) / 2, 14, 14}, fg);
+            const float ix = std::min(r.x + 18 + lx + drawn_tw, r.right() - 24.f);
+            p_->icon(icon, {ix, r.y + (r.h - 14) / 2, 14, 14}, fg);
         }
+        return it.clicked;
+    }
+
+    float Ui::select_width(std::string_view label, float min_w, float max_w, uint8_t features, std::string_view lead) {
+        const float text_w = std::ceil(p_->measure(label, theme_->style(type::label, {}, features)));
+        const float pad = lead.empty() ? 46.f : 64.f;
+        return std::clamp(text_w + pad, std::min(min_w, max_w), max_w);
+    }
+
+    bool Ui::select(Id id, Rect r, std::string_view label, uint8_t features, std::string_view lead) {
+        const Theme &t = *theme_;
+        const auto it = interact(id, r);
+        if (it.hovered) {
+            cursor = wl::Cursor::pointer;
+        }
+        const auto [hot, down] = feel(id, it, pace::quick);
+        const Rect box = r.inset(down);
+        p_->rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
+        const float lx = lead.empty() ? 14.f : 34.f;
+        if (!lead.empty()) {
+            p_->icon(lead, {box.x + 12.f, box.y + (box.h - 16.f) / 2.f, 16.f, 16.f}, t.text_dim.mix(t.text, hot));
+        }
+        const TextStyle val_st = t.style(type::label, t.text, features);
+        this->label({box.x + lx, box.y, std::max(0.f, box.w - lx - 30.f), box.h}, label, val_st);
+        p_->icon("chevron-down", {box.right() - 24.f, box.y + (box.h - 12.f) / 2.f, 12.f, 12.f}, t.text_dim.mix(t.text, hot));
         return it.clicked;
     }
 

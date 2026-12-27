@@ -182,6 +182,10 @@ namespace lyren {
         std::optional<Quality> track_quality(const Track &track) const;
         void set_track_quality(const Track &track, std::optional<Quality> quality);
 
+        // Per-track playback speed preference; absent means normal (1.0x).
+        std::optional<float> track_speed(const Track &track) const;
+        void set_track_speed(const Track &track, float speed);
+
     private:
         void migrate();
         bool exec(const char *sql) const;

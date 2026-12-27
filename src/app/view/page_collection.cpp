@@ -274,18 +274,21 @@ namespace lyren {
         // Inline segmented switcher for 2 platforms when room allows; uses a compact dropdown chip for 3+ platforms or narrow widths.
         float title_max_w = body.w;
         if (searchable.size() > 1) {
-            const auto sw_st = t.style(type::label, {}, text::medium);
             const float sw_y = r.y + metrics::page_top + (38.f - control::medium) / 2;
-            std::inplace_vector<std::string_view, 16> labels;
+            std::inplace_vector<std::string_view, 2> labels;
             float inline_w = 0.f;
-            for (const auto *entry : searchable) {
-                const std::string_view lbl = lyren::tr(entry->short_name);
-                labels.push_back(lbl);
-                inline_w += std::ceil(p.measure(lbl, sw_st)) + 24.f;
+            bool inline_switcher = false;
+            if (searchable.size() == 2) {
+                const auto sw_st = t.style(type::label, {}, text::medium);
+                for (const auto *entry : searchable) {
+                    const std::string_view lbl = lyren::tr(entry->short_name);
+                    labels.push_back(lbl);
+                    inline_w += std::ceil(p.measure(lbl, sw_st)) + 24.f;
+                }
+                const float title_natural = std::ceil(p.measure(heading, t.style(type::display, {}, text::semibold)));
+                const float min_title_w = std::min(title_natural + 16.f, 220.f);
+                inline_switcher = inline_w + min_title_w + 24.f <= body.w;
             }
-            const float title_natural = std::ceil(p.measure(heading, t.style(type::display, {}, text::semibold)));
-            const float min_title_w = std::min(title_natural + 16.f, 220.f);
-            const bool inline_switcher = searchable.size() <= 2 && inline_w + min_title_w + 24.f <= body.w;
             if (inline_switcher) {
                 const float sw_x = body.right() - inline_w;
                 int picked_src = active_src_idx;
@@ -293,7 +296,7 @@ namespace lyren {
                     const auto *entry = searchable[static_cast<size_t>(picked_src)];
                     browser_.switch_search_source(entry->source, entry->instance);
                 }
-                title_max_w = std::max(100.f, sw_x - body.x - 20.f);
+                title_max_w = std::max(0.f, sw_x - body.x - 20.f);
             } else {
                 const std::string_view chip_short = source_short_label(env_.providers, sk->source, sk->instance);
                 const float cw = std::min(ui.chip_width(chip_short, true, true), std::max(84.f, body.w - 140.f));
@@ -313,7 +316,7 @@ namespace lyren {
                     }
                     ui.open_menu(pill.right(), pill.bottom() + 6, std::move(menu), true);
                 }
-                title_max_w = std::max(100.f, pill.x - body.x - 16.f);
+                title_max_w = std::max(0.f, pill.x - body.x - 16.f);
             }
         }
 
@@ -537,13 +540,10 @@ namespace lyren {
                                ui::ButtonKind::secondary, ui.button_width(stats_lbl, true), true});
         } else if (page == Page::local_playlist) {
             if (!local_st_.pl_tracks.empty()) {
-                actions.push_back({"local-pl-export", "download", lyren::tr("Export"),
-                                   [this, &ui](Rect anchor) {
-                                       shell_.dialogs.export_playlist_menu(ui, anchor.x, anchor.bottom() + 6.f, browser_.route().card.title, local_st_.pl_tracks);
-                                   },
-                                   ui::ButtonKind::secondary, 0.f, false,
-                                   [this, &ui] {
-                                       return shell_.dialogs.export_playlist_items(ui, browser_.route().card.title, local_st_.pl_tracks);
+                actions.push_back({.id = "local-pl-export", .icon = "download", .label = lyren::tr("Export"), .submenu = [this, &ui] {
+                                       return shell_.dialogs.export_playlist_items(ui, browser_.route().card.title, [this] {
+                                           return local_st_.pl_tracks;
+                                       });
                                    }});
                 actions.push_back({"local-pl-migrate", "arrow-left-right", lyren::tr("Migrate to platform"), [this, &ui](Rect) {
                                        shell_.dialogs.migrate_playlist(ui, browser_.route().card.title, local_st_.pl_tracks);
@@ -990,13 +990,17 @@ namespace lyren {
                     const Rect br{ax, ay, bw, lay.btn_h};
                     const bool clicked =
                         a.full_w > 0.f ? morph_button(ui, ui.id(a.id), br, a.label, a.kind, a.icon, lay.ck, a.full_w) : ui.button(ui.id(a.id), br, "", a.kind, a.icon, a.label);
-                    if (clicked && a.run) {
-                        if (a.defer) {
-                            deferred_nav = [fn = std::move(a.run), br]() mutable {
-                                fn(br);
-                            };
-                        } else {
-                            a.run(br);
+                    if (clicked) {
+                        if (a.run) {
+                            if (a.defer) {
+                                deferred_nav = [fn = std::move(a.run), br]() mutable {
+                                    fn(br);
+                                };
+                            } else {
+                                a.run(br);
+                            }
+                        } else if (a.submenu) {
+                            ui.open_menu(br.x, br.bottom() + 6.f, a.submenu());
                         }
                     }
                     ax += bw + gap;
@@ -1033,8 +1037,9 @@ namespace lyren {
                             }
                             if (list && !list->tracks.empty()) {
                                 append_sep();
-                                items.push_back(
-                                    {.icon = "download", .label = std::string(lyren::tr("Export")), .children = shell_.dialogs.export_playlist_items(ui, title, list->tracks)});
+                                items.push_back({.icon = "download", .label = std::string(lyren::tr("Export")), .children = shell_.dialogs.export_playlist_items(ui, title, [list] {
+                                                     return list->tracks;
+                                                 })});
                                 items.push_back({"arrow-left-right", std::string(lyren::tr("Migrate to platform")), [this, &ui, title, list] {
                                                      shell_.dialogs.migrate_playlist(ui, title, list->tracks);
                                                  }});
@@ -1092,9 +1097,10 @@ namespace lyren {
                                 }
                                 if (list && !list->tracks.empty()) {
                                     append_sep();
-                                    items.push_back({.icon = "download",
-                                                     .label = std::string(lyren::tr("Export")),
-                                                     .children = shell_.dialogs.export_playlist_items(ui, c.title, list->tracks)});
+                                    items.push_back(
+                                        {.icon = "download", .label = std::string(lyren::tr("Export")), .children = shell_.dialogs.export_playlist_items(ui, c.title, [list] {
+                                             return list->tracks;
+                                         })});
                                     items.push_back({"arrow-left-right", std::string(lyren::tr("Migrate to platform")), [this, &ui, title = c.title, list] {
                                                          shell_.dialogs.migrate_playlist(ui, title, list->tracks);
                                                      }});

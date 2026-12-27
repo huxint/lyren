@@ -51,6 +51,14 @@ namespace lyren::audio {
             float gain = 1.f;
             float crossfade_seconds = 0.f; // > 0 blends track A's tail with track B's head
         };
+        struct StreamSwap {
+            std::shared_ptr<Spool> spool;
+            std::optional<crypto::Aes128Key> key;
+            float gain = 1.f;
+            double preseek_at = 0.0;   // estimated file position in the replacement stream for background pre-buffering
+            double offset_delta = 0.0; // replacement file_pos = current file_pos + offset_delta
+            std::move_only_function<void(bool ok, std::string error)> on_done;
+        };
 
         void open(std::shared_ptr<Spool> spool, bool play = true, std::optional<crypto::Aes128Key> key = {}, double start_at = 0.0);
         void open_url(std::string url, bool play = true, std::optional<crypto::Aes128Key> key = {}, double start_at = 0.0) {
@@ -58,6 +66,13 @@ namespace lyren::audio {
         }
         void open_file(const std::string &path, bool play = true, double start_at = 0.0) {
             open(Spool::file(path), play, {}, start_at);
+        }
+        // Pre-opens and pre-seeks a replacement stream in the background while keeping current audio playing,
+        // then hot-swaps at the live audible position with no loading silence.
+        void swap_stream(StreamSwap next);
+        void cancel_swap();
+        bool swapping() const {
+            return pending_swap_gen_ != 0;
         }
         // Queues the upcoming track for zero-gap (or crossfaded) splicing when its decoded format matches the current track.
         void queue_next(NextTrack next);
@@ -164,6 +179,15 @@ namespace lyren::audio {
             uint64_t gen;
             std::unique_ptr<Decoder> dec;
         };
+        struct CmdSwapReady {
+            uint64_t swap_gen;
+            uint64_t target_gen;
+            std::shared_ptr<Spool> spool;
+            std::unique_ptr<Decoder> dec;
+            std::optional<crypto::Aes128Key> key;
+            float gain = 1.f;
+            double offset_delta = 0.0;
+        };
         struct CmdClearNext {
             uint64_t gen;
         };
@@ -175,7 +199,7 @@ namespace lyren::audio {
             float speed;
         };
         struct CmdQuit {};
-        using Cmd = std::variant<CmdOpen, CmdSeek, CmdStop, CmdQueueNext, CmdNextReady, CmdClearNext, CmdReleasePrev, CmdSetSpeed, CmdQuit>;
+        using Cmd = std::variant<CmdOpen, CmdSeek, CmdStop, CmdQueueNext, CmdNextReady, CmdSwapReady, CmdClearNext, CmdReleasePrev, CmdSetSpeed, CmdQuit>;
         struct GaplessInfo {
             uint64_t gen = 0;
             Format format;
@@ -185,13 +209,18 @@ namespace lyren::audio {
         };
         struct OpenReq {
             uint64_t gen = 0;
+            uint64_t target_gen = 0;
             std::shared_ptr<Spool> spool;
             std::optional<crypto::Aes128Key> key;
+            bool swap = false;
+            float gain = 1.f;
+            double preseek_at = 0.0;
+            double offset_delta = 0.0;
         };
 
         uint64_t cancel_next(const Spool *keep_open = nullptr, bool discard = false);
         void post(auto fn) {
-            loop_.post([stop = lifetime_.get_token(), fn = std::move(fn)] {
+            loop_.post([stop = lifetime_.get_token(), fn = std::move(fn)]() mutable {
                 if (!stop.stop_requested()) {
                     fn();
                 }
@@ -217,12 +246,17 @@ namespace lyren::audio {
         float volume_ = 1;
         float speed_ = 1.f;
         std::atomic<float> cur_gain_{1.f};
+        std::atomic<uint32_t> active_rate_{0};
         Format format_;
         std::string_view codec_;
         std::string error_;
         std::shared_ptr<Spool> spool_;
         std::shared_ptr<Spool> next_spool_;
         std::atomic<uint64_t> next_gen_{0};
+        uint64_t pending_swap_gen_ = 0;
+        std::shared_ptr<Spool> swap_spool_;
+        std::atomic<uint64_t> swap_gen_{0};
+        std::move_only_function<void(bool ok, std::string error)> swap_done_;
 
         std::mutex opener_m_;
         std::condition_variable_any opener_cv_;

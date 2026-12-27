@@ -435,11 +435,21 @@ namespace lyren {
         });
     }
 
-    std::vector<ui::MenuItem> Dialogs::export_playlist_items(ui::Ui &ui, std::string name, std::vector<Track> tracks) {
-        if (tracks.empty()) {
-            return {};
-        }
-        auto write_file = [&ui](std::string_view pl_name, std::string_view ext, const std::string &content) {
+    std::vector<ui::MenuItem> Dialogs::export_playlist_items(ui::Ui &ui, std::string name, std::move_only_function<std::vector<Track>()> load_tracks) {
+        auto loader = std::make_shared<std::move_only_function<std::vector<Track>()>>(std::move(load_tracks));
+        auto fetch = [&ui, loader]() -> std::vector<Track> {
+            auto tracks = loader && *loader ? (*loader)() : std::vector<Track>{};
+            if (tracks.empty()) {
+                ui.toast(std::string(lyren::tr("No songs here yet")), "download");
+            }
+            return tracks;
+        };
+        auto write_file = [&ui, fetch, name](std::string_view ext, auto format_fn) {
+            auto tracks = fetch();
+            if (tracks.empty()) {
+                return;
+            }
+            const std::string content = format_fn(name, tracks);
             const auto dir = paths::music_dir();
             std::error_code ec;
             std::filesystem::create_directories(dir, ec);
@@ -447,7 +457,7 @@ namespace lyren {
                 ui.toast(std::string(lyren::tr("Could not export playlist")), "triangle-alert", true);
                 return;
             }
-            const std::string stem = sanitize_filename(pl_name);
+            const std::string stem = sanitize_filename(name);
             std::filesystem::path target = dir / std::format("{}.{}", stem, ext);
             for (int n = 1; std::filesystem::exists(target, ec) && n < 100; ++n) {
                 target = dir / std::format("{}-{}.{}", stem, n, ext);
@@ -459,32 +469,33 @@ namespace lyren {
                 ui.toast(std::string(lyren::tr("Could not export playlist")), "triangle-alert", true);
             }
         };
-        auto shared = std::make_shared<std::vector<Track>>(std::move(tracks));
         std::vector<ui::MenuItem> items;
-        items.push_back({"download", std::string(lyren::tr("Export M3U8")), [write_file, name, shared] {
-                             write_file(name, "m3u8", export_playlist_m3u8(name, *shared));
+        items.reserve(5);
+        items.push_back({"download", std::string(lyren::tr("Export M3U8")), [write_file] {
+                             write_file("m3u8", [](const std::string &n, const std::vector<Track> &tr) {
+                                 return export_playlist_m3u8(n, tr);
+                             });
                          }});
-        items.push_back({"download", std::string(lyren::tr("Export JSON")), [write_file, name, shared] {
-                             write_file(name, "json", export_playlist_json(name, *shared));
+        items.push_back({"download", std::string(lyren::tr("Export JSON")), [write_file] {
+                             write_file("json", [](const std::string &n, const std::vector<Track> &tr) {
+                                 return export_playlist_json(n, tr);
+                             });
                          }});
-        items.push_back({"download", std::string(lyren::tr("Export plain text")), [write_file, name, shared] {
-                             write_file(name, "txt", export_playlist_text(*shared));
+        items.push_back({"download", std::string(lyren::tr("Export plain text")), [write_file] {
+                             write_file("txt", [](const std::string &, const std::vector<Track> &tr) {
+                                 return export_playlist_text(tr);
+                             });
                          }});
         items.push_back({});
-        items.push_back({"copy", std::string(lyren::tr("Copy as text")), [&ui, shared] {
-                             ui.copy = export_playlist_text(*shared);
+        items.push_back({"copy", std::string(lyren::tr("Copy as text")), [&ui, fetch] {
+                             auto tracks = fetch();
+                             if (tracks.empty()) {
+                                 return;
+                             }
+                             ui.copy = export_playlist_text(tracks);
                              ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
                          }});
         return items;
-    }
-
-    void Dialogs::export_playlist_menu(ui::Ui &ui, float x, float y, std::string name, std::vector<Track> tracks) {
-        auto items = export_playlist_items(ui, std::move(name), std::move(tracks));
-        if (items.empty()) {
-            ui.toast(std::string(lyren::tr("No songs here yet")), "download");
-            return;
-        }
-        ui.open_menu(x, y, std::move(items));
     }
 
     struct Dialogs::TransferJob {

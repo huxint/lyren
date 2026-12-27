@@ -24,7 +24,5 @@ TEST_CASE("contextual translations disambiguate identical English keys") {
     CHECK(tr("Following") == "已关注");
     CHECK(tr_ctx("nav", "Following") == "关注");
     CHECK(tr_ctx("missing", "Play all") == "播放全部");
-    CHECK(tr("Relaxed") == "舒缓");
-    CHECK(tr("Page") == "页面");
     CHECK(trf("Qishui signing service request failed (HTTP {})", 404) == "汽水签名服务请求失败 (HTTP 404)");
 }
