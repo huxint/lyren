@@ -3,7 +3,6 @@ FROM archlinux:latest
 RUN pacman -Syu --noconfirm --needed \
       base-devel \
       ccache \
-      clang \
       cmake \
       curl \
       dbus \
@@ -23,11 +22,9 @@ RUN pacman -Syu --noconfirm --needed \
       libvorbis \
       libwebp \
       libxkbcommon \
+      mold \
       mpg123 \
       ninja \
-      noto-fonts \
-      noto-fonts-cjk \
-      openssh \
       openssl \
       opus \
       python \
@@ -36,10 +33,13 @@ RUN pacman -Syu --noconfirm --needed \
       sqlite \
       systemd-libs \
       taglib \
+      ttf-arphic-uming \
+      ttf-dejavu \
       vulkan-headers \
       vulkan-icd-loader \
       wayland \
       wayland-protocols \
+      wqy-zenhei \
       zlib && \
     pacman -Scc --noconfirm && \
     fc-cache -f && \

@@ -25,7 +25,9 @@ permissions:
 
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_MAXSIZE: 300M
+  CCACHE_MAXSIZE: 500M
+  CCACHE_COMPILERCHECK: "%compiler% -dumpfullversion"
+  CCACHE_NOHASHDIR: "1"
   DEPS_DIR: ${{ github.workspace }}/.deps-cache
 
 jobs:
@@ -51,18 +53,27 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-probe-${{ github.sha }}
-          restore-keys: ccache-probe-
+          key: ccache-probe-v2-${{ github.sha }}
+          restore-keys: ccache-probe-v2-
 
       - name: Build lyren-probe
         run: |
+          extra=()
+          if command -v mold >/dev/null 2>&1; then
+            extra+=(-DCMAKE_LINKER_TYPE=MOLD)
+          fi
           cmake --preset default \
             -DBUILD_TESTING=OFF \
             -DLYREN_LTO=OFF \
+            -DCMAKE_C_FLAGS_RELWITHDEBINFO="-O2 -DNDEBUG" \
+            -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O2 -DNDEBUG" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DFETCHCONTENT_BASE_DIR="$DEPS_DIR"
+            -DFETCHCONTENT_BASE_DIR="$DEPS_DIR" \
+            "${extra[@]}"
+          ccache -z
           cmake --build --preset default --target lyren-probe
+          ccache -s
 
       - name: Select target platforms
         id: select

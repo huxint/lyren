@@ -88,11 +88,6 @@ jobs:
     needs: [release-please, package]
     if: always() && needs.package.result == 'success'
     runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/huxint/lyren-ci:latest
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || needs.release-please.outputs.tag_name }}
       AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}

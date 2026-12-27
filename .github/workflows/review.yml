@@ -8,7 +8,6 @@ on:
 
 permissions:
   contents: read
-  packages: read
 
 concurrency:
   group: review-${{ github.ref }}
@@ -16,16 +15,15 @@ concurrency:
 
 jobs:
   checks:
+    if: github.event_name != 'pull_request' || github.head_ref != 'release-please--branches--main'
     runs-on: ubuntu-latest
-    container:
-      image: ghcr.io/huxint/lyren-ci:latest
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ secrets.GITHUB_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      - name: Check repository hygiene
+        run: python3 .github/ci/check_repo.py
 
       - name: Check clang-format on changed C/C++ files
         shell: bash
@@ -55,8 +53,8 @@ jobs:
             exit 0
           fi
 
+          python3 -m venv /tmp/cf
+          /tmp/cf/bin/pip install --quiet clang-format
+          /tmp/cf/bin/clang-format --version
           echo "Checking ${#cpp_files[@]} file(s) with clang-format..."
-          clang-format --style=file --dry-run --Werror "${cpp_files[@]}"
-
-      - name: Check repository hygiene
-        run: python3 .github/ci/check_repo.py
+          /tmp/cf/bin/clang-format --style=file --dry-run --Werror "${cpp_files[@]}"

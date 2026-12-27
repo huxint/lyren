@@ -6,8 +6,16 @@ on:
     paths-ignore:
       - README.md
       - CHANGELOG.md
+      - AGENTS.md
+      - LICENSE
       - docs/**
       - packaging/**
+      - .github/ci/**
+      - .github/workflows/ci.yml
+      - .github/workflows/review.yml
+      - .github/workflows/release.yml
+      - .github/workflows/api-probe.yml
+      - .github/workflows/ci-image.yml
   pull_request:
     paths:
       - flake.nix
@@ -25,6 +33,7 @@ concurrency:
 
 jobs:
   build:
+    if: github.event_name != 'pull_request' || github.head_ref != 'release-please--branches--main'
     strategy:
       fail-fast: false
       matrix:

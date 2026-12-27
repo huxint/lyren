@@ -6,12 +6,30 @@ on:
     paths-ignore:
       - README.md
       - CHANGELOG.md
+      - AGENTS.md
+      - LICENSE
       - docs/**
+      - packaging/**
+      - flake.nix
+      - flake.lock
+      - .github/workflows/nix.yml
+      - .github/workflows/review.yml
+      - .github/workflows/api-probe.yml
+      - .github/workflows/ci-image.yml
   pull_request:
     paths-ignore:
       - README.md
       - CHANGELOG.md
+      - AGENTS.md
+      - LICENSE
       - docs/**
+      - packaging/**
+      - flake.nix
+      - flake.lock
+      - .github/workflows/nix.yml
+      - .github/workflows/review.yml
+      - .github/workflows/api-probe.yml
+      - .github/workflows/ci-image.yml
   schedule:
     - cron: "0 3 * * *"
   workflow_dispatch:
@@ -26,12 +44,17 @@ concurrency:
 
 env:
   CCACHE_DIR: ${{ github.workspace }}/.ccache
-  CCACHE_MAXSIZE: 500M
+  CCACHE_MAXSIZE: 1G
+  CCACHE_COMPILERCHECK: "%compiler% -dumpfullversion"
+  CCACHE_NOHASHDIR: "1"
   DEPS_DIR: ${{ github.workspace }}/.deps-cache
 
 jobs:
   build:
-    if: github.event_name != 'schedule'
+    if: >-
+      github.event_name != 'schedule' &&
+      !(github.event_name == 'pull_request' && github.head_ref == 'release-please--branches--main') &&
+      !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release '))
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/huxint/lyren-ci:latest
@@ -51,20 +74,30 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-build-${{ github.sha }}
-          restore-keys: ccache-build-
+          key: ccache-build-v2-${{ github.sha }}
+          restore-keys: ccache-build-v2-
 
       - name: Configure
         run: |
+          extra=()
+          if command -v mold >/dev/null 2>&1; then
+            extra+=(-DCMAKE_LINKER_TYPE=MOLD)
+          fi
           cmake --preset default \
             -DLYREN_LTO=OFF \
             -DLYREN_WERROR=ON \
+            -DCMAKE_C_FLAGS_RELWITHDEBINFO="-O2 -DNDEBUG" \
+            -DCMAKE_CXX_FLAGS_RELWITHDEBINFO="-O2 -DNDEBUG" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DFETCHCONTENT_BASE_DIR="$DEPS_DIR"
+            -DFETCHCONTENT_BASE_DIR="$DEPS_DIR" \
+            "${extra[@]}"
 
       - name: Build
-        run: cmake --build --preset default
+        run: |
+          ccache -z
+          cmake --build --preset default
+          ccache -s
 
       - name: Test
         run: ctest --preset default
@@ -78,7 +111,10 @@ jobs:
           test -f /tmp/lyren-stage/usr/share/licenses/lyren/LICENSE
 
   asan:
-    if: github.event_name != 'schedule'
+    if: >-
+      github.event_name != 'schedule' &&
+      !(github.event_name == 'pull_request' && github.head_ref == 'release-please--branches--main') &&
+      !(github.event_name == 'push' && startsWith(github.event.head_commit.message, 'chore(main): release '))
     runs-on: ubuntu-latest
     container:
       image: ghcr.io/huxint/lyren-ci:latest
@@ -102,19 +138,29 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-asan-${{ github.sha }}
-          restore-keys: ccache-asan-
+          key: ccache-asan-v2-${{ github.sha }}
+          restore-keys: ccache-asan-v2-
 
       - name: Configure
         run: |
+          extra=()
+          if command -v mold >/dev/null 2>&1; then
+            extra+=(-DCMAKE_LINKER_TYPE=MOLD)
+          fi
           cmake --preset asan \
             -DLYREN_WERROR=ON \
+            -DCMAKE_C_FLAGS_DEBUG="-g1" \
+            -DCMAKE_CXX_FLAGS_DEBUG="-g1" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DFETCHCONTENT_BASE_DIR="$DEPS_DIR"
+            -DFETCHCONTENT_BASE_DIR="$DEPS_DIR" \
+            "${extra[@]}"
 
       - name: Build
-        run: cmake --build --preset asan
+        run: |
+          ccache -z
+          cmake --build --preset asan
+          ccache -s
 
       - name: Test
         run: ctest --preset asan
@@ -143,19 +189,29 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .ccache
-          key: ccache-tsan-${{ github.sha }}
-          restore-keys: ccache-tsan-
+          key: ccache-tsan-v2-${{ github.sha }}
+          restore-keys: ccache-tsan-v2-
 
       - name: Configure
         run: |
+          extra=()
+          if command -v mold >/dev/null 2>&1; then
+            extra+=(-DCMAKE_LINKER_TYPE=MOLD)
+          fi
           cmake --preset tsan \
             -DLYREN_WERROR=ON \
+            -DCMAKE_C_FLAGS_DEBUG="-g1" \
+            -DCMAKE_CXX_FLAGS_DEBUG="-g1" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
-            -DFETCHCONTENT_BASE_DIR="$DEPS_DIR"
+            -DFETCHCONTENT_BASE_DIR="$DEPS_DIR" \
+            "${extra[@]}"
 
       - name: Build
-        run: cmake --build --preset tsan
+        run: |
+          ccache -z
+          cmake --build --preset tsan
+          ccache -s
 
       - name: Test
         run: ctest --preset tsan
