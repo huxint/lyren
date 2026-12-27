@@ -95,7 +95,7 @@ namespace lyren::qishui {
             if (quality == "highest") {
                 return "exhigh";
             }
-            if (quality == "medium") {
+            if (quality == "medium" || quality == "lower") {
                 return "standard";
             }
             return quality;
@@ -208,7 +208,12 @@ namespace lyren::qishui {
             return std::tuple{complete, fit, item.bitrate};
         };
         std::optional<Candidate> best;
+        uint8_t complete_avail = 0;
         auto select = [&](Candidate item) {
+            const bool complete = item.duration <= 0 || track_duration == 0 || item.duration >= track_duration - 2.0;
+            if (complete && item.rank >= 0 && item.rank <= 4) {
+                complete_avail |= quality_bit(static_cast<Quality>(item.rank));
+            }
             if (!best || score(item) > score(*best)) {
                 best = item;
             }
@@ -251,6 +256,8 @@ namespace lyren::qishui {
             stream.format = "aac";
         }
         stream.trial = best->duration > 0 && track_duration > 0 && best->duration < track_duration - 2.0;
+        const auto granted = parse_quality_level(stream.level);
+        stream.available_qualities = stream.trial ? (granted ? quality_bit(*granted) : quality_bit(Quality::standard)) : (complete_avail | (granted ? quality_bit(*granted) : 0));
         if (volume) {
             apply_volume(stream, *volume);
         } else {

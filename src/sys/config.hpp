@@ -14,7 +14,6 @@
 #include "audio/eq.hpp"
 #include "core/i18n.hpp"
 #include "core/result.hpp"
-#include "media/quality.hpp"
 #include "text/style.hpp"
 
 namespace lyren {
@@ -65,7 +64,6 @@ namespace lyren {
             int max_fps = 0;
         } render;
         struct Playback {
-            Quality quality = Quality::lossless;
             TrialMode trial = TrialMode::skip;
             bool normalize = false;        // apply the loudness gain the service reports for each track
             int cache_size = 512;          // persistent audio cache limit in MiB; 0 disables keeping tracks on disk

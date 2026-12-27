@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/string_map.hpp"
+#include "media/quality.hpp"
 #include "media/types.hpp"
 
 struct sqlite3;
@@ -176,6 +177,10 @@ namespace lyren {
         LyricPref lyric_pref(const Track &track) const;
         void set_lyric_offset(const Track &track, int offset_ms);
         void set_lyric_candidate(const Track &track, std::string_view cand_source_id, std::string_view cand_track_id);
+
+        // Per-track audio quality preference; absent means highest available.
+        std::optional<Quality> track_quality(const Track &track) const;
+        void set_track_quality(const Track &track, std::optional<Quality> quality);
 
     private:
         void migrate();

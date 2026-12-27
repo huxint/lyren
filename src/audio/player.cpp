@@ -228,7 +228,7 @@ namespace lyren::audio {
         }
     }
 
-    void Player::open(std::shared_ptr<Spool> spool, bool play, std::optional<crypto::Aes128Key> key) {
+    void Player::open(std::shared_ptr<Spool> spool, bool play, std::optional<crypto::Aes128Key> key, double start_at) {
         // Closing wakes both the decoder thread and any background next-track opener waiting for old bytes.
         cancel_next(spool.get(), true);
         if (spool_ && spool_.get() != spool.get()) {
@@ -240,12 +240,14 @@ namespace lyren::audio {
         ++seek_seq_;
         state_ = State::loading;
         want_play_ = play;
-        duration_ = last_pos_ = 0;
+        const double initial = std::isfinite(start_at) && start_at > 0.0 ? start_at : 0.0;
+        duration_ = 0;
+        last_pos_ = initial;
         format_ = {};
         codec_ = {};
         error_.clear();
         out_.set_active(false);
-        push(CmdOpen{gen_, spool_, seek_seq_, key});
+        push(CmdOpen{gen_, spool_, seek_seq_, key, initial});
         changed();
     }
 
@@ -705,16 +707,47 @@ namespace lyren::audio {
                                    out_.set_speed(speed);
                                    sequence = c.seq;
                                    done = false;
+                                   double target_at = c.start_at;
+                                   bool explicit_seek = target_at > 0.0;
+                                   while (i + 1 < cmds.size() && std::holds_alternative<CmdSeek>(cmds[i + 1]) && std::get<CmdSeek>(cmds[i + 1]).gen == gen) {
+                                       const auto &sk = std::get<CmdSeek>(cmds[++i]);
+                                       target_at = sk.seconds;
+                                       sequence = sk.seq;
+                                       explicit_seek = true;
+                                   }
+                                   uint64_t initial_frame = 0;
+                                   bool sought = false;
+                                   if (explicit_seek && dec->format.rate > 0) {
+                                       uint64_t frame = static_cast<uint64_t>(std::max(0.0, target_at) * dec->format.rate);
+                                       if (reposition(frame)) {
+                                           initial_frame = frame;
+                                           sought = true;
+                                       } else {
+                                           log::warn("initial seek to {:.2f}s failed, starting from beginning", target_at);
+                                           uint64_t zero = 0;
+                                           if (!reposition(zero)) {
+                                               done = true;
+                                               fail(gen, "Could not seek audio stream");
+                                               return;
+                                           }
+                                           sought = true;
+                                       }
+                                   }
                                    log::debug("open: {} {} Hz {} ch, {} frames", dec->codec, dec->format.rate, dec->format.channels, dec->length);
-                                   post([this, gen, f = dec->format, len = dec->length, codec = dec->codec] {
+                                   const double initial_at = dec->format.rate > 0 ? static_cast<double>(initial_frame) / dec->format.rate : 0.0;
+                                   post([this, gen, seq = sequence, f = dec->format, len = dec->length, codec = dec->codec, initial_at, sought] {
                                        if (gen != gen_) {
                                            return;
                                        }
                                        format_ = f, codec_ = codec;
                                        duration_ = static_cast<double>(len) / f.rate;
+                                       last_pos_ = initial_at;
                                        if (state_ == State::loading) {
                                            state_ = want_play_ ? State::playing : State::paused;
                                            out_.set_active(want_play_);
+                                       }
+                                       if (sought && seq == seek_seq_ && on_seeked) {
+                                           on_seeked(initial_at);
                                        }
                                        changed();
                                    });

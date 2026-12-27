@@ -565,11 +565,20 @@ namespace lyren::bodian {
             return url.starts_with("https://") || url.starts_with("http://");
         }
 
-        Result<std::string> audio_spec(const Song &song, Quality quality) {
+        struct AudioPick {
+            std::string spec;
+            int rank = 0;
+            uint64_t bitrate = 0;
+            uint8_t available = 0;
+        };
+
+        Result<AudioPick> audio_spec(const Song &song, Quality quality) {
             const int wanted = std::min(4, static_cast<int>(std::to_underlying(quality)));
             const Audio *selected = nullptr;
             int best = -1;
+            int best_rank = -1;
             uint64_t best_bitrate = 0;
+            uint8_t available = 0;
             if (song.audios) {
                 for (const auto &audio : *song.audios) {
                     if (!audio.bitrate) {
@@ -594,11 +603,13 @@ namespace lyren::bodian {
                     if (rank < 0) {
                         continue;
                     }
+                    available |= quality_bit(static_cast<Quality>(rank));
                     // Prefer the highest tier within the request, then the lowest available upgrade.
                     const int score = rank <= wanted ? 5 + rank : 4 - rank;
                     if (score > best || (score == best && *bitrate > best_bitrate)) {
                         selected = &audio;
                         best = score;
+                        best_rank = rank;
                         best_bitrate = *bitrate;
                     }
                 }
@@ -606,7 +617,7 @@ namespace lyren::bodian {
             if (!selected) {
                 return std::unexpected("No supported audio format is available");
             }
-            return *selected->bitrate + 'k' + *selected->format;
+            return AudioPick{.spec = *selected->bitrate + 'k' + *selected->format, .rank = best_rank, .bitrate = best_bitrate, .available = available};
         }
 
         void add_playback_metadata(Stream &stream, const Song &song) {
@@ -775,13 +786,18 @@ namespace lyren::bodian {
             add_playback_metadata(stream, song);
             co_return stream;
         }
-        auto br = co_await ok(audio_spec(song, quality));
+        auto pick = co_await ok(audio_spec(song, quality));
         auto reply = co_await client.call({.path = "play/music/v2/audioUrl",
-                                           .query = {{"devId", client.get("devid")}, {"musicId", id}, {"br", br}, {"freeSign", free_sign}},
-                                           .body = glz::write_json(glz::obj{"devId", client.get("devid"), "musicId", song.id, "br", br, "freeSign", free_sign}).value(),
+                                           .query = {{"devId", client.get("devid")}, {"musicId", id}, {"br", pick.spec}, {"freeSign", free_sign}},
+                                           .body = glz::write_json(glz::obj{"devId", client.get("devid"), "musicId", song.id, "br", pick.spec, "freeSign", free_sign}).value(),
                                            .method = "GET",
                                            .sign = true});
         auto stream = co_await ok(parse_stream(reply));
+        if (stream.format == "flac" && pick.rank == 4 && (stream.bitrate == 0 || stream.bitrate > 1411 || static_cast<uint64_t>(stream.bitrate) * 10 >= pick.bitrate * 8)) {
+            stream.level = "hires";
+        }
+        const auto granted = parse_quality_level(stream.level);
+        stream.available_qualities = pick.available | (granted ? quality_bit(*granted) : 0);
         add_playback_metadata(stream, song);
         co_return stream;
     }

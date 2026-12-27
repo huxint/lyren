@@ -267,7 +267,8 @@ namespace lyren {
             }
             Track track = next;
             active_key_ = key(track);
-            auto r = co_await env_.provider(track).stream(track, env_.config.playback.quality);
+            const Quality quality = env_.store ? env_.store->track_quality(track).value_or(Quality::master) : Quality::master;
+            auto r = co_await env_.provider(track).stream(track, quality);
             if (!r || r->url.empty() || r->url.starts_with("file://") || (r->trial && env_.config.playback.trial == TrialMode::skip) || r->decrypt_key) {
                 continue;
             }

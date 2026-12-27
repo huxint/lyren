@@ -1476,10 +1476,14 @@ TEST_CASE("stage lyric menu, audio info modal, comment mentions/copy, and settin
     CHECK(drew(stage_runs, "Midnight platform lights"));
     CHECK(drew(stage_runs, "Lossless"));
 
-    // Click audio format line on Stage to open Audio info modal.
+    // Click quality trigger on Stage to open quality menu, then open Audio info modal from it.
     const auto *fmt = scene.find("Lossless");
     REQUIRE(fmt != nullptr);
-    const auto info_runs = scene.click(*fmt);
+    const auto q_menu = scene.click(*fmt);
+    CHECK(drew(q_menu, "Audio info"));
+    const auto *info_item = scene.find("Audio info");
+    REQUIRE(info_item != nullptr);
+    const auto info_runs = scene.click(*info_item);
     CHECK(scene.ui.modal_open());
     CHECK(drew(info_runs, "Audio info"));
     CHECK(drew(info_runs, "Output latency"));
@@ -5095,103 +5099,63 @@ TEST_CASE("search_page rebinds source and tab state in the same frame after inli
     CHECK_FALSE(drew(err_click, "Could not search NetEase"));
 }
 
-TEST_CASE("player bar quality switcher stays visible across widths, sleep timer, and stage, and audio info picker updates quality") {
+TEST_CASE("stage inline quality switcher, audio info modal, and song menu show only supported tiers and persist per-track quality") {
     gfx::select_driver(GpuChoice::integrated);
-    Scene scene({.queue = {test::Service::song(0)}, .current = 0});
+    test::Service kugou_srv;
+    const Track ncm_song = test::Service::song(0);
+    const Track kg_song{.id = "kg1", .title = "Kugou Song", .artist = "Artist", .duration = 180, .source = Source::kugou};
+    Scene scene({.queue = {ncm_song, kg_song}, .current = 0});
+    scene.shell.env.providers.add(Source::kugou, kugou_srv);
     scene.config().playback.lyric_fallback = false;
-    scene.service.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
-        co_return Stream{.url = "", .level = "lossless"};
+    std::vector<Quality> ncm_reqs;
+    scene.service.on_stream = [&](Track, Quality q) -> Task<Result<Stream>> {
+        ncm_reqs.push_back(q);
+        const std::string lvl(quality_info(q == Quality::master ? Quality::hires : q).key);
+        co_return Stream{.url = "",
+                         .level = lvl,
+                         .format = lvl == "lossless" || lvl == "hires" ? "flac" : "mp3",
+                         .sample_rate = 44100,
+                         .bit_depth = lvl == "hires"      ? 24
+                                      : lvl == "lossless" ? 16
+                                                          : 0,
+                         .available_qualities = static_cast<uint8_t>(quality_bit(Quality::standard) | quality_bit(Quality::higher) | quality_bit(Quality::exhigh) |
+                                                                     quality_bit(Quality::lossless) | quality_bit(Quality::hires))};
     };
-    scene.service.on_lyrics = [](Track) -> Task<Result<std::vector<LyricLine>>> {
-        co_return std::vector<LyricLine>{{.time = 1.0, .text = "Original", .translation = "Translated", .romanization = "Romanized"}};
+    kugou_srv.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "", .level = "exhigh", .format = "mp3", .bitrate = 320};
     };
     scene.shell.playback.jump(0);
-    REQUIRE(scene.shell.playback.has_translation());
-    REQUIRE(scene.shell.playback.has_romanization());
 
-    auto find_bar_quality = [&](std::span<const ui::Painter::Run> runs, float w, float h) -> const ui::Painter::Run * {
-        const ui::Rect strip{0, h - PlayerBar::height, w, PlayerBar::height};
-        const auto bar_l = PlayerBar::layout(strip);
-        for (const auto &run : runs) {
-            if (run.box.y < strip.y) {
-                continue;
-            }
-            if ((!run.icon && run.text == "Lossless") || (run.icon && run.text == "audio-lines")) {
-                CHECK(run.box.x >= bar_l.tools.x - 1.f);
-                CHECK(run.box.right() <= bar_l.tools.right() + 1.f);
-                CHECK_FALSE(overlaps(run.box, bar_l.centre));
-                return &run;
-            }
-        }
-        return nullptr;
-    };
-
-    // 1. Minimum width (720px, compact), with and without an active sleep timer.
-    scene.draw(720, 600);
-    const auto r720 = scene.draw(720, 600);
-    CHECK(scene.shell.compact());
-    CHECK(find_bar_quality(r720, 720, 600) != nullptr);
-
-    scene.shell.playback.set_sleep_after_track();
-    scene.draw(720, 600);
-    const auto r720s = scene.draw(720, 600);
-    CHECK(find_bar_quality(r720s, 720, 600) != nullptr);
-
-    // 2. Non-compact desktop widths across the 900px/888px hysteresis breakpoint, with and without sleep timer.
-    scene.shell.playback.cancel_sleep_timer();
-    scene.draw(1180, 760);
-    scene.draw(900, 760);
-    const auto r900 = scene.draw(900, 760);
-    CHECK_FALSE(scene.shell.compact());
-    const auto *q900 = find_bar_quality(r900, 900, 760);
-    REQUIRE(q900 != nullptr);
-    const auto qmenu = scene.click(*q900, 900, 760);
-    CHECK(drew(qmenu, "Standard (128 kbps)"));
-    const auto *std_item = scene.find("Standard (128 kbps)");
-    REQUIRE(std_item != nullptr);
-    scene.click(*std_item, 900, 760);
-    REQUIRE(scene.setting_changes.size() == 1);
-    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"playback", "quality", "\"standard\""});
-
-    scene.shell.playback.set_sleep_after_track();
-    for (float w : {900.f, 888.f}) {
-        CAPTURE(w);
-        scene.draw(w, 760);
-        const auto runs = scene.draw(w, 760);
-        CHECK_FALSE(scene.shell.compact());
-        CHECK(find_bar_quality(runs, w, 760) != nullptr);
-    }
-
-    // 3. Stage with BOTH comments and secondary lyrics present across narrow, breakpoint, default, and wide widths.
-    scene.shell.playback.cancel_sleep_timer();
+    // 1. Stage inline quality trigger shows only supported tiers (omitting Master) and persists per-track quality.
     scene.shell.stage.show(true);
-    auto has_bar_icon = [](std::span<const ui::Painter::Run> runs, float h, std::string_view name) {
-        return std::ranges::any_of(runs, [&](const ui::Painter::Run &run) {
-            return run.icon && run.text == name && run.box.y >= h - PlayerBar::height;
-        });
-    };
-    for (auto [w, h] : std::array<std::pair<float, float>, 4>{{{1180.f, 760.f}, {1920.f, 1080.f}, {900.f, 760.f}, {720.f, 600.f}}}) {
-        CAPTURE(w);
-        scene.draw(w, h);
-        const auto runs = scene.draw(w, h);
-        CHECK(has_bar_icon(runs, h, "message-square"));
-        CHECK(has_bar_icon(runs, h, "languages"));
-        CHECK(find_bar_quality(runs, w, h) != nullptr);
-    }
-
-    // 4. Audio Info modal quality picker on Stage opens the quality menu and writes the selected tier.
     scene.draw(1180, 760);
     const auto stage_runs = scene.draw(1180, 760);
-    REQUIRE(drew(stage_runs, "Lossless"));
-    const auto *fmt = scene.find("Lossless");
-    REQUIRE(fmt != nullptr);
-    const auto info_runs = scene.click(*fmt, 1180, 760);
+    REQUIRE(drew(stage_runs, "Hi-Res"));
+    const auto *q_inline = scene.find("Hi-Res");
+    REQUIRE(q_inline != nullptr);
+    const auto qmenu = scene.click(*q_inline, 1180, 760);
+    CHECK(drew(qmenu, "Standard (128 kbps)"));
+    CHECK(drew(qmenu, "Hi-Res (FLAC 24-bit)"));
+    CHECK_FALSE(drew(qmenu, "Master (24-bit / 192 kHz)"));
+    const auto *std_item = scene.find("Standard (128 kbps)");
+    REQUIRE(std_item != nullptr);
+    scene.click(*std_item, 1180, 760);
+    CHECK(ncm_reqs.back() == Quality::standard);
+    CHECK(scene.shell.playback.track_quality(ncm_song) == Quality::standard);
+
+    // 2. Clicking the audio spec opens Audio info modal, whose quality picker switches the active track too.
+    const auto stage_runs2 = scene.draw(1180, 760);
+    const auto spec = std::ranges::find_if(stage_runs2, [](const ui::Painter::Run &run) {
+        return !run.icon && run.text.find("MP3") != std::string::npos;
+    });
+    REQUIRE(spec != stage_runs2.end());
+    const auto info_runs = scene.click(*spec, 1180, 760);
     REQUIRE(scene.ui.modal_open());
     const auto *qkey = scene.find("Audio quality");
     REQUIRE(qkey != nullptr);
     const ui::Painter::Run *modal_qbtn = nullptr;
     for (const auto &run : info_runs) {
-        if (!run.icon && run.text == "Lossless" && run.box.x > qkey->box.right() && std::abs(run.box.y - qkey->box.y) < 20.f) {
+        if (!run.icon && run.text == "Standard" && run.box.x > qkey->box.right() && std::abs(run.box.y - qkey->box.y) < 20.f) {
             modal_qbtn = &run;
             break;
         }
@@ -5199,9 +5163,44 @@ TEST_CASE("player bar quality switcher stays visible across widths, sleep timer,
     REQUIRE(modal_qbtn != nullptr);
     const auto modal_menu = scene.click(*modal_qbtn, 1180, 760);
     CHECK(drew(modal_menu, "Hi-Res (FLAC 24-bit)"));
+    CHECK_FALSE(drew(modal_menu, "Master (24-bit / 192 kHz)"));
     const auto *hires_item = scene.find("Hi-Res (FLAC 24-bit)");
     REQUIRE(hires_item != nullptr);
     scene.click(*hires_item, 1180, 760);
-    REQUIRE(scene.setting_changes.size() == 2);
-    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"playback", "quality", "\"hires\""});
+    CHECK(ncm_reqs.back() == Quality::hires);
+    CHECK(scene.shell.playback.track_quality(ncm_song) == Quality::hires);
+    scene.ui.close_modal();
+    scene.draw(1180, 760);
+
+    // 3. Stage "..." menu exposes Audio quality submenu showing only supported/available tiers for KuGou.
+    scene.shell.playback.jump(1);
+    scene.draw(1180, 760);
+    const auto kg_runs = scene.draw(1180, 760);
+    const auto more = std::ranges::find_if(kg_runs, [](const ui::Painter::Run &run) {
+        return run.icon && run.text == "ellipsis";
+    });
+    REQUIRE(more != kg_runs.end());
+    const auto song_menu = scene.click(*more, 1180, 760);
+    const auto q_entry = std::ranges::find_if(song_menu, [](const ui::Painter::Run &run) {
+        return !run.icon && run.text.find("Audio quality") != std::string::npos;
+    });
+    REQUIRE(q_entry != song_menu.end());
+    const auto kg_qmenu = scene.click(*q_entry, 1180, 760);
+    CHECK(drew(kg_qmenu, "Standard (128 kbps)"));
+    CHECK(drew(kg_qmenu, "Very high (320 kbps)"));
+    CHECK_FALSE(drew(kg_qmenu, "High (192 kbps)"));
+    CHECK_FALSE(drew(kg_qmenu, "Lossless (FLAC 16-bit)"));
+    scene.key(XKB_KEY_Escape, 0, 1180, 760);
+
+    // 4. Crossfade setting persists selected duration.
+    scene.shell.stage.show(false);
+    scene.shell.browser.open(Page::settings);
+    scene.draw(1180, 760);
+    const auto *pb_tab = scene.find("Playback");
+    REQUIRE(pb_tab != nullptr);
+    scene.click(*pb_tab, 1180, 760);
+    const auto *cf3 = scene.find("3s");
+    REQUIRE(cf3 != nullptr);
+    scene.click(*cf3, 1180, 760);
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"playback", "crossfade", "3"});
 }

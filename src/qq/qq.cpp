@@ -58,7 +58,7 @@ namespace lyren::qq {
         struct QFile {
             Str media_mid;
             uint32_t try_begin = 0, try_end = 0;
-            uint64_t size_128mp3 = 0, size_192ogg = 0, size_320mp3 = 0, size_96aac = 0, size_flac = 0, size_hires = 0;
+            uint64_t size_128mp3 = 0, size_192ogg = 0, size_320mp3 = 0, size_320ogg = 0, size_96aac = 0, size_flac = 0, size_hires = 0;
             Vec<uint64_t> size_new;
         };
         struct QPay {
@@ -1581,6 +1581,38 @@ namespace lyren::qq {
                         if (song->volume && !s.trial) {
                             s.gain = song->volume->gain, s.peak = song->volume->peak;
                         }
+                    }
+                    if (s.trial) {
+                        s.available_qualities = quality_bit(Quality::standard);
+                    } else {
+                        uint8_t avail = 0;
+                        if (song && song->file) {
+                            const auto &f = *song->file;
+                            avail = ((f.size_128mp3 || f.size_96aac) ? quality_bit(Quality::standard) : 0) | (f.size_192ogg ? quality_bit(Quality::higher) : 0) |
+                                    ((f.size_320mp3 || f.size_320ogg) ? quality_bit(Quality::exhigh) : 0) | (f.size_flac ? quality_bit(Quality::lossless) : 0) |
+                                    (f.size_hires ? quality_bit(Quality::hires) : 0) | (f.size_new && !f.size_new->empty() && (*f.size_new)[0] ? quality_bit(Quality::master) : 0);
+                        }
+                        if (!avail) {
+                            avail = platform_qualities(Source::qq);
+                        }
+                        uint8_t tried = 0, ok_mask = 0;
+                        for (size_t k = first; k + 1 < files.size(); ++k) {
+                            if (const auto tier_q = parse_quality_level(files[k].level)) {
+                                const uint8_t bit = quality_bit(*tier_q);
+                                tried |= bit;
+                                const std::string fname = std::format("{}{}.{}", files[k].prefix, t.media, files[k].ext);
+                                if (std::ranges::any_of(*v.midurlinfo, [&](const QUrl &x) {
+                                        return x.filename == fname && x.result == 0 && x.purl && !x.purl->empty();
+                                    })) {
+                                    ok_mask |= bit;
+                                }
+                            }
+                        }
+                        avail = (avail & static_cast<uint8_t>(~(tried & ~ok_mask))) | ok_mask;
+                        if (const auto g = parse_quality_level(s.level)) {
+                            avail |= quality_bit(*g);
+                        }
+                        s.available_qualities = avail;
                     }
                     return s;
                 }

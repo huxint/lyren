@@ -1121,29 +1121,37 @@ namespace lyren::kugou {
             int level = 0;
         };
         constexpr std::array<std::string_view, 6> qualities{"128", "320", "flac", "high", "viper_tape", "viper_clear"};
+        auto rank_quality = [](size_t rank) {
+            return rank >= 4 ? Quality::master : rank == 3 ? Quality::hires : rank == 2 ? Quality::lossless : rank == 1 ? Quality::exhigh : Quality::standard;
+        };
         const size_t target = quality == Quality::master ? 5 : quality == Quality::hires ? 3 : quality == Quality::lossless ? 2 : quality == Quality::exhigh ? 1 : 0;
         const bool is_lite = client.edition() == Edition::lite;
+        uint8_t song_avail = 0;
+        std::string hash_320, hash_viper;
         std::vector<Candidate> candidates;
         candidates.reserve(qualities.size() + 1);
         for (const auto &file : array(field(resource, "relate_goods"))) {
-            const auto name = text(file, "quality");
-            const auto found = std::ranges::find(qualities, name);
-            if (found == qualities.end()) {
+            const auto found = std::ranges::find(qualities, text(file, "quality"));
+            auto h = found != qualities.end() ? lower_hash(hash_id(text(file, "hash"))) : std::string{};
+            const int priv = count(field(file, "privilege"));
+            if (h.empty() || priv == 5) {
                 continue;
             }
             const auto rank = static_cast<size_t>(found - qualities.begin());
+            const bool playable = field(file, "status").is_null() ? (priv == 0) : (count(field(file, "status")) != 0);
+            if (logged_in() || playable) {
+                if (rank != 4) {
+                    song_avail |= quality_bit(rank_quality(rank));
+                } else if (hash_viper.empty()) {
+                    hash_viper = h;
+                }
+                if (rank == 1 && hash_320.empty()) {
+                    hash_320 = h;
+                }
+            }
             if (rank > target) {
                 continue;
             }
-            auto h = lower_hash(hash_id(text(file, "hash")));
-            if (h.empty()) {
-                continue;
-            }
-            const int priv = count(field(file, "privilege"));
-            if (priv == 5) {
-                continue;
-            }
-            const bool playable = field(file, "status").is_null() ? (priv == 0) : (count(field(file, "status")) != 0);
             const int lvl = count(field(file, "level"));
             auto existing = std::ranges::find(candidates, qualities[rank], &Candidate::quality);
             if (existing == candidates.end()) {
@@ -1152,6 +1160,9 @@ namespace lyren::kugou {
                        (playable == existing->playable && (is_lite ? (lvl == 1 && existing->level != 1) : (lvl == 2 && existing->level != 2)))) {
                 *existing = {qualities[rank], std::move(h), rank, playable, lvl};
             }
+        }
+        if (!hash_viper.empty() && hash_viper != hash_320) {
+            song_avail |= quality_bit(Quality::master);
         }
         // Some tracks alias viper_tape to the 320 kbps MP3 file; drop that duplicate so lossless/Hi-Res is tried first.
         if (auto mp3_320 = std::ranges::find(candidates, std::string_view("320"), &Candidate::quality); mp3_320 != candidates.end()) {
@@ -1312,6 +1323,8 @@ namespace lyren::kugou {
                 if (!climax_reply.empty()) {
                     apply_climax(*stream, climax_reply);
                 }
+                const auto g = parse_quality_level(stream->level);
+                stream->available_qualities = song_avail | (g ? quality_bit(*g) : 0);
                 co_return std::move(*stream);
             }
             if (security_challenge) {
@@ -1333,6 +1346,7 @@ namespace lyren::kugou {
         auto preview = co_await ok(
             co_await client.send(request("https://gateway.kugou.com/v5/url", preview_query, {}, prof.android_salt, client.headers(preview_query, "trackercdn.kugou.com"))));
         auto stream = co_await ok(parse_stream(preview, true, "128"));
+        stream.available_qualities = quality_bit(Quality::standard);
         if (!climax_reply.empty()) {
             apply_climax(stream, climax_reply);
         }

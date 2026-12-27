@@ -34,10 +34,14 @@ namespace lyren::ncm {
             uint64_t id = 0;
             Str name, picUrl;
         };
+        struct NQuality {
+            int32_t br = 0;
+        };
         struct NPrivilege {
             uint64_t id = 0;
             int st = 0, fee = 0, payed = 0;
             std::optional<bool> cs;
+            Str plLevel, playMaxBrLevel, maxBrLevel;
         };
         // Newer endpoints use ar/al/dt, older ones artists/album/duration.
         struct NSong {
@@ -48,6 +52,7 @@ namespace lyren::ncm {
             uint32_t dt = 0, duration = 0;
             int fee = 0;
             Strs alia, tns, alias, transNames;
+            std::optional<NQuality> l, m, h, sq, hr;
             std::optional<NPrivilege> privilege;
         };
         struct NCreator {
@@ -865,7 +870,7 @@ namespace lyren::ncm {
         static constexpr std::array levels = {"standard", "higher", "exhigh", "lossless", "hires", "jymaster"};
         // Cloud-drive uploads only resolve through the older endpoint.
         std::vector<Task<Reply>> tasks;
-        tasks.reserve(2);
+        tasks.reserve(3);
         tasks.push_back(
             t.cloud ? client.call("/api/song/enhance/player/url", std::format(R"("ids":"[{}]","br":999000)", t.id))
                     : client.call_xeapi("/api/song/enhance/player/url/v1", {{"ids", "[" + t.id + "]"}, {"level", levels[static_cast<int>(quality)]}, {"encodeType", "flac"}}));
@@ -874,6 +879,9 @@ namespace lyren::ncm {
         });
         if (numeric_song) {
             tasks.push_back(client.call("/api/song/chorus", std::format(R"("ids":"[{}]")", t.id)));
+            if (!t.cloud) {
+                tasks.push_back(client.call("/api/v3/song/detail", std::format(R"("c":"[{{\"id\":{}}}]")", t.id), Api::weapi));
+            }
         }
         auto replies = co_await when_all(std::move(tasks));
         co_return parse<UrlReply>(replies[0]).and_then([&](auto r) -> Result<Stream> {
@@ -896,6 +904,34 @@ namespace lyren::ncm {
                     if (h.startTime >= 0 && h.endTime > h.startTime) {
                         out.highlight_from = h.startTime / 1000.0;
                         out.highlight_to = h.endTime / 1000.0;
+                    }
+                }
+                if (!t.cloud && !out.trial && replies.size() > 2) {
+                    if (auto d = parse<SongsReply>(replies[2]); d && d->songs && !d->songs->empty()) {
+                        const auto &song = d->songs->front();
+                        uint8_t avail = (song.l ? quality_bit(Quality::standard) : 0) | (song.m ? quality_bit(Quality::higher) : 0) | (song.h ? quality_bit(Quality::exhigh) : 0) |
+                                        (song.sq ? quality_bit(Quality::lossless) : 0) | (song.hr ? quality_bit(Quality::hires) : 0);
+                        std::optional<Quality> cap;
+                        if (d->privileges && !d->privileges->empty()) {
+                            const auto &pr = d->privileges->front();
+                            const auto pl = pr.plLevel ? parse_quality_level(*pr.plLevel) : std::nullopt;
+                            const auto pmax = pr.playMaxBrLevel ? parse_quality_level(*pr.playMaxBrLevel) : std::nullopt;
+                            const auto mmax = pr.maxBrLevel ? parse_quality_level(*pr.maxBrLevel) : std::nullopt;
+                            if (pl == Quality::master || pmax == Quality::master || mmax == Quality::master) {
+                                avail |= quality_bit(Quality::master);
+                            }
+                            cap = pl ? pl : pmax;
+                        }
+                        if (cap) {
+                            const uint8_t up_to = static_cast<uint8_t>((1u << (static_cast<uint8_t>(*cap) + 1u)) - 1u);
+                            avail = avail ? (avail & up_to) : up_to;
+                        }
+                        if (avail) {
+                            if (const auto g = parse_quality_level(out.level)) {
+                                avail |= quality_bit(*g);
+                            }
+                            out.available_qualities = avail;
+                        }
                     }
                 }
             }

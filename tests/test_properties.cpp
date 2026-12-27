@@ -643,7 +643,7 @@ TEST_CASE("config toml_quote and set_config_value preserve multiline values acro
                                "mode = \"dark\"\n"
                                "accent = \"\"\"\n"
                                "[playback]\n"
-                               "quality = \"standard\"\n"
+                               "trial = \"skip\"\n"
                                "\"\"\"\n"
                                "[local]\n"
                                "folders = [\n"
@@ -651,15 +651,15 @@ TEST_CASE("config toml_quote and set_config_value preserve multiline values acro
                                "  \"/music/two\"\n"
                                "]\n"
                                "[playback]\n"
-                               "quality = \"exhigh\"\n"
-                               "crossfade = 2\n";
-    const std::string updated = set_config_value(set_config_value(tricky, "playback", "quality", "\"lossless\""), "local", "folders", "[\"/music/three\"]");
+                               "trial = \"skip\"\n"
+                               "crossfade = 3\n";
+    const std::string updated = set_config_value(set_config_value(tricky, "playback", "trial", "\"play\""), "local", "folders", "[\"/music/three\"]");
     auto parsed = parse_config(updated);
     REQUIRE(parsed.has_value());
     CHECK(parsed->theme.mode == ThemeMode::dark);
-    CHECK(parsed->theme.accent == "[playback]\nquality = \"standard\"\n");
-    CHECK(parsed->playback.quality == Quality::lossless);
-    CHECK(parsed->playback.crossfade == 2);
+    CHECK(parsed->theme.accent == "[playback]\ntrial = \"skip\"\n");
+    CHECK(parsed->playback.trial == TrialMode::play);
+    CHECK(parsed->playback.crossfade == 3);
     CHECK(parsed->local.folders == std::vector<std::string>{"/music/three"});
 }
 

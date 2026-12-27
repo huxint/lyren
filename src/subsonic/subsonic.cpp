@@ -679,6 +679,12 @@ namespace lyren::subsonic {
             apply_replay_gain(out, song);
             const auto native = quality_from_song(song);
             const int src_br = json::count(json::field(song, "bitRate"));
+            const auto native_q = parse_quality_level(native);
+            out.available_qualities = quality_bit(Quality::standard) | (((native_q && *native_q >= Quality::higher) || src_br > 128) ? quality_bit(Quality::higher) : 0) |
+                                      (((native_q && *native_q >= Quality::exhigh) || src_br > 192) ? quality_bit(Quality::exhigh) : 0) |
+                                      (native_q == Quality::lossless ? quality_bit(Quality::lossless)
+                                       : native_q == Quality::hires  ? quality_bit(Quality::hires)
+                                                                     : 0);
             // Skip transcoding when requesting original quality or when the source file is already at/below the target bitrate.
             if (!transcode || (native != "lossless" && native != "hires" && src_br > 0 && src_br <= max_kbps)) {
                 transcode = false;

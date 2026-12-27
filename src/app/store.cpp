@@ -299,7 +299,7 @@ namespace lyren {
         if (Stmt st(db_, "PRAGMA user_version;"); st && st.step_row()) {
             version = st.i32(0);
         }
-        if (version >= 2) {
+        if (version >= 3) {
             return;
         }
         Txn tx(db_);
@@ -394,7 +394,13 @@ namespace lyren {
                 cand_track_id TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (source_id, track_id)
             ) WITHOUT ROWID;
-            PRAGMA user_version = 2;
+            CREATE TABLE IF NOT EXISTS track_quality_prefs (
+                source_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                quality TEXT NOT NULL,
+                PRIMARY KEY (source_id, track_id)
+            ) WITHOUT ROWID;
+            PRAGMA user_version = 3;
         )SQL");
         if (ok) {
             tx.commit();
@@ -1097,6 +1103,36 @@ namespace lyren {
         Stmt up(db_, "INSERT INTO track_lyric_prefs(source_id, track_id, offset_ms, cand_source_id, cand_track_id) VALUES(?1, ?2, ?3, ?4, ?5) "
                      "ON CONFLICT(source_id, track_id) DO UPDATE SET cand_source_id = excluded.cand_source_id, cand_track_id = excluded.cand_track_id;");
         up.run(std::string_view(sid), std::string_view(track.id), cur.offset_ms, cand_source_id, cand_track_id);
+    }
+
+    std::optional<Quality> Store::track_quality(const Track &track) const {
+        if (!db_ || track.id.empty()) {
+            return std::nullopt;
+        }
+        const std::string sid = source_id(track.source, track.instance);
+        Stmt st(db_, "SELECT quality FROM track_quality_prefs WHERE source_id = ?1 AND track_id = ?2;");
+        if (st) {
+            st.bind_all(std::string_view(sid), std::string_view(track.id));
+            if (st.step_row()) {
+                return parse_quality_level(st.text(0));
+            }
+        }
+        return std::nullopt;
+    }
+
+    void Store::set_track_quality(const Track &track, std::optional<Quality> quality) {
+        if (!db_ || track.id.empty()) {
+            return;
+        }
+        const std::string sid = source_id(track.source, track.instance);
+        if (!quality) {
+            Stmt del(db_, "DELETE FROM track_quality_prefs WHERE source_id = ?1 AND track_id = ?2;");
+            del.run(std::string_view(sid), std::string_view(track.id));
+            return;
+        }
+        Stmt up(db_, "INSERT INTO track_quality_prefs(source_id, track_id, quality) VALUES(?1, ?2, ?3) "
+                     "ON CONFLICT(source_id, track_id) DO UPDATE SET quality = excluded.quality;");
+        up.run(std::string_view(sid), std::string_view(track.id), quality_info(*quality).key);
     }
 
 } // namespace lyren

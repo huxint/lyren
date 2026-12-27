@@ -29,7 +29,7 @@ namespace lyren {
         constexpr std::array<double, 4> text_sizes{13, 14, 15, 16};
         constexpr std::array<double, 3> motions{0, 1, 1.5};
         constexpr std::array<int, 6> frame_rates{0, 30, 60, 90, 120, 144};
-        constexpr std::array<int, 5> crossfade_seconds{0, 2, 4, 6, 8};
+        constexpr std::array<int, 3> crossfade_seconds{0, 3, 6};
         constexpr std::array<double, 6> playback_speeds{0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
         constexpr std::array<double, 6> scroll_speeds{0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
 
@@ -1193,7 +1193,7 @@ namespace lyren {
                           exclusive_now ? lyren::tr("Included with exclusive mode") : lyren::tr("Request PipeWire to follow each track's sample rate"),
                           exclusive_now || env_.config.playback.rate_passthrough, "playback", "rate_passthrough", false, false, !exclusive_now);
         {
-            const std::array<std::string_view, 5> cf_labels{lyren::tr("Off"), "2s", "4s", "6s", "8s"};
+            const std::array<std::string_view, 3> cf_labels{lyren::tr("Off"), "3s", "6s"};
             int cf_idx = static_cast<int>(std::ranges::find(crossfade_seconds, env_.config.playback.crossfade) - crossfade_seconds.begin());
             cf_idx = cf_idx < static_cast<int>(crossfade_seconds.size()) ? cf_idx : -1;
             if (rows.segmented("crossfade", lyren::tr("Crossfade"), lyren::tr("Blend between tracks; keeps consecutive album tracks gapless"), cf_labels, cf_idx, false, false)) {

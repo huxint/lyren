@@ -642,6 +642,10 @@ TEST_CASE("Bodian selects clear Hi-Res FLAC streams and updates playlist privacy
             return test::ok(R"({"code":200,"data":{}})");
         }
         if (req.starts_with("GET /service/music/info?")) {
+            if (req.contains("musicId=78")) {
+                return test::ok(
+                    R"({"code":200,"data":{"id":78,"name":"HiRes24","audios":[{"level":"hr","format":"flac","bitrate":"2000"},{"level":"ff","format":"flac","bitrate":"1000"}],"payInfo":{"freeSign":"ok"}}})");
+            }
             return test::ok(
                 R"({"code":200,"data":{"id":77,"name":"HiRes","audios":[{"level":"hr","format":"flac","bitrate":"3200"},{"level":"ff","format":"flac","bitrate":"1000"}],"payInfo":{"freeSign":"ok"}}})");
         }
@@ -650,6 +654,9 @@ TEST_CASE("Bodian selects clear Hi-Res FLAC streams and updates playlist privacy
         }
         if (req.starts_with("GET /play/music/v2/audioUrl?")) {
             audio_req = body(req);
+            if (req.contains("musicId=78")) {
+                return test::ok(R"({"code":200,"data":{"audioUrl":"https://cdn.example/hr24.flac","format":"flac","bitrate":2000}})");
+            }
             return test::ok(R"({"code":200,"data":{"audioUrl":"https://cdn.example/hr.flac","format":"flac","bitrate":3200}})");
         }
         return test::ok(R"({"code":200,"data":{}})");
@@ -669,6 +676,11 @@ TEST_CASE("Bodian selects clear Hi-Res FLAC streams and updates playlist privacy
     CHECK(hr->level == "hires");
     CHECK(hr->format == "flac");
     CHECK(hr->bitrate == 3200);
+
+    auto hr24 = run(loop, provider.stream({.id = "78", .source = Source::bodian}, Quality::hires));
+    REQUIRE(hr24);
+    CHECK(hr24->level == "hires");
+    CHECK(hr24->bitrate == 2000);
 }
 
 TEST_CASE("Bodian liked playlist falls back to img field and first non-empty track cover") {

@@ -1022,9 +1022,8 @@ namespace lyren {
             ui.toast(std::string(lyren::tr("No other platforms available")), "arrow-left-right");
             return;
         }
-        const Quality quality = env_.config.playback.quality;
         for (size_t i = 0; i < state->rows.size(); ++i) {
-            spawn(probe_alternative(state, i, state->target, state->rows[i].key, quality));
+            spawn(probe_alternative(state, i, state->target, state->rows[i].key, Quality::master));
         }
         ui.open_modal(520, 360, [this, state](ui::Ui &u, Rect r) {
             alternatives_modal(u, r, state);

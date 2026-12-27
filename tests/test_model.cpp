@@ -3371,14 +3371,17 @@ TEST_CASE("Browser close_local_playlist purges forward stack after stepping back
     CHECK_FALSE(browser.forward());
 }
 
-TEST_CASE("Playback reloads active non-local tracks at live position on quality change while preserving transport state and ignoring local or idle tracks") {
+TEST_CASE("Playback persists per-track quality, defaults untouched songs to highest available, and reloads seamlessly at live position") {
     ModelRig<> rig;
+    Store store(":memory:");
+    REQUIRE(store.open());
+    rig.env.store = &store;
     rig.config.playback.lyric_fallback = false;
-    rig.config.playback.quality = Quality::lossless;
     rig.config.playback.trial = TrialMode::play;
 
-    test::Service local_srv;
+    test::Service local_srv, kugou_srv;
     rig.env.providers.add(Source::local, local_srv);
+    rig.env.providers.add(Source::kugou, kugou_srv);
 
     std::vector<Quality> netease_reqs;
     int local_reqs = 0;
@@ -3397,46 +3400,62 @@ TEST_CASE("Playback reloads active non-local tracks at live position on quality 
         co_await local_gate;
         co_return Stream{.url = "file://" LYREN_TEST_DATA "/tone.flac"};
     };
+    kugou_srv.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        co_return Stream{.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3",
+                         .level = "standard",
+                         .available_qualities = static_cast<uint8_t>(quality_bit(Quality::standard) | quality_bit(Quality::exhigh) | quality_bit(Quality::lossless) |
+                                                                     quality_bit(Quality::hires) | quality_bit(Quality::master))};
+    };
 
+    Library library(rig.env);
     audio::Player player(rig.loop, rig.http);
     SavedState saved;
     Playback playback(rig.env, player, true, saved);
+    playback.connect(library);
     std::vector<double> seeked_positions;
     playback.on_seeked = [&](double song_at) {
         seeked_positions.push_back(song_at);
     };
 
     auto set_quality = [&](Quality q) {
-        const auto prev = rig.config.playback;
-        rig.config.playback.quality = q;
-        playback.config_changed(&prev);
+        playback.set_track_quality(q);
     };
 
-    // 1. Mid-fetch quality switch cancels the old request, preserves pause and pending seek, while unrelated config edits do not reload.
+    // 1. Untouched tracks default to Quality::master; mid-fetch switch preserves pause/seek and toasts even on synchronous completion.
     const Track online{.id = "q1", .title = "Song", .artist = "Artist", .duration = 21};
     playback.play({online}, 0);
-    REQUIRE(netease_reqs == std::vector{Quality::lossless});
+    REQUIRE(netease_reqs == std::vector{Quality::master});
     playback.seek(8.0);
     playback.toggle(); // pause while still fetching
     CHECK_FALSE(playback.playing());
     CHECK(playback.song_time() == doctest::Approx(8.0));
 
     set_quality(Quality::hires);
-    CHECK(netease_reqs == std::vector{Quality::lossless, Quality::hires});
+    CHECK(netease_reqs == std::vector{Quality::master, Quality::hires});
     CHECK_FALSE(playback.playing());
     CHECK(playback.song_time() == doctest::Approx(8.0));
 
+    // Mid-fetch switch whose replacement stream resolves synchronously still notifies and persists the track quality.
+    rig.env.notices.clear();
+    delay_netease = false;
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "exhigh"};
+    set_quality(Quality::exhigh);
+    CHECK(store.track_quality(online) == Quality::exhigh);
+    REQUIRE_FALSE(rig.env.notices.empty());
+    CHECK(rig.env.notices.back().text.contains(quality_name("exhigh")));
+
     {
         const auto prev = rig.config.playback;
-        rig.config.playback.crossfade = 4;
+        rig.config.playback.crossfade = 3;
         playback.config_changed(&prev);
     }
-    CHECK(netease_reqs.size() == 2);
+    CHECK(netease_reqs.size() == 3);
 
-    // 2. Idle/stopped tracks and active local tracks are never reloaded on quality change.
+    // 2. Idle/stopped tracks persist quality without reloading; active local tracks ignore quality changes.
     playback.stop();
-    set_quality(Quality::exhigh);
-    CHECK(netease_reqs.size() == 2);
+    set_quality(Quality::lossless);
+    CHECK(netease_reqs.size() == 3);
+    CHECK(store.track_quality(online) == Quality::lossless);
 
     const Track local_track{.id = LYREN_TEST_DATA "/tone.flac", .title = "Local", .artist = "Artist", .duration = 1, .source = Source::local};
     playback.play({local_track}, 0);
@@ -3445,7 +3464,16 @@ TEST_CASE("Playback reloads active non-local tracks at live position on quality 
     CHECK(local_reqs == 1);
     playback.stop();
 
-    // 3. Failed, ended, live, paused, and trial-clip quality transitions.
+    // 3. KuGou track loaded with an unsupported tier (High 192k) must not wipe higher available tiers (320k..Master).
+    const Track kg_song{.id = "kg-q", .title = "KuGou", .artist = "Artist", .duration = 21, .source = Source::kugou};
+    store.set_track_quality(kg_song, Quality::higher);
+    playback.play({kg_song}, 0);
+    CHECK((playback.available_qualities() & quality_bit(Quality::exhigh)) != 0);
+    CHECK((playback.available_qualities() & quality_bit(Quality::lossless)) != 0);
+    CHECK((playback.available_qualities() & quality_bit(Quality::master)) != 0);
+    playback.stop();
+
+    // 4. Failed, ended, live, paused, per-song isolation, and trial-clip transitions.
     auto wait_until = [&](auto &&pred, std::chrono::milliseconds limit = 3000ms) {
         if (pred()) {
             return true;
@@ -3483,6 +3511,7 @@ TEST_CASE("Playback reloads active non-local tracks at live position on quality 
     CHECK(playback.stream_spec().bitrate == 0);
 
     netease_reqs.clear();
+    store.set_track_quality(online, Quality::standard);
     next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "standard"};
     playback.play({online}, 0);
     REQUIRE(wait_until([&] {
@@ -3501,19 +3530,93 @@ TEST_CASE("Playback reloads active non-local tracks at live position on quality 
     }));
     REQUIRE(playback.song_time() >= 7.5);
 
-    // Switching quality while playing reloads at the live position and keeps playing.
+    // Switching quality while playing fetches seamlessly without stopping audio, survives lyric changes,
+    // never snaps position back to 0:00 (including across State::loading), and keeps recent count intact.
+    std::vector<double> observed_positions;
+    playback.on_publish = [&] {
+        observed_positions.push_back(playback.song_time());
+    };
+    const uint64_t recent_ver_before = playback.recent_version();
+    delay_netease = true;
     next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "lossless"};
     seeks_before = seeked_positions.size();
     set_quality(Quality::lossless);
+    REQUIRE(netease_gate.waiting());
+    CHECK(playback.playing());
+    CHECK(player.state() == audio::Player::State::playing);
+    CHECK(playback.level() == "standard");
+    // Changing/resetting lyrics while quality switch is in flight must not cancel the quality reload.
+    playback.apply_lyric_candidate(Track{.id = "alt-lrc", .title = "Alt", .artist = "Artist"}, {{.time = 1.0, .text = "Line"}});
+    playback.reset_lyric_candidate();
+    delay_netease = false;
+    netease_gate.release();
     REQUIRE(wait_until([&] {
         return seeked_positions.size() > seeks_before && player.state() == audio::Player::State::playing;
     }));
     CHECK(playback.playing());
     CHECK(playback.level() == "lossless");
     CHECK(playback.song_time() >= 7.5);
+    CHECK(playback.recent_version() == recent_ver_before);
+    CHECK(std::ranges::all_of(observed_positions, [](double pos) {
+        return pos >= 7.0;
+    }));
     CHECK(netease_reqs.back() == Quality::lossless);
+    CHECK(store.track_quality(online) == Quality::lossless);
+    playback.on_publish = {};
+
+    // Downgrade to the same tier already playing skips audio reload, caps higher tiers, and notifies why it capped;
+    // signing in later clears stale available_qualities_ so higher tiers can be selected again.
+    rig.env.notices.clear();
+    const size_t seeks_before_cap = seeked_positions.size();
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "lossless"};
+    set_quality(Quality::master);
+    CHECK(netease_reqs.back() == Quality::master);
+    CHECK(player.state() == audio::Player::State::playing);
+    CHECK(seeked_positions.size() == seeks_before_cap);
+    CHECK(playback.level() == "lossless");
+    CHECK((playback.available_qualities() & quality_bit(Quality::lossless)) != 0);
+    CHECK((playback.available_qualities() & quality_bit(Quality::hires)) == 0);
+    CHECK((playback.available_qualities() & quality_bit(Quality::master)) == 0);
+    REQUIRE_FALSE(rig.env.notices.empty());
+    CHECK(rig.env.notices.back().text.contains(quality_name("lossless")));
+
+    rig.service.signed_in = true;
+    spawn(library.load(Source::netease));
+    CHECK(playback.available_qualities() == 0);
+
+    // Per-song isolation: lowering song A to standard leaves untouched song B at highest available (master),
+    // and jumping back to song A restores its saved standard tier.
+    const Track song_b{.id = "q-other", .title = "Other", .artist = "Artist", .duration = 21};
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "standard"};
+    seeks_before = seeked_positions.size();
+    set_quality(Quality::standard);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before && player.state() == audio::Player::State::playing;
+    }));
+    CHECK(store.track_quality(online) == Quality::standard);
+
+    netease_reqs.clear();
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "master"};
+    playback.play({online, song_b}, 1);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::playing;
+    }));
+    CHECK(netease_reqs.back() == Quality::master);
+    CHECK(playback.level() == "master");
+
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "standard"};
+    playback.jump(0);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::playing && playback.level() == "standard";
+    }));
+    CHECK(netease_reqs.back() == Quality::standard);
 
     // Switching quality while paused keeps the track paused at the same position.
+    seeks_before = seeked_positions.size();
+    playback.seek(8.0);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before;
+    }));
     playback.toggle();
     REQUIRE(wait_until([&] {
         return player.state() == audio::Player::State::paused;
@@ -3551,7 +3654,7 @@ TEST_CASE("Playback reloads active non-local tracks at live position on quality 
     CHECK(playback.position() == doctest::Approx(5.0).epsilon(0.5));
     CHECK(playback.song_time() == doctest::Approx(15.0).epsilon(0.5));
 
-    // Rapid double mid-fetch quality switch on a trial clip preserves pending_trial_start_ and file position.
+    // Rapid double quality switch on a trial clip supersedes the in-flight reload and preserves clip position.
     delay_netease = true;
     next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "exhigh", .trial_start = 10.0, .trial = true};
     seeks_before = seeked_positions.size();

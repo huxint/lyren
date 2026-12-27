@@ -424,7 +424,7 @@ namespace lyren {
         // size every frame. A line that does not fit fades out softly inside its clipped bounds so nothing ever
         // collides with the heart button or adjacent columns.
         const bool settled = np == 0 || (np == 1 && (under == 0 || under == 1));
-        auto line = [&](float x, float y, std::string_view s, float size, float raster, ui::Color color, float w, uint8_t features = 0) {
+        auto line = [&](float x, float y, std::string_view s, float size, float raster, ui::Color color, float w, uint8_t features = 0, bool overflow_tip = true) {
             if (w <= 0) {
                 return 0.f;
             }
@@ -437,7 +437,7 @@ namespace lyren {
             const float width = shaped.width * raster;
             const float asc = p.ascent(size), desc = p.descent(size);
             const Rect line_box{x - 1, y - asc - 2, w + 1, asc + desc + 4};
-            if (settled && width > limit && change >= 1 && ui.hovering(line_box)) {
+            if (overflow_tip && settled && width > limit && change >= 1 && ui.hovering(line_box)) {
                 ui.tooltip(ui.id(s), line_box, s);
             }
             p.push_clip(line_box);
@@ -474,14 +474,22 @@ namespace lyren {
             }
             if (detail > 0 && live && has_audio_info && extras > 0.01f) {
                 Fade more(p, detail * extras);
+                const bool interactive = settled && np >= 1 && (!fullscreen_ || chrome_ > 0.01f);
+                const bool switchable = shell_.can_switch_quality(&song) && !playback_.level().empty();
                 auto &format = audio_label_;
-                format = quality_name(playback_.level());
+                format.clear();
                 auto append = [&](std::string_view part) {
+                    if (part.empty()) {
+                        return;
+                    }
                     if (!format.empty()) {
                         format += ", ";
                     }
                     format += part;
                 };
+                if (!switchable) {
+                    append(quality_name(playback_.level()));
+                }
                 const std::string_view codec_sv = !player.codec().empty() ? player.codec() : std::string_view(stream_spec.format);
                 const uint32_t rate_hz = player.format().rate > 0 ? player.format().rate : static_cast<uint32_t>(std::max(0, stream_spec.sample_rate));
                 const int kbps = player.bitrate_kbps() > 0 ? player.bitrate_kbps() : stream_spec.bitrate;
@@ -500,31 +508,67 @@ namespace lyren {
                 }
                 const float format_y = y + cap.gap + std::lerp(beside_fgap, 24.f * k, under);
                 const float fs = std::lerp(beside_fmt_sz, t.fs(type::caption) * k, under);
-                const float est_w = std::min(p.measure(format, {.size = fs}), cap.w);
-                float fhot = 0;
-                if (settled && np >= 1 && est_w > 0 && (!fullscreen_ || chrome_ > 0.01f)) {
-                    const ui::Id fid = ui.id("stage-audio-info");
-                    const Rect fr{x, std::round(format_y - p.ascent(fs) - 2), est_w, std::round(fs + 6)};
-                    const auto fit = ui.interact(fid, fr);
-                    fhot = ui.anim(fid, fit.hovered ? 1.f : 0.f, ui::pace::quick);
-                    if (fit.hovered) {
-                        ui.cursor = wl::Cursor::pointer;
-                        if (!fit.held) {
-                            ui.tooltip(fid, fr, lyren::tr("Audio info"));
+                float cur_x = x, rem_w = cap.w;
+                auto caption_link = [&](ui::Id id, std::string_view text, std::string_view tip, bool chevron, auto on_click, auto on_rclick) {
+                    if (text.empty() || rem_w <= 0) {
+                        return;
+                    }
+                    const float chev = chevron ? std::max(9.f, std::round(fs * 0.85f)) : 0.f;
+                    const float extra = chevron ? 2.f + chev : 0.f;
+                    const float text_lim = std::max(0.f, rem_w - extra);
+                    float hot = 0.f;
+                    if (interactive) {
+                        const float hit_w = std::min(p.measure(text, {.size = fs}), text_lim) + (text_lim > 0 ? extra : 0.f);
+                        if (hit_w > 0) {
+                            const Rect hit{cur_x, std::round(format_y - p.ascent(fs) - 2), hit_w, std::round(fs + 6)};
+                            const auto it = ui.interact(id, hit);
+                            hot = ui.anim(id, it.hovered ? 1.f : 0.f, ui::pace::quick);
+                            if (it.hovered) {
+                                ui.cursor = wl::Cursor::pointer;
+                                if (!it.held) {
+                                    ui.tooltip(id, hit, tip);
+                                }
+                            }
+                            if (it.clicked) {
+                                on_click(hit);
+                            }
+                            if (it.right_clicked) {
+                                on_rclick(hit, it.px, it.py);
+                            }
                         }
                     }
-                    if (fit.clicked) {
+                    const ui::Color ink = t.faint().mix(t.text.with_alpha(0.86f), hot);
+                    const float drawn = line(cur_x, format_y, text, fs, t.fs(type::caption), ink, text_lim, 0, false);
+                    const float total = drawn + (text_lim > 0 ? extra : 0.f);
+                    if (chevron && text_lim > 0) {
+                        p.icon("chevron-down", {cur_x + drawn + 2.f, std::round(cap_center_y(format_y, fs) - chev * 0.5f), chev, chev}, ink);
+                    }
+                    if (hot > 0.01f && total > 0) {
+                        p.rect({cur_x, std::round(format_y + 3), total, 1}, ink.with_alpha(0.6f * hot));
+                    }
+                    cur_x += total + 12.f;
+                    rem_w = std::max(0.f, cap.w - (cur_x - x));
+                };
+                if (switchable) {
+                    caption_link(
+                        ui.id("stage-audio-quality"), quality_name(playback_.level()), lyren::tr("Audio quality"), true,
+                        [&](Rect r) {
+                            shell_.open_quality_menu(ui, r.x, r.bottom() + 6.f);
+                        },
+                        [&](Rect r, float, float) {
+                            shell_.open_quality_menu(ui, r.x, r.bottom() + 6.f);
+                        });
+                }
+                caption_link(
+                    ui.id("stage-audio-info"), format, lyren::tr("Audio info"), false,
+                    [&](Rect) {
                         show_audio_info(ui);
-                    }
-                    if (fit.right_clicked && song.source != Source::local) {
-                        shell_.bar.open_quality_menu(ui, fit.px, fit.py);
-                    }
-                }
-                const ui::Color ink = t.faint().mix(t.text.with_alpha(0.86f), fhot);
-                const float fw = line(x, format_y, format, fs, t.fs(type::caption), ink, cap.w);
-                if (fhot > 0.01f && fw > 0) {
-                    p.rect({x, std::round(format_y + 3), fw, 1}, ink.with_alpha(0.6f * fhot));
-                }
+                    },
+                    [&](Rect, float px, float py) {
+                        if (shell_.can_switch_quality(&song)) {
+                            shell_.open_quality_menu(ui, px, py);
+                        }
+                    });
             }
             if (extras <= 0.01f) {
                 return;
@@ -1530,8 +1574,8 @@ namespace lyren {
             const auto &player = playback_.player();
             const auto &spec = playback_.stream_spec();
             const auto fmt = player.format();
-            const bool can_switch_quality = track != nullptr && track->source != Source::local;
-            std::string quality = playback_.level().empty() ? (can_switch_quality ? std::string(shell_.bar.quality_label()) : "—") : std::string(quality_name(playback_.level()));
+            const bool can_switch_quality = shell_.can_switch_quality(track) && !playback_.level().empty();
+            std::string quality = playback_.level().empty() ? "—" : std::string(quality_name(playback_.level()));
             if (playback_.trial()) {
                 quality += std::format(" ({})", lyren::tr("Preview"));
             }
@@ -1658,7 +1702,7 @@ namespace lyren {
                     u.label({box.x + 8.f, box.y, std::max(0.f, box.w - 28.f), box.h}, rows[i].second, val_st, Align::right);
                     p.icon("chevron-down", {box.right() - 18.f, box.y + (box.h - 12.f) / 2.f, 12.f, 12.f}, t.text_dim.mix(t.text, hot));
                     if (it.clicked) {
-                        shell_.bar.open_quality_menu(u, btn.x, btn.bottom() + 6.f);
+                        shell_.open_quality_menu(u, btn.x, btn.bottom() + 6.f);
                     }
                 } else {
                     u.label({r.x + kw + 8, y, std::max(0.f, r.w - kw - 8), row_h}, rows[i].second, rows[i].second == "—" ? empty_st : val_st, Align::right);

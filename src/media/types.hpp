@@ -427,6 +427,7 @@ namespace lyren {
         float gain = 0;                               // finite loudness correction, dB
         float peak = 0;                               // nonnegative finite sample peak, 0 when unknown
         std::optional<crypto::Aes128Key> decrypt_key; // CENC AES-128-CTR; absent for clear media
+        uint8_t available_qualities = 0;              // bitmask of Quality tiers known available for this track; 0 = unknown
         bool trial = false;                           // only a preview clip is playable
     };
 

@@ -19,7 +19,7 @@ TEST_CASE("embedded default config parses to the built-in defaults") {
     CHECK(c->interface.check_updates == d.interface.check_updates);
     CHECK(c->shortcuts == d.shortcuts);
     CHECK(c->render.max_fps == d.render.max_fps);
-    CHECK(c->playback.quality == d.playback.quality);
+    CHECK(c->playback.trial == d.playback.trial);
     CHECK(c->playback.lyric_fallback == d.playback.lyric_fallback);
     CHECK(c->playback.output_device == d.playback.output_device);
     CHECK(c->playback.exclusive == d.playback.exclusive);
@@ -63,11 +63,10 @@ TEST_CASE("theme colours") {
 }
 
 TEST_CASE("settings are written into the config text in place") {
-    const std::string text = "# top\n[playback]\n# quality\nquality = \"lossless\"\ntrial = \"skip\"\n\n[theme]\nfont_size = 14\n";
-    CHECK(set_config_value(text, "playback", "quality", "\"exhigh\"") == "# top\n[playback]\n# quality\nquality = \"exhigh\"\ntrial = \"skip\"\n\n[theme]\nfont_size = 14\n");
+    const std::string text = "# top\n[playback]\n# trial\ntrial = \"skip\"\ncrossfade = 0\n\n[theme]\nfont_size = 14\n";
+    CHECK(set_config_value(text, "playback", "trial", "\"play\"") == "# top\n[playback]\n# trial\ntrial = \"play\"\ncrossfade = 0\n\n[theme]\nfont_size = 14\n");
     // A missing key follows the last setting of its section, and a longer key is not mistaken for it.
-    CHECK(set_config_value(text, "playback", "normalize", "true") ==
-          "# top\n[playback]\n# quality\nquality = \"lossless\"\ntrial = \"skip\"\nnormalize = true\n\n[theme]\nfont_size = 14\n");
+    CHECK(set_config_value(text, "playback", "normalize", "true") == "# top\n[playback]\n# trial\ntrial = \"skip\"\ncrossfade = 0\nnormalize = true\n\n[theme]\nfont_size = 14\n");
     CHECK(set_config_value(text, "theme", "font", "\"x\"") == text + "font = \"x\"\n");
     CHECK(set_config_value(text, "desktop_lyrics", "font_size", "36") == text + "\n[desktop_lyrics]\nfont_size = 36\n");
     const auto repaired = parse_config(set_config_value("[theme]\nfont_size =   \n", "theme", "font_size", "16"));
@@ -75,7 +74,7 @@ TEST_CASE("settings are written into the config text in place") {
     CHECK(repaired->theme.font_size == 16);
 
     std::string d(default_config_text());
-    d = set_config_value(d, "playback", "quality", "\"exhigh\"");
+    d = set_config_value(d, "playback", "trial", "\"play\"");
     d = set_config_value(d, "playback", "normalize", "true");
     d = set_config_value(d, "playback", "output_device", "\"alsa_output.usb-dac\"");
     d = set_config_value(d, "playback", "exclusive", "true");
@@ -112,7 +111,7 @@ TEST_CASE("settings are written into the config text in place") {
     CHECK_FALSE(c->shortcuts.single_key);
     CHECK(c->shortcuts.mute == "Ctrl+Shift+M");
     CHECK(c->shortcuts.queue.empty());
-    CHECK(c->playback.quality == Quality::exhigh);
+    CHECK(c->playback.trial == TrialMode::play);
     CHECK(c->playback.normalize);
     CHECK(c->playback.output_device == "alsa_output.usb-dac");
     CHECK(c->playback.exclusive);

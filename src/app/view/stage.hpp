@@ -71,6 +71,8 @@ namespace lyren {
         float cover_px() const {
             return cover_px_;
         }
+        // Opens the detailed audio stream and output info modal for the current song.
+        void show_audio_info(ui::Ui &ui);
 
     private:
         struct Block {
@@ -102,7 +104,6 @@ namespace lyren {
         // centered: 0 lines start at the left, 1 they are centred. wrap_w: settled column width for lyric wrapping.
         void lyrics(ui::Ui &ui, ui::Rect r, float centered, float wrap_w, float stage_k);
         void update_chrome(ui::Ui &ui, ui::Rect strip, float up);
-        void show_audio_info(ui::Ui &ui);
         void show_lyric_card(ui::Ui &ui);
         void export_lyric_card(std::shared_ptr<LyricCard> card, bool copy, uint32_t serial);
 

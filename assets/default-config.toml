@@ -22,9 +22,6 @@ device = "integrated"
 max_fps = 0
 
 [playback]
-# standard | higher | exhigh | lossless | hires | master. Availability depends on your account.
-# The player shows the quality granted by the service.
-quality = "lossless"
 # skip: skip preview-only tracks; play: play the available preview
 trial = "skip"
 # Match track loudness using the gain reported by the service.

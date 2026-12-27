@@ -251,10 +251,11 @@ TEST_CASE("subsonic search, streaming quality, replay gain, and lyrics") {
     REQUIRE(artists->cards.size() == 1);
     CHECK(artists->cards.front().kind == CardKind::artist);
 
-    // Hi-Res FLAC requested at hires -> original stream, no transcode, ReplayGain populated
+    // Hi-Res FLAC requested at hires -> original stream, no transcode, ReplayGain populated, and only real tiers marked available (no fake lossless)
     auto hires = test::run(loop, provider.stream(t, Quality::hires));
     REQUIRE(hires);
     CHECK(hires->level == "hires");
+    CHECK(hires->available_qualities == (quality_bit(Quality::standard) | quality_bit(Quality::higher) | quality_bit(Quality::exhigh) | quality_bit(Quality::hires)));
     CHECK(hires->gain == doctest::Approx(-7.25f));
     CHECK(hires->peak == doctest::Approx(0.985f));
     CHECK_FALSE(hires->url.contains("maxBitRate="));
@@ -270,6 +271,7 @@ TEST_CASE("subsonic search, streaming quality, replay gain, and lyrics") {
     auto low = test::run(loop, provider.stream(Track{.id = "s2", .source = Source::subsonic, .instance = "studio"}, Quality::exhigh));
     REQUIRE(low);
     CHECK(low->level == "standard");
+    CHECK(low->available_qualities == quality_bit(Quality::standard));
     CHECK_FALSE(low->url.contains("maxBitRate="));
 
     // OpenSubsonic structured lyrics + translation merge with offset adjustment

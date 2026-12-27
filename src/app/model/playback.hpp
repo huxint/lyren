@@ -56,6 +56,10 @@ namespace lyren {
         void save(SavedStateView &to);
         void ensure_lyrics();
         void config_changed(const Config::Playback *previous);
+        // Preferred quality for a track from lyren.db, defaulting to highest available.
+        Quality track_quality(const Track &track) const;
+        // Persists and switches the active song's quality without interrupting playback while fetching.
+        void set_track_quality(Quality quality);
         // An account left: its radio and the listen being counted for it end.
         void forget(SourceKey source);
 
@@ -243,6 +247,10 @@ namespace lyren {
         std::string_view level() const {
             return stream_spec_.level;
         }
+        // Bitmask of Quality tiers available for the current track (0 before a stream loads).
+        uint8_t available_qualities() const {
+            return available_qualities_;
+        }
         // When automatic source fallback supplied the current stream, names the platform providing the audio.
         const std::optional<SourceKey> &fallback_source() const {
             return fallback_source_;
@@ -323,7 +331,7 @@ namespace lyren {
         void advance_shuffle();
         void stop_skip_run(std::string_view reason = {});
         void replace(std::vector<Track> list, int i, bool clear_failures = true);
-        void start(double at = 0, bool play = true, int direction = 1, bool song_position = false);
+        void start(double at = 0, bool play = true, int direction = 1, bool song_position = false, std::optional<Quality> quality_req = std::nullopt);
         void step(int delta, bool automatic);
         // Stops the output and forgets the stream; the song stays current.
         void halt(double resume_at = 0);
@@ -332,7 +340,7 @@ namespace lyren {
         Task<void> report_start(Track track);
         void seek_file(double at);
         int next_index();
-        Task<void> load_track(Track t);
+        Task<void> load_track(Track t, bool seamless = false, std::optional<Quality> requested = std::nullopt);
         Task<void> load_lyrics(Track t);
         void start_lyrics(Track t);
         void drop_lyrics();
@@ -346,6 +354,8 @@ namespace lyren {
         float crossfade_for(int next_i) const;
         float gain_for(float track_gain, float track_peak) const;
         std::shared_ptr<audio::Spool> open_stream_spool(const Track &t, const Stream &s, bool pin = true);
+        void update_available_qualities(Source source, const Stream &s, Quality requested, bool preserve_cap);
+        void notify_quality_feedback(Source eff_source, Quality requested, bool switched);
         void record_recent(const Track &track);
         void publish(); // the state the media controls show
         void touch();   // published and saved
@@ -394,6 +404,7 @@ namespace lyren {
         float track_gain_ = 0, track_peak_ = 0;        // loudness of the current stream
         bool trial_ = false;                           // the current stream is a preview clip
         StreamSpec stream_spec_;                       // the quality and audio format granted by the service
+        uint8_t available_qualities_ = 0;              // Quality bitmask known available for the active song
         std::optional<SourceKey> fallback_source_;     // set when audio is streamed from another platform via auto_fallback
         double clip_start_ = 0;                        // where a trial clip sits in the song the lyrics are timed for
         double highlight_from_ = 0, highlight_to_ = 0; // the stream's chorus window, s in song time

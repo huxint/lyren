@@ -240,6 +240,51 @@ namespace lyren {
         }
     }
 
+    bool Shell::can_switch_quality(const Track *track) const {
+        if (!track || track->source == Source::local || track->cloud) {
+            return false;
+        }
+        const Source src = playback.fallback_source() ? playback.fallback_source()->source : track->source;
+        return platform_qualities(src) != 0;
+    }
+
+    void Shell::set_quality(Quality quality) {
+        playback.set_track_quality(quality);
+    }
+
+    void Shell::open_quality_menu(ui::Ui &ui, float x, float y) {
+        const Track *track = playback.current();
+        if (!can_switch_quality(track)) {
+            return;
+        }
+        const Source src = playback.fallback_source() ? playback.fallback_source()->source : track->source;
+        const uint8_t mask = playback.available_qualities() ? playback.available_qualities() : platform_qualities(src);
+        const std::optional<Quality> granted = parse_quality_level(playback.level());
+        const Quality checked = clamp_quality(granted.value_or(playback.track_quality(*track)), mask);
+        std::vector<ui::MenuItem> menu;
+        menu.reserve(quality_tiers.size() + (ui.modal_open() ? 0 : 2));
+        for (const auto &tier : quality_tiers) {
+            if ((mask & quality_bit(tier.value)) == 0) {
+                continue;
+            }
+            menu.push_back({.label = std::format("{} ({})", lyren::tr(tier.name), tier.spec),
+                            .action =
+                                [this, q = tier.value] {
+                                    set_quality(q);
+                                },
+                            .checked = checked == tier.value});
+        }
+        if (!ui.modal_open()) {
+            if (!menu.empty()) {
+                menu.push_back({});
+            }
+            menu.push_back({.label = std::string(lyren::tr("Audio info")), .action = [this, &ui] {
+                                stage.show_audio_info(ui);
+                            }});
+        }
+        ui.open_menu(x, y, std::move(menu));
+    }
+
     bool Shell::open_uri(std::string_view input) {
         auto link = parse_share_url(input);
         if (!link) {

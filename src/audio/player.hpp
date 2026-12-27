@@ -52,12 +52,12 @@ namespace lyren::audio {
             float crossfade_seconds = 0.f; // > 0 blends track A's tail with track B's head
         };
 
-        void open(std::shared_ptr<Spool> spool, bool play = true, std::optional<crypto::Aes128Key> key = {});
-        void open_url(std::string url, bool play = true, std::optional<crypto::Aes128Key> key = {}) {
-            open(Spool::url(http_, std::move(url)), play, key);
+        void open(std::shared_ptr<Spool> spool, bool play = true, std::optional<crypto::Aes128Key> key = {}, double start_at = 0.0);
+        void open_url(std::string url, bool play = true, std::optional<crypto::Aes128Key> key = {}, double start_at = 0.0) {
+            open(Spool::url(http_, std::move(url)), play, key, start_at);
         }
-        void open_file(const std::string &path, bool play = true) {
-            open(Spool::file(path), play);
+        void open_file(const std::string &path, bool play = true, double start_at = 0.0) {
+            open(Spool::file(path), play, {}, start_at);
         }
         // Queues the upcoming track for zero-gap (or crossfaded) splicing when its decoded format matches the current track.
         void queue_next(NextTrack next);
@@ -144,6 +144,7 @@ namespace lyren::audio {
             std::shared_ptr<Spool> spool;
             uint64_t seq;
             std::optional<crypto::Aes128Key> key;
+            double start_at = 0.0;
         };
         struct CmdSeek {
             uint64_t gen;

@@ -95,6 +95,13 @@ namespace lyren {
             const SourceKey sk = event.source_key();
             if (event.kind == Library::Event::Kind::left) {
                 forget(sk);
+            } else if (event.kind == Library::Event::Kind::loaded) {
+                const Track *cur = current();
+                const bool matches = (cur && cur->source == sk.source && cur->instance == sk.instance) || (fallback_source_ && *fallback_source_ == sk);
+                if (matches && available_qualities_ != 0) {
+                    available_qualities_ = 0;
+                    env_.redraw();
+                }
             } else if (event.kind == Library::Event::Kind::radio_ready && radio(sk)) {
                 const auto &shelf = library.shelf(sk);
                 replace(shelf.radio, shelf.radio_pos, false);
@@ -214,30 +221,66 @@ namespace lyren {
         if (previous && pb.normalize != previous->normalize) {
             apply_gain();
         }
-        const bool quality_changed = previous && pb.quality != previous->quality;
-        if (quality_changed) {
-            if (prefetch_.quality != pb.quality) {
-                invalidate_gapless();
-                prefetch_ = {};
-            }
-            const Track *cur = current();
-            if (cur && cur->source != Source::local && active_index() >= 0) {
-                const bool was_playing = want_play_;
-                const double file_pos = position();
-                const double song_pos = pending_song_seek_ ? *pending_song_seek_ : (timeline().duration() > 0 ? timeline().to_song(file_pos) : clip_start_ + file_pos);
-                start(song_pos, was_playing, skip_direction_, true);
-                return;
-            }
-            if (!cur || cur->source != Source::local) {
-                stream_spec_ = {};
-            }
-        }
-        if (previous &&
-            (pb.speed != previous->speed || pb.crossfade != previous->crossfade || pb.normalize != previous->normalize || quality_changed || pb.trial != previous->trial)) {
+        if (previous && (pb.speed != previous->speed || pb.crossfade != previous->crossfade || pb.normalize != previous->normalize || pb.trial != previous->trial)) {
             invalidate_gapless();
             schedule_prefetch();
             publish();
         }
+    }
+
+    Quality Playback::track_quality(const Track &track) const {
+        if (env_.store) {
+            if (const auto q = env_.store->track_quality(track)) {
+                return *q;
+            }
+        }
+        return Quality::master;
+    }
+
+    void Playback::set_track_quality(Quality quality) {
+        const Track *cur = current();
+        const Source eff_source = fallback_source_ ? fallback_source_->source : (cur ? cur->source : Source::local);
+        if (!cur || cur->source == Source::local || cur->cloud || eff_source == Source::local) {
+            if (!cur) {
+                stream_spec_ = {};
+                available_qualities_ = 0;
+            }
+            return;
+        }
+        if (same_track_key(prefetch_.key, *cur) && prefetch_.quality != quality) {
+            invalidate_gapless();
+            prefetch_ = {};
+        }
+        if (active_index() < 0) {
+            if (env_.store) {
+                env_.store->set_track_quality(*cur, quality);
+            }
+            stream_task_ = {};
+            stream_spec_ = {};
+            available_qualities_ = 0;
+            publish();
+            env_.redraw();
+            return;
+        }
+        if (fetching_) {
+            const bool was_playing = want_play_;
+            const double file_pos = position();
+            const double song_pos = pending_song_seek_ ? *pending_song_seek_ : (timeline().duration() > 0 ? timeline().to_song(file_pos) : clip_start_ + file_pos);
+            start(song_pos, was_playing, skip_direction_, true, quality);
+            return;
+        }
+        const auto granted = parse_quality_level(stream_spec_.level);
+        if (!trial_ && granted && *granted == quality) {
+            if (env_.store) {
+                env_.store->set_track_quality(*cur, quality);
+            }
+            stream_task_ = {};
+            publish();
+            env_.redraw();
+            return;
+        }
+        stream_task_ = load_track(*cur, true, quality);
+        stream_task_.await_suspend({}).resume();
     }
 
     void Playback::set_speed(float speed) {
@@ -271,11 +314,16 @@ namespace lyren {
     void Playback::forget(SourceKey source) {
         const std::string sid = source.id();
         ++source_gen_[sid];
-        if (current() && current()->source == source.source && current()->instance == source.instance) {
+        const bool matches = (current() && current()->source == source.source && current()->instance == source.instance) || (fallback_source_ && *fallback_source_ == source);
+        if (matches) {
             ++queue_gen_;
+            stream_task_ = {};
+            available_qualities_ = 0;
             if (fetching_) {
                 halt();
                 touch();
+            } else {
+                env_.redraw();
             }
         }
         if (prefetch_.source == source) {
@@ -798,6 +846,7 @@ namespace lyren {
         resume_at_ = last_pos_ = resume_at;
         trial_ = false, clip_start_ = 0, highlight_from_ = highlight_to_ = 0;
         stream_spec_ = {};
+        available_qualities_ = 0;
         fallback_source_.reset();
         stop_player();
     }
@@ -1236,7 +1285,7 @@ namespace lyren {
         lyrics_task_.await_suspend({}).resume();
     }
 
-    void Playback::start(double at, bool play, int direction, bool song_position) {
+    void Playback::start(double at, bool play, int direction, bool song_position, std::optional<Quality> quality_req) {
         if (!current()) {
             return;
         }
@@ -1256,6 +1305,7 @@ namespace lyren {
         // The old stream's window no longer applies until the new one arrives.
         trial_ = false, clip_start_ = 0, highlight_from_ = highlight_to_ = 0;
         stream_spec_ = {};
+        available_qualities_ = 0;
         fallback_source_.reset();
         last_pos_ = at;
         resume_at_ = 0;
@@ -1273,7 +1323,7 @@ namespace lyren {
         if (dropped_lyrics && on_lyrics) {
             on_lyrics();
         }
-        stream_task_ = load_track(*current());
+        stream_task_ = load_track(*current(), false, quality_req);
         stream_task_.await_suspend({}).resume();
         touch();
     }
@@ -1290,50 +1340,68 @@ namespace lyren {
         return audio::Spool::url(env_.http, s.url, std::move(cache_key), std::move(on_cached));
     }
 
-    Task<void> Playback::load_track(Track t) {
+    Task<void> Playback::load_track(Track t, bool seamless, std::optional<Quality> requested) {
+        const uint64_t gen = play_gen_;
+        const std::string sid = source_id(t.source, t.instance);
+        const uint64_t sgen = source_gen_[sid];
+        const Quality quality = requested.value_or(track_quality(t));
+        auto stale = [&] {
+            return gen != play_gen_ || sgen != source_gen_[sid] || !current() || !same(*current(), t) || (seamless && active_index() < 0);
+        };
         std::shared_ptr<audio::Spool> spool;
         Stream s;
-        const Quality quality = env_.config.playback.quality;
-        const std::string sid = source_id(t.source, t.instance);
-        if (prefetch_.spool && same_track_key(prefetch_.key, t) && prefetch_.source_gen == source_gen_[sid] && prefetch_.signed_in == env_.signed_in(t.source, t.instance) &&
+        std::optional<SourceKey> fb_source;
+        Track stream_track = t;
+        bool pin_stream = true;
+        if (!seamless && prefetch_.spool && same_track_key(prefetch_.key, t) && prefetch_.source_gen == sgen && prefetch_.signed_in == env_.signed_in(t.source, t.instance) &&
             prefetch_.quality == quality && !(prefetch_.stream.trial && skip_trials())) {
             s = std::move(prefetch_.stream);
-            if (!prefetch_.spool->closed()) {
-                spool = std::move(prefetch_.spool);
-            } else {
-                spool = open_stream_spool(t, s);
-            }
+            spool = !prefetch_.spool->closed() ? std::move(prefetch_.spool) : open_stream_spool(t, s);
             prefetch_ = {};
         } else {
-            prefetch_ = {};
+            if (!seamless) {
+                prefetch_ = {};
+            }
             auto r = co_await env_.provider(t).stream(t, quality);
+            if (stale()) {
+                co_return;
+            }
             if (!r || (r->trial && skip_trials())) {
-                // Offline fallback: if this track is pinned and already cached on disk, play it directly.
-                if (pins_) {
+                if (!seamless && pins_) {
                     if (auto hash = pins_->cached_hash(t)) {
                         spool = audio::Spool::cached_file(*hash);
                     }
                 }
-                // Cross-platform fallback: match and play from another platform while preserving original track identity.
                 if (!spool && env_.config.playback.auto_fallback) {
                     auto fallback = co_await find_fallback_stream(env_, t, quality, skip_trials());
+                    if (stale()) {
+                        co_return;
+                    }
                     if (fallback) {
-                        fallback_source_ = SourceKey{fallback->track.source, fallback->track.instance};
+                        fb_source = SourceKey{fallback->track.source, fallback->track.instance};
                         s = std::move(fallback->stream);
-                        spool = open_stream_spool(fallback->track, s, false);
-                        const auto *entry = env_.providers.entry(fallback->track.source, fallback->track.instance);
-                        const std::string_view name = entry ? lyren::tr(entry->short_name) : lyren::tr(platform(fallback->track.source).short_name);
-                        env_.notify(lyren::trf("Playing from {}", name), "arrow-left-right");
+                        stream_track = std::move(fallback->track);
+                        pin_stream = false;
+                        if (!seamless) {
+                            spool = open_stream_spool(stream_track, s, false);
+                            const auto *entry = env_.providers.entry(fb_source->source, fb_source->instance);
+                            env_.notify(lyren::trf("Playing from {}", lyren::tr(entry ? entry->short_name : platform(fb_source->source).short_name)), "arrow-left-right");
+                        }
                     }
                 }
-                if (!spool) {
+                if (!spool && !fb_source) {
+                    const std::string_view err = r ? std::string_view{"Only a preview is available"} : std::string_view{r.error()};
+                    if (seamless) {
+                        env_.notify_keyed("quality", lyren::trf("Could not switch audio quality: {}", lyren::tr(err)), "triangle-alert", true);
+                        co_return env_.redraw();
+                    }
                     // Skipping can start another load synchronously. Retire this frame once it has returned.
                     env_.loop.defer([finished = std::move(stream_task_)] {});
                     fetching_ = false;
                     failed_.push_back(current_);
                     ++failures_;
                     if (failures_ >= max_failures || (!radio_ && failed_.size() == queue_.size())) {
-                        stop_skip_run(r ? std::string_view{"Only a preview is available"} : std::string_view{r.error()});
+                        stop_skip_run(err);
                     } else {
                         if (failures_ == 1) {
                             env_.notify(r ? lyren::trf("Skipped {}: preview only", t.title) : std::format("{}: {}", t.title, lyren::tr(r.error())), "circle-alert", !r);
@@ -1344,13 +1412,41 @@ namespace lyren {
                 }
             } else {
                 s = std::move(*r);
-                spool = open_stream_spool(t, s);
+                if (!seamless) {
+                    spool = open_stream_spool(t, s);
+                }
             }
         }
-        fetching_ = false;
+        const Source eff_source = fb_source ? fb_source->source : t.source;
+        const auto granted = parse_quality_level(s.level);
+        update_available_qualities(eff_source, s, quality, seamless && !trial_ && fb_source == fallback_source_);
+        if (requested && env_.store && !s.trial) {
+            env_.store->set_track_quality(t, granted.value_or(*requested));
+        }
+        if (seamless) {
+            const bool same_stream = s.trial == trial_ && s.trial_start == clip_start_ && fb_source == fallback_source_ &&
+                                     ((!s.level.empty() && s.level == stream_spec_.level) || (granted && granted == parse_quality_level(stream_spec_.level)));
+            if (same_stream) {
+                notify_quality_feedback(eff_source, *requested, false);
+                co_return env_.redraw();
+            }
+            const double file_pos = position();
+            pending_song_seek_ = timeline().duration() > 0 ? timeline().to_song(file_pos) : clip_start_ + file_pos;
+            pending_trial_start_ = trial_ ? std::optional{clip_start_} : std::nullopt;
+            spool = open_stream_spool(stream_track, s, pin_stream);
+            invalidate_gapless();
+            ++play_gen_;
+            retried_ = false;
+            if (trial_ && !s.trial) {
+                counted_ = false;
+            }
+        } else {
+            fetching_ = false;
+        }
         clip_start_ = s.trial_start;
         trial_ = s.trial;
         stream_spec_ = {.level = std::move(s.level), .format = std::move(s.format), .bitrate = s.bitrate, .sample_rate = s.sample_rate, .bit_depth = s.bit_depth};
+        fallback_source_ = std::move(fb_source);
         highlight_from_ = s.highlight_from, highlight_to_ = s.highlight_to;
         track_gain_ = s.gain, track_peak_ = s.peak;
         double at = last_pos_;
@@ -1359,21 +1455,27 @@ namespace lyren {
             if (s.trial && (!pending_trial_start_ || *pending_trial_start_ != s.trial_start)) {
                 at = 0;
             } else {
-                at = timeline().duration() > 0 ? timeline().to_file(target) : std::max(0.0, target - clip_start_);
+                const Timeline next_tl{static_cast<double>(t.duration), 0.0, clip_start_};
+                at = next_tl.duration() > 0 ? next_tl.to_file(target) : std::max(0.0, target - clip_start_);
             }
         }
         pending_song_seek_.reset();
         pending_trial_start_.reset();
         last_pos_ = at;
         apply_gain();
-        listen_started_ = local_listen_started_ = player_.played_seconds();
-        player_.open(std::move(spool), want_play_, s.decrypt_key);
-        if (at > 0) {
-            seek_file(at);
+        if (!seamless) {
+            listen_started_ = local_listen_started_ = player_.played_seconds();
         }
+        player_.open(std::move(spool), want_play_, s.decrypt_key, at);
         player_.set_title(t.title + " - " + t.artist);
-        if (lyrics_.empty() && same_track_key(lyrics_id_, t)) {
+        if (requested) {
+            notify_quality_feedback(eff_source, *requested, true);
+        }
+        if (!seamless && lyrics_.empty() && same_track_key(lyrics_id_, t)) {
             start_lyrics(t);
+        }
+        if (seamless) {
+            touch();
         }
         env_.redraw();
     }
@@ -1405,6 +1507,7 @@ namespace lyren {
         }
         set_current(next_i);
         ++play_gen_;
+        stream_task_ = {};
         retried_ = false;
         counted_ = true;
         failures_ = 0;
@@ -1414,9 +1517,12 @@ namespace lyren {
         pending_song_seek_.reset();
         pending_trial_start_.reset();
         Stream s = std::move(prefetch_.stream);
+        const Quality prefetched_q = prefetch_.quality;
         prefetch_ = {};
         clip_start_ = s.trial_start;
         trial_ = s.trial;
+        available_qualities_ = 0;
+        update_available_qualities(current() ? current()->source : Source::netease, s, prefetched_q, false);
         stream_spec_ = {.level = std::move(s.level), .format = std::move(s.format), .bitrate = s.bitrate, .sample_rate = s.sample_rate, .bit_depth = s.bit_depth};
         fallback_source_.reset();
         highlight_from_ = s.highlight_from;
@@ -1451,7 +1557,7 @@ namespace lyren {
         const std::string sid = source_id(t.source, t.instance);
         const uint64_t sgen = source_gen_[sid];
         const bool signed_in = env_.signed_in(t.source, t.instance);
-        const Quality quality = env_.config.playback.quality;
+        const Quality quality = track_quality(t);
         auto p = co_await env_.provider(t).stream(t, quality);
         if (gen != play_gen_ || sgen != source_gen_[sid] || signed_in != env_.signed_in(t.source, t.instance)) {
             co_return;
@@ -1494,7 +1600,7 @@ namespace lyren {
         env_.loop.cancel(prefetch_timer_);
         prefetch_timer_ = 0;
         const double duration = player_.duration();
-        if (player_.state() != State::playing || duration <= 0 || prefetch_.gen == play_gen_ || sleep_mode_ == SleepMode::after_track) {
+        if (player_.state() != State::playing || duration <= 0 || prefetch_.gen == play_gen_ || !stream_task_.done() || sleep_mode_ == SleepMode::after_track) {
             return;
         }
         const double lead = std::max(15.0, static_cast<double>(std::clamp(env_.config.playback.crossfade, 0, 12)) + 8.0);
@@ -1613,6 +1719,40 @@ namespace lyren {
             co_return;
         }
         publish(std::move(primary));
+    }
+
+    void Playback::update_available_qualities(Source source, const Stream &s, Quality requested, bool preserve_cap) {
+        const auto granted = parse_quality_level(s.level);
+        if (s.trial) {
+            available_qualities_ = granted ? quality_bit(*granted) : quality_bit(Quality::standard);
+            return;
+        }
+        uint8_t mask = s.available_qualities ? s.available_qualities : (preserve_cap && available_qualities_ ? available_qualities_ : platform_qualities(source));
+        if (preserve_cap && available_qualities_ && s.available_qualities) {
+            mask &= available_qualities_;
+        }
+        if (granted) {
+            mask |= quality_bit(*granted);
+            const Quality target = clamp_quality(requested, mask);
+            if (*granted < target) {
+                for (int q = static_cast<int>(*granted) + 1; q < static_cast<int>(quality_tiers.size()); ++q) {
+                    mask &= ~quality_bit(static_cast<Quality>(q));
+                }
+            }
+        }
+        available_qualities_ = mask;
+    }
+
+    void Playback::notify_quality_feedback(Source eff_source, Quality requested, bool switched) {
+        const auto granted = parse_quality_level(stream_spec_.level);
+        const bool downgraded = !trial_ && granted && *granted < clamp_quality(requested, platform_qualities(eff_source));
+        if (trial_) {
+            env_.notify_keyed("quality", std::string(lyren::tr("Only a preview is available")), "audio-lines");
+        } else if (downgraded) {
+            env_.notify_keyed("quality", lyren::trf("Only available up to {}", quality_name(stream_spec_.level)), "audio-lines");
+        } else if (switched && !stream_spec_.level.empty()) {
+            env_.notify_keyed("quality", lyren::trf("Audio quality: {}", quality_name(stream_spec_.level)), "audio-lines");
+        }
     }
 
     void Playback::record_recent(const Track &track) {

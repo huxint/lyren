@@ -132,6 +132,9 @@ namespace lyren {
         void set_settings(std::span<const SettingChange> changes) {
             set_settings_(changes);
         }
+        bool can_switch_quality(const Track *track) const;
+        void set_quality(Quality quality);
+        void open_quality_menu(ui::Ui &ui, float x, float y);
         void preview_fonts(std::optional<text::FontSpec> fonts) {
             if (preview_fonts_) {
                 preview_fonts_(std::move(fonts));

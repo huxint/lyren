@@ -1019,6 +1019,7 @@ TEST_CASE("KuGou stream rejects invalid privilege qualities, steps down denied t
     constexpr std::string_view hash_viper = "55555555555555555555555555555555";
     std::vector<std::string> requested_qualities;
     int verify_calls = 0, climax_calls = 0;
+    bool include_viper_clear = true;
 
     test::Server server([&](std::string_view req) {
         const auto line = req.substr(0, req.find("\r\n"));
@@ -1027,6 +1028,7 @@ TEST_CASE("KuGou stream rejects invalid privilege qualities, steps down denied t
             if (body.contains("ogg_192") || body.contains("ogg_320")) {
                 return test::ok(R"({"status":0,"error_code":20010,"message":"param error, invalid quality:ogg_192"})");
             }
+            const std::string vc = include_viper_clear ? std::format(R"(,{{"quality":"viper_clear","level":0,"privilege":10,"status":0,"hash":"{}"}})", hash_viper) : "";
             return test::ok(std::format(R"({{"status":1,"error_code":0,"data":[{{"album_id":"964332","album_audio_id":"32042828",
                 "trans_param":{{"hash_offset":{{"start_ms":0,"end_ms":60000}}}},
                 "relate_goods":[
@@ -1034,10 +1036,9 @@ TEST_CASE("KuGou stream rejects invalid privilege qualities, steps down denied t
                     {{"quality":"320","level":4,"privilege":10,"status":0,"hash":"{}"}},
                     {{"quality":"flac","level":5,"privilege":10,"status":0,"hash":"{}"}},
                     {{"quality":"high","level":6,"privilege":10,"status":0,"hash":"{}"}},
-                    {{"quality":"viper_tape","level":0,"privilege":10,"status":0,"hash":"{}"}},
-                    {{"quality":"viper_clear","level":0,"privilege":10,"status":0,"hash":"{}"}}
+                    {{"quality":"viper_tape","level":0,"privilege":10,"status":0,"hash":"{}"}}{}
                 ]}}]}})",
-                                        hash_128, hash_320, hash_flac, hash_high, hash_320, hash_viper));
+                                        hash_128, hash_320, hash_flac, hash_high, hash_320, vc));
         }
         if (req.starts_with("GET /v1/user_verify?")) {
             ++verify_calls;
@@ -1085,6 +1086,14 @@ TEST_CASE("KuGou stream rejects invalid privilege qualities, steps down denied t
     CHECK(requested_qualities == std::vector<std::string>{"viper_clear", "high"});
     CHECK(verify_calls == 1);
     CHECK(climax_calls == 1);
+
+    // Without viper_clear, viper_tape aliasing the 320 hash must not mark Master available.
+    include_viper_clear = false;
+    auto no_master = test::run(loop, provider.stream({.id = std::string(hash_128), .source = Source::kugou}, Quality::standard));
+    REQUIRE_MESSAGE(no_master.has_value(), (no_master ? std::string{} : no_master.error()));
+    CHECK((no_master->available_qualities & quality_bit(Quality::master)) == 0);
+    CHECK((no_master->available_qualities & quality_bit(Quality::hires)) != 0);
+    include_viper_clear = true;
 
     // Anonymous playback picks the playable free 128 tier directly instead of trying VIP flac and falling back to preview.
     requested_qualities.clear();
