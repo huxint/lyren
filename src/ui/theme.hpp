@@ -9,7 +9,11 @@
 #include <string_view>
 #include <vector>
 
-#include "sys/config.hpp"
+#include "text/style.hpp"
+
+namespace lyren {
+    struct Config;
+}
 
 namespace lyren::ui {
 
@@ -72,7 +76,7 @@ namespace lyren::ui {
                        return s.dark == dark;
                    });
         }
-        const ColorScheme &selected(const Config::Theme &config, bool dark) const;
+        const ColorScheme &selected(std::string_view id, bool dark) const;
     };
     // Loads valid ~/.config/lyren/themes/*.toml color schemes; invalid files are logged and skipped.
     std::vector<ColorScheme> load_custom_schemes(const std::filesystem::path &dir);

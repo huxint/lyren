@@ -7,42 +7,10 @@
 namespace lyren::audio {
 
     namespace {
-        constexpr std::array<EqPreset, 9> presets{{
-            {"flat", "Flat", {}},
-            {"bass", "Bass boost", {5.f, 4.f, 3.f, 1.5f, 0.f, 0.f, 0.f, 0.f, 0.5f, 1.f}},
-            {"vocal", "Vocal", {-2.f, -1.5f, -0.5f, 1.f, 2.5f, 3.5f, 3.f, 1.5f, 0.f, -1.f}},
-            {"bright", "Treble boost", {0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 2.f, 3.f, 4.f, 4.5f}},
-            {"electronic", "Electronic", {4.f, 3.5f, 1.5f, 0.f, -1.5f, 1.f, 0.5f, 1.5f, 3.5f, 4.f}},
-            {"rock", "Rock", {3.5f, 2.5f, 1.f, -1.f, -1.5f, 0.5f, 2.f, 3.f, 3.5f, 3.f}},
-            {"classical", "Classical", {2.f, 1.5f, 0.5f, 0.f, 0.f, 0.f, -0.5f, 1.f, 2.f, 2.5f}},
-            {"acoustic", "Acoustic", {2.f, 1.5f, 1.f, 0.5f, 1.5f, 1.5f, 2.f, 2.f, 1.5f, 1.f}},
-            {"late_night", "Late night", {-3.f, -2.f, 0.f, 1.5f, 2.f, 2.f, 1.f, 0.f, -1.5f, -2.5f}},
-        }};
-
         float clamp_db(float v) {
             return std::isfinite(v) ? std::clamp(v, eq_min_db, eq_max_db) : 0.f;
         }
     } // namespace
-
-    std::span<const EqPreset> eq_presets() {
-        return presets;
-    }
-
-    const EqPreset *find_eq_preset(std::string_view id) {
-        const auto it = std::ranges::find(presets, id, &EqPreset::id);
-        return it == presets.end() ? nullptr : &*it;
-    }
-
-    const EqPreset *match_eq_preset(std::span<const float, eq_band_count> bands) {
-        for (const auto &preset : presets) {
-            if (std::ranges::equal(preset.bands, bands, [](float a, float b) {
-                    return std::abs(a - b) <= 0.05f;
-                })) {
-                return &preset;
-            }
-        }
-        return nullptr;
-    }
 
     void EqProcessor::prepare(uint32_t rate, uint32_t channels) {
         rate_ = rate;

@@ -10,7 +10,15 @@
 #include <inplace_vector>
 #include <numeric>
 
+#include "app/images.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/library.hpp"
+#include "app/model/local_playlists.hpp"
+#include "app/model/pins.hpp"
+#include "app/model/playback.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
+#include "app/view/feed.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
 #include "ui/reorder.hpp"

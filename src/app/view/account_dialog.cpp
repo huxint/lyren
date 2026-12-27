@@ -2,6 +2,9 @@
 
 #include <algorithm>
 
+#include "app/images.hpp"
+#include "app/model/accounts.hpp"
+#include "app/model/library.hpp"
 #include "app/view/draw.hpp"
 #include "core/i18n.hpp"
 #include "gfx/image.hpp"

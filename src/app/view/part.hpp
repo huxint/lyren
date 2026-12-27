@@ -6,21 +6,25 @@
 #include <string_view>
 
 #include "app/env.hpp"
-#include "app/images.hpp"
-#include "app/model/accounts.hpp"
-#include "app/model/browser.hpp"
-#include "app/model/comments.hpp"
-#include "app/model/library.hpp"
-#include "app/model/local_playlists.hpp"
-#include "app/model/pins.hpp"
-#include "app/model/playback.hpp"
-#include "app/model/social.hpp"
-#include "local/local.hpp"
 #include "ui/ui.hpp"
+
+namespace lyren::local {
+    class LocalProvider;
+}
 
 namespace lyren {
 
     class Shell;
+    class Images;
+    class Pins;
+    class Playback;
+    class Library;
+    struct LibraryShelf;
+    class Social;
+    class Comments;
+    class Browser;
+    class Accounts;
+    class LocalPlaylists;
 
     // What stands in for a page's content while it loads: the shape of what is coming, or a spinner.
     enum class Placeholder : uint8_t {
@@ -65,24 +69,16 @@ namespace lyren {
 
         explicit Part(Shell &shell);
 
-        Provider &provider() const {
-            return env_.provider(browser_.active(), browser_.active_key().instance);
-        }
+        Provider &provider() const;
         template <class T>
         Provider &provider(const T &of) const {
             return env_.provider(of);
         }
-        Library::Shelf &shelf() const {
-            return library_.shelf(browser_.active(), browser_.active_key().instance);
-        }
-        bool signed_in() const {
-            return env_.signed_in(browser_.active(), browser_.active_key().instance);
-        }
+        LibraryShelf &shelf() const;
+        bool signed_in() const;
         // The id of something the page on show scrolls: each visit to a page starts at its top, and going back finds
         // the page where it was left.
-        ui::Id scroll_id(ui::Ui &ui, std::string_view name) const {
-            return ui::sub_id(ui.id(name), browser_.route().serial);
-        }
+        ui::Id scroll_id(ui::Ui &ui, std::string_view name) const;
 
         // A cover, an avatar or a playlist's picture, fading in over its placeholder once it has loaded.
         void cover(ui::Ui &ui, ui::Rect r, std::string_view url, float radius, std::string_view placeholder = "music");

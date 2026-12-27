@@ -6,7 +6,15 @@
 #include <numbers>
 #include <utility>
 
+#include "app/images.hpp"
+#include "app/model/accounts.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/library.hpp"
+#include "app/model/playback.hpp"
+#include "app/view/account_dialog.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
+#include "app/view/pages.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
 
@@ -67,6 +75,22 @@ namespace lyren {
       accounts_(shell.accounts),
       local_playlists_(shell.local_playlists),
       local_(shell.local) {}
+
+    Provider &Part::provider() const {
+        return env_.provider(browser_.active(), browser_.active_key().instance);
+    }
+
+    LibraryShelf &Part::shelf() const {
+        return library_.shelf(browser_.active(), browser_.active_key().instance);
+    }
+
+    bool Part::signed_in() const {
+        return env_.signed_in(browser_.active(), browser_.active_key().instance);
+    }
+
+    ui::Id Part::scroll_id(ui::Ui &ui, std::string_view name) const {
+        return ui::sub_id(ui.id(name), browser_.route().serial);
+    }
 
     void Part::cover(ui::Ui &ui, Rect r, std::string_view url, float radius, std::string_view placeholder) {
         auto &p = ui.painter();

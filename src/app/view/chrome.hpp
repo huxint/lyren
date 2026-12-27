@@ -5,6 +5,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/model/browser.hpp"
 #include "app/view/part.hpp"
 
 namespace lyren {

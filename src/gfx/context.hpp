@@ -5,7 +5,9 @@
 #define VK_USE_PLATFORM_WAYLAND_KHR
 #include <vulkan/vulkan.h>
 
-#include "sys/config.hpp"
+namespace lyren {
+    enum class GpuChoice : uint8_t;
+}
 
 namespace lyren::gfx {
 

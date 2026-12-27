@@ -1,8 +1,11 @@
 #pragma once
+#include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <inplace_vector>
+#include <ranges>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -30,9 +33,37 @@ namespace lyren::audio {
         std::array<float, eq_band_count> bands;
     };
 
-    std::span<const EqPreset> eq_presets();
-    const EqPreset *find_eq_preset(std::string_view id);
-    const EqPreset *match_eq_preset(std::span<const float, eq_band_count> bands);
+    inline constexpr std::array<EqPreset, 9> eq_preset_table{{
+        {"flat", "Flat", {}},
+        {"bass", "Bass boost", {5.f, 4.f, 3.f, 1.5f, 0.f, 0.f, 0.f, 0.f, 0.5f, 1.f}},
+        {"vocal", "Vocal", {-2.f, -1.5f, -0.5f, 1.f, 2.5f, 3.5f, 3.f, 1.5f, 0.f, -1.f}},
+        {"bright", "Treble boost", {0.f, 0.f, 0.f, 0.f, 0.f, 1.f, 2.f, 3.f, 4.f, 4.5f}},
+        {"electronic", "Electronic", {4.f, 3.5f, 1.5f, 0.f, -1.5f, 1.f, 0.5f, 1.5f, 3.5f, 4.f}},
+        {"rock", "Rock", {3.5f, 2.5f, 1.f, -1.f, -1.5f, 0.5f, 2.f, 3.f, 3.5f, 3.f}},
+        {"classical", "Classical", {2.f, 1.5f, 0.5f, 0.f, 0.f, 0.f, -0.5f, 1.f, 2.f, 2.5f}},
+        {"acoustic", "Acoustic", {2.f, 1.5f, 1.f, 0.5f, 1.5f, 1.5f, 2.f, 2.f, 1.5f, 1.f}},
+        {"late_night", "Late night", {-3.f, -2.f, 0.f, 1.5f, 2.f, 2.f, 1.f, 0.f, -1.5f, -2.5f}},
+    }};
+
+    inline std::span<const EqPreset> eq_presets() {
+        return eq_preset_table;
+    }
+
+    inline const EqPreset *find_eq_preset(std::string_view id) {
+        const auto it = std::ranges::find(eq_preset_table, id, &EqPreset::id);
+        return it == eq_preset_table.end() ? nullptr : &*it;
+    }
+
+    inline const EqPreset *match_eq_preset(std::span<const float, eq_band_count> bands) {
+        for (const auto &preset : eq_preset_table) {
+            if (std::ranges::equal(preset.bands, bands, [](float a, float b) {
+                    return std::abs(a - b) <= 0.05f;
+                })) {
+                return &preset;
+            }
+        }
+        return nullptr;
+    }
 
     // Zero-dependency 10-band biquad graphic equalizer (low-shelf @ 31 Hz, constant-Q peaking @ 62 Hz..8 kHz,
     // high-shelf @ 16 kHz). Call prepare() off the realtime thread; configure() and process() are allocation-free.

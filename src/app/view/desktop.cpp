@@ -3,8 +3,11 @@
 #include <algorithm>
 #include <cmath>
 #include <numbers>
+#include "app/model/library.hpp"
+#include "app/model/playback.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/stage.hpp"
 #include "core/i18n.hpp"
 
 namespace lyren {

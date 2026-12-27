@@ -3,8 +3,12 @@
 #include <algorithm>
 #include <cmath>
 
+#include "app/model/playback.hpp"
+#include "app/view/comments_view.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/tracks.hpp"
 #include "core/i18n.hpp"
 #include "ui/reorder.hpp"
 

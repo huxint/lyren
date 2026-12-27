@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -65,7 +66,8 @@ namespace lyren {
         Accounts(const Accounts &) = delete;
         Accounts &operator=(const Accounts &) = delete;
 
-        // Wired by App to persist and dynamically register/unregister Subsonic servers.
+        // Wired by App to probe, persist, and dynamically register/unregister Subsonic servers.
+        std::move_only_function<std::unique_ptr<Provider>()> on_probe_subsonic;
         std::move_only_function<Result<std::string>(Config::SubsonicServer)> on_upsert_subsonic;
         std::move_only_function<void(std::string_view id)> on_remove_subsonic;
 

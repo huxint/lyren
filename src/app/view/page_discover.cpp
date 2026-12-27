@@ -6,9 +6,15 @@
 #include <inplace_vector>
 #include <ranges>
 
+#include "app/model/browser.hpp"
+#include "app/model/library.hpp"
+#include "app/model/playback.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/pages_internal.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/tracks.hpp"
 #include "core/i18n.hpp"
+#include "local/local.hpp"
 
 namespace lyren {
 

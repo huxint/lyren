@@ -16,10 +16,16 @@
 #include <vector>
 
 #include "app/images.hpp"
+#include "app/model/library.hpp"
 #include "app/store.hpp"
+#include "app/view/chrome.hpp"
+#include "app/view/desktop.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/stage.hpp"
+#include "audio/player.hpp"
 #include "core/i18n.hpp"
 #include "sys/bus.hpp"
+#include "sys/config.hpp"
 #include "service.hpp"
 #include "language_guard.hpp"
 #include "text/atlas.hpp"
@@ -395,5 +401,15 @@ namespace lyren::test {
         ui::Ui ui;
         ui::Ui desktop_ui;
     };
+
+    inline bool drew(std::span<const ui::Painter::Run> runs, std::string_view text) {
+        return std::ranges::any_of(runs, [&](const ui::Painter::Run &run) {
+            return !run.icon && run.text == text;
+        });
+    }
+
+    inline bool overlaps(ui::Rect a, ui::Rect b) {
+        return a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+    }
 
 } // namespace lyren::test

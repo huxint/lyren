@@ -7,8 +7,15 @@
 #include <inplace_vector>
 #include <ranges>
 
+#include "app/images.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/library.hpp"
+#include "app/model/pins.hpp"
+#include "app/model/playback.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/pages_internal.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/tracks.hpp"
 #include "audio/spool.hpp"
 #include "core/i18n.hpp"
 

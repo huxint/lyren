@@ -9,9 +9,20 @@
 #include <inplace_vector>
 #include <numbers>
 
+#include "app/images.hpp"
+#include "app/model/accounts.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/library.hpp"
+#include "app/model/playback.hpp"
+#include "app/model/updates.hpp"
+#include "app/view/account_dialog.hpp"
+#include "app/view/desktop.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
+#include "local/local.hpp"
+#include "sys/gnome_extension.hpp"
 
 namespace lyren {
 
@@ -1027,7 +1038,7 @@ namespace lyren {
             shell_.set_setting("theme", "mode", polarity == 0 ? "\"dark\"" : "\"light\"");
         }
 
-        const auto &active = shell_.theme_env.selected(theme_cfg, t.dark);
+        const auto &active = shell_.theme_env.selected(t.dark ? theme_cfg.dark_scheme : theme_cfg.light_scheme, t.dark);
         const ui::Color live_auto_accent = t.auto_accent ? t.accent : shell_.accent(ui.now, t.dark, moving, active.accent);
         {
             auto schemes = shell_.theme_env.schemes(t.dark);

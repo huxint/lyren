@@ -9,9 +9,37 @@
 #include <ranges>
 #include <sstream>
 
+#include "app/images.hpp"
+#include "app/model/accounts.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/comments.hpp"
+#include "app/model/library.hpp"
+#include "app/model/local_playlists.hpp"
+#include "app/model/pins.hpp"
+#include "app/model/playback.hpp"
+#include "app/model/social.hpp"
+#include "app/model/updates.hpp"
+#include "app/view/account_dialog.hpp"
+#include "app/view/chrome.hpp"
+#include "app/view/comments_view.hpp"
+#include "app/view/desktop.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
-#include "sys/paths.hpp"
+#include "app/view/feed.hpp"
+#include "app/view/pages.hpp"
+#include "app/view/player_bar.hpp"
+#include "app/view/profile.hpp"
+#include "app/view/settings.hpp"
+#include "app/view/side_panel.hpp"
+#include "app/view/stage.hpp"
+#include "app/view/tracks.hpp"
+#include "audio/player.hpp"
 #include "core/i18n.hpp"
+#include "local/local.hpp"
+#include "sys/bus.hpp"
+#include "sys/gnome_extension.hpp"
+#include "sys/paths.hpp"
+#include "sys/portal_shortcuts.hpp"
 #include "ui/shortcuts.hpp"
 
 namespace lyren {
@@ -45,6 +73,63 @@ namespace lyren {
         }
     } // namespace
 
+    struct Shell::Models {
+        Pins pins;
+        Playback playback;
+        Library library;
+        Social social;
+        Comments comments;
+        Browser browser;
+        Accounts accounts;
+        LocalPlaylists local_playlists;
+        Updates updates;
+
+        Models(Env &env, audio::Player &player, bool silent, SavedState &saved)
+        : pins(env, silent),
+          playback(env, player, silent, saved),
+          library(env),
+          social(env, library),
+          comments(env, library),
+          browser(env, library, social, saved.source, std::move(saved.source_instance)),
+          accounts(env, library, browser,
+                   [this] {
+                       playback.ensure_lyrics();
+                   }),
+          local_playlists(env),
+          updates(env, app_version(), std::move(saved.notified_version)) {}
+    };
+
+    struct Shell::Parts {
+        Chrome chrome;
+        Pages pages;
+        Tracks tracks;
+        Dialogs dialogs;
+        AccountDialog account;
+        SettingsPage settings;
+        ProfileView profile;
+        PostFeed feed;
+        SidePanel panel;
+        CommentsView comments_view;
+        PlayerBar bar;
+        Stage stage;
+        DesktopLyrics desktop;
+
+        Parts(Shell &shell, SavedState &saved)
+        : chrome(shell),
+          pages(shell),
+          tracks(shell),
+          dialogs(shell),
+          account(shell),
+          settings(shell),
+          profile(shell),
+          feed(shell),
+          panel(shell),
+          comments_view(shell),
+          bar(shell),
+          stage(shell, saved),
+          desktop(shell, saved) {}
+    };
+
     Shell::Shell(ShellDeps d, SavedState saved)
     : window(std::move(d.window)),
       env{.loop = d.loop,
@@ -59,32 +144,31 @@ namespace lyren {
               },
           .store = d.store},
       images(d.images),
-      pins(env, d.silent),
-      playback(env, d.player, d.silent, saved),
-      library(env),
-      social(env, library),
-      comments(env, library),
-      browser(env, library, social, saved.source, std::move(saved.source_instance)),
-      accounts(env, library, browser,
-               [this] {
-                   playback.ensure_lyrics();
-               }),
-      local_playlists(env),
-      updates(env, app_version(), std::move(saved.notified_version)),
+      models_(std::make_unique<Models>(env, d.player, d.silent, saved)),
+      pins(models_->pins),
+      playback(models_->playback),
+      library(models_->library),
+      social(models_->social),
+      comments(models_->comments),
+      browser(models_->browser),
+      accounts(models_->accounts),
+      local_playlists(models_->local_playlists),
+      updates(models_->updates),
       local(d.local),
-      chrome(*this),
-      pages(*this),
-      tracks(*this),
-      dialogs(*this),
-      account(*this),
-      settings(*this),
-      profile(*this),
-      feed(*this),
-      panel(*this),
-      comments_view(*this),
-      bar(*this),
-      stage(*this, saved),
-      desktop(*this, saved),
+      parts_(std::make_unique<Parts>(*this, saved)),
+      chrome(parts_->chrome),
+      pages(parts_->pages),
+      tracks(parts_->tracks),
+      dialogs(parts_->dialogs),
+      account(parts_->account),
+      settings(parts_->settings),
+      profile(parts_->profile),
+      feed(parts_->feed),
+      panel(parts_->panel),
+      comments_view(parts_->comments_view),
+      bar(parts_->bar),
+      stage(parts_->stage),
+      desktop(parts_->desktop),
       set_settings_(std::move(d.set_settings)),
       preview_fonts_(std::move(d.preview_fonts)),
       open_config_(std::move(d.open_config)),

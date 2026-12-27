@@ -118,16 +118,16 @@ git config core.hooksPath .githooks
 
 | 目录 | 构建目标 | 职责 |
 |---|---|---|
-| [src/core/](../src/core/) | `lyren_base` | 事件循环、C++26 协程调度、加密、编码转换、国际化与基础类型 |
-| [src/net/](../src/net/) | `lyren_base` | 基于 `libcurl` 的异步 HTTP 请求与渐进式下载 |
-| [src/audio/](../src/audio/) | `lyren_base` | 环形缓冲、6 种原生解码器、10 段 EQ、变调倍速与 PipeWire 输出 |
-| [src/media/](../src/media/) | `lyren_base` | 统一音乐数据模型、`Provider` 平台契约与多格式歌词解析 |
-| [src/ncm/](../src/ncm/) [src/qq/](../src/qq/) [src/qishui/](../src/qishui/) [src/kugou/](../src/kugou/) [src/bodian/](../src/bodian/) | `lyren_base` | 网易云、QQ、汽水、酷狗、波点五大音乐平台适配器 |
+| [src/core/](../src/core/) | `lyren_core` | 事件循环、C++26 协程调度、加密、编码转换、国际化与基础类型 |
+| [src/net/](../src/net/) | `lyren_media` | 基于 `libcurl` 的异步 HTTP 请求与渐进式下载 |
+| [src/audio/](../src/audio/) | `lyren_media` | 环形缓冲、6 种原生解码器、10 段 EQ、变调倍速与 PipeWire 输出 |
+| [src/media/](../src/media/) | `lyren_media` | 统一音乐数据模型、`Provider` 平台契约与多格式歌词解析 |
+| [src/ncm/](../src/ncm/) [src/qq/](../src/qq/) [src/qishui/](../src/qishui/) [src/kugou/](../src/kugou/) [src/bodian/](../src/bodian/) [src/subsonic/](../src/subsonic/) | `lyren_providers` | 网易云、QQ、汽水、酷狗、波点与 OpenSubsonic 平台适配器 |
 | [src/wl/](../src/wl/) | `lyren_ui` | Wayland 客户端窗口、指针 / 键盘 / 输入法与 `wlr-layer-shell` 表面 |
 | [src/gfx/](../src/gfx/) | `lyren_ui` | Vulkan 渲染上下文、自研着色器管线与多格式图像解码 |
 | [src/text/](../src/text/) | `lyren_ui` | Fontconfig 字体管理、HarfBuzz 整形、字形图集与 `nanosvg` 图标栅格化 |
 | [src/ui/](../src/ui/) | `lyren_ui` | 即时模式组件、明暗主题系统、动效曲线与快捷键管理 |
-| [src/sys/](../src/sys/) | `lyren_model` | TOML 配置、`systemd` 加密凭据、MPRIS、`lyren.Lyrics`、托盘 (`dbusmenu`) 与全局快捷键 |
+| [src/sys/](../src/sys/) | `lyren_core` / `lyren_model` | TOML 配置、`systemd` 加密凭据 (`lyren_core`) 与 MPRIS、`lyren.Lyrics`、托盘、全局快捷键 (`lyren_model`) |
 | [contrib/gnome-shell/](../contrib/gnome-shell/) | — | GNOME Shell 45 – 50 桌面歌词扩展 (消费 `lyren.Lyrics` 与 MPRIS) |
 | [src/local/](../src/local/) | `lyren_model` | 本地音乐库扫描、`TagLib` 标签提取与 `inotify` 目录监听 |
 | [src/app/](../src/app/) | `lyren_lib` | 应用装配、图片工作池缓存、脚本回放与状态持久化 |

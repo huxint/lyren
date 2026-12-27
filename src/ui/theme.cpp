@@ -10,6 +10,7 @@
 #include <glaze/toml.hpp>
 
 #include "core/log.hpp"
+#include "sys/config.hpp"
 
 namespace lyren::ui {
 
@@ -211,9 +212,9 @@ namespace lyren::ui {
         return it == accent_presets().end() ? nullptr : &*it;
     }
 
-    const ColorScheme &ThemeEnv::selected(const Config::Theme &config, bool dark) const {
+    const ColorScheme &ThemeEnv::selected(std::string_view id, bool dark) const {
         auto choices = schemes(dark);
-        const auto it = std::ranges::find(choices, dark ? config.dark_scheme : config.light_scheme, &ColorScheme::id);
+        const auto it = std::ranges::find(choices, id, &ColorScheme::id);
         return it == choices.end() ? choices.front() : *it;
     }
 
@@ -291,7 +292,7 @@ namespace lyren::ui {
         const auto &t = config.theme;
         Theme th;
         th.dark = t.mode == ThemeMode::system ? env.system_dark : t.mode == ThemeMode::dark;
-        const ColorScheme &scheme = env.selected(t, th.dark);
+        const ColorScheme &scheme = env.selected(th.dark ? t.dark_scheme : t.light_scheme, th.dark);
         th.bg = scheme.bg, th.surface = scheme.surface, th.elevated = scheme.elevated, th.border = scheme.border;
         th.text = scheme.text, th.text_dim = scheme.text_dim, th.danger = scheme.danger;
         apply_palette(th, t.colors, &errors);

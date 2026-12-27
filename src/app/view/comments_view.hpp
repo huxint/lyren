@@ -3,6 +3,7 @@
 #include <string_view>
 #include <vector>
 
+#include "app/model/comments.hpp"
 #include "app/view/part.hpp"
 
 namespace lyren {

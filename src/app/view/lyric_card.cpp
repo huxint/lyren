@@ -3,6 +3,8 @@
 #include <cmath>
 #include <utility>
 
+#include "app/images.hpp"
+#include "app/model/playback.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "sys/paths.hpp"

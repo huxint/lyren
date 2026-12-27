@@ -2,9 +2,9 @@ find_program(GLSLC glslc REQUIRED)
 set(SHADER_OUT ${CMAKE_BINARY_DIR}/shaders)
 file(MAKE_DIRECTORY ${SHADER_OUT})
 
-# Compiles GLSL to SPIR-V; sources of <target> pull the result in with #embed
+# Compiles GLSL to SPIR-V; consumer_src pulls the result in with #embed
 # "<name>.spv".
-function(add_shaders target)
+function(add_shaders target consumer_src)
   foreach(src ${ARGN})
     get_filename_component(name ${src} NAME)
     set(out ${SHADER_OUT}/${name}.spv)
@@ -19,5 +19,5 @@ function(add_shaders target)
   endforeach()
   add_custom_target(${target}_shaders DEPENDS ${outputs})
   add_dependencies(${target} ${target}_shaders)
-  target_compile_options(${target} PRIVATE --embed-dir=${SHADER_OUT})
+  set_source_files_properties(${consumer_src} PROPERTIES COMPILE_OPTIONS "--embed-dir=${SHADER_OUT}")
 endfunction()

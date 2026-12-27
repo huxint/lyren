@@ -8,7 +8,6 @@
 
 #include "media/lyrics.hpp"
 #include "sys/bus.hpp"
-#include "sys/config.hpp"
 
 namespace lyren {
 

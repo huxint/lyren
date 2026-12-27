@@ -5,8 +5,13 @@
 #include <cmath>
 #include <numbers>
 
+#include "app/model/playback.hpp"
+#include "app/view/desktop.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/side_panel.hpp"
+#include "app/view/stage.hpp"
 #include "core/i18n.hpp"
 
 namespace lyren {

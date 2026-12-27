@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "core/log.hpp"
+#include "sys/config.hpp"
 
 namespace lyren::gfx {
 

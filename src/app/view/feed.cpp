@@ -5,6 +5,11 @@
 #include <format>
 #include <inplace_vector>
 
+#include "app/images.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/playback.hpp"
+#include "app/model/social.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"

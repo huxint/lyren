@@ -7,8 +7,18 @@
 #include <inplace_vector>
 #include <optional>
 
+#include "app/images.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/library.hpp"
+#include "app/model/playback.hpp"
+#include "app/model/social.hpp"
+#include "app/view/account_dialog.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
+#include "app/view/feed.hpp"
+#include "app/view/pages.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/tracks.hpp"
 #include "core/i18n.hpp"
 
 namespace lyren {

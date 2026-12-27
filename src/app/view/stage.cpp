@@ -8,9 +8,20 @@
 #include <ranges>
 #include <utility>
 
+#include "app/images.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/comments.hpp"
+#include "app/model/library.hpp"
+#include "app/model/playback.hpp"
 #include "app/state.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
+#include "app/view/feed.hpp"
+#include "app/view/player_bar.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/side_panel.hpp"
+#include "app/view/tracks.hpp"
+#include "audio/player.hpp"
 #include "core/i18n.hpp"
 
 namespace lyren {

@@ -3,6 +3,7 @@
 #include <optional>
 #include <string>
 
+#include "app/model/social.hpp"
 #include "app/view/part.hpp"
 
 namespace lyren {

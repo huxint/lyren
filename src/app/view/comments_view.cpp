@@ -8,8 +8,16 @@
 #include <inplace_vector>
 #include <string_view>
 
+#include "app/images.hpp"
+#include "app/model/accounts.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/comments.hpp"
+#include "app/model/playback.hpp"
+#include "app/view/account_dialog.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/side_panel.hpp"
 #include "core/i18n.hpp"
 #include "core/utf8.hpp"
 

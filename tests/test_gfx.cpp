@@ -16,7 +16,9 @@
 
 #include "app/images.hpp"
 #include "app/view/shell.hpp"
+#include "audio/player.hpp"
 #include "sys/bus.hpp"
+#include "sys/config.hpp"
 #include "text/atlas.hpp"
 #include "ui/ui.hpp"
 #include "wl/clipboard.hpp"

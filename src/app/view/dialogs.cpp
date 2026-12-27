@@ -9,12 +9,17 @@
 #include <optional>
 #include <span>
 
+#include "app/images.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/library.hpp"
 #include "app/model/local_playlists.hpp"
 #include "app/model/matcher.hpp"
+#include "app/model/playback.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
 #include "gfx/image.hpp"
+#include "local/local.hpp"
 #include "sys/paths.hpp"
 
 namespace lyren {

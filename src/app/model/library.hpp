@@ -13,6 +13,71 @@
 
 namespace lyren {
 
+    // One writer per resource. Further clicks change the desired value while the current request finishes.
+    struct LibraryEdit {
+        bool value = false, confirmed = false, pending = false;
+        uint64_t revision = 0;
+        Track track;
+        Card card;
+    };
+
+    struct LibraryDislikeList : Fetch {
+        std::vector<Dislike> items;
+        StringHashSet pending; // being written
+    };
+
+    struct LibraryRecentPlays : Fetch {
+        std::vector<Track> tracks;
+        uint64_t version = 0;
+        std::vector<Track> pending_plays;
+        bool pending_settled = false;
+    };
+
+    // One platform's account and cached pages.
+    struct LibraryShelf {
+        std::optional<Account> account;
+        // gen disowns loads of the account's data, account_gen everything asked on behalf of the account that was
+        // signed in; preference_gen orders reads against the writes they may have missed.
+        uint64_t gen = 0, account_gen = 0, preference_gen = 0, playlist_gen = 0;
+        std::array<StringMap<LibraryEdit>, 5> preferences;
+        StringHashSet playlist_writes; // playlists being changed; "" while one is created
+        std::vector<Card> playlists, daily_lists;
+        double daily_since = -10;
+        Card liked; // the playlist behind the liked songs
+        StringHashSet liked_ids;
+        bool playlists_loaded = false;
+        std::string error; // why the account's data did not load
+
+        Listing recommended, toplists;
+        std::array<Listing, 2> releases; // songs, albums
+        std::array<int, 2> release_category{};
+        std::array<uint64_t, 2> release_gen{};
+        Categories categories;
+        bool categories_loading = false;
+        Category category;
+        bool square_newest = false;
+        Listing square;
+        uint64_t square_gen = 0;
+        double square_since = -10;
+        std::array<Listing, 2> collection; // albums, artists
+        uint64_t collection_gen = 0;
+        double collection_at = -1e9, collection_retry_at = -1e9;
+        std::array<std::shared_ptr<LibraryDislikeList>, 3> dislikes;
+        LibraryRecentPlays recent_plays;
+
+        std::vector<Track> radio;
+        int radio_mode = 0;
+        int radio_pos = 0;
+        uint64_t radio_gen = 0;
+        bool radio_loading = false;
+        bool radio_pending = false; // waiting for the next batch after reaching the end
+        std::string radio_error;
+        double radio_since = -10; // when the radio moved on
+
+        // Where the listener left this platform's tabbed pages.
+        int release_tab = 0, recent_tab = 0, collection_tab = 0, dislike_tab = 0;
+    };
+
     // What the listener keeps on each platform and what the platform offers them: the account, its playlists, likes,
     // follows and collections, and the pages the platform fills (recommendations, charts, the square, releases, radio).
     // Whatever the listener changes shows at once and is written behind; the service's answer settles it.
@@ -26,67 +91,10 @@ namespace lyren {
             playlist,
             user
         };
-        struct DislikeList : Fetch {
-            std::vector<Dislike> items;
-            StringHashSet pending; // being written
-        };
-        struct RecentPlays : Fetch {
-            std::vector<Track> tracks;
-            uint64_t version = 0;
-            std::vector<Track> pending_plays;
-            bool pending_settled = false;
-        };
-        // One writer per resource. Further clicks change the desired value while the current request finishes.
-        struct Edit {
-            bool value = false, confirmed = false, pending = false;
-            uint64_t revision = 0;
-            Track track;
-            Card card;
-        };
-        // One platform's account and cached pages.
-        struct Shelf {
-            std::optional<Account> account;
-            // gen disowns loads of the account's data, account_gen everything asked on behalf of the account that was
-            // signed in; preference_gen orders reads against the writes they may have missed.
-            uint64_t gen = 0, account_gen = 0, preference_gen = 0, playlist_gen = 0;
-            std::array<StringMap<Edit>, 5> preferences;
-            StringHashSet playlist_writes; // playlists being changed; "" while one is created
-            std::vector<Card> playlists, daily_lists;
-            double daily_since = -10;
-            Card liked; // the playlist behind the liked songs
-            StringHashSet liked_ids;
-            bool playlists_loaded = false;
-            std::string error; // why the account's data did not load
-
-            Listing recommended, toplists;
-            std::array<Listing, 2> releases; // songs, albums
-            std::array<int, 2> release_category{};
-            std::array<uint64_t, 2> release_gen{};
-            Categories categories;
-            bool categories_loading = false;
-            Category category;
-            bool square_newest = false;
-            Listing square;
-            uint64_t square_gen = 0;
-            double square_since = -10;
-            std::array<Listing, 2> collection; // albums, artists
-            uint64_t collection_gen = 0;
-            double collection_at = -1e9, collection_retry_at = -1e9;
-            std::array<std::shared_ptr<DislikeList>, 3> dislikes;
-            RecentPlays recent_plays;
-
-            std::vector<Track> radio;
-            int radio_mode = 0;
-            int radio_pos = 0;
-            uint64_t radio_gen = 0;
-            bool radio_loading = false;
-            bool radio_pending = false; // waiting for the next batch after reaching the end
-            std::string radio_error;
-            double radio_since = -10; // when the radio moved on
-
-            // Where the listener left this platform's tabbed pages.
-            int release_tab = 0, recent_tab = 0, collection_tab = 0, dislike_tab = 0;
-        };
+        using DislikeList = LibraryDislikeList;
+        using RecentPlays = LibraryRecentPlays;
+        using Edit = LibraryEdit;
+        using Shelf = LibraryShelf;
         // Told to the parts that keep copies of what changed.
         struct Event {
             enum class Kind : uint8_t {

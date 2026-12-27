@@ -12,9 +12,18 @@
 #include <fstream>
 #include <utility>
 
+#include "app/model/accounts.hpp"
+#include "app/model/browser.hpp"
+#include "app/model/library.hpp"
+#include "app/model/playback.hpp"
+#include "app/view/chrome.hpp"
+#include "app/view/desktop.hpp"
 #include "app/view/draw.hpp"
+#include "app/view/player_bar.hpp"
+#include "app/view/stage.hpp"
 #include "core/i18n.hpp"
 #include "core/log.hpp"
+#include "sys/config.hpp"
 #include "sys/paths.hpp"
 #include "text/icons.hpp"
 #include "wl/clipboard.hpp"
@@ -606,6 +615,9 @@ namespace lyren {
                 }
             }
             return {};
+        };
+        shell_.accounts.on_probe_subsonic = [this]() -> std::unique_ptr<Provider> {
+            return std::make_unique<subsonic::Subsonic>(loop_, http_, std::string{});
         };
         shell_.accounts.on_upsert_subsonic = [this](Config::SubsonicServer server) {
             return upsert_subsonic_server(std::move(server));

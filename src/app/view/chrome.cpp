@@ -10,8 +10,16 @@
 #include <optional>
 #include <ranges>
 
+#include "app/model/browser.hpp"
+#include "app/model/library.hpp"
+#include "app/model/local_playlists.hpp"
+#include "app/model/playback.hpp"
+#include "app/model/updates.hpp"
+#include "app/view/account_dialog.hpp"
+#include "app/view/dialogs.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
+#include "app/view/stage.hpp"
 #include "core/i18n.hpp"
 #include "ui/shortcuts.hpp"
 

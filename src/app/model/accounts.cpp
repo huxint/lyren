@@ -12,7 +12,6 @@
 #include "core/json.hpp"
 #include "core/log.hpp"
 #include "core/string_map.hpp"
-#include "subsonic/subsonic.hpp"
 
 namespace lyren {
 
@@ -557,12 +556,16 @@ namespace lyren {
         sign_in_.error.clear();
         const std::string settings = sign_in_.settings;
         const std::string display_name = std::string(trim(sign_in_.subsonic_name));
-        const std::string raw_url = sign_in_.subsonic_url;
         const std::string username = std::string(trim(sign_in_.subsonic_username));
 
         if (source.source == Source::subsonic && creating_subsonic) {
-            subsonic::Subsonic probe(env_.loop, env_.http, {});
-            auto result = co_await probe.import_session(settings);
+            if (!on_probe_subsonic || !on_upsert_subsonic) {
+                sign_in_.importing = false;
+                sign_in_.error = "Cannot add Subsonic server here";
+                co_return env_.redraw();
+            }
+            auto probe = on_probe_subsonic();
+            auto result = co_await probe->import_session(settings);
             if (gen != gen_) {
                 co_return;
             }
@@ -571,12 +574,7 @@ namespace lyren {
                 sign_in_.error = result.error();
                 co_return env_.redraw();
             }
-            if (!on_upsert_subsonic) {
-                sign_in_.importing = false;
-                sign_in_.error = "Cannot add Subsonic server here";
-                co_return env_.redraw();
-            }
-            const std::string norm_url = subsonic::normalize_base_url(raw_url);
+            const std::string norm_url = std::string(lyren::get(probe->session(), "url"));
             Config::SubsonicServer srv{.name = display_name.empty() ? url_host_name(norm_url) : display_name, .url = norm_url, .username = username};
             auto added = on_upsert_subsonic(std::move(srv));
             if (!added) {
@@ -586,7 +584,7 @@ namespace lyren {
             }
             source = {Source::subsonic, std::move(*added)};
             if (Provider *p = env_.providers.find(source.source, source.instance)) {
-                p->session() = std::move(probe.session_data);
+                p->session() = std::move(probe->session());
             }
             co_await arrived(std::move(source), gen);
             co_return;
@@ -602,7 +600,7 @@ namespace lyren {
             co_return env_.redraw();
         }
         if (source.source == Source::subsonic && on_upsert_subsonic) {
-            const std::string norm_url = subsonic::normalize_base_url(raw_url);
+            const std::string norm_url = std::string(lyren::get(env_.provider(source).session(), "url"));
             Config::SubsonicServer srv{.id = source.instance, .name = display_name.empty() ? url_host_name(norm_url) : display_name, .url = norm_url, .username = username};
             if (auto updated = on_upsert_subsonic(std::move(srv)); !updated) {
                 env_.notify(updated.error(), "triangle-alert", true);
@@ -619,8 +617,13 @@ namespace lyren {
         env_.redraw();
         SessionCheck result;
         if (source.source == Source::subsonic && creating_subsonic) {
-            subsonic::Subsonic probe(env_.loop, env_.http, {});
-            result = co_await probe.check_session(sign_in_.settings);
+            if (!on_probe_subsonic) {
+                sign_in_.checking = false;
+                sign_in_.error = "Cannot check Subsonic server here";
+                co_return env_.redraw();
+            }
+            auto probe = on_probe_subsonic();
+            result = co_await probe->check_session(sign_in_.settings);
         } else {
             result = co_await env_.provider(source).check_session(sign_in_.settings);
         }

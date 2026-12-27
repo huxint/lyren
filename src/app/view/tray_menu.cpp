@@ -6,6 +6,8 @@
 #include <array>
 #include <cmath>
 
+#include "app/model/playback.hpp"
+#include "app/view/desktop.hpp"
 #include "app/view/draw.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
