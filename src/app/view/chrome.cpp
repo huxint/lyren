@@ -397,8 +397,7 @@ namespace lyren {
         const auto &th = u.theme();
         Fade fade(pp, vis);
         box.y -= (1.f - vis) * 4.f;
-        pp.shadow({box.x, box.y + 6, box.w, box.h}, th.radius + 2, 24, th.shadow.with_alpha(th.shadow.a * 0.78f));
-        pp.rect(box, th.elevated, th.radius + 2, th.surface_edge(1.3f), 1);
+        pp.rect(box, th.elevated, th.radius + 2, th.border.with_alpha(0.9f), 1);
 
         u.push_clip(box);
         constexpr float kpad = 6.f, krow_h = 34.f, khead_h = 28.f, ksep_h = 9.f;
@@ -764,11 +763,13 @@ namespace lyren {
                 std::vector<ui::MenuItem> menu;
                 const Card c = *playlist;
                 if (is_local) {
-                    menu.push_back({"download", std::string(lyren::tr("Export")),
-                                    [this, &ui, x = it.px, y = it.py, c] {
-                                        shell_.dialogs.export_playlist_menu(ui, x, y, c.title, local_playlists_.tracks(c.id));
-                                    },
-                                    false, true});
+                    if (auto export_items = shell_.dialogs.export_playlist_items(ui, c.title, local_playlists_.tracks(c.id)); !export_items.empty()) {
+                        menu.push_back({.icon = "download", .label = std::string(lyren::tr("Export")), .children = std::move(export_items)});
+                    } else {
+                        menu.push_back({"download", std::string(lyren::tr("Export")), [&ui] {
+                                            ui.toast(std::string(lyren::tr("No songs here yet")), "download");
+                                        }});
+                    }
                     menu.push_back({"arrow-left-right", std::string(lyren::tr("Migrate to platform")), [this, &ui, c] {
                                         shell_.dialogs.migrate_playlist(ui, c.title, local_playlists_.tracks(c.id));
                                     }});

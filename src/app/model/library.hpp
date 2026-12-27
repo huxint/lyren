@@ -212,7 +212,7 @@ namespace lyren {
         Task<void> load_recent_plays(SourceKey source, bool force = false);
         void note_cloud_play(const Track &track, bool settled);
         void set_radio_mode(SourceKey source, int mode_index, bool auto_play = false);
-        Task<void> load_radio(SourceKey source);
+        Task<void> load_radio(SourceKey source, bool prefetch = true);
         // The radio moves on to its next song, fetching more as the end nears. False while waiting for the next batch.
         bool advance_radio(SourceKey source);
         // Fewer songs like this one on the radio.

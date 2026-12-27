@@ -25,6 +25,7 @@ namespace lyren {
         // Custom duration modal for the sleep timer.
         void sleep_timer(ui::Ui &ui);
         // Export menu (M3U8 / JSON / Plain text / Copy) for any playlist.
+        std::vector<ui::MenuItem> export_playlist_items(ui::Ui &ui, std::string name, std::vector<Track> tracks);
         void export_playlist_menu(ui::Ui &ui, float x, float y, std::string name, std::vector<Track> tracks);
         // Import M3U8, JSON, or plain text (file path or pasted text) into a local mixed playlist.
         void import_playlist(ui::Ui &ui, std::string initial_content = {}, std::string initial_name = {}, std::filesystem::path base_dir = {});

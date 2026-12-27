@@ -615,6 +615,10 @@ namespace lyren {
                 co_await load_list(std::move(list), Page::daily, card, quiet, false);
             }
         }
+        if (source == active_ && env_.providers.contains(source.source, source.instance) && env_.signed_in(source) && supports(Page::fm, source.source, source.instance) &&
+            lib.radio.empty() && !lib.radio_loading) {
+            co_await library_.load_radio(source, false);
+        }
         if (source == active_ && env_.providers.contains(source.source, source.instance) && supports(Page::releases, source.source, source.instance) &&
             !lib.releases[static_cast<size_t>(lib.release_tab)].loaded) {
             library_.load_releases(source, false);

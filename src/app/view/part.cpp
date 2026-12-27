@@ -456,6 +456,17 @@ namespace lyren {
         }
     }
 
+    std::vector<ui::MenuItem> Part::artist_menu_items(Source source, std::string_view instance, std::span<const ArtistRef> artists) {
+        std::vector<ui::MenuItem> pick;
+        pick.reserve(artists.size());
+        for (const auto &a : artists) {
+            pick.push_back({"mic-vocal", a.name, [this, source, inst = std::string(instance), a] {
+                                browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
+                            }});
+        }
+        return pick;
+    }
+
     void Part::open_artist_menu(ui::Ui &ui, float x, float y, Source source, std::string_view instance, std::span<const ArtistRef> artists) {
         if (artists.empty()) {
             return;
@@ -464,14 +475,7 @@ namespace lyren {
             browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = std::string(instance), .id = artists[0].id, .title = artists[0].name});
             return;
         }
-        std::vector<ui::MenuItem> pick;
-        pick.reserve(artists.size());
-        for (const auto &a : artists) {
-            pick.push_back({"mic-vocal", a.name, [this, source, inst = std::string(instance), a] {
-                                browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = a.id, .title = a.name});
-                            }});
-        }
-        ui.open_menu(x, y, std::move(pick));
+        ui.open_menu(x, y, artist_menu_items(source, instance, artists));
     }
 
 } // namespace lyren

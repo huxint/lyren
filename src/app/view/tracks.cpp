@@ -1176,13 +1176,12 @@ namespace lyren {
                     list.emplace_back(std::string(id), std::string(name));
                 }
             });
-            if (!list.empty()) {
-                const bool multi = list.size() > 1;
-                items.push_back({"mic-vocal", std::string(lyren::tr("View artist")),
-                                 [this, &ui, x, y, source = track.source, inst = track.instance, list = std::move(list)] {
-                                     open_artist_menu(ui, x, y, source, inst, list);
-                                 },
-                                 false, multi});
+            if (list.size() == 1) {
+                items.push_back({"mic-vocal", std::string(lyren::tr("View artist")), [this, source = track.source, inst = track.instance, artist = std::move(list[0])] {
+                                     browser_.open(Page::artist, {.kind = CardKind::artist, .source = source, .instance = inst, .id = artist.id, .title = artist.name});
+                                 }});
+            } else if (list.size() > 1) {
+                items.push_back({.icon = "mic-vocal", .label = std::string(lyren::tr("View artist")), .children = artist_menu_items(track.source, track.instance, list)});
             }
         }
         if (env_.providers.entries().size() > 1) {
@@ -1194,15 +1193,12 @@ namespace lyren {
             shell_.dialogs.song_info(ui, *song);
         });
         if (playback_.is_current(track)) {
-            if (shell_.can_switch_quality(&track)) {
+            if (auto qitems = shell_.quality_menu_items(ui); !qitems.empty()) {
                 const std::string_view cur_lvl = playback_.level();
                 std::string label = cur_lvl.empty() ? std::string(lyren::tr("Audio quality")) : std::format("{} ({})", lyren::tr("Audio quality"), quality_name(cur_lvl));
-                items.push_back({"headphones", std::move(label),
-                                 [this, &ui, x, y] {
-                                     shell_.open_quality_menu(ui, x, y);
-                                 },
-                                 false, true});
+                items.push_back({.icon = "headphones", .label = std::move(label), .children = std::move(qitems)});
             }
+            items.push_back({.icon = "disc-3", .label = std::format("{} ({:g}x)", lyren::tr("Playback speed"), playback_.speed()), .children = shell_.speed_menu_items()});
             add("captions", "Switch lyrics", [this, &ui, song] {
                 shell_.dialogs.lyric_candidates(ui, *song);
             });

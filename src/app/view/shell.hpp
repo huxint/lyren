@@ -134,7 +134,11 @@ namespace lyren {
         }
         bool can_switch_quality(const Track *track) const;
         void set_quality(Quality quality);
+        std::vector<ui::MenuItem> quality_menu_items(ui::Ui &ui);
         void open_quality_menu(ui::Ui &ui, float x, float y);
+        void set_speed(double speed);
+        std::vector<ui::MenuItem> speed_menu_items();
+        void open_speed_menu(ui::Ui &ui, float x, float y, bool align_right = false);
         void preview_fonts(std::optional<text::FontSpec> fonts) {
             if (preview_fonts_) {
                 preview_fonts_(std::move(fonts));

@@ -340,10 +340,16 @@ namespace lyren {
         const bool playing = is_hero_active(Page::daily) && playback_.playing();
         const bool loading = is_hero_loading(Page::daily);
 
-        // The calendar leaf morphs smoothly between compact and featured sizes.
-        const Rect cal_compact{card.x + bento_pad, card.y + 18.f, 46.f, 50.f};
-        const Rect cal_tall{card.x + 24.f, card.y + 22.f, 54.f, 58.f};
-        const Rect cal = mix(cal_compact, cal_tall, tall_k);
+        // Editorial typographic date mark: quiet accent month above crisp tabular day, aligned to the left rail in tall mode and centered over the play button when compact.
+        const Rect cal_compact{card.x + bento_pad, card.y + 18.f, 46.f, 46.f};
+        const float month_fs = std::min(t.fs(type::caption), 13.f);
+        const ui::TextStyle month_st{.size = month_fs, .color = t.accent, .features = text::medium};
+        const float month_asc = p.ascent(month_fs), month_h = std::ceil(month_asc + p.descent(month_fs));
+        const float day_compact_fs = std::min(t.fs(24.f), 28.f), day_tall_fs = std::min(t.fs(36.f), 42.f);
+        const float day_fs = std::lerp(day_compact_fs, day_tall_fs, tall_k);
+        const float date_y = std::round(std::lerp(card.y + 18.f, card.y + 22.f, tall_k));
+        const float date_gap = std::lerp(3.f, 4.f, tall_k);
+        const float cal_tall_bottom = card.y + 22.f + month_h + date_gap + std::round(day_tall_fs * 0.72f);
 
         // Right-side fanned album covers + peeking vinyl record scale smoothly down to narrow cards without popping.
         const float art_a = smooth01((card.w - 235.f) / 38.f);
@@ -387,24 +393,25 @@ namespace lyren {
             ui.pop_clip();
         }
 
-        // The month on a band of the accent, the day on the paper under it, each centred by eye on its own part.
-        const float cal_r = std::min(t.radius, 10.f), band_h = std::round(std::lerp(17.f, 20.f, tall_k));
-        const Rect band{cal.x, cal.y, cal.w, band_h}, paper{cal.x, cal.y + band_h, cal.w, cal.h - band_h};
-        p.rect(band, t.accent, {cal_r, cal_r, 0, 0});
-        p.rect(paper, t.dark ? t.surface.mix(t.text, 0.13f) : t.elevated, {0, 0, cal_r, cal_r});
-        auto stamp = [&](Rect in, std::string_view s, const ui::TextStyle &st) {
-            p.text(in.x + (in.w - p.measure(s, st)) * 0.5f, in.y + in.h * 0.5f + st.size * 0.36f, s, st);
-        };
-        stamp(band, month, {.size = std::min(t.fs(type::micro), 11.f), .color = t.on_accent(), .features = text::medium});
-        const float day_compact_fs = std::min(t.fs(20.f), 22.f), day_tall_fs = std::min(t.fs(24.f), 26.f);
-        const bool morphing = tall_k > 0.01f && tall_k < 0.99f;
-        if (morphing) {
-            p.set_zoom(std::lerp(day_compact_fs / day_tall_fs, 1.f, tall_k), paper.x + paper.w * 0.5f, paper.y + paper.h * 0.5f);
-        }
-        stamp(paper, day, {.size = morphing || tall_k >= 0.99f ? day_tall_fs : day_compact_fs, .color = t.text, .features = text::semibold});
-        p.set_zoom(1);
+        const float month_w = p.measure(month, month_st);
+        const float month_x = std::lerp(cal_compact.x + (cal_compact.w - month_w) * 0.5f, card.x + 24.f, tall_k);
+        p.text(month_x, date_y + month_asc, month, month_st);
 
-        // Two-phase L-curve glides the text stack around the calendar leaf without ever crossing through it.
+        const bool morphing = tall_k > 0.01f && tall_k < 0.99f;
+        const ui::TextStyle day_st{.size = morphing || tall_k >= 0.99f ? day_tall_fs : day_compact_fs, .color = t.text, .features = text::semibold | text::tabular_nums};
+        const float day_scale = morphing ? day_fs / day_tall_fs : 1.f;
+        const float day_w = p.measure(day, day_st) * day_scale;
+        const float day_x = std::lerp(cal_compact.x + (cal_compact.w - day_w) * 0.5f, card.x + 24.f, tall_k);
+        const float day_base = date_y + month_h + date_gap + std::round(day_fs * 0.72f);
+        if (morphing) {
+            p.set_zoom(day_scale, day_x, day_base);
+        }
+        p.text(day_x, day_base, day, day_st);
+        if (morphing) {
+            p.set_zoom(1);
+        }
+
+        // Two-phase L-curve glides the text stack around the date mark without ever crossing through it.
         const std::string_view preview = daily_artists_preview(daily);
         const bool has_count = daily && !daily->tracks.empty();
         const auto sub_count = has_count ? small_trf<64>("{} songs, updated daily", daily->tracks.size()) : SmallText<64>{};
@@ -417,7 +424,7 @@ namespace lyren {
         const float y_k = smooth01(tall_k / 0.55f);
         const float x_k = smooth01((tall_k - 0.35f) / 0.65f);
         const float tx = std::round(std::lerp(cal_compact.right() + 14.f, card.x + 24.f, x_k));
-        const float title_y = std::round(std::lerp(card.y + std::floor((card.h - stack_h) * 0.5f), cal_tall.bottom() + 16.f, y_k));
+        const float title_y = std::round(std::lerp(card.y + std::floor((card.h - stack_h) * 0.5f), cal_tall_bottom + 18.f, y_k));
         const float tw = std::max(64.f, art_left - tx);
         if (tall_k <= 0.01f || tall_k >= 0.99f) {
             ui.label({tx, title_y, tw, title_h}, title, t.style(tall_k >= 0.99f ? title_tall_fs : title_compact_fs, t.text, text::semibold));
@@ -501,9 +508,16 @@ namespace lyren {
 
             const Rect sleeve{sleeve_x, sleeve_y, sleeve_s, sleeve_s};
             const float srad = std::min(t.radius_s() + 2.f, 8.f);
-            const float live_art = ui.anim(ui.id("hero-fm-live-art"), on_air && fm_track && !fm_track->cover.empty() ? 1.f : 0.f, 300.f);
-            if (live_art < 0.99f) {
-                Fade f(p, 1.f - live_art);
+            const Images::Entry *img = nullptr;
+            float art_shown = 0.f;
+            if (fm_track && !fm_track->cover.empty()) {
+                img = &images_.get(fm_track->cover, static_cast<uint32_t>(Images::tier(sleeve.w * p.scale())));
+                if (img->ready) {
+                    art_shown = ui.progress(img->ready_at, 320, ease::standard);
+                }
+            }
+            if (art_shown < 0.99f) {
+                Fade f(p, 1.f - art_shown);
                 const ui::Color paper = t.dark ? t.surface.mix(t.text, 0.11f) : t.surface;
                 p.rect(sleeve, paper, srad, t.surface_edge(1.1f), 1.f);
                 static constexpr std::array<float, 11> base_bars{0.18f, 0.30f, 0.46f, 0.28f, 0.66f, 0.90f, 0.54f, 0.70f, 0.34f, 0.44f, 0.20f};
@@ -518,10 +532,10 @@ namespace lyren {
                 const float bar_w = std::max(1.4f, sleeve_s * 0.0255f);
                 draw_waveform_bars(p, sleeve.inset(sleeve_s * 0.17f, sleeve_s * 0.22f), bars, bar_w, bar_w, t.text_dim.with_alpha(0.62f).mix(t.accent, hot * 0.65f));
             }
-            if (live_art > 0.01f && fm_track && !fm_track->cover.empty()) {
-                Fade f(p, live_art);
-                p.rect(sleeve, t.elevated, srad);
-                cover(ui, sleeve, fm_track->cover, srad, "radio");
+            if (img && img->ready) {
+                Fade f(p, art_shown);
+                p.image(sleeve, img->tex, srad);
+                p.rect(sleeve, {}, srad, t.surface_edge(0.85f), 1.f);
             }
             ui.pop_clip();
         }

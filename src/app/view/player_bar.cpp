@@ -555,11 +555,18 @@ namespace lyren {
         const bool sleep_here = sleep_active && stage < 0.7f;
         const float sleep_target = sleep_here ? 1.f : 0.f;
         const float sleep_present = ui.spring(ui.id("sleep-present"), sleep_target, 240);
+        const float cur_speed = playback_.speed();
+        const bool speed_active = std::abs(cur_speed - 1.f) > 1e-3f;
+        const float speed_target = speed_active ? 1.f : 0.f;
+        const float speed_present = ui.spring(ui.id("speed-present"), speed_target, 240);
+        const auto spd_txt = small_format<16>("{:g}x", cur_speed);
+        const auto spd_st = t.style(type::caption, t.accent, text::medium | text::tabular_nums);
+        const float speed_w = std::ceil(p.measure(spd_txt, spd_st)) + 14.f;
 
         // Group 1: Volume (compresses or folds to icon-only before any tool drops out).
         constexpr float min_slider_w = 36.f;
         const float target_slots = (3.f + (track ? comment_target : 0.f) + sleep_target) * keep + aux_target;
-        const float expanded_tools_w = 46.f + target_slots * 34.f;
+        const float expanded_tools_w = 46.f + target_slots * 34.f + (speed_active ? (speed_w + 4.f) * keep : 0.f);
         const float slider_room = r.w - expanded_tools_w;
         const float target_slider_w = compact || slider_room < min_slider_w ? 0.f : std::min(72.f, std::floor(slider_room));
         const float slider_w = ui.spring(ui.id("volume-w"), target_slider_w, pace::glide);
@@ -690,6 +697,28 @@ namespace lyren {
                 }
             }
             x -= step * std::clamp(sleep_present, 0.f, 1.f) * keep;
+        }
+        if (const float shown = std::clamp(speed_present, 0.f, 1.f) * smooth01((keep - 0.5f) / 0.5f); shown > 0.01f) {
+            Fade appear(p, shown);
+            ui::Enabled there(ui, speed_active && shown >= 0.5f, 1);
+            const Rect at{x - speed_w, cy - btn * 0.5f, speed_w, btn};
+            const ui::Id sid = ui.id("speed-pill");
+            const auto it = ui.interact(sid, at);
+            if (it.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+                if (!it.held) {
+                    ui.tooltip(sid, at, lyren::tr("Playback speed"));
+                }
+            }
+            const auto [hot, down] = ui.feel(sid, it);
+            const Rect box = at.inset(down);
+            if (hot > 0.005f) {
+                p.rect(box, t.fill((1.25f + 0.65f * down) * hot), t.round(box.h));
+            }
+            ui.label(box, spd_txt, spd_st, Align::center);
+            if (it.clicked) {
+                shell_.open_speed_menu(ui, at.right(), at.y - 6, true);
+            }
         }
     }
 

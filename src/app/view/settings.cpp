@@ -27,10 +27,9 @@ namespace lyren {
         constexpr std::array<std::string_view, 4> rest_colors{"#ffffff", "#c9c9d2", "#ffe7ad", "#cdeaff"};
         constexpr std::string_view outline_on = "\"#000000a0\"", outline_off = "\"#00000000\"";
         constexpr std::array<double, 4> text_sizes{13, 14, 15, 16};
-        constexpr std::array<double, 3> motions{0, 1, 1.5};
+        constexpr std::array<double, 2> motions{1, 1.5};
         constexpr std::array<int, 6> frame_rates{0, 30, 60, 90, 120, 144};
-        constexpr std::array<int, 3> crossfade_seconds{0, 3, 6};
-        constexpr std::array<double, 6> playback_speeds{0.5, 0.75, 1.0, 1.25, 1.5, 2.0};
+        constexpr std::array<int, 5> crossfade_seconds{0, 1, 2, 3, 6};
         constexpr std::array<double, 6> scroll_speeds{0.5, 0.75, 1.0, 1.5, 2.0, 3.0};
 
         struct Category {
@@ -121,7 +120,8 @@ namespace lyren {
             }
         }
 
-        bool segmented(std::string_view id, std::string_view title, std::string_view hint, std::span<const std::string_view> labels, int &selected, bool first, bool last) {
+        bool segmented(std::string_view id, std::string_view title, std::string_view hint, std::span<const std::string_view> labels, int &selected, bool first, bool last,
+                       bool enabled = true) {
             auto &p = ui.painter();
             const auto &t = ui.theme();
             float widest = 0;
@@ -131,22 +131,28 @@ namespace lyren {
             const float ideal = (widest + 28) * static_cast<float>(labels.size());
             const float label_w = std::max(p.measure(title, t.style(type::body, {})), p.measure(hint, t.style(type::caption, {})));
             const bool stacked = w - 40 - ideal - 20 < std::min(label_w, 180.f);
+            const ui::Id sid = ui.id(id);
+            const float a = ui.anim(ui::sub_id(sid, 0xe1), enabled ? 1 : 0.4f, pace::steady);
             if (stacked) {
                 const float head_h = hint.empty() ? 42.f : 56.f;
                 const Rect rr = row(head_h + 48, first, last);
                 if (!visible(rr)) {
                     return false;
                 }
-                caption({rr.x, rr.y + 4, rr.w, head_h}, title, hint, 0);
-                return ui.segmented(ui.id(id), {rr.x + 20, rr.y + head_h + 4, rr.w - 40, 32}, labels, selected);
+                caption({rr.x, rr.y + 4, rr.w, head_h}, title, hint, 0, a);
+                Fade dim(p, a);
+                ui::Enabled live(ui, enabled, 1);
+                return ui.segmented(sid, {rr.x + 20, rr.y + head_h + 4, rr.w - 40, 32}, labels, selected);
             }
             const float cw = std::min(ideal, w * 0.62f);
             const Rect rr = row(hint.empty() ? 56 : 68, first, last);
             if (!visible(rr)) {
                 return false;
             }
-            caption(rr, title, hint, cw);
-            return ui.segmented(ui.id(id), {rr.right() - 20 - cw, rr.y + (rr.h - 32) / 2, cw, 32}, labels, selected);
+            caption(rr, title, hint, cw, a);
+            Fade dim(p, a);
+            ui::Enabled live(ui, enabled, 1);
+            return ui.segmented(sid, {rr.right() - 20 - cw, rr.y + (rr.h - 32) / 2, cw, 32}, labels, selected);
         }
 
         struct Noop {
@@ -199,7 +205,9 @@ namespace lyren {
                                    uint8_t value_features = text::medium, float alpha = 1.f, bool enabled = true) {
             auto &p = ui.painter();
             const auto &t = ui.theme();
-            const float cw = std::min(max_cw, w * 0.42f);
+            const auto val_st = t.style(type::label, t.text, value_features);
+            const float cap_w = std::min(max_cw, w * 0.46f);
+            const float cw = std::clamp(std::ceil(p.measure(value, val_st)) + 46.f, std::min(72.f, cap_w), cap_w);
             const Rect rr = row(hint.empty() ? 56 : 68, first, last);
             if (!visible(rr)) {
                 return std::nullopt;
@@ -216,9 +224,28 @@ namespace lyren {
             const auto [hot, down] = ui.feel(pid, it, pace::quick);
             const Rect box = pill.inset(down);
             p.rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
-            ui.label({box.x + 14, box.y, box.w - 38, box.h}, value, t.style(type::label, t.text, value_features));
+            ui.label({box.x + 14, box.y, std::max(0.f, box.w - 44), box.h}, value, val_st);
             p.icon("chevron-down", {box.right() - 24, box.y + (box.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
             return it.clicked ? std::optional{pill} : std::nullopt;
+        }
+
+        template <class OnPick>
+        void dropdown(std::string_view id, std::string_view title, std::string_view hint, std::span<const std::string_view> labels, int selected, std::string_view fallback,
+                      OnPick on_pick, bool first, bool last, float max_cw = 180.f, uint8_t value_features = text::medium) {
+            const std::string_view current = selected >= 0 && static_cast<size_t>(selected) < labels.size() ? labels[static_cast<size_t>(selected)] : fallback;
+            if (auto pill = picker(id, title, hint, current, first, last, max_cw, value_features)) {
+                std::vector<ui::MenuItem> menu;
+                menu.reserve(labels.size());
+                for (size_t i = 0; i < labels.size(); ++i) {
+                    menu.push_back({.label = std::string(labels[i]),
+                                    .action =
+                                        [on_pick, i] {
+                                            on_pick(i);
+                                        },
+                                    .checked = static_cast<int>(i) == selected});
+                }
+                ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
+            }
         }
 
         template <class Paint>
@@ -273,7 +300,8 @@ namespace lyren {
         bool preview(ui::Id id, Rect tile, bool selected, Rect label, std::string_view name, auto paint) {
             auto &p = ui.painter();
             const auto &t = ui.theme();
-            const auto it = ui.interact(id, tile);
+            const Rect hit{tile.x, tile.y, tile.w, std::max(tile.h, label.bottom() - tile.y)};
+            const auto it = ui.interact(id, hit);
             if (it.hovered) {
                 ui.cursor = wl::Cursor::pointer;
             }
@@ -341,7 +369,9 @@ namespace lyren {
         };
         const float init_w = ui.width >= 720 ? std::min(680.f, ui.width - 40) : std::min(460.f, ui.width - 40);
         const float init_h = std::min(536.f, ui.height - 64);
-        ui.open_modal(init_w, init_h, [this, &spec, matches_tag, fonts = system_fonts_, st = State{.draft = initial, .filter = init_filter}](ui::Ui &u, Rect r) mutable {
+        auto state = std::make_shared<State>(State{.draft = initial, .filter = init_filter});
+        ui.open_modal(init_w, init_h, [this, &spec, matches_tag, fonts = system_fonts_, state = std::move(state)](ui::Ui &u, Rect r) mutable {
+            State &st = *state;
             auto &p = u.painter();
             const auto &t = u.theme();
             const std::string &current = env_.config.theme.fonts.*(spec.member);
@@ -389,7 +419,7 @@ namespace lyren {
 
             // Intercept Escape and Enter before text_box so Esc closes/reverts in one press and Enter works even after clicking list/filter controls.
             bool enter_pressed = false;
-            if (u.modal_open()) {
+            if (u.modal_open() && !u.menu_open()) {
                 auto &keys = u.input().keys;
                 for (auto it = keys.begin(); it != keys.end();) {
                     if (it->keysym == XKB_KEY_Escape) {
@@ -416,15 +446,49 @@ namespace lyren {
             float seg_w = 0;
             {
                 std::inplace_vector<std::string_view, 4> labels;
-                float ideal_seg = 0;
                 const auto seg_st = t.style(type::label, {}, text::medium);
                 for (std::string_view f : spec.filters) {
-                    const std::string_view lbl = lyren::tr(f);
-                    labels.push_back(lbl);
-                    ideal_seg += std::ceil(p.measure(lbl, seg_st)) + 24.f;
+                    labels.push_back(lyren::tr(f));
                 }
-                seg_w = std::min(ideal_seg, std::max(120.f, list_col.w - 38.f));
-                u.segmented(u.id("font-filter"), {list_col.x, filter_y, seg_w, 28.f}, labels, st.filter, true);
+                const float max_w = std::max(120.f, list_col.w - 38.f);
+                if (labels.size() <= 2) {
+                    float ideal_seg = 0;
+                    for (std::string_view lbl : labels) {
+                        ideal_seg += std::ceil(p.measure(lbl, seg_st)) + 24.f;
+                    }
+                    seg_w = std::min(ideal_seg, max_w);
+                    u.segmented(u.id("font-filter"), {list_col.x, filter_y, seg_w, 28.f}, labels, st.filter, true);
+                } else {
+                    const size_t cur = static_cast<size_t>(std::clamp(st.filter, 0, static_cast<int>(labels.size()) - 1));
+                    const std::string_view cur_lbl = labels[cur];
+                    seg_w = std::clamp(std::ceil(p.measure(cur_lbl, seg_st)) + 42.f, std::min(72.f, max_w), max_w);
+                    const Rect pill{list_col.x, filter_y, seg_w, 28.f};
+                    const ui::Id fid = u.id("font-filter");
+                    const auto it = u.interact(fid, pill);
+                    if (it.hovered) {
+                        u.cursor = wl::Cursor::pointer;
+                    }
+                    const auto [hot, down] = u.feel(fid, it, pace::quick);
+                    const Rect box = pill.inset(down);
+                    p.rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
+                    u.label({box.x + 12, box.y, std::max(0.f, box.w - 38), box.h}, cur_lbl, t.style(type::label, t.text, text::medium));
+                    p.icon("chevron-down", {box.right() - 22, box.y + (box.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
+                    if (it.clicked) {
+                        std::vector<ui::MenuItem> menu;
+                        menu.reserve(labels.size());
+                        for (size_t i = 0; i < labels.size(); ++i) {
+                            menu.push_back({.label = std::string(labels[i]),
+                                            .action =
+                                                [weak = std::weak_ptr(state), i] {
+                                                    if (auto s = weak.lock()) {
+                                                        s->filter = static_cast<int>(i);
+                                                    }
+                                                },
+                                            .checked = i == cur});
+                        }
+                        u.open_menu(pill.x, pill.bottom() + 6, std::move(menu));
+                    }
+                }
             }
 
             const std::string_view q = trim(st.query);
@@ -502,7 +566,7 @@ namespace lyren {
             }
 
             // Up/Down arrows step through the filtered list regardless of search box focus.
-            if (u.modal_open() && total_rows > 0) {
+            if (u.modal_open() && !u.menu_open() && total_rows > 0) {
                 auto &keys = u.input().keys;
                 for (auto it = keys.begin(); it != keys.end();) {
                     const bool up = it->keysym == XKB_KEY_Up || it->keysym == XKB_KEY_KP_Up;
@@ -978,19 +1042,20 @@ namespace lyren {
             }
         }
 
-        // Card 1: Theme polarity (System / Dark / Light) and complete color scheme presets.
-        {
-            const std::array<std::string_view, 3> modes{lyren::tr("System"), lyren::tr("Dark"), lyren::tr("Light")};
-            int mode = theme_cfg.mode == ThemeMode::system ? 0 : theme_cfg.mode == ThemeMode::dark ? 1 : 2;
-            const std::string_view hint = theme_cfg.mode == ThemeMode::system ? lyren::tr(t.dark ? "Follows system (dark)" : "Follows system (light)") : std::string_view{};
-            if (rows.segmented("theme-mode", lyren::tr("Theme"), hint, modes, mode, true, false)) {
-                static constexpr std::array<std::string_view, 3> values{"\"system\"", "\"dark\"", "\"light\""};
-                shell_.set_setting("theme", "mode", values[static_cast<size_t>(mode)]);
-            }
+        // Card 1: System theme sync, manual dark/light polarity, and color scheme presets.
+        bool follow_system = theme_cfg.mode == ThemeMode::system;
+        const std::string_view sys_hint = follow_system ? lyren::tr(t.dark ? "Currently dark" : "Currently light") : lyren::tr("Switch automatically with your desktop");
+        if (rows.toggle("theme-system", lyren::tr("Follow system"), sys_hint, follow_system, true, false)) {
+            shell_.set_setting("theme", "mode", follow_system ? "\"system\"" : (t.dark ? "\"dark\"" : "\"light\""));
         }
+        int polarity = t.dark ? 0 : 1;
+        const std::array<std::string_view, 2> modes{lyren::tr("Dark"), lyren::tr("Light")};
+        if (rows.segmented("theme-mode", lyren::tr("Theme"), {}, modes, polarity, false, false, !follow_system)) {
+            shell_.set_setting("theme", "mode", polarity == 0 ? "\"dark\"" : "\"light\"");
+        }
+
         const auto &active = shell_.theme_env.selected(theme_cfg, t.dark);
         const ui::Color live_auto_accent = t.auto_accent ? t.accent : shell_.accent(ui.now, t.dark, moving, active.accent);
-
         {
             auto schemes = shell_.theme_env.schemes(t.dark);
             const auto num_rows = (std::ranges::distance(schemes) + 1) / 2;
@@ -1064,12 +1129,16 @@ namespace lyren {
             const std::array sizes{lyren::tr("Small"), lyren::tr("Default"), lyren::tr("Large"), lyren::tr("Larger")};
             int size = static_cast<int>(std::ranges::find(text_sizes, theme_cfg.font_size) - text_sizes.begin());
             size = size < static_cast<int>(text_sizes.size()) ? size : -1;
-            if (rows.segmented("text-size", lyren::tr("Text size"), {}, sizes, size, false, false)) {
-                shell_.set_setting("theme", "font_size", std::to_string(text_sizes[static_cast<size_t>(size)]));
-            }
+            const auto custom_size = size < 0 ? small_format<16>("{:g} px", theme_cfg.font_size) : SmallText<16>{};
+            rows.dropdown(
+                "text-size", lyren::tr("Text size"), {}, sizes, size, custom_size,
+                [this](size_t i) {
+                    shell_.set_setting("theme", "font_size", std::to_string(text_sizes[i]));
+                },
+                false, false);
         }
         {
-            const std::array labels{lyren::tr("Reduced"), lyren::tr("Standard"), lyren::tr("Relaxed")};
+            const std::array labels{lyren::tr("Standard"), lyren::tr("Relaxed")};
             int motion = static_cast<int>(std::ranges::find(motions, theme_cfg.motion) - motions.begin());
             motion = motion < static_cast<int>(motions.size()) ? motion : -1;
             if (rows.segmented("motion", lyren::tr("Motion"), {}, labels, motion, false, false)) {
@@ -1183,7 +1252,7 @@ namespace lyren {
                                         },
                                     .checked = current_dev == d.name});
                 }
-                ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
+                ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
             }
         }
         const bool exclusive_now = env_.config.playback.exclusive;
@@ -1193,28 +1262,16 @@ namespace lyren {
                           exclusive_now ? lyren::tr("Included with exclusive mode") : lyren::tr("Request PipeWire to follow each track's sample rate"),
                           exclusive_now || env_.config.playback.rate_passthrough, "playback", "rate_passthrough", false, false, !exclusive_now);
         {
-            const std::array<std::string_view, 3> cf_labels{lyren::tr("Off"), "3s", "6s"};
+            const std::array<std::string_view, 5> cf_labels{lyren::tr("Off"), "1s", "2s", "3s", "6s"};
             int cf_idx = static_cast<int>(std::ranges::find(crossfade_seconds, env_.config.playback.crossfade) - crossfade_seconds.begin());
             cf_idx = cf_idx < static_cast<int>(crossfade_seconds.size()) ? cf_idx : -1;
-            if (rows.segmented("crossfade", lyren::tr("Crossfade"), lyren::tr("Blend between tracks; keeps consecutive album tracks gapless"), cf_labels, cf_idx, false, false)) {
-                shell_.set_setting("playback", "crossfade", std::to_string(crossfade_seconds[static_cast<size_t>(cf_idx)]));
-            }
-        }
-        {
-            static constexpr std::array<std::string_view, 6> spd_labels{"0.5x", "0.75x", "1x", "1.25x", "1.5x", "2x"};
-            int spd_idx = -1;
-            const double cur_speed = playback_.speed();
-            for (size_t i = 0; i < playback_speeds.size(); ++i) {
-                if (std::abs(playback_speeds[i] - cur_speed) < 0.01) {
-                    spd_idx = static_cast<int>(i);
-                    break;
-                }
-            }
-            if (rows.segmented("playback-speed", lyren::tr("Playback speed"), {}, spd_labels, spd_idx, false, true)) {
-                const double spd = playback_speeds[static_cast<size_t>(spd_idx)];
-                playback_.set_speed(static_cast<float>(spd));
-                shell_.set_setting("playback", "speed", std::format("{:.2f}", spd));
-            }
+            const auto custom_cf = cf_idx < 0 ? small_format<16>("{}s", env_.config.playback.crossfade) : SmallText<16>{};
+            rows.dropdown(
+                "crossfade", lyren::tr("Crossfade"), lyren::tr("Blend between tracks; keeps consecutive album tracks gapless"), cf_labels, cf_idx, custom_cf,
+                [this](size_t i) {
+                    shell_.set_setting("playback", "crossfade", std::to_string(crossfade_seconds[i]));
+                },
+                false, true, 180.f, text::medium | text::tabular_nums);
         }
 
         eq_card(ui, rows);
@@ -1273,7 +1330,7 @@ namespace lyren {
                                     },
                                 .checked = on});
             }
-            ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
+            ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
         }
 
         // 10-band vertical fader bank.
@@ -1600,7 +1657,7 @@ namespace lyren {
                                         },
                                     .checked = current_out == name});
                 }
-                ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
+                ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
             }
         }
     }
@@ -1797,17 +1854,20 @@ namespace lyren {
                     break;
                 }
             }
-            if (rows.segmented("scroll-speed", lyren::tr("Scroll speed"), {}, spd_labels, spd_idx, false, false)) {
-                const double spd = scroll_speeds[static_cast<size_t>(spd_idx)];
-                shell_.set_setting("interface", "scroll_speed", std::format("{:.2f}", spd));
-            }
+            const auto custom_spd = spd_idx < 0 ? small_format<16>("{:g}x", cur_speed) : SmallText<16>{};
+            rows.dropdown(
+                "scroll-speed", lyren::tr("Scroll speed"), {}, spd_labels, spd_idx, custom_spd,
+                [this](size_t i) {
+                    shell_.set_setting("interface", "scroll_speed", std::format("{:.2f}", scroll_speeds[i]));
+                },
+                false, false, 180.f, text::medium | text::tabular_nums);
         }
         {
             auto name = [](int fps) {
                 return fps == 0 ? std::string(lyren::tr("Display rate")) : std::to_string(fps) + " fps";
             };
             if (auto pill =
-                    rows.picker("frame-rate", lyren::tr("Animation frame rate"), lyren::tr("Lower rates save power"), name(env_.config.render.max_fps), false, false, 144.f)) {
+                    rows.picker("frame-rate", lyren::tr("Animation frame rate"), lyren::tr("Lower rates save power"), name(env_.config.render.max_fps), false, false, 180.f)) {
                 std::vector<ui::MenuItem> menu;
                 for (int fps : frame_rates) {
                     menu.push_back({.label = name(fps),
@@ -1817,7 +1877,7 @@ namespace lyren {
                                         },
                                     .checked = env_.config.render.max_fps == fps});
                 }
-                ui.open_menu(pill->x, pill->bottom() + 6, std::move(menu));
+                ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
             }
         }
         const std::array gpus{lyren::tr("Integrated"), lyren::tr("Dedicated")};

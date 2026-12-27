@@ -468,6 +468,77 @@ TEST_CASE("context menu keyboard navigation skips separators, auto-scrolls, and 
         CHECK(picked == 13);
         CHECK_FALSE(ui.menu_open());
     }
+
+    SUBCASE("cascading submenus open beside parent on hover or keyboard Right, protect diagonal travel, and flip near right edge") {
+        std::string chosen;
+        auto build_menu = [&] {
+            std::vector<MenuItem> speed_sub;
+            speed_sub.push_back({.label = "0.75x", .action = [&] {
+                                     chosen = "0.75x";
+                                 }});
+            speed_sub.push_back({.label = "1.5x", .action = [&] {
+                                     chosen = "1.5x";
+                                 }});
+            std::vector<MenuItem> items;
+            items.push_back({.icon = "disc-3", .label = "Speed", .children = std::move(speed_sub)});
+            items.push_back({"info", "Info", [&] {
+                                 chosen = "info";
+                             }});
+            return items;
+        };
+
+        // 1. Hover opens submenu to the right of the parent while keeping parent items visible.
+        ui.open_menu(40.f, 40.f, build_menu());
+        step({}, 520.f, 320.f, 0.25);
+        const auto *speed_run = find_run("Speed");
+        const auto *info_run = find_run("Info");
+        REQUIRE(speed_run != nullptr);
+        REQUIRE(info_run != nullptr);
+        CHECK(find_run("1.5x") == nullptr);
+
+        const float sx = speed_run->box.x + 20.f, sy = speed_run->box.y + speed_run->box.h * 0.5f;
+        const float iy = info_run->box.y + info_run->box.h * 0.5f;
+        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.05);
+        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.15);
+        const auto *sub15 = find_run("1.5x");
+        REQUIRE(sub15 != nullptr);
+        CHECK(find_run("Info") != nullptr);
+        CHECK(sub15->box.x > speed_run->box.x + speed_run->box.w);
+
+        // Moving diagonally down-right across "Info" toward the submenu does not immediately collapse it.
+        step({.x = sx + 70.f, .y = iy, .inside = true}, 520.f, 320.f, 0.05);
+        CHECK(find_run("1.5x") != nullptr);
+        // Moving straight down (no horizontal progress toward submenu) closes it immediately.
+        step({.x = sx, .y = sy, .inside = true}, 520.f, 320.f, 0.05);
+        step({.x = sx, .y = iy, .inside = true}, 520.f, 320.f, 0.05);
+        CHECK(find_run("1.5x") == nullptr);
+
+        // 2. Keyboard Right opens submenu, Left returns to parent, Right + Down + Enter activates child item.
+        FrameInput in;
+        in.keys = {key(XKB_KEY_Home), key(XKB_KEY_Right)};
+        step(in, 520.f, 320.f, 0.05);
+        step({}, 520.f, 320.f, 0.15);
+        CHECK(find_run("0.75x") != nullptr);
+        in.keys = {key(XKB_KEY_Left)};
+        step(in, 520.f, 320.f, 0.05);
+        CHECK(find_run("0.75x") == nullptr);
+        in.keys = {key(XKB_KEY_Right), key(XKB_KEY_Down), key(XKB_KEY_Return)};
+        step(in, 520.f, 320.f, 0.05);
+        CHECK(chosen == "1.5x");
+        CHECK_FALSE(ui.menu_open());
+
+        // 3. When anchored near the right viewport edge, the submenu flips cleanly to the left of the parent.
+        ui.open_menu(480.f, 40.f, build_menu());
+        step({}, 520.f, 320.f, 0.25);
+        const auto *edge_speed = find_run("Speed");
+        REQUIRE(edge_speed != nullptr);
+        const float ex = edge_speed->box.x + 20.f, ey = edge_speed->box.y + edge_speed->box.h * 0.5f;
+        step({.x = ex, .y = ey, .inside = true}, 520.f, 320.f, 0.05);
+        step({.x = ex, .y = ey, .inside = true}, 520.f, 320.f, 0.15);
+        const auto *flipped = find_run("1.5x");
+        REQUIRE(flipped != nullptr);
+        CHECK(flipped->box.x + flipped->box.w < edge_speed->box.x);
+    }
 }
 
 TEST_CASE("confirm dialog keyboard focus ring gating and critically-damped wheel scroll spring") {

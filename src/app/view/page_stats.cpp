@@ -36,11 +36,9 @@ namespace lyren {
         constexpr float block_h = 164.f, source_step = 48.f;
         const float hero_pad = std::clamp(body.w * 0.05f, 16.f, 24.f), inner_w = body.w - 2.f * hero_pad, figures_w = std::min(t.fs(264.f), inner_w);
         const std::array<std::string_view, 3> range_labels{lyren::tr("7 days"), lyren::tr("30 days"), lyren::tr("All time")};
-        float widest = 0.f;
-        for (const auto l : range_labels) {
-            widest = std::max(widest, p.measure(l, t.style(type::label, {}, text::medium)));
-        }
-        const float seg_w = std::min(std::max(204.f, (std::ceil(widest) + 26.f) * 3.f), body.w);
+        const size_t range_cur = static_cast<size_t>(std::clamp(stats_.range, 0, 2));
+        const auto range_st = t.style(type::label, t.text, text::medium);
+        const float seg_w = std::clamp(std::ceil(p.measure(range_labels[range_cur], range_st)) + 46.f, std::min(76.f, body.w), std::min(168.f, body.w));
         const auto recent_lbl = lyren::tr("Recently played");
         const float recent_full_w = ui.button_width(recent_lbl, true);
 
@@ -118,11 +116,35 @@ namespace lyren {
         const bool show_recent_label = !compact_recent && recent_r.w >= recent_full_w - 12.f;
         const bool go_recent = ui.button(ui.id("stats-to-recent"), recent_r, show_recent_label ? recent_lbl : std::string_view{}, ui::ButtonKind::secondary, "history",
                                          show_recent_label ? std::string_view{} : recent_lbl);
-        const int prev_range = stats_.range;
-        if (ui.segmented(ui.id("stats-range"), seg_r, range_labels, stats_.range)) {
-            browser_.tab_direction = stats_.range > prev_range ? 1 : -1;
-            browser_.tab_since = ui.now;
-            ui.redraw();
+        {
+            const ui::Id rid = ui.id("stats-range");
+            const auto it = ui.interact(rid, seg_r);
+            if (it.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+            const auto [hot, down] = ui.feel(rid, it, pace::quick);
+            const Rect box = seg_r.inset(down);
+            p.rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
+            ui.label({box.x + 14, box.y, std::max(0.f, box.w - 44), box.h}, range_labels[range_cur], range_st);
+            p.icon("chevron-down", {box.right() - 24, box.y + (box.h - 12) / 2, 12, 12}, t.text_dim.mix(t.text, hot));
+            if (it.clicked) {
+                std::vector<ui::MenuItem> menu;
+                menu.reserve(range_labels.size());
+                for (size_t i = 0; i < range_labels.size(); ++i) {
+                    menu.push_back({.label = std::string(range_labels[i]),
+                                    .action =
+                                        [this, idx = static_cast<int>(i)] {
+                                            if (stats_.range != idx) {
+                                                browser_.tab_direction = idx > stats_.range ? 1 : -1;
+                                                browser_.tab_since = env_.now();
+                                                stats_.range = idx;
+                                                env_.redraw();
+                                            }
+                                        },
+                                    .checked = i == range_cur});
+                }
+                ui.open_menu(stacked_hdr ? seg_r.x : seg_r.right(), seg_r.bottom() + 6, std::move(menu), !stacked_hdr);
+            }
         }
 
         auto play_count = [](int n) {

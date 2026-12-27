@@ -435,10 +435,9 @@ namespace lyren {
         });
     }
 
-    void Dialogs::export_playlist_menu(ui::Ui &ui, float x, float y, std::string name, std::vector<Track> tracks) {
+    std::vector<ui::MenuItem> Dialogs::export_playlist_items(ui::Ui &ui, std::string name, std::vector<Track> tracks) {
         if (tracks.empty()) {
-            ui.toast(std::string(lyren::tr("No songs here yet")), "download");
-            return;
+            return {};
         }
         auto write_file = [&ui](std::string_view pl_name, std::string_view ext, const std::string &content) {
             const auto dir = paths::music_dir();
@@ -476,6 +475,15 @@ namespace lyren {
                              ui.copy = export_playlist_text(*shared);
                              ui.toast(std::string(lyren::tr("Copied to clipboard")), "copy");
                          }});
+        return items;
+    }
+
+    void Dialogs::export_playlist_menu(ui::Ui &ui, float x, float y, std::string name, std::vector<Track> tracks) {
+        auto items = export_playlist_items(ui, std::move(name), std::move(tracks));
+        if (items.empty()) {
+            ui.toast(std::string(lyren::tr("No songs here yet")), "download");
+            return;
+        }
         ui.open_menu(x, y, std::move(items));
     }
 

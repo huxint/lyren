@@ -121,6 +121,7 @@ namespace lyren {
                 menu.push_back({"clock", std::move(sleep_label), [this, &ui] {
                                     shell_.dialogs.sleep_timer(ui);
                                 }});
+                menu.push_back({.icon = "disc-3", .label = std::format("{} ({:g}x)", lyren::tr("Playback speed"), playback_.speed()), .children = shell_.speed_menu_items()});
                 menu.push_back({});
                 menu.push_back({"trash", std::string(lyren::tr("Clear")),
                                 [this, &ui] {

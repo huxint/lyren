@@ -134,10 +134,10 @@ namespace lyren::ui {
     struct MenuItem {
         std::string icon;
         std::string label;
-        std::move_only_function<void()> action; // empty = separator
+        std::move_only_function<void()> action; // empty + empty children = separator
         bool danger = false;
-        bool submenu = false;
-        bool checked = false; // a trailing check marks the current choice, so the icon keeps saying what the item is
+        bool checked = false;           // a trailing check marks the current choice, so the icon keeps saying what the item is
+        std::vector<MenuItem> children; // non-empty => cascading submenu (opens beside parent on hover/click/Right)
     };
 
     // Immediate-mode UI: widgets are functions called every frame; per-widget state lives in maps keyed by Id.
@@ -328,7 +328,7 @@ namespace lyren::ui {
             s.motion.value += delta, s.target += delta, s.seen = now;
         }
 
-        void open_menu(float x, float y, std::vector<MenuItem> items);
+        void open_menu(float x, float y, std::vector<MenuItem> items, bool align_right = false);
         bool menu_open() const {
             return !menu_.empty() && menu_closed_ < 0;
         }
@@ -387,10 +387,11 @@ namespace lyren::ui {
                 close_modal();
             }
             menu_.clear();
+            menu_levels_.clear();
             menu_closed_ = -1;
-            menu_sel_ = -1;
-            menu_has_ptr_ = menu_scroll_to_sel_ = menu_activate_ = false;
-            menu_rect_ = {};
+            menu_hover_until_ = -1;
+            menu_hover_idx_ = -1;
+            menu_has_ptr_ = menu_activate_ = menu_sub_aim_ = false;
             popover_ = nullptr;
             prev_layer_rects_.clear();
             pointer_layer_ = Layer::base;
@@ -461,6 +462,15 @@ namespace lyren::ui {
             std::string text;
             double since = 0; // when the pointer came to rest on it
         };
+        struct MenuLevel {
+            int parent_idx = -1; // index into parent level's items (-1 for root)
+            float anchor_x = 0, anchor_y = 0, anchor_right = 0;
+            bool align_right = false;
+            Rect rect;
+            int sel = -1;
+            bool scroll_to_sel = false;
+            double opened_at = 0;
+        };
 
         Layer layer_at(float x, float y) const;
         float animate(Id id, float target, float ms, Bezier curve, bool zero);
@@ -473,6 +483,9 @@ namespace lyren::ui {
         const std::vector<EditLine> &edit_lines(EditBox &box, std::string_view text, float size, float width);
         void edit_pointer(Id id, EditBox &box, std::string_view text, const Interaction &it, std::function_ref<size_t(float, float)> hit, bool secret = false);
         void edit_input(Id id, EditBox &box, std::string &text, bool &submitted, float multiline_width = 0, bool secret = false);
+        std::vector<MenuItem> *menu_items(size_t level);
+        void open_submenu(size_t parent_level, int index, float anchor_left, float anchor_right, float anchor_y, bool select_first = false);
+        void close_submenus(size_t keep_levels);
         void close_menu();
         void draw_menu();
         void draw_modal();
@@ -499,11 +512,13 @@ namespace lyren::ui {
         std::vector<Id> scroll_stack_;
         std::flat_map<Id, EditBox> edits_;
         std::vector<MenuItem> menu_;
-        Rect menu_rect_;
-        float menu_x_ = 0, menu_y_ = 0, menu_last_px_ = -1, menu_last_py_ = -1;
-        int menu_sel_ = -1;
-        bool menu_has_ptr_ = false, menu_scroll_to_sel_ = false, menu_activate_ = false;
-        double menu_time_ = 0, menu_closed_ = -1;
+        std::vector<MenuLevel> menu_levels_;
+        float menu_last_px_ = -1, menu_last_py_ = -1;
+        float menu_sub_ax_ = 0, menu_sub_ay_ = 0;
+        bool menu_has_ptr_ = false, menu_activate_ = false, menu_sub_aim_ = false;
+        double menu_time_ = 0, menu_closed_ = -1, menu_hover_until_ = -1;
+        size_t menu_hover_level_ = 0;
+        int menu_hover_idx_ = -1;
         Rect popover_rect_;
         std::move_only_function<void(Ui &, Rect)> popover_;
         bool popover_interactive_ = true;

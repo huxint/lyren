@@ -31,6 +31,24 @@ namespace lyren::ui {
         return seed;
     }
 
+    static bool menu_is_sep(const MenuItem &m) {
+        return m.label.empty() && !m.action && m.children.empty();
+    }
+
+    static bool menu_selectable(const MenuItem &m) {
+        return !menu_is_sep(m) && (bool(m.action) || !m.children.empty());
+    }
+
+    static bool in_aim_triangle(float px, float py, float ax, float ay, float bx, float by, float cx, float cy) {
+        auto cross = [](float x1, float y1, float x2, float y2, float x3, float y3) {
+            return (x1 - x3) * (y2 - y3) - (x2 - x3) * (y1 - y3);
+        };
+        const float d1 = cross(px, py, ax, ay, bx, by);
+        const float d2 = cross(px, py, bx, by, cx, cy);
+        const float d3 = cross(px, py, cx, cy, ax, ay);
+        return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+    }
+
     Id Ui::id(std::string_view s) const {
         return hash_id(ids_.back(), s);
     }
@@ -85,17 +103,14 @@ namespace lyren::ui {
                     menu_has_ptr_ = true;
                     menu_last_px_ = in_->x, menu_last_py_ = in_->y;
                 }
-                if (ptr_moved && menu_rect_.contains(in_->x, in_->y) && menu_sel_ >= 0) {
-                    menu_sel_ = -1;
-                    redraw_ = true;
-                }
-                int first = -1, last = -1;
-                for (int i = 0; i < static_cast<int>(menu_.size()); ++i) {
-                    if (menu_[static_cast<size_t>(i)].action) {
-                        if (first < 0) {
-                            first = i;
+                if (ptr_moved && std::ranges::any_of(menu_levels_, [&](const MenuLevel &lvl) {
+                        return lvl.rect.contains(in_->x, in_->y);
+                    })) {
+                    for (auto &lvl : menu_levels_) {
+                        if (lvl.sel >= 0) {
+                            lvl.sel = -1;
+                            redraw_ = true;
                         }
-                        last = i;
                     }
                 }
                 for (auto k = in_->keys.begin(); k != in_->keys.end();) {
@@ -105,19 +120,54 @@ namespace lyren::ui {
                     }
                     const bool up = k->keysym == XKB_KEY_Up || k->keysym == XKB_KEY_KP_Up;
                     const bool down = k->keysym == XKB_KEY_Down || k->keysym == XKB_KEY_KP_Down;
+                    const bool left = k->keysym == XKB_KEY_Left || k->keysym == XKB_KEY_KP_Left;
+                    const bool right = k->keysym == XKB_KEY_Right || k->keysym == XKB_KEY_KP_Right;
                     const bool home = k->keysym == XKB_KEY_Home || k->keysym == XKB_KEY_KP_Home;
                     const bool end = k->keysym == XKB_KEY_End || k->keysym == XKB_KEY_KP_End;
                     const bool enter = k->keysym == XKB_KEY_Return || k->keysym == XKB_KEY_KP_Enter;
-                    if (!up && !down && !home && !end && !enter) {
+                    if (!up && !down && !left && !right && !home && !end && !enter) {
                         ++k;
                         continue;
                     }
                     k = in_->keys.erase(k);
                     consumed_ = true;
-                    if (enter) {
-                        if (menu_sel_ >= 0 && menu_sel_ < static_cast<int>(menu_.size()) && menu_[static_cast<size_t>(menu_sel_)].action) {
-                            menu_activate_ = true;
-                            break;
+                    if (menu_levels_.empty()) {
+                        continue;
+                    }
+                    if (left) {
+                        if (menu_levels_.size() > 1) {
+                            const int parent_idx = menu_levels_.back().parent_idx;
+                            close_submenus(menu_levels_.size() - 1);
+                            menu_levels_.back().sel = parent_idx;
+                        }
+                        continue;
+                    }
+                    const size_t top = menu_levels_.size() - 1;
+                    auto *items = menu_items(top);
+                    if (!items) {
+                        continue;
+                    }
+                    auto &lvl = menu_levels_[top];
+                    int first = -1, last = -1;
+                    for (int i = 0; i < static_cast<int>(items->size()); ++i) {
+                        if (menu_selectable((*items)[static_cast<size_t>(i)])) {
+                            if (first < 0) {
+                                first = i;
+                            }
+                            last = i;
+                        }
+                    }
+                    if (right || enter) {
+                        if (lvl.sel >= 0 && lvl.sel < static_cast<int>(items->size())) {
+                            const auto &sel_item = (*items)[static_cast<size_t>(lvl.sel)];
+                            if (!sel_item.children.empty()) {
+                                open_submenu(top, lvl.sel, lvl.rect.x, lvl.rect.right(), lvl.rect.y, true);
+                                continue;
+                            }
+                            if (enter && sel_item.action) {
+                                menu_activate_ = true;
+                                break;
+                            }
                         }
                         continue;
                     }
@@ -125,27 +175,27 @@ namespace lyren::ui {
                         continue;
                     }
                     if (home) {
-                        menu_sel_ = first;
+                        lvl.sel = first;
                     } else if (end) {
-                        menu_sel_ = last;
+                        lvl.sel = last;
                     } else if (down) {
-                        if (menu_sel_ < 0 || menu_sel_ >= last) {
-                            menu_sel_ = first;
+                        if (lvl.sel < 0 || lvl.sel >= last) {
+                            lvl.sel = first;
                         } else {
                             do {
-                                ++menu_sel_;
-                            } while (menu_sel_ < last && !menu_[static_cast<size_t>(menu_sel_)].action);
+                                ++lvl.sel;
+                            } while (lvl.sel < last && !menu_selectable((*items)[static_cast<size_t>(lvl.sel)]));
                         }
                     } else if (up) {
-                        if (menu_sel_ <= first) {
-                            menu_sel_ = last;
+                        if (lvl.sel <= first) {
+                            lvl.sel = last;
                         } else {
                             do {
-                                --menu_sel_;
-                            } while (menu_sel_ > first && !menu_[static_cast<size_t>(menu_sel_)].action);
+                                --lvl.sel;
+                            } while (lvl.sel > first && !menu_selectable((*items)[static_cast<size_t>(lvl.sel)]));
                         }
                     }
-                    menu_scroll_to_sel_ = true;
+                    lvl.scroll_to_sel = true;
                 }
             }
         }
@@ -580,12 +630,76 @@ namespace lyren::ui {
 
     // Menu, modal and toasts.
 
-    void Ui::open_menu(float x, float y, std::vector<MenuItem> items) {
+    std::vector<MenuItem> *Ui::menu_items(size_t level) {
+        auto *list = &menu_;
+        for (size_t d = 1; d <= level; ++d) {
+            if (d >= menu_levels_.size()) {
+                return nullptr;
+            }
+            const int idx = menu_levels_[d].parent_idx;
+            if (idx < 0 || static_cast<size_t>(idx) >= list->size() || (*list)[static_cast<size_t>(idx)].children.empty()) {
+                return nullptr;
+            }
+            list = &(*list)[static_cast<size_t>(idx)].children;
+        }
+        return list;
+    }
+
+    void Ui::open_submenu(size_t parent_level, int index, float anchor_left, float anchor_right, float anchor_y, bool select_first) {
+        if (parent_level + 1 < menu_levels_.size() && menu_levels_[parent_level + 1].parent_idx == index) {
+            close_submenus(parent_level + 2);
+            auto &lvl = menu_levels_[parent_level + 1];
+            lvl.anchor_x = anchor_left;
+            lvl.anchor_right = anchor_right;
+            lvl.anchor_y = anchor_y;
+            if (select_first && lvl.sel < 0) {
+                if (auto *items = menu_items(parent_level + 1)) {
+                    for (int i = 0; i < static_cast<int>(items->size()); ++i) {
+                        if (menu_selectable((*items)[static_cast<size_t>(i)])) {
+                            lvl.sel = i;
+                            break;
+                        }
+                    }
+                }
+            }
+            return;
+        }
+        close_submenus(parent_level + 1);
+        MenuLevel sub;
+        sub.parent_idx = index;
+        sub.anchor_x = anchor_left;
+        sub.anchor_right = anchor_right;
+        sub.anchor_y = anchor_y;
+        sub.opened_at = now;
+        menu_levels_.push_back(sub);
+        const size_t sub_level = menu_levels_.size() - 1;
+        scroll_to(sub_id(hash_id(ids_.front(), "menu-scroll"), sub_level), 0, false);
+        if (select_first) {
+            if (auto *items = menu_items(sub_level)) {
+                for (int i = 0; i < static_cast<int>(items->size()); ++i) {
+                    if (menu_selectable((*items)[static_cast<size_t>(i)])) {
+                        menu_levels_.back().sel = i;
+                        break;
+                    }
+                }
+            }
+        }
+        redraw_ = true;
+    }
+
+    void Ui::close_submenus(size_t keep_levels) {
+        if (menu_levels_.size() > keep_levels) {
+            menu_levels_.resize(keep_levels);
+            redraw_ = true;
+        }
+    }
+
+    void Ui::open_menu(float x, float y, std::vector<MenuItem> items, bool align_right) {
         menu_ = std::move(items);
-        menu_x_ = x, menu_y_ = y, menu_time_ = now, menu_closed_ = -1;
-        menu_sel_ = -1;
-        menu_has_ptr_ = menu_scroll_to_sel_ = menu_activate_ = false;
-        menu_rect_ = {};
+        menu_levels_.assign(1, {.anchor_x = x, .anchor_y = y, .align_right = align_right, .opened_at = now});
+        menu_time_ = now, menu_closed_ = -1, menu_hover_until_ = -1;
+        menu_hover_level_ = 0, menu_hover_idx_ = -1;
+        menu_has_ptr_ = menu_activate_ = menu_sub_aim_ = false;
         scroll_to(hash_id(ids_.front(), "menu-scroll"), 0, false);
         redraw_ = true;
     }
@@ -593,8 +707,13 @@ namespace lyren::ui {
     void Ui::close_menu() {
         if (!menu_.empty() && menu_closed_ < 0) {
             menu_closed_ = now;
-            menu_sel_ = -1;
-            menu_scroll_to_sel_ = menu_activate_ = false;
+            menu_hover_until_ = -1;
+            menu_hover_idx_ = -1;
+            menu_activate_ = menu_sub_aim_ = false;
+            for (auto &lvl : menu_levels_) {
+                lvl.sel = -1;
+                lvl.scroll_to_sel = false;
+            }
             std::erase_if(prev_layer_rects_, [](auto &lr) {
                 return lr.first == Layer::popup;
             });
@@ -603,122 +722,239 @@ namespace lyren::ui {
     }
 
     void Ui::draw_menu() {
-        if (menu_.empty()) {
+        if (menu_.empty() || menu_levels_.empty()) {
             return;
         }
-        const float shown = overlay_progress(menu_time_, menu_closed_, pace::steady, 120);
-        if (menu_closed_ >= 0 && shown <= 0) {
+        const float root_shown = overlay_progress(menu_time_, menu_closed_, pace::steady, 120);
+        if (menu_closed_ >= 0 && root_shown <= 0) {
             menu_.clear();
+            menu_levels_.clear();
             menu_closed_ = -1;
             redraw_ = true;
             return;
         }
         const Theme &t = *theme_;
         const TextStyle st = t.style(type::label, t.text);
-        constexpr float item_h = 34, sep_h = 9, pad = 6;
-        auto is_sep = [](const MenuItem &m) {
-            return m.label.empty() && !m.action;
-        };
-        const bool has_icons = std::ranges::any_of(menu_, [](const MenuItem &m) {
-            return !m.icon.empty();
-        });
-        const float text_x = has_icons ? 36.f : 12.f;
-        float w = 0, h = pad * 2;
-        for (auto &m : menu_) {
-            w = std::max(w, p_->measure(m.label, st) + (m.submenu || m.checked ? 18.f : 0.f));
-            h += is_sep(m) ? sep_h : item_h;
-        }
-        const float max_h = std::max(item_h + pad * 2, height - 8.f);
-        const bool scrollable = h > max_h;
-        const float box_h = std::min(h, max_h);
-        w = std::clamp(w + (has_icons ? 64.f : 40.f) + (scrollable ? 8.f : 0.f), has_icons ? 176.f : 136.f, 320.f);
-        float x = std::clamp(menu_x_, 4.f, std::max(4.f, width - w - 4));
-        float y = menu_y_ + box_h > height - 4 ? std::max(4.f, menu_y_ - box_h) : menu_y_;
-        y = std::clamp(y, 4.f, std::max(4.f, height - box_h - 4));
-        Rect r{x, y, w, box_h};
+        constexpr float item_h = 34, sep_h = 9, pad = 6, sub_gap = 4;
         const bool open = menu_closed_ < 0;
+        const bool any_kb_sel = std::ranges::any_of(menu_levels_, [](const MenuLevel &l) {
+            return l.sel >= 0;
+        });
         layer_ = Layer::popup;
-        if (open) {
-            menu_rect_ = r;
-            if (!menu_has_ptr_) {
-                menu_has_ptr_ = true;
-                menu_last_px_ = in_->x, menu_last_py_ = in_->y;
+        std::move_only_function<void()> chosen;
+
+        for (size_t d = 0; d < menu_levels_.size(); ++d) {
+            auto *items = menu_items(d);
+            if (!items || items->empty()) {
+                break;
             }
-            layer_rects_.push_back({Layer::popup, r});
+            const bool has_icons = std::ranges::any_of(*items, [](const MenuItem &m) {
+                return !m.icon.empty();
+            });
+            const float text_x = has_icons ? 36.f : 12.f;
+            float w = 0, h = pad * 2;
+            for (const auto &m : *items) {
+                w = std::max(w, p_->measure(m.label, st) + (!m.children.empty() || m.checked ? 18.f : 0.f));
+                h += menu_is_sep(m) ? sep_h : item_h;
+            }
+            const float max_h = std::max(item_h + pad * 2, height - 8.f);
+            const bool scrollable = h > max_h;
+            const float box_h = std::min(h, max_h);
+            w = std::clamp(w + (has_icons ? 64.f : 40.f) + (scrollable ? 8.f : 0.f), has_icons ? 176.f : 120.f, 320.f);
+
+            const MenuLevel snap = menu_levels_[d];
+            float x = 0, y = 0;
+            bool open_left = false;
+            if (d == 0) {
+                x = std::clamp(snap.align_right ? snap.anchor_x - w : snap.anchor_x, 4.f, std::max(4.f, width - w - 4));
+                y = snap.anchor_y + box_h > height - 4 ? std::max(4.f, snap.anchor_y - box_h) : snap.anchor_y;
+                y = std::clamp(y, 4.f, std::max(4.f, height - box_h - 4));
+            } else {
+                const bool fits_right = snap.anchor_right + sub_gap + w <= width - 4.f;
+                const bool fits_left = snap.anchor_x - sub_gap - w >= 4.f;
+                open_left = !fits_right && (fits_left || snap.anchor_x > width - snap.anchor_right);
+                const float raw_x = open_left ? (snap.anchor_x - sub_gap - w) : (snap.anchor_right + sub_gap);
+                x = std::clamp(raw_x, 4.f, std::max(4.f, width - w - 4));
+                y = std::clamp(snap.anchor_y - pad, 4.f, std::max(4.f, height - box_h - 4));
+            }
+            const Rect r{x, y, w, box_h};
+            if (open) {
+                menu_levels_[d].rect = r;
+                if (d == 0 && !menu_has_ptr_) {
+                    menu_has_ptr_ = true;
+                    menu_last_px_ = in_->x, menu_last_py_ = in_->y;
+                }
+                layer_rects_.push_back({Layer::popup, r});
+            }
+
+            bool covered_by_child = false;
+            for (size_t k = d + 1; k < menu_levels_.size(); ++k) {
+                if (menu_levels_[k].rect.w > 0 && menu_levels_[k].rect.contains(in_->x, in_->y)) {
+                    covered_by_child = true;
+                    break;
+                }
+            }
+
+            const float shown = d == 0 ? root_shown : std::min(root_shown, progress(snap.opened_at, pace::snap));
+            p_->set_alpha(shown);
+            Rect draw_r = r;
+            if (d == 0) {
+                draw_r.y += (snap.anchor_y > y ? 6 : -6) * (1 - shown);
+            } else {
+                draw_r.x += (open_left ? 4.f : -4.f) * (1 - shown);
+            }
+            p_->rect(draw_r, t.elevated, t.radius + 2, t.border.with_alpha(0.9f), 1);
+            const Rect view{draw_r.x, draw_r.y + pad, draw_r.w, std::max(0.f, draw_r.h - pad * 2)};
+
+            int hovered_idx = -1, clicked_sub_idx = -1;
+            Rect hovered_row{}, clicked_sub_row{};
+            {
+                Enabled live(*this, open && !covered_by_child, 1.f);
+                const Id scroll_id = d == 0 ? hash_id(ids_.front(), "menu-scroll") : sub_id(hash_id(ids_.front(), "menu-scroll"), d);
+                float off = scrollable ? begin_scroll(scroll_id, view, h - pad * 2) : 0.f;
+                const int sel = menu_levels_[d].sel;
+                if (scrollable && open && std::exchange(menu_levels_[d].scroll_to_sel, false) && sel >= 0 && sel < static_cast<int>(items->size())) {
+                    float sel_top = 0.f;
+                    for (int k = 0; k < sel; ++k) {
+                        sel_top += menu_is_sep((*items)[static_cast<size_t>(k)]) ? sep_h : item_h;
+                    }
+                    if (sel_top < off) {
+                        scroll_to(scroll_id, sel_top, false);
+                        off = sel_top;
+                    } else if (sel_top + item_h > off + view.h) {
+                        const float target = std::max(0.f, sel_top + item_h - view.h);
+                        scroll_to(scroll_id, target, false);
+                        off = target;
+                    }
+                } else if (!scrollable) {
+                    menu_levels_[d].scroll_to_sel = false;
+                }
+                const float right_inset = pad + (scrollable ? 6.f : 0.f);
+                float iy = view.y - off;
+                for (size_t i = 0; i < items->size(); ++i) {
+                    auto &m = (*items)[i];
+                    if (menu_is_sep(m)) {
+                        p_->rect({draw_r.x + 10, iy + 4, draw_r.w - 20 - (scrollable ? 6.f : 0.f), 1}, t.line());
+                        iy += sep_h;
+                        continue;
+                    }
+                    const Rect row{draw_r.x + pad, iy, draw_r.w - pad - right_inset, item_h};
+                    const bool has_sub = !m.children.empty();
+                    const bool sub_open_here = d + 1 < menu_levels_.size() && menu_levels_[d + 1].parent_idx == static_cast<int>(i);
+                    if (sub_open_here) {
+                        menu_levels_[d + 1].anchor_x = r.x;
+                        menu_levels_[d + 1].anchor_right = r.right();
+                        menu_levels_[d + 1].anchor_y = std::clamp(iy, view.y, std::max(view.y, view.bottom() - item_h));
+                    }
+                    const Id item = d == 0 ? id(0x6d656e75ull + i) : sub_id(id(0x6d656e75ull + i), d);
+                    const auto it = interact(item, row);
+                    if (it.hovered) {
+                        cursor = wl::Cursor::pointer;
+                        hovered_idx = static_cast<int>(i);
+                        hovered_row = row;
+                    }
+                    const bool kb_sel = open && static_cast<int>(i) == sel;
+                    const float hot = !any_kb_sel ? anim_zero(item, (it.hovered || sub_open_here) ? 1.f : 0.f, pace::snap) : 0.f;
+                    if (kb_sel || sub_open_here || hot > 0) {
+                        const float bg_a = (kb_sel || sub_open_here) ? 1.f : hot;
+                        p_->rect(row, (m.danger ? t.danger.with_alpha(0.12f) : t.fill(1.35f)).with_alpha(bg_a), t.radius_s());
+                    }
+                    const Color fg = m.danger ? t.danger : t.text;
+                    if (!m.icon.empty()) {
+                        p_->icon(m.icon, {row.x + 10, row.y + (row.h - 16) / 2, 16, 16}, m.danger ? t.danger : t.text_dim);
+                    }
+                    const float trail = has_sub || m.checked ? 26.f : 12.f;
+                    p_->text_in({row.x + text_x, row.y, std::max(0.f, row.w - text_x - trail), row.h}, m.label, {.size = st.size, .color = fg});
+                    if (has_sub) {
+                        p_->icon("chevron-right", {row.right() - 22, row.y + (row.h - 14) / 2, 14, 14}, sub_open_here ? t.text_dim : t.faint());
+                    } else if (m.checked) {
+                        p_->icon("check", {row.right() - 24, row.y + (row.h - 16) / 2, 16, 16}, t.accent);
+                    }
+                    if (it.clicked) {
+                        if (has_sub) {
+                            clicked_sub_idx = static_cast<int>(i);
+                            clicked_sub_row = row;
+                        } else if (m.action) {
+                            chosen = std::move(m.action);
+                        }
+                    }
+                    iy += item_h;
+                }
+                if (scrollable) {
+                    end_scroll();
+                }
+                if (open && !covered_by_child) {
+                    interact(d == 0 ? id("menu") : sub_id(id("menu"), d), r);
+                }
+            }
+
+            if (clicked_sub_idx >= 0) {
+                menu_hover_until_ = -1;
+                menu_hover_idx_ = -1;
+                open_submenu(d, clicked_sub_idx, r.x, r.right(), clicked_sub_row.y, false);
+                menu_sub_ax_ = in_->x;
+                menu_sub_ay_ = in_->y;
+                menu_sub_aim_ = true;
+            } else if (open && !any_kb_sel && !covered_by_child && hovered_idx >= 0) {
+                const bool is_cur_parent = d + 1 < menu_levels_.size() && menu_levels_[d + 1].parent_idx == hovered_idx;
+                if (is_cur_parent) {
+                    menu_sub_ax_ = in_->x;
+                    menu_sub_ay_ = in_->y;
+                    menu_sub_aim_ = true;
+                    menu_hover_until_ = -1;
+                    menu_hover_idx_ = -1;
+                } else if (d + 1 < menu_levels_.size()) {
+                    const Rect sub_r = menu_levels_[d + 1].rect;
+                    const bool on_right = sub_r.x >= r.x;
+                    const float nx = on_right ? sub_r.x : sub_r.right();
+                    const bool toward = on_right ? (in_->x > menu_sub_ax_ + 0.5f) : (in_->x < menu_sub_ax_ - 0.5f);
+                    const bool aiming =
+                        sub_r.w > 0 && menu_sub_aim_ && toward && in_aim_triangle(in_->x, in_->y, menu_sub_ax_, menu_sub_ay_, nx, sub_r.y - 6.f, nx, sub_r.bottom() + 6.f);
+                    bool switch_now = !aiming;
+                    if (aiming) {
+                        if (menu_hover_until_ < 0 || menu_hover_level_ != d || menu_hover_idx_ != hovered_idx) {
+                            menu_hover_level_ = d;
+                            menu_hover_idx_ = hovered_idx;
+                            menu_hover_until_ = now + 0.22;
+                        }
+                        if (now >= menu_hover_until_) {
+                            switch_now = true;
+                        } else {
+                            wake(menu_hover_until_);
+                        }
+                    }
+                    if (switch_now) {
+                        menu_hover_until_ = -1;
+                        menu_hover_idx_ = -1;
+                        if (!(*items)[static_cast<size_t>(hovered_idx)].children.empty()) {
+                            open_submenu(d, hovered_idx, r.x, r.right(), hovered_row.y, false);
+                            menu_sub_ax_ = in_->x;
+                            menu_sub_ay_ = in_->y;
+                            menu_sub_aim_ = true;
+                        } else {
+                            close_submenus(d + 1);
+                            menu_sub_aim_ = false;
+                        }
+                    }
+                } else if (!(*items)[static_cast<size_t>(hovered_idx)].children.empty()) {
+                    open_submenu(d, hovered_idx, r.x, r.right(), hovered_row.y, false);
+                    menu_sub_ax_ = in_->x;
+                    menu_sub_ay_ = in_->y;
+                    menu_sub_aim_ = true;
+                }
+            }
+            if (d > 0 && d + 1 == menu_levels_.size() && open && r.contains(in_->x, in_->y)) {
+                menu_hover_until_ = -1;
+                menu_hover_idx_ = -1;
+                menu_sub_aim_ = false;
+            }
         }
 
-        p_->set_alpha(shown);
-        r.y += (menu_y_ > y ? 6 : -6) * (1 - shown);
-        p_->shadow({r.x, r.y + 6, r.w, r.h}, t.radius + 2, 24, t.shadow.with_alpha(0.8f));
-        p_->shadow({r.x, r.y + 1.5f, r.w, r.h}, t.radius + 2, 4, t.shadow.with_alpha(0.42f));
-        p_->rect(r, t.elevated, t.radius + 2, t.surface_edge(1.3f), 1);
-        const Rect view{r.x, r.y + pad, r.w, std::max(0.f, r.h - pad * 2)};
-        std::move_only_function<void()> chosen;
-        {
-            Enabled live(*this, open, 1.f);
-            const Id scroll_id = hash_id(ids_.front(), "menu-scroll");
-            float off = scrollable ? begin_scroll(scroll_id, view, h - pad * 2) : 0.f;
-            if (scrollable && open && std::exchange(menu_scroll_to_sel_, false) && menu_sel_ >= 0 && menu_sel_ < static_cast<int>(menu_.size())) {
-                float sel_top = 0.f;
-                for (int k = 0; k < menu_sel_; ++k) {
-                    sel_top += is_sep(menu_[static_cast<size_t>(k)]) ? sep_h : item_h;
-                }
-                if (sel_top < off) {
-                    scroll_to(scroll_id, sel_top, false);
-                    off = sel_top;
-                } else if (sel_top + item_h > off + view.h) {
-                    const float target = std::max(0.f, sel_top + item_h - view.h);
-                    scroll_to(scroll_id, target, false);
-                    off = target;
-                }
-            } else if (!scrollable) {
-                menu_scroll_to_sel_ = false;
+        if (std::exchange(menu_activate_, false) && open && !chosen && !menu_levels_.empty()) {
+            const size_t top = menu_levels_.size() - 1;
+            if (auto *items = menu_items(top); items && menu_levels_[top].sel >= 0 && menu_levels_[top].sel < static_cast<int>(items->size())) {
+                chosen = std::move((*items)[static_cast<size_t>(menu_levels_[top].sel)].action);
             }
-            const float right_inset = pad + (scrollable ? 6.f : 0.f);
-            float iy = view.y - off;
-            for (size_t i = 0; i < menu_.size(); ++i) {
-                auto &m = menu_[i];
-                if (is_sep(m)) {
-                    p_->rect({r.x + 10, iy + 4, r.w - 20 - (scrollable ? 6.f : 0.f), 1}, t.line());
-                    iy += sep_h;
-                    continue;
-                }
-                Rect row{r.x + pad, iy, r.w - pad - right_inset, item_h};
-                const Id item = id(0x6d656e75ull + i);
-                auto it = interact(item, row);
-                if (it.hovered) {
-                    cursor = wl::Cursor::pointer;
-                }
-                const bool kb_sel = open && static_cast<int>(i) == menu_sel_;
-                const float hot = menu_sel_ < 0 ? anim_zero(item, it.hovered ? 1.f : 0.f, pace::snap) : 0.f;
-                if (kb_sel || hot > 0) {
-                    p_->rect(row, (m.danger ? t.danger.with_alpha(0.12f) : t.fill(1.35f)).with_alpha(kb_sel ? 1.f : hot), t.radius_s());
-                }
-                Color fg = m.danger ? t.danger : t.text;
-                if (!m.icon.empty()) {
-                    p_->icon(m.icon, {row.x + 10, row.y + (row.h - 16) / 2, 16, 16}, m.danger ? t.danger : t.text_dim);
-                }
-                const float trail = m.submenu || m.checked ? 26.f : 12.f;
-                p_->text_in({row.x + text_x, row.y, std::max(0.f, row.w - text_x - trail), row.h}, m.label, {.size = st.size, .color = fg});
-                if (m.submenu) {
-                    p_->icon("chevron-right", {row.right() - 22, row.y + (row.h - 14) / 2, 14, 14}, t.faint());
-                } else if (m.checked) {
-                    p_->icon("check", {row.right() - 24, row.y + (row.h - 16) / 2, 16, 16}, t.accent);
-                }
-                if (it.clicked) {
-                    chosen = std::move(m.action);
-                }
-                iy += item_h;
-            }
-            if (scrollable) {
-                end_scroll();
-            }
-            if (open) {
-                interact(id("menu"), r);
-            }
-        }
-        if (std::exchange(menu_activate_, false) && open && !chosen && menu_sel_ >= 0 && menu_sel_ < static_cast<int>(menu_.size())) {
-            chosen = std::move(menu_[static_cast<size_t>(menu_sel_)].action);
         }
         p_->set_alpha(1);
         layer_ = Layer::base;

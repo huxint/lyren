@@ -922,6 +922,19 @@ TEST_CASE("recommend Bento cards split direct playback from navigation and displ
     anim.draw_dt(1280, 800, 0.5);
     CHECK(count_daily_sleeves(0.99f, 1.01f) == std::pair<size_t, size_t>{0, 3});
 
+    // 7. Personal FM sleeve displays its preloaded track cover even before clicking/playing FM.
+    Track fm_song = test::Service::song(5);
+    fm_song.cover = "https://cdn.example/fm-0.jpg";
+    anim_lib.radio = {fm_song};
+    anim_lib.radio_pos = 0;
+    anim.shell.images.put(fm_song.cover, 128, cover_img);
+    anim.draw_dt(1280, 800, 0.5);
+    CHECK_FALSE(anim.shell.playback.radio());
+    const bool fm_cover_drawn = std::ranges::any_of(anim.painter.prims(), [](const auto &pr) {
+        return static_cast<gfx::Kind>(pr.info[0]) == gfx::Kind::image && pr.rect[0] > 760.f && pr.rect[1] > 80.f && pr.rect[1] < 260.f && pr.color[3] >= 0.99f;
+    });
+    CHECK(fm_cover_drawn);
+
     // The underlying page is still drawn while the stage rises; clicks over the rising stage must not hit it.
     const float sx = wide_end[0].x + wide_end[0].w * 0.5f, sy = wide_end[0].y + wide_end[0].h * 0.5f;
     anim.shell.stage.show(true);
@@ -1671,6 +1684,10 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     scene.shell.env.store->record_listen({.id = "42", .title = "Past", .source = Source::subsonic, .instance = "home"}, 120, true, 200);
     scene.shell.env.store->record_listen({.id = "42", .title = "Past", .source = Source::subsonic, .instance = "work"}, 90, true, 300);
     CHECK_FALSE(drew(scene.draw(), "work"));
+    const auto *range_pill = scene.find("7 days");
+    REQUIRE(range_pill != nullptr);
+    scene.click(*range_pill);
+    REQUIRE(scene.ui.menu_open());
     const auto *all_time = scene.find("All time");
     REQUIRE(all_time != nullptr);
     const auto all_stats = scene.click(*all_time);
@@ -1819,29 +1836,29 @@ TEST_CASE("share URL redirect, search source switcher, alternatives modal, and m
     };
     CHECK(drew_in_list(search_runs, "Mira Chen / YOASOBI"));
 
-    const ui::Painter::Run *qq_tab = nullptr;
-    for (const auto &run : search_runs) {
-        if (!run.icon && run.text == "QQ Music" && run.box.y > Scene::titlebar && run.box.y < 140.f) {
-            qq_tab = &run;
-            break;
+    auto pick_search_source = [&](std::string_view current_short, std::string_view target_name) {
+        const ui::Painter::Run *chip = nullptr;
+        for (const auto &run : scene.painter.runs()) {
+            if (!run.icon && run.text == current_short && run.box.y > Scene::titlebar && run.box.y < 140.f) {
+                chip = &run;
+                break;
+            }
         }
-    }
-    REQUIRE(qq_tab != nullptr);
-    const auto qq_runs = scene.click(*qq_tab);
+        REQUIRE(chip != nullptr);
+        scene.click(*chip);
+        REQUIRE(scene.ui.menu_open());
+        const auto *item = scene.find(target_name);
+        REQUIRE(item != nullptr);
+        return scene.click(*item);
+    };
+
+    const auto qq_runs = pick_search_source("NetEase", "QQ Music");
     CHECK(scene.shell.browser.search_source().source == Source::qq);
     CHECK(scene.shell.browser.active() == Source::netease);
     CHECK_FALSE(drew_in_list(qq_runs, "Mira Chen / YOASOBI"));
     CHECK(drew_in_list(qq_runs, "Mira Chen"));
 
-    const ui::Painter::Run *ncm_tab = nullptr;
-    for (const auto &run : qq_runs) {
-        if (!run.icon && run.text == "NetEase" && run.box.y > Scene::titlebar && run.box.y < 140.f) {
-            ncm_tab = &run;
-            break;
-        }
-    }
-    REQUIRE(ncm_tab != nullptr);
-    const auto restored_runs = scene.click(*ncm_tab);
+    const auto restored_runs = pick_search_source("QQ Music", "NetEase Music");
     CHECK(scene.shell.browser.search_source().source == Source::netease);
     CHECK(drew_in_list(restored_runs, "Mira Chen / YOASOBI"));
 
@@ -2380,6 +2397,32 @@ TEST_CASE("appearance settings switch schemes by polarity and open interactive f
         REQUIRE(ivory != nullptr);
         scene.click(ivory->box.x + ivory->box.w / 2, ivory->box.y - 36.f, 1180, 760);
         CHECK(scene.setting_changes.back() == Change{"theme", "light_scheme", "\"ivory\""});
+
+        // Enabling Follow system persists mode="system" and disables manual Dark/Light clicks.
+        const auto *follow_lbl = scene.find("Follow system");
+        REQUIRE(follow_lbl != nullptr);
+        const auto &card_box = scene.painter.runs();
+        float toggle_right = follow_lbl->box.x;
+        for (const auto &run : card_box) {
+            if (!run.icon && run.text == "Light") {
+                toggle_right = std::max(toggle_right, run.box.x + run.box.w);
+            }
+        }
+        scene.click(toggle_right, follow_lbl->box.y + follow_lbl->box.h * 0.5f, 1180, 760);
+        CHECK(scene.setting_changes.back() == Change{"theme", "mode", "\"system\""});
+        scene.config().theme.mode = ThemeMode::system;
+        scene.apply_theme();
+        scene.draw(1180, 760);
+        const size_t before_disabled_click = scene.setting_changes.size();
+        const auto *dark_btn = scene.find("Dark");
+        REQUIRE(dark_btn != nullptr);
+        scene.click(*dark_btn, 1180, 760);
+        CHECK(scene.setting_changes.size() == before_disabled_click);
+
+        // Turning Follow system back off preserves the active system-resolved polarity ("dark") without flashing.
+        REQUIRE(scene.ui.theme().dark);
+        scene.click(toggle_right, follow_lbl->box.y + follow_lbl->box.h * 0.5f, 1180, 760);
+        CHECK(scene.setting_changes.back() == Change{"theme", "mode", "\"dark\""});
     }
 
     SUBCASE("font picker focuses search, picks exact family, and resets scroll on filter switch") {
@@ -3906,7 +3949,7 @@ TEST_CASE("omni-search quick jump navigates pages, playlists, and queue without 
     CHECK(scene.ui.focus == 0);
 }
 
-TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, local playlist Undo, and Reduced motion") {
+TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, local playlist Undo, and Appearance controls") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene({.motion = 1.0});
     scene.service.on_tracks = [](Card) -> Task<Result<std::vector<Track>>> {
@@ -4036,18 +4079,32 @@ TEST_CASE("spatial navigation, card-to-detail cover morph, sticky detail bar, lo
     CHECK(restored[1].id == "song-1");
     CHECK(restored[2].id == "song-2");
 
-    // 5. Settings -> Appearance -> Motion includes Reduced (0.0), auto-folds the outer sidebar to the icon rail, and restores it on leave.
+    // 5. Settings -> Appearance -> Motion switches between Standard and Relaxed, Text size opens a compact dropdown,
+    // and entering Settings auto-folds the outer sidebar to the icon rail and restores it on leave.
     scene.shell.browser.open(Page::settings);
     scene.draw_dt(1180, 1080, 0.01);
-    const auto settings_runs = scene.draw_dt(1180, 1080, 1.0);
+    scene.draw_dt(1180, 1080, 1.0);
     CHECK(scene.shell.sidebar_width(scene.ui, 1180.f) == doctest::Approx(metrics::rail_w));
-    CHECK(drew(settings_runs, "Reduced"));
-    const auto *reduced = scene.find("Reduced");
-    REQUIRE(reduced != nullptr);
+    const auto *relaxed = scene.find("Relaxed");
+    REQUIRE(relaxed != nullptr);
     scene.setting_changes.clear();
-    scene.click(*reduced, 1180, 1080);
+    scene.click(*relaxed, 1180, 1080);
     REQUIRE_FALSE(scene.setting_changes.empty());
-    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "motion", "0.0"});
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "motion", "1.5"});
+
+    const auto *size_lbl = scene.find("Text size");
+    REQUIRE(size_lbl != nullptr);
+    const auto size_pill = std::ranges::find_if(scene.painter.runs(), [&](const auto &run) {
+        return !run.icon && run.text == "Default" && std::abs(run.box.y - size_lbl->box.y) < 30.f;
+    });
+    REQUIRE(size_pill != scene.painter.runs().end());
+    scene.click(*size_pill, 1180, 1080);
+    REQUIRE(scene.ui.menu_open());
+    const auto *large_item = scene.find("Large");
+    REQUIRE(large_item != nullptr);
+    scene.click(*large_item, 1180, 1080);
+    CHECK_FALSE(scene.ui.menu_open());
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"theme", "font_size", std::to_string(15.0)});
 
     // 6. Direct card play populates Browser's cache and triggers playback without leaving Recommend (opening the card
     // afterward reuses the cache with no second fetch); track rows expose hover ellipsis and clickable artist/album links.
@@ -5068,16 +5125,30 @@ TEST_CASE("search_page rebinds source and tab state in the same frame after inli
     CHECK(scene.shell.browser.search_tab() == 0);
     CHECK_FALSE(drew(back_tracks, "Track 0"));
 
-    // 2. Switching from NetEase Users tab to NAS via inline switcher re-resolves source, tab_enabled, and shown on the click frame.
+    // 2. Switching from NetEase Users tab to NAS via the source dropdown re-resolves source, tab_enabled, and shown.
     const auto *users_tab = scene.find("Users");
     REQUIRE(users_tab != nullptr);
     const auto users_view = scene.click(*users_tab);
     REQUIRE(scene.shell.browser.search_tab() == 4);
     REQUIRE(drew(users_view, "NetEase User"));
 
-    const auto *nas_btn = scene.find("NAS");
-    REQUIRE(nas_btn != nullptr);
-    const auto nas_click = click_once(*nas_btn);
+    auto pick_nas = [&] {
+        const ui::Painter::Run *chip = nullptr;
+        for (const auto &run : scene.painter.runs()) {
+            if (!run.icon && run.text == "NetEase" && run.box.y > Scene::titlebar && run.box.y < 140.f) {
+                chip = &run;
+                break;
+            }
+        }
+        REQUIRE(chip != nullptr);
+        scene.click(*chip);
+        REQUIRE(scene.ui.menu_open());
+        const auto *nas_item = scene.find("Home NAS");
+        REQUIRE(nas_item != nullptr);
+        return scene.click(*nas_item);
+    };
+
+    const auto nas_click = pick_nas();
     CHECK(scene.shell.browser.search_source() == SourceKey{Source::subsonic, "nas"});
     CHECK(scene.shell.browser.search_tab() == 0);
     CHECK(drew(nas_click, "1 songs found"));
@@ -5088,13 +5159,11 @@ TEST_CASE("search_page rebinds source and tab state in the same frame after inli
     }));
     CHECK_FALSE(drew(nas_click, "Users"));
 
-    // 3. Error subtitle immediately names the newly switched source on the click frame.
+    // 3. Error subtitle names the newly switched source immediately after switching.
     nas_fail = true;
     scene.shell.browser.search_on(Source::netease, "err");
     scene.draw();
-    nas_btn = scene.find("NAS");
-    REQUIRE(nas_btn != nullptr);
-    const auto err_click = click_once(*nas_btn);
+    const auto err_click = pick_nas();
     CHECK(drew(err_click, "Could not search NAS"));
     CHECK_FALSE(drew(err_click, "Could not search NetEase"));
 }
@@ -5172,7 +5241,7 @@ TEST_CASE("stage inline quality switcher, audio info modal, and song menu show o
     scene.ui.close_modal();
     scene.draw(1180, 760);
 
-    // 3. Stage "..." menu exposes Audio quality submenu showing only supported/available tiers for KuGou.
+    // 3. Stage "..." menu exposes Audio quality cascading submenu beside the parent menu.
     scene.shell.playback.jump(1);
     scene.draw(1180, 760);
     const auto kg_runs = scene.draw(1180, 760);
@@ -5186,19 +5255,43 @@ TEST_CASE("stage inline quality switcher, audio info modal, and song menu show o
     });
     REQUIRE(q_entry != song_menu.end());
     const auto kg_qmenu = scene.click(*q_entry, 1180, 760);
+    CHECK(drew(kg_qmenu, "Song info"));
     CHECK(drew(kg_qmenu, "Standard (128 kbps)"));
     CHECK(drew(kg_qmenu, "Very high (320 kbps)"));
     CHECK_FALSE(drew(kg_qmenu, "High (192 kbps)"));
     CHECK_FALSE(drew(kg_qmenu, "Lossless (FLAC 16-bit)"));
     scene.key(XKB_KEY_Escape, 0, 1180, 760);
 
-    // 4. Crossfade setting persists selected duration.
+    // 3b. Playback speed cascading submenu on active track keeps parent visible, sets speed, and persists to config.
+    const auto song_menu_spd = scene.click(*more, 1180, 760);
+    const auto spd_entry = std::ranges::find_if(song_menu_spd, [](const ui::Painter::Run &run) {
+        return !run.icon && run.text.find("Playback speed") != std::string::npos;
+    });
+    REQUIRE(spd_entry != song_menu_spd.end());
+    const auto spd_menu = scene.click(*spd_entry, 1180, 760);
+    CHECK(drew(spd_menu, "Song info"));
+    REQUIRE(scene.ui.menu_open());
+    const auto *spd15 = scene.find("1.5x");
+    REQUIRE(spd15 != nullptr);
+    scene.click(*spd15, 1180, 760);
+    CHECK(scene.shell.playback.speed() == doctest::Approx(1.5f));
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"playback", "speed", "1.50"});
+
+    // 4. Crossfade dropdown setting persists selected duration.
     scene.shell.stage.show(false);
     scene.shell.browser.open(Page::settings);
     scene.draw(1180, 760);
     const auto *pb_tab = scene.find("Playback");
     REQUIRE(pb_tab != nullptr);
     scene.click(*pb_tab, 1180, 760);
+    const auto *cf_lbl = scene.find("Crossfade");
+    REQUIRE(cf_lbl != nullptr);
+    const auto cf_pill = std::ranges::find_if(scene.painter.runs(), [&](const auto &run) {
+        return !run.icon && run.text == "Off" && std::abs(run.box.y - cf_lbl->box.y) < 30.f;
+    });
+    REQUIRE(cf_pill != scene.painter.runs().end());
+    scene.click(*cf_pill, 1180, 760);
+    REQUIRE(scene.ui.menu_open());
     const auto *cf3 = scene.find("3s");
     REQUIRE(cf3 != nullptr);
     scene.click(*cf3, 1180, 760);
