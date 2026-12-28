@@ -1528,5 +1528,85 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
     CHECK(playback.stream_spec().format.empty());
     CHECK(playback.stream_spec().bitrate == 0);
 
+    // Default audio quality in config governs untouched tracks, hot-swaps active tracks without writing a per-track
+    // override, preserves explicit per-track overrides, skips redundant reloads when already at the clamped tier, and
+    // clears a track's override row once switched back to the current default.
+    const Track def_track{.id = "q-default-a", .title = "Default A", .artist = "Artist", .duration = 21};
+    const Track ovr_track{.id = "q-override-b", .title = "Override B", .artist = "Artist", .duration = 21};
+    auto set_default_quality = [&](Quality q) {
+        const Config::Playback prev = rig.config.playback;
+        rig.config.playback.quality = q;
+        playback.config_changed(&prev);
+    };
+
+    rig.config.playback.quality = Quality::exhigh;
+    netease_reqs.clear();
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3",
+                   .level = "exhigh",
+                   .available_qualities =
+                       static_cast<uint8_t>(quality_bit(Quality::standard) | quality_bit(Quality::higher) | quality_bit(Quality::exhigh) | quality_bit(Quality::lossless))};
+    playback.play({def_track, ovr_track}, 0);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::playing && playback.level() == "exhigh";
+    }));
+    CHECK(netease_reqs.back() == Quality::exhigh);
+    CHECK_FALSE(store.track_quality(def_track).has_value());
+
+    // Raising default quality hot-swaps the untouched track seamlessly without writing a per-track override or toasting.
+    rig.env.notices.clear();
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3",
+                   .level = "lossless",
+                   .available_qualities =
+                       static_cast<uint8_t>(quality_bit(Quality::standard) | quality_bit(Quality::higher) | quality_bit(Quality::exhigh) | quality_bit(Quality::lossless))};
+    seeks_before = seeked_positions.size();
+    set_default_quality(Quality::lossless);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before && playback.level() == "lossless" && player.state() == audio::Player::State::playing;
+    }));
+    CHECK(netease_reqs.back() == Quality::lossless);
+    CHECK_FALSE(store.track_quality(def_track).has_value());
+    CHECK(rig.env.notices.empty());
+
+    // Raising default further to master when the track only supports up to lossless skips redundant stream requests.
+    const size_t reqs_at_cap = netease_reqs.size();
+    set_default_quality(Quality::master);
+    CHECK(netease_reqs.size() == reqs_at_cap);
+    CHECK(playback.level() == "lossless");
+
+    // Switching a track manually stores an override; switching it back to the current default clears that override row.
+    set_default_quality(Quality::lossless);
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "standard"};
+    seeks_before = seeked_positions.size();
+    set_quality(Quality::standard);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before && playback.level() == "standard";
+    }));
+    CHECK(store.track_quality(def_track) == Quality::standard);
+
+    // While overridden, changing the global default must leave the active track untouched.
+    const size_t reqs_with_override = netease_reqs.size();
+    set_default_quality(Quality::exhigh);
+    CHECK(netease_reqs.size() == reqs_with_override);
+    CHECK(playback.level() == "standard");
+
+    // Picking the current global default clears the per-track override so subsequent default changes apply again.
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "exhigh"};
+    seeks_before = seeked_positions.size();
+    set_quality(Quality::exhigh);
+    REQUIRE(wait_until([&] {
+        return seeked_positions.size() > seeks_before && playback.level() == "exhigh";
+    }));
+    CHECK_FALSE(store.track_quality(def_track).has_value());
+
+    // Untouched pinned tracks follow config.playback.quality rather than hardcoding master.
+    {
+        Pins pins(rig.env, false);
+        netease_reqs.clear();
+        next_stream = {.url = "", .level = "exhigh"};
+        pins.set_tracks({&ovr_track, 1}, true);
+        REQUIRE_FALSE(netease_reqs.empty());
+        CHECK(netease_reqs.back() == Quality::exhigh);
+    }
+
     player.stop();
 }

@@ -218,8 +218,13 @@ namespace lyren {
         if (previous && pb.normalize != previous->normalize) {
             apply_gain();
         }
-        if (previous && (pb.crossfade != previous->crossfade || pb.normalize != previous->normalize || pb.trial != previous->trial)) {
+        const bool quality_changed = previous && pb.quality != previous->quality;
+        if (previous && (pb.crossfade != previous->crossfade || pb.normalize != previous->normalize || pb.trial != previous->trial || quality_changed)) {
             invalidate_gapless();
+            if (quality_changed) {
+                prefetch_ = {};
+                apply_default_quality();
+            }
             schedule_prefetch();
             publish();
         }
@@ -231,7 +236,51 @@ namespace lyren {
                 return *q;
             }
         }
-        return Quality::master;
+        return env_.config.playback.quality;
+    }
+
+    void Playback::save_track_quality(const Track &track, Quality requested, std::optional<Quality> granted) {
+        if (!env_.store) {
+            return;
+        }
+        const Quality target = requested == env_.config.playback.quality ? env_.config.playback.quality : granted.value_or(requested);
+        env_.store->set_track_quality(track, target == env_.config.playback.quality ? std::nullopt : std::optional{target});
+    }
+
+    void Playback::apply_default_quality() {
+        const Track *cur = current();
+        const Source eff_source = fallback_source_ ? fallback_source_->source : (cur ? cur->source : Source::local);
+        if (!cur || cur->source == Source::local || cur->cloud || eff_source == Source::local) {
+            return;
+        }
+        if (env_.store && env_.store->track_quality(*cur).has_value()) {
+            return;
+        }
+        if (active_index() < 0) {
+            stream_task_ = {};
+            stream_spec_ = {};
+            available_qualities_ = 0;
+            publish();
+            env_.redraw();
+            return;
+        }
+        if (fetching_) {
+            const bool was_playing = want_play_;
+            const double file_pos = position();
+            const double song_pos = pending_song_seek_ ? *pending_song_seek_ : (timeline().duration() > 0 ? timeline().to_song(file_pos) : clip_start_ + file_pos);
+            start(song_pos, was_playing, skip_direction_, true);
+            return;
+        }
+        const auto granted = parse_quality_level(stream_spec_.level);
+        const uint8_t avail = available_qualities_ ? available_qualities_ : platform_qualities(eff_source);
+        if (trial_ || (granted && *granted == clamp_quality(env_.config.playback.quality, avail))) {
+            player_.cancel_swap();
+            stream_task_ = {};
+            return;
+        }
+        player_.cancel_swap();
+        stream_task_ = load_track(*cur, true);
+        stream_task_.await_suspend({}).resume();
     }
 
     void Playback::set_track_quality(Quality quality) {
@@ -249,9 +298,7 @@ namespace lyren {
             prefetch_ = {};
         }
         if (active_index() < 0) {
-            if (env_.store) {
-                env_.store->set_track_quality(*cur, quality);
-            }
+            save_track_quality(*cur, quality);
             stream_task_ = {};
             stream_spec_ = {};
             available_qualities_ = 0;
@@ -268,9 +315,7 @@ namespace lyren {
         }
         const auto granted = parse_quality_level(stream_spec_.level);
         if (!trial_ && granted && *granted == quality) {
-            if (env_.store) {
-                env_.store->set_track_quality(*cur, quality);
-            }
+            save_track_quality(*cur, quality);
             player_.cancel_swap();
             stream_task_ = {};
             publish();
@@ -1438,10 +1483,12 @@ namespace lyren {
                                      ((!s.level.empty() && s.level == stream_spec_.level) || (granted && granted == parse_quality_level(stream_spec_.level)));
             if (same_stream) {
                 update_available_qualities(eff_source, s, quality, !trial_ && fb_source == fallback_source_);
-                if (requested && env_.store && !s.trial) {
-                    env_.store->set_track_quality(t, granted.value_or(*requested));
+                if (requested) {
+                    if (!s.trial) {
+                        save_track_quality(t, *requested, granted);
+                    }
+                    notify_quality_feedback(eff_source, *requested, false);
                 }
-                notify_quality_feedback(eff_source, *requested, false);
                 co_return env_.redraw();
             }
             const bool can_hot_swap = (player_.state() == State::playing || player_.state() == State::paused) && !(s.trial && (!trial_ || clip_start_ != s.trial_start));
@@ -1458,7 +1505,7 @@ namespace lyren {
                     .preseek_at = preseek_at,
                     .offset_delta = offset_delta,
                     .on_done =
-                        [this, t, eff_source, req = *requested, granted, s = std::move(s), fb_source = std::move(fb_source)](bool ok, std::string err) mutable {
+                        [this, t, eff_source, quality, requested, granted, s = std::move(s), fb_source = std::move(fb_source)](bool ok, std::string err) mutable {
                             if (!current() || !same(*current(), t)) {
                                 return;
                             }
@@ -1469,9 +1516,9 @@ namespace lyren {
                                 env_.redraw();
                                 return;
                             }
-                            update_available_qualities(eff_source, s, req, !trial_ && fb_source == fallback_source_);
-                            if (env_.store && !s.trial) {
-                                env_.store->set_track_quality(t, granted.value_or(req));
+                            update_available_qualities(eff_source, s, quality, !trial_ && fb_source == fallback_source_);
+                            if (requested && !s.trial) {
+                                save_track_quality(t, *requested, granted);
                             }
                             ++play_gen_;
                             retried_ = false;
@@ -1486,7 +1533,9 @@ namespace lyren {
                             highlight_from_ = s.highlight_from, highlight_to_ = s.highlight_to;
                             track_gain_ = s.gain, track_peak_ = s.peak;
                             invalidate_gapless();
-                            notify_quality_feedback(eff_source, req, true);
+                            if (requested) {
+                                notify_quality_feedback(eff_source, *requested, true);
+                            }
                             schedule_prefetch();
                             touch();
                             env_.redraw();
@@ -1495,8 +1544,8 @@ namespace lyren {
                 co_return;
             }
             update_available_qualities(eff_source, s, quality, !trial_ && fb_source == fallback_source_);
-            if (requested && env_.store && !s.trial) {
-                env_.store->set_track_quality(t, granted.value_or(*requested));
+            if (requested && !s.trial) {
+                save_track_quality(t, *requested, granted);
             }
             const double file_pos = position();
             pending_song_seek_ = timeline().duration() > 0 ? timeline().to_song(file_pos) : clip_start_ + file_pos;
@@ -1510,8 +1559,8 @@ namespace lyren {
             }
         } else {
             update_available_qualities(eff_source, s, quality, false);
-            if (requested && env_.store && !s.trial) {
-                env_.store->set_track_quality(t, granted.value_or(*requested));
+            if (requested && !s.trial) {
+                save_track_quality(t, *requested, granted);
             }
             fetching_ = false;
         }

@@ -22,6 +22,9 @@ device = "integrated"
 max_fps = 0
 
 [playback]
+# Default audio quality for songs without a per-song preference; falls back when unavailable.
+# standard (128 kbps) | higher (192 kbps) | exhigh (320 kbps) | lossless | hires | master
+quality = "master"
 # skip: skip preview-only tracks; play: play the available preview
 trial = "skip"
 # Match track loudness using the gain reported by the service.

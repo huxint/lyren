@@ -19,6 +19,7 @@ TEST_CASE("embedded default config parses to the built-in defaults") {
     CHECK(c->interface.check_updates == d.interface.check_updates);
     CHECK(c->shortcuts == d.shortcuts);
     CHECK(c->render.max_fps == d.render.max_fps);
+    CHECK(c->playback.quality == d.playback.quality);
     CHECK(c->playback.trial == d.playback.trial);
     CHECK(c->playback.lyric_fallback == d.playback.lyric_fallback);
     CHECK(c->playback.output_device == d.playback.output_device);
@@ -73,6 +74,7 @@ TEST_CASE("settings are written into the config text in place") {
     CHECK(repaired->theme.font_size == 16);
 
     std::string d(default_config_text());
+    d = set_config_value(d, "playback", "quality", "\"lossless\"");
     d = set_config_value(d, "playback", "trial", "\"play\"");
     d = set_config_value(d, "playback", "normalize", "true");
     d = set_config_value(d, "playback", "output_device", "\"alsa_output.usb-dac\"");
@@ -109,6 +111,7 @@ TEST_CASE("settings are written into the config text in place") {
     CHECK_FALSE(c->shortcuts.single_key);
     CHECK(c->shortcuts.mute == "Ctrl+Shift+M");
     CHECK(c->shortcuts.queue.empty());
+    CHECK(c->playback.quality == Quality::lossless);
     CHECK(c->playback.trial == TrialMode::play);
     CHECK(c->playback.normalize);
     CHECK(c->playback.output_device == "alsa_output.usb-dac");

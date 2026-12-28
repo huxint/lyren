@@ -25,6 +25,11 @@ struct glz::meta<lyren::GpuChoice> {
     static constexpr auto value = enumerate(integrated, discrete);
 };
 template <>
+struct glz::meta<lyren::Quality> {
+    using enum lyren::Quality;
+    static constexpr auto value = enumerate(standard, higher, exhigh, lossless, hires, master);
+};
+template <>
 struct glz::meta<lyren::TrialMode> {
     using enum lyren::TrialMode;
     static constexpr auto value = enumerate(skip, play);

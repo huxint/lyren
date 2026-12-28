@@ -1212,7 +1212,24 @@ namespace lyren {
         const bool skip_now = env_.config.playback.trial == TrialMode::skip;
         const bool norm_now = env_.config.playback.normalize;
 
-        // Output device, sample-rate passthrough, and crossfade.
+        // Default quality, output device, sample-rate passthrough, and crossfade.
+        {
+            const Quality current_q = env_.config.playback.quality;
+            if (auto pill = rows.picker("default-quality", lyren::tr("Default audio quality"), lyren::tr("Default limit for songs; falls back when unavailable"),
+                                        lyren::tr(quality_info(current_q).name), true, false, 180.f)) {
+                std::vector<ui::MenuItem> menu;
+                menu.reserve(quality_tiers.size());
+                for (const auto &tier : quality_tiers) {
+                    menu.push_back({.label = std::format("{} ({})", lyren::tr(tier.name), tier.spec),
+                                    .action =
+                                        [this, key = tier.key] {
+                                            shell_.set_setting("playback", "quality", toml_quote(key));
+                                        },
+                                    .checked = current_q == tier.value});
+                }
+                ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
+            }
+        }
         {
             const auto &devices = playback_.audio_devices();
             const std::string &current_dev = env_.config.playback.output_device;
@@ -1225,7 +1242,7 @@ namespace lyren {
                 unavailable = lyren::trf("{} (unavailable)", current_dev);
                 display_dev = unavailable;
             }
-            if (auto pill = rows.picker("audio-output", lyren::tr("Output device"), lyren::tr("PipeWire audio playback sink"), display_dev, true, false, 220.f)) {
+            if (auto pill = rows.picker("audio-output", lyren::tr("Output device"), lyren::tr("PipeWire audio playback sink"), display_dev, false, false, 220.f)) {
                 std::vector<ui::MenuItem> menu;
                 menu.push_back({.label = std::string(lyren::tr("System default")),
                                 .action =

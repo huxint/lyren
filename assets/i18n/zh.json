@@ -264,6 +264,8 @@
   "Accent color": "强调色",
   "Text size": "字号",
   "Audio quality": "音质",
+  "Default audio quality": "默认音质",
+  "Default limit for songs; falls back when unavailable": "未单独设置音质时的上限, 不可用时自动降级",
   "Audio quality: {}": "音质: {}",
   "Only available up to {}": "当前歌曲最高支持{}",
   "Could not switch audio quality: {}": "切换音质失败: {}",

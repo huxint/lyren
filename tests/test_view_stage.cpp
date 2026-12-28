@@ -1772,13 +1772,26 @@ TEST_CASE("stage inline quality switcher, audio info modal, and song menu show o
     scene.shell.playback.jump(0);
     CHECK(scene.shell.playback.speed() == doctest::Approx(1.0f));
 
-    // 4. Crossfade dropdown setting persists selected duration.
+    // 4. Default audio quality and Crossfade dropdown settings persist their selected values.
     scene.shell.stage.show(false);
     scene.shell.browser.open(Page::settings);
     scene.draw(1180, 760);
     const auto *pb_tab = scene.find("Playback");
     REQUIRE(pb_tab != nullptr);
     scene.click(*pb_tab, 1180, 760);
+    const auto *dq_lbl = scene.find("Default audio quality");
+    REQUIRE(dq_lbl != nullptr);
+    const auto dq_pill = std::ranges::find_if(scene.painter.runs(), [&](const auto &run) {
+        return !run.icon && run.text == "Master" && std::abs(run.box.y - dq_lbl->box.y) < 30.f;
+    });
+    REQUIRE(dq_pill != scene.painter.runs().end());
+    scene.click(*dq_pill, 1180, 760);
+    REQUIRE(scene.ui.menu_open());
+    const auto *dq_lossless = scene.find("Lossless (FLAC 16-bit)");
+    REQUIRE(dq_lossless != nullptr);
+    scene.click(*dq_lossless, 1180, 760);
+    CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"playback", "quality", "\"lossless\""});
+
     const auto *cf_lbl = scene.find("Crossfade");
     REQUIRE(cf_lbl != nullptr);
     const auto cf_pill = std::ranges::find_if(scene.painter.runs(), [&](const auto &run) {

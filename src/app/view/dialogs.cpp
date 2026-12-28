@@ -1047,7 +1047,7 @@ namespace lyren {
             return;
         }
         for (size_t i = 0; i < state->rows.size(); ++i) {
-            spawn(probe_alternative(state, i, state->target, state->rows[i].key, Quality::master));
+            spawn(probe_alternative(state, i, state->target, state->rows[i].key, env_.config.playback.quality));
         }
         ui.open_modal(520, 360, [this, state](ui::Ui &u, Rect r) {
             alternatives_modal(u, r, state);
