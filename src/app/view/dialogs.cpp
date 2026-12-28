@@ -921,7 +921,6 @@ namespace lyren {
                 const float ratio = e.ready && e.h > 0 ? std::clamp(static_cast<float>(e.w) / static_cast<float>(e.h), 0.25f, 4.f) : safe_aspect;
                 const auto [mw, mh] = fit_size(u.width, u.height, ratio);
                 u.resize_modal(mw, mh);
-                p.shadow({r.x, r.y + 12, r.w, r.h}, t.radius_l(), 48, t.shadow);
                 if (e.ready) {
                     const float a = u.progress(e.ready_at, 260, ui::ease::standard);
                     if (a < 1.f) {

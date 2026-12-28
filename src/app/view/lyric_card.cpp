@@ -151,14 +151,13 @@ namespace lyren {
             const float draw_h = std::ceil(card->height() * (draw_w / LyricCard::width));
             const float off = u.begin_scroll(u.id("lyric-card-preview"), view, draw_h + 8);
             const Rect box{std::round(view.x + std::max(0.f, (view.w - (draw_h + 8 > view.h ? 10.f : 0.f) - draw_w) / 2)), std::round(view.y + 4 - off), draw_w, draw_h};
-            p.shadow({box.x, box.y + 6, box.w, box.h}, t.radius_l(), 24, t.shadow.with_alpha(0.55f));
             card->draw(p, box, t.radius_l(), art);
             if (loading) {
                 const float s = box.w / LyricCard::width;
                 const Rect cov_r{box.x + LyricCard::pad * s, box.y + LyricCard::pad * s, LyricCard::content_w * s, LyricCard::content_w * s};
                 u.spinner(ui::center(cov_r, 24, 24), white.with_alpha(0.65f), 2);
             }
-            p.rect(box, {}, t.radius_l(), t.surface_edge(1.4f), 1);
+            p.rect(box, {}, t.radius_l(), t.border, 1);
             u.end_scroll();
 
             const auto copy_lbl = lyren::tr("Copy image"), save_lbl = lyren::tr("Save image");

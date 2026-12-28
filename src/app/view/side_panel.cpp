@@ -421,8 +421,7 @@ namespace lyren {
             const float hot = ui.anim_zero(row_id, pointed ? 1 : 0, pace::quick);
             const float on_k = ui.anim_zero(ui::sub_id(row_id, 1), on ? 1.f : 0.f, pace::steady);
             if (row_lift > 0.001f) {
-                p.shadow({row.x + 2, row.y + 2 + 4 * row_lift, row.w - 4, row.h - 4}, t.radius_s(), 14 * row_lift, t.shadow.with_alpha(0.32f * row_lift));
-                p.rect(row.inset(2), t.elevated.with_alpha(0.96f * row_lift), t.radius_s(), t.line(0.6f * row_lift), 1);
+                p.rect(row.inset(2), t.elevated.with_alpha(0.96f * row_lift), t.radius_s(), t.border.with_alpha(row_lift), 1);
                 if (on && lit > 0) {
                     p.rect(row.inset(2), t.accent.with_alpha(0.11f * lit), t.radius_s());
                 }

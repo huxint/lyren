@@ -473,10 +473,7 @@ namespace lyren::ui {
 
     void Ui::popup_panel(Rect r) {
         const Theme &t = *theme_;
-        const float rc = t.radius + 2.f;
-        p_->shadow({r.x, r.y + 8.f, r.w, r.h}, rc, 28.f, t.shadow.with_alpha(0.75f));
-        p_->shadow({r.x, r.y + 2.f, r.w, r.h}, rc, 5.f, t.shadow.with_alpha(0.38f));
-        p_->rect(r, t.elevated, rc, t.surface_edge(1.3f), 1.f);
+        p_->rect(r, t.elevated, t.radius + 2.f, t.border, 1.f);
     }
 
     // Scrolling.
@@ -1112,9 +1109,7 @@ namespace lyren::ui {
                 body(*this, panel);
             } else {
                 const Rect inner = panel.inset(28, 24);
-                p_->shadow({panel.x, panel.y + 12, panel.w, panel.h}, t.radius_l() + 4, 56, t.shadow);
-                p_->shadow({panel.x, panel.y + 2, panel.w, panel.h}, t.radius_l() + 4, 4, t.shadow.with_alpha(0.45f));
-                p_->rect(panel, t.elevated, t.radius_l() + 4, t.surface_edge(1.3f), 1);
+                p_->rect(panel, t.elevated, t.radius_l() + 4, t.border, 1);
                 if (icon_button(id("modal-close"), {inner.right() - 30, inner.y, 30, 30}, "x", 16, false, tr("Close"))) {
                     close_modal();
                 }
@@ -1271,9 +1266,7 @@ namespace lyren::ui {
             const float total_w = spring(sub_id(id("toast-w"), ts.serial), target_w, 180.f);
             Rect r{(width - total_w) / 2, y - 40 + (1 - in) * 16, total_w, 40};
             p_->set_alpha(in * out);
-            p_->shadow({r.x, r.y + 6, r.w, r.h}, t.round(r.h), 24, t.shadow.with_alpha(0.8f));
-            p_->shadow({r.x, r.y + 1.5f, r.w, r.h}, t.round(r.h), 4, t.shadow.with_alpha(0.42f));
-            p_->rect(r, t.elevated, t.round(r.h), t.surface_edge(1.3f), 1);
+            p_->rect(r, t.elevated, t.round(r.h), t.border, 1);
             p_->icon(ts.icon, {r.x + 16, r.y + 12, 16, 16}, ts.error ? t.danger : t.accent);
             const float text_w = std::max(0.f, total_w - 56 - extra);
             p_->text_in({r.x + 40, r.y, text_w + 1, r.h}, ts.text, st);
@@ -1384,11 +1377,9 @@ namespace lyren::ui {
         tip_was_shown_ = true;
         const Rect r{std::round(x), std::clamp(std::round(y), 8.f, std::max(8.f, height - 8.f - h)), std::round(w), h};
         p_->set_alpha(shown);
-        p_->shadow({r.x, r.y + 3, r.w, r.h}, t.radius_s(), 12, t.shadow.with_alpha(0.6f));
-        p_->shadow({r.x, r.y + 1, r.w, r.h}, t.radius_s(), 4, t.shadow.with_alpha(0.35f));
         Color paper = t.elevated;
         paper.a = 1;
-        p_->rect(r, paper, t.radius_s(), t.surface_edge(1.3f), 1);
+        p_->rect(r, paper, t.radius_s(), t.border, 1);
         for (size_t i = 0; i < lines; ++i) {
             const float top = r.y + (h - line_h * static_cast<float>(lines)) * 0.5f + line_h * static_cast<float>(i);
             label({r.x + 10, top, r.w - 20, line_h}, tip_lines_[i], st, Align::center);

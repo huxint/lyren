@@ -456,9 +456,6 @@ namespace lyren {
             // An elastic bead rides the string where the song stands, swelling under the pointer and rebounding on release.
             const float lift = string_lift(sx + filled);
             const Rect knob{sx + filled - bead / 2, cy - lift - bead / 2, bead, bead};
-            if (hot_clamped > 0.01f) {
-                p.shadow(knob, bead / 2, 8, t.shadow.with_alpha(hot_clamped));
-            }
             const ui::Color fill = t.accent.mix(white, hot_clamped);
             p.rect(knob, fill, bead / 2, fill.mix(t.accent, light), light > 0.01f ? 1.8f : 0.f);
         }
@@ -512,10 +509,9 @@ namespace lyren {
         const Rect bubble{std::clamp(guide_x - w * 0.5f, 16.f, std::max(16.f, ui.width - 16.f - w)), above - h + 4.f * (1.f - preview), w, h};
         ui.toast_bottom = std::lerp(ui.toast_bottom, std::max(ui.toast_bottom, ui.height - bubble.y + 8.f), preview);
         Fade fade(p, preview);
-        p.shadow({bubble.x, bubble.y + 4.f, bubble.w, bubble.h}, t.radius, 18.f, t.shadow.with_alpha(0.6f));
         ui::Color paper = t.elevated;
         paper.a = 1.f;
-        p.rect(bubble, paper, t.radius, t.surface_edge(1.3f), 1.f);
+        p.rect(bubble, paper, t.radius, t.border, 1.f);
         {
             ui.push_clip(bubble.inset(6.f, 1.f));
             const float bcx = bubble.x + bubble.w * 0.5f;

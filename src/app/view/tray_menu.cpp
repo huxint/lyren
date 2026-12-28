@@ -80,8 +80,7 @@ namespace lyren {
 
         Fade fade(p, vis);
         ui::Enabled reachable(ui, !closing, 1.f);
-        p.shadow({card.x, card.y + 8, card.w, card.h}, card_r, 28, t.shadow.with_alpha(t.shadow.a * 0.88f));
-        p.rect(card, t.elevated, card_r, t.surface_edge(1.45f), 1);
+        p.rect(card, t.elevated, card_r, t.border, 1);
 
         Action result = Action::none;
         float y = card.y + pad;

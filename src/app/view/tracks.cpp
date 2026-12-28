@@ -713,8 +713,7 @@ namespace lyren {
             ui.spring(ui::sub_id(drag_item, 0x70), drag_content_y, 0.f);
             ui.spring_zero(ui::sub_id(drag_item, 0x71), 0.f, 0.f);
             const Rect ghost_r{r.x, rows_origin_y + drag_content_y, r.w, track_row_h};
-            p.shadow({ghost_r.x + 4, ghost_r.y + 6, ghost_r.w - 8, ghost_r.h - 4}, t.radius_s(), 16, t.shadow.with_alpha(0.32f));
-            p.rect(ghost_r.inset(4, 2), t.elevated.with_alpha(0.96f), t.radius_s(), t.line(0.6f), 1);
+            p.rect(ghost_r.inset(4, 2), t.elevated.with_alpha(0.96f), t.radius_s(), t.border, 1);
             ui::Enabled inert(ui, false, 1);
             row(ui, ghost_r, drag_item, shown, drag_from_, drag_to_, toggled_like, deferred_nav, draggable, album_k);
         }

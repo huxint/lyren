@@ -200,8 +200,7 @@ namespace lyren::ui {
         const float knob = 10.5f * hot + 1.8f * press;
         if (knob > 0.5f) {
             const Rect k{r.x + filled - knob / 2, cy - knob / 2, knob, knob};
-            p_->shadow(k, knob / 2, 8, t.shadow.with_alpha(hot_clamped));
-            p_->rect(k, white, knob / 2, t.dark ? Color{} : t.line(1.2f), t.dark ? 0.f : 1.f);
+            p_->rect(k, white, knob / 2, t.dark ? Color{} : t.border, t.dark ? 0.f : 1.f);
         }
         return changed;
     }
@@ -241,8 +240,7 @@ namespace lyren::ui {
 
         const Rect cap = box(k - along * 0.5f, along, cross);
         const float cr = std::min(cap.w, cap.h) * 0.5f;
-        p_->shadow({cap.x, cap.y + 1.5f + 1.2f * hc, cap.w, cap.h}, cr, 6.f + 3.5f * hc + 2.f * prc, t.shadow.with_alpha(0.50f + 0.28f * hc));
-        p_->rect(cap, t.dark ? t.text.mix(white, 0.45f) : white, cr, t.dark ? Color{} : t.line(1.35f), t.dark ? 0.f : 1.f);
+        p_->rect(cap, t.dark ? t.text.mix(white, 0.45f) : white, cr, t.dark ? Color{} : t.border, t.dark ? 0.f : 1.f);
         const float notch_lit = std::max(prc, detent * 0.85f);
         const Color notch_col = t.accent.luminance() > 0.45f ? Color{0.1f, 0.1f, 0.12f, 0.24f + 0.42f * std::max(hc, notch_lit)}
                                                              : Color{0.1f, 0.1f, 0.12f, 0.24f + 0.20f * std::max(hc, notch_lit)}.mix(t.accent, 0.82f * notch_lit);
