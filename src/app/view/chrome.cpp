@@ -94,7 +94,7 @@ namespace lyren {
                                      shell_.account.open(ui);
                                  }});
             }
-            ui.open_menu(selector.x, selector.bottom() + 6, std::move(items));
+            ui.open_menu(selector.x, selector.bottom() + 6, std::move(items), false, ui.id("platform"));
         }
         ui::cut_left(r, 8);
 
@@ -259,13 +259,12 @@ namespace lyren {
                     search_pop_closed_ = ui.now;
                 }
                 if (search_pop_closed_ >= 0) {
-                    const float out = ui.progress(search_pop_closed_, 110.f, ui::ease::exit);
-                    if (out >= 1.f || (search_pop_items_.empty() && search_pop_jumps_.empty())) {
+                    const float vis = ui.overlay_progress(search_pop_since_, search_pop_closed_, pace::steady, 110.f);
+                    if (vis <= 0.f || (search_pop_items_.empty() && search_pop_jumps_.empty())) {
                         search_pop_closed_ = -1;
                         search_pop_jumps_.clear();
                         search_pop_items_.clear();
                     } else {
-                        const float vis = ui.progress(search_pop_since_, pace::steady) * (1.f - out);
                         ui.set_popover(
                             search_pop_box_,
                             [this, search_id, vis](ui::Ui &u, Rect box) {
@@ -394,7 +393,7 @@ namespace lyren {
         const auto &th = u.theme();
         Fade fade(pp, vis);
         box.y -= (1.f - vis) * 4.f;
-        pp.rect(box, th.elevated, th.radius + 2, th.border.with_alpha(0.9f), 1);
+        u.popup_panel(box);
 
         u.push_clip(box);
         constexpr float kpad = 6.f, krow_h = 34.f, khead_h = 28.f, ksep_h = 9.f;

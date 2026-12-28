@@ -139,6 +139,7 @@ namespace lyren::ui {
         bool danger = false;
         bool checked = false;           // a trailing check marks the current choice, so the icon keeps saying what the item is
         std::vector<MenuItem> children; // non-empty => cascading submenu (opens beside parent on hover/click/Right)
+        std::string detail;             // optional right-aligned tabular spec (e.g. "24-bit / 192 kHz")
     };
 
     // Immediate-mode UI: widgets are functions called every frame; per-widget state lives in maps keyed by Id.
@@ -204,6 +205,8 @@ namespace lyren::ui {
         // A right press on r, taken ahead of the widget drawn there: for a menu on something a click also works. Call it
         // before that widget.
         bool context_click(Rect r, float *px = nullptr, float *py = nullptr);
+        // Claims wheel input over r ahead of any enclosing scroll container and returns consumed scroll_y when hovered.
+        float take_wheel(Rect r);
         FrameInput &input() {
             return *in_;
         }
@@ -249,6 +252,10 @@ namespace lyren::ui {
         }
         // Eased 0..1 for a transition that started at the given time.
         float progress(double since, float ms, Bezier curve = ease::emphasized);
+        // Eased 0..1 for an overlay that may be dismissed mid-entrance without jumping in opacity.
+        float overlay_progress(double opened, double closed, float enter_ms, float exit_ms);
+        // Draws the shared elevated popup card surface (soft layered shadow + elevated fill + hairline edge).
+        void popup_panel(Rect r);
         // The arrival of the i-th of several things that appeared at `since`, each setting off a little after the one
         // before it; the same 0..1 serves as their opacity and as how far they have risen into place.
         float cascade(double since, int i, float ms = pace::arrive) {
@@ -280,8 +287,8 @@ namespace lyren::ui {
         // lead: an icon before the label, such as a service's mark.
         bool chip(Id id, Rect r, std::string_view label, bool selected, std::string_view icon = {}, std::string_view lead = {});
         float chip_width(std::string_view label, bool icon = false, bool lead = false);
-        // Compact content-hugging dropdown trigger pill with trailing chevron-down and optional leading icon.
-        bool select(Id id, Rect r, std::string_view label, uint8_t features = text::medium, std::string_view lead = {});
+        // Compact content-hugging dropdown trigger pill with trailing chevrons-up-down and optional leading icon.
+        bool select(Id id, Rect r, std::string_view label, uint8_t features = text::medium, std::string_view lead = {}, bool open = false);
         float select_width(std::string_view label, float min_w = 72.f, float max_w = 200.f, uint8_t features = text::medium, std::string_view lead = {});
         // A line of text that leads somewhere; it underlines under the pointer. r is cut to the text. True when clicked.
         bool link(Id id, Rect r, std::string_view s, const TextStyle &style);
@@ -296,6 +303,10 @@ namespace lyren::ui {
         void invalidate_text_layout();
         // Returns true while the user changes the value (0..1).
         bool slider(Id id, Rect r, float &value, bool accent = true);
+        // Horizontal tactile fader: 6px groove + vertical capsule cap, optional center detent and double-click reset.
+        bool fader(Id id, Rect r, float &value, std::optional<float> center = {}, float snap_zone = 0.f, std::optional<float> reset_to = {}, bool *reset = nullptr);
+        // Draws the tactile fader geometry (horizontal or 90°-mirrored vertical).
+        void draw_fader(Rect r, float shown, std::optional<float> center, float hot, float press, bool vertical = false);
         bool tabs(Id id, Rect r, std::span<const std::string_view> labels, int &selected);
         bool toggle(Id id, Rect r, bool &on);
         // Segments under a thumb that glides to the selected one; -1 selects none. proportional sizes each cell to its label.
@@ -325,16 +336,13 @@ namespace lyren::ui {
             auto it = scrolls_.find(id);
             return it == scrolls_.end() ? 0 : static_cast<float>(it->second.motion.value);
         }
-        // Moves the view, and any glide under way, by delta at once; the next begin_scroll keeps it in range. For keeping
-        // what is on show in place when the content around it is laid out anew.
-        void scroll_by(Id id, float delta) {
-            Scroll &s = scrolls_[id];
-            s.motion.value += delta, s.target += delta, s.seen = now;
-        }
 
-        void open_menu(float x, float y, std::vector<MenuItem> items, bool align_right = false);
+        void open_menu(float x, float y, std::vector<MenuItem> items, bool align_right = false, Id owner_id = 0);
         bool menu_open() const {
             return !menu_.empty() && menu_closed_ < 0;
+        }
+        bool menu_open_for(Id owner_id) const {
+            return owner_id != 0 && menu_open() && menu_owner_ == owner_id;
         }
         // Schedules a transient popup (such as a search suggestion dropdown) drawn above the page at Layer::popup.
         void set_popover(Rect box, std::move_only_function<void(Ui &, Rect)> body, bool interactive = true) {
@@ -392,11 +400,15 @@ namespace lyren::ui {
             }
             menu_.clear();
             menu_levels_.clear();
+            menu_owner_ = 0;
             menu_closed_ = -1;
             menu_hover_.reset();
             menu_has_ptr_ = menu_ptr_moved_ = menu_activate_ = false;
             popover_ = nullptr;
             prev_layer_rects_.clear();
+            wheel_rects_.clear();
+            prev_wheel_rects_.clear();
+            fader_reset_id_ = 0;
             pointer_layer_ = Layer::base;
             redraw_ = true;
         }
@@ -429,6 +441,8 @@ namespace lyren::ui {
             double target = 0;
             float content = 0;
             double last_frame = 0, last_input = -10, last_move = -10;
+            double last_wheel_scroll = -10;
+            float last_wheel_x = -1, last_wheel_y = -1;
             double seen = 0; // when it was last on show or told where to stand
             bool smooth = false, coasting = false;
             float grab = -1; // thumb drag: pointer offset inside the thumb
@@ -499,7 +513,6 @@ namespace lyren::ui {
         Layer layer_at(float x, float y) const;
         float animate(Id id, float target, float ms, Bezier curve, bool zero);
         double follow(Id id, double initial, double target, float response_ms, float bounce, bool zero = false, bool tap = false);
-        float overlay_progress(double opened, double closed, float enter_ms, float exit_ms);
         float max_offset(const Scroll &s) const {
             return std::max(0.f, s.content - s.view.h);
         }
@@ -523,7 +536,8 @@ namespace lyren::ui {
         std::vector<Rect> clips_;
         Layer layer_ = Layer::base, pointer_layer_ = Layer::base;
         std::vector<std::pair<Layer, Rect>> layer_rects_, prev_layer_rects_;
-        Id active_ = 0, pressed_id_ = 0, prev_focus_ = 0;
+        std::vector<std::pair<Layer, Rect>> wheel_rects_, prev_wheel_rects_;
+        Id active_ = 0, pressed_id_ = 0, prev_focus_ = 0, fader_reset_id_ = 0;
         bool had_press_ = false, consumed_ = false;
         uint64_t frame_ = 0;
         bool animating_ = false, redraw_ = false;
@@ -537,6 +551,7 @@ namespace lyren::ui {
         std::flat_map<Id, EditBox> edits_;
         std::vector<MenuItem> menu_;
         std::inplace_vector<MenuLevel, 8> menu_levels_;
+        Id menu_owner_ = 0;
         MenuHover menu_hover_;
         float menu_last_px_ = -1, menu_last_py_ = -1;
         bool menu_has_ptr_ = false, menu_ptr_moved_ = false, menu_activate_ = false;

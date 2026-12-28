@@ -1787,8 +1787,11 @@ TEST_CASE("stage inline quality switcher, audio info modal, and song menu show o
     REQUIRE(dq_pill != scene.painter.runs().end());
     scene.click(*dq_pill, 1180, 760);
     REQUIRE(scene.ui.menu_open());
-    const auto *dq_lossless = scene.find("Lossless (FLAC 16-bit)");
+    const auto *dq_lossless = scene.find("Lossless");
+    const auto *dq_spec = scene.find("FLAC 16-bit");
     REQUIRE(dq_lossless != nullptr);
+    REQUIRE(dq_spec != nullptr);
+    CHECK(dq_spec->box.x > dq_lossless->box.right());
     scene.click(*dq_lossless, 1180, 760);
     CHECK(scene.setting_changes.back() == std::tuple<std::string, std::string, std::string>{"playback", "quality", "\"lossless\""});
 

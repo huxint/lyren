@@ -74,6 +74,8 @@ namespace lyren::ui {
         clips_.assign(1, {0, 0, w, h});
         prev_layer_rects_.swap(layer_rects_);
         layer_rects_.clear();
+        prev_wheel_rects_.swap(wheel_rects_);
+        wheel_rects_.clear();
         layer_ = Layer::base;
         cursor = wl::Cursor::arrow;
         text_input.enabled = false;
@@ -249,6 +251,9 @@ namespace lyren::ui {
             active_ = 0;
             redraw_ = true;
         }
+        if (fader_reset_id_ != 0 && active_ != fader_reset_id_) {
+            fader_reset_id_ = 0;
+        }
         if (consumed_) {
             redraw_ = true;
         }
@@ -356,6 +361,23 @@ namespace lyren::ui {
         return false;
     }
 
+    float Ui::take_wheel(Rect r) {
+        if (disabled) {
+            return 0.f;
+        }
+        const Rect hit = intersect(r, clip());
+        if (hit.w <= 0.f || hit.h <= 0.f) {
+            return 0.f;
+        }
+        wheel_rects_.push_back({layer_, hit});
+        if (!wheel_taken_ && hovering(r) && in_->scroll_y != 0.f) {
+            wheel_taken_ = consumed_ = true;
+            redraw_ = true;
+            return std::exchange(in_->scroll_y, 0.f);
+        }
+        return 0.f;
+    }
+
     float Ui::animate(Id id, float target, float ms, Bezier curve, bool zero) {
         auto it = anims_.find(id);
         if (it == anims_.end()) {
@@ -449,6 +471,14 @@ namespace lyren::ui {
         return at_close * (1.f - progress(closed, exit_ms, ease::exit));
     }
 
+    void Ui::popup_panel(Rect r) {
+        const Theme &t = *theme_;
+        const float rc = t.radius + 2.f;
+        p_->shadow({r.x, r.y + 8.f, r.w, r.h}, rc, 28.f, t.shadow.with_alpha(0.75f));
+        p_->shadow({r.x, r.y + 2.f, r.w, r.h}, rc, 5.f, t.shadow.with_alpha(0.38f));
+        p_->rect(r, t.elevated, rc, t.surface_edge(1.3f), 1.f);
+    }
+
     // Scrolling.
 
     constexpr float bar_hit = 10;
@@ -488,8 +518,17 @@ namespace lyren::ui {
             consumed_ |= taken > 0;
         }
         bool input = in_->scroll_y != 0 || in_->scroll_stop;
-        if (input && !wheel_taken_ && hovering(view)) {
+        const bool page_scrolling = (now - s.last_wheel_scroll < 0.25) && std::abs(in_->x - s.last_wheel_x) <= 2.f && std::abs(in_->y - s.last_wheel_y) <= 2.f;
+        const bool over_wheel_child = !page_scrolling && std::ranges::any_of(prev_wheel_rects_, [&](const auto &lr) {
+            return lr.first == layer_ && lr.second.contains(in_->x, in_->y);
+        });
+        if (input && !wheel_taken_ && !over_wheel_child && hovering(view)) {
             wheel_taken_ = consumed_ = true;
+            if (in_->scroll_y != 0.f) {
+                s.last_wheel_scroll = now;
+                s.last_wheel_x = in_->x;
+                s.last_wheel_y = in_->y;
+            }
             const float dy = in_->scroll_y * scroll_speed_;
             if (in_->wheel) {
                 if (s.smooth) {
@@ -702,10 +741,11 @@ namespace lyren::ui {
         }
     }
 
-    void Ui::open_menu(float x, float y, std::vector<MenuItem> items, bool align_right) {
+    void Ui::open_menu(float x, float y, std::vector<MenuItem> items, bool align_right, Id owner_id) {
         menu_ = std::move(items);
         menu_levels_.clear();
         menu_levels_.push_back({.anchor_x = x, .anchor_y = y, .align_right = align_right, .opened_at = now});
+        menu_owner_ = owner_id;
         menu_closed_ = -1;
         menu_hover_.reset();
         menu_has_ptr_ = menu_ptr_moved_ = menu_activate_ = false;
@@ -737,12 +777,14 @@ namespace lyren::ui {
         if (menu_closed_ >= 0 && root_shown <= 0) {
             menu_.clear();
             menu_levels_.clear();
+            menu_owner_ = 0;
             menu_closed_ = -1;
             redraw_ = true;
             return;
         }
         const Theme &t = *theme_;
         const TextStyle st = t.style(type::label, t.text);
+        const TextStyle detail_st = t.style(type::caption, t.text_dim, text::tabular_nums);
         constexpr float item_h = 34, sep_h = 9, pad = 6, sub_gap = 4;
         const bool open = menu_closed_ < 0;
         const bool any_kb_sel = std::ranges::any_of(menu_levels_, [](const MenuLevel &l) {
@@ -759,16 +801,23 @@ namespace lyren::ui {
             const bool has_icons = std::ranges::any_of(*items, [](const MenuItem &m) {
                 return !m.icon.empty();
             });
+            const bool has_trail = std::ranges::any_of(*items, [](const MenuItem &m) {
+                return !m.children.empty() || m.checked;
+            });
             const float text_x = has_icons ? 36.f : 12.f;
+            const float trail_col = has_trail ? 34.f : 12.f;
             float w = 0, h = pad * 2;
             for (const auto &m : *items) {
-                w = std::max(w, p_->measure(m.label, st) + (!m.children.empty() || m.checked ? 18.f : 0.f));
+                const float lw = p_->measure(m.label, st);
+                const float dw = m.detail.empty() ? 0.f : (16.f + p_->measure(m.detail, detail_st));
+                w = std::max(w, lw + dw);
                 h += menu_is_sep(m) ? sep_h : item_h;
             }
             const float max_h = std::max(item_h + pad * 2, height - 8.f);
             const bool scrollable = h > max_h;
             const float box_h = std::min(h, max_h);
-            w = std::clamp(w + (has_icons ? 64.f : 40.f) + (scrollable ? 8.f : 0.f), has_icons ? 176.f : 120.f, 320.f);
+            const float chrome_w = pad * 2 + text_x + trail_col + 8.f + (scrollable ? 8.f : 0.f);
+            w = std::clamp(std::ceil(w + chrome_w), has_icons ? 176.f : 120.f, 360.f);
 
             const MenuLevel snap = menu_levels_[d];
             float x = 0, y = 0;
@@ -817,7 +866,7 @@ namespace lyren::ui {
             } else {
                 draw_r.x += (open_left ? 4.f : -4.f) * (1 - shown);
             }
-            p_->rect(draw_r, t.elevated, t.radius + 2, t.border.with_alpha(0.9f), 1);
+            popup_panel(draw_r);
             const Rect view{draw_r.x, draw_r.y + pad, draw_r.w, std::max(0.f, draw_r.h - pad * 2)};
             auto clamped_anchor_y = [&](float ry) {
                 return std::clamp(ry, view.y, std::max(view.y, view.bottom() - item_h));
@@ -846,46 +895,30 @@ namespace lyren::ui {
                 } else if (!scrollable) {
                     menu_levels_[d].scroll_to_sel = false;
                 }
-                const float right_inset = pad + (scrollable ? 6.f : 0.f);
-                float iy = view.y - off;
+                const float row_w = draw_r.w - pad * 2 - (scrollable ? 6.f : 0.f);
+                const int sub_parent = d + 1 < menu_levels_.size() ? menu_levels_[d + 1].parent_idx : -1;
+
+                // Pass 1: hit-test rows, paint checked backing, and locate the spring highlight target.
+                float rel_y = 0.f, target_rel_y = 0.f;
+                int target_idx = -1;
                 for (size_t i = 0; i < items->size(); ++i) {
                     auto &m = (*items)[i];
                     if (menu_is_sep(m)) {
-                        p_->rect({draw_r.x + 10, iy + 4, draw_r.w - 20 - (scrollable ? 6.f : 0.f), 1}, t.line());
-                        iy += sep_h;
+                        rel_y += sep_h;
                         continue;
                     }
-                    const Rect row{draw_r.x + pad, iy, draw_r.w - pad - right_inset, item_h};
+                    const Rect row{draw_r.x + pad, view.y - off + rel_y, row_w, item_h};
                     const bool has_sub = !m.children.empty();
-                    const bool sub_open_here = d + 1 < menu_levels_.size() && menu_levels_[d + 1].parent_idx == static_cast<int>(i);
-                    if (sub_open_here) {
+                    if (sub_parent == static_cast<int>(i)) {
                         menu_levels_[d + 1].anchor_x = r.x;
                         menu_levels_[d + 1].anchor_right = r.right();
-                        menu_levels_[d + 1].anchor_y = clamped_anchor_y(iy);
+                        menu_levels_[d + 1].anchor_y = clamped_anchor_y(row.y);
                     }
-                    const Id item = d == 0 ? id(0x6d656e75ull + i) : sub_id(id(0x6d656e75ull + i), d);
-                    const auto it = interact(item, row);
+                    const auto it = interact(d == 0 ? id(0x6d656e75ull + i) : sub_id(id(0x6d656e75ull + i), d), row);
                     if (it.hovered) {
                         cursor = wl::Cursor::pointer;
                         hovered_idx = static_cast<int>(i);
                         hovered_row = row;
-                    }
-                    const bool kb_sel = open && static_cast<int>(i) == sel;
-                    const float hot = !any_kb_sel ? anim_zero(item, (it.hovered || sub_open_here) ? 1.f : 0.f, pace::snap) : 0.f;
-                    if (kb_sel || sub_open_here || hot > 0) {
-                        const float bg_a = (kb_sel || sub_open_here) ? 1.f : hot;
-                        p_->rect(row, (m.danger ? t.danger.with_alpha(0.12f) : t.fill(1.35f)).with_alpha(bg_a), t.radius_s());
-                    }
-                    const Color fg = m.danger ? t.danger : t.text;
-                    if (!m.icon.empty()) {
-                        p_->icon(m.icon, {row.x + 10, row.y + (row.h - 16) / 2, 16, 16}, m.danger ? t.danger : t.text_dim);
-                    }
-                    const float trail = has_sub || m.checked ? 26.f : 12.f;
-                    p_->text_in({row.x + text_x, row.y, std::max(0.f, row.w - text_x - trail), row.h}, m.label, {.size = st.size, .color = fg});
-                    if (has_sub) {
-                        p_->icon("chevron-right", {row.right() - 22, row.y + (row.h - 14) / 2, 14, 14}, sub_open_here ? t.text_dim : t.faint());
-                    } else if (m.checked) {
-                        p_->icon("check", {row.right() - 24, row.y + (row.h - 16) / 2, 16, 16}, t.accent);
                     }
                     if (it.clicked) {
                         if (has_sub) {
@@ -895,7 +928,60 @@ namespace lyren::ui {
                             chosen = std::move(m.action);
                         }
                     }
-                    iy += item_h;
+                    if (m.checked) {
+                        p_->rect(row, t.accent.with_alpha(t.dark ? 0.12f : 0.09f), t.radius_s());
+                    }
+                    if (open && (static_cast<int>(i) == sel || (!any_kb_sel && it.hovered) || (sub_parent == static_cast<int>(i) && target_idx < 0))) {
+                        target_idx = static_cast<int>(i);
+                        target_rel_y = rel_y;
+                    }
+                    rel_y += item_h;
+                }
+
+                // Single spring-following highlight pill behind row content.
+                const Id hl_a_id = sub_id(id("menu-hl-a"), d), hl_y_id = sub_id(id("menu-hl-y"), d);
+                const bool has_target = open && target_idx >= 0;
+                const float hl_a = open && sel >= 0 ? (anim_zero(hl_a_id, 1.f, 0.f), 1.f) : anim_zero(hl_a_id, has_target ? 1.f : 0.f, has_target ? pace::snap : pace::quick);
+                if (hl_a > 0.01f) {
+                    const float hl_rel_y = spring(hl_y_id, has_target ? target_rel_y : spring_value(hl_y_id, 0.f), 175.f, 0.08f);
+                    const float danger_k = anim(sub_id(id("menu-hl-d"), d), has_target && (*items)[static_cast<size_t>(target_idx)].danger ? 1.f : 0.f, pace::snap);
+                    p_->rect({draw_r.x + pad, view.y - off + hl_rel_y, row_w, item_h}, t.fill(1.35f).mix(t.danger.with_alpha(0.14f), danger_k).with_alpha(hl_a), t.radius_s());
+                } else {
+                    springs_.erase(hl_y_id);
+                }
+
+                // Pass 2: draw separators, icons, labels, right-aligned details, and trailing marks.
+                rel_y = 0.f;
+                for (size_t i = 0; i < items->size(); ++i) {
+                    const auto &m = (*items)[i];
+                    if (menu_is_sep(m)) {
+                        p_->rect({draw_r.x + 10, view.y - off + rel_y + 4, draw_r.w - 20 - (scrollable ? 6.f : 0.f), 1}, t.line());
+                        rel_y += sep_h;
+                        continue;
+                    }
+                    const Rect row{draw_r.x + pad, view.y - off + rel_y, row_w, item_h};
+                    const bool has_sub = !m.children.empty();
+                    const Color fg = m.danger ? t.danger : (m.checked ? t.accent : t.text);
+                    if (!m.icon.empty()) {
+                        p_->icon(m.icon, {row.x + 10, row.y + (row.h - 16) / 2, 16, 16}, m.danger ? t.danger : (m.checked ? t.accent : t.text_dim));
+                    }
+                    float right = row.right() - trail_col;
+                    if (!m.detail.empty()) {
+                        const float dw = std::min(std::max(0.f, right - (row.x + text_x) - 24.f), std::ceil(p_->measure(m.detail, detail_st)) + 2.f);
+                        if (dw > 0.f) {
+                            const Color dcol = m.danger ? t.danger.with_alpha(0.75f) : (m.checked ? t.accent.with_alpha(0.8f) : t.text_dim);
+                            p_->text_in({right - dw, row.y, dw, row.h}, m.detail, {.size = detail_st.size, .color = dcol, .features = detail_st.features}, Align::right);
+                            right -= dw + 12.f;
+                        }
+                    }
+                    p_->text_in({row.x + text_x, row.y, std::max(0.f, right - (row.x + text_x)), row.h}, m.label,
+                                {.size = st.size, .color = fg, .features = static_cast<uint8_t>(m.checked ? text::medium : 0)});
+                    if (has_sub) {
+                        p_->icon("chevron-right", {row.right() - 22, row.y + (row.h - 14) / 2, 14, 14}, sub_parent == static_cast<int>(i) ? t.text_dim : t.faint());
+                    } else if (m.checked) {
+                        p_->icon("check", {row.right() - 24, row.y + (row.h - 16) / 2, 16, 16}, t.accent);
+                    }
+                    rel_y += item_h;
                 }
                 if (scrollable) {
                     end_scroll();

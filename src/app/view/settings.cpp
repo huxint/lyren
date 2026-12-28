@@ -1,5 +1,6 @@
 #include "app/view/settings.hpp"
 
+#include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <algorithm>
@@ -63,6 +64,37 @@ namespace lyren {
         bool same_color(std::string_view a, std::string_view b) {
             auto x = ui::parse_color(a), y = ui::parse_color(b);
             return x && y && *x == *y;
+        }
+
+        constexpr float eq_pop_pad = 8.f, eq_pop_col_gap = 6.f, eq_pop_row_gap = 4.f, eq_pop_cell_h = 38.f;
+
+        // Smooth Catmull-Rom frequency response curve over the 10 octave EQ bands, drawn with rotated rects (zero heap allocation).
+        void draw_eq_curve(ui::Painter &p, Rect plot, std::span<const float, audio::eq_band_count> bands, float min_db, float max_db, float thick, ui::Color color,
+                           int subdivisions) {
+            if (plot.w <= 1.f || plot.h <= 1.f || color.a * p.alpha() <= 1.f / 512.f) {
+                return;
+            }
+            std::array<float, audio::eq_band_count> ys{};
+            for (size_t i = 0; i < audio::eq_band_count; ++i) {
+                ys[i] = plot.y + (1.f - std::clamp((bands[i] - min_db) / (max_db - min_db), 0.f, 1.f)) * plot.h;
+            }
+            const float step_x = plot.w / static_cast<float>(audio::eq_band_count - 1), half_t = thick * 0.5f;
+            float px = plot.x, py = ys[0];
+            for (size_t i = 0; i + 1 < audio::eq_band_count; ++i) {
+                const float y0 = ys[i > 0 ? i - 1 : 0], y1 = ys[i], y2 = ys[i + 1], y3 = ys[i + 2 < audio::eq_band_count ? i + 2 : audio::eq_band_count - 1];
+                for (int s = 1; s <= subdivisions; ++s) {
+                    const float u = static_cast<float>(s) / static_cast<float>(subdivisions), u2 = u * u, u3 = u2 * u;
+                    const float raw_y = 0.5f * (2.f * y1 + (-y0 + y2) * u + (2.f * y0 - 5.f * y1 + 4.f * y2 - y3) * u2 + (-y0 + 3.f * y1 - 3.f * y2 + y3) * u3);
+                    const float nx = plot.x + (static_cast<float>(i) + u) * step_x, ny = std::clamp(raw_y, plot.y, plot.bottom());
+                    const float dx = nx - px, dy = ny - py, len = std::hypot(dx, dy);
+                    if (len > 1e-4f) {
+                        const float seg_w = len + half_t;
+                        p.rect({(px + nx - seg_w) * 0.5f, (py + ny) * 0.5f - half_t, seg_w, thick}, color, half_t, {}, 0.f, std::atan2(dy, dx));
+                    }
+                    px = nx;
+                    py = ny;
+                }
+            }
         }
     } // namespace
 
@@ -168,35 +200,73 @@ namespace lyren {
         };
 
         template <class Display, class OnChange = Noop, class OnCommit = Noop>
-        float slider(std::string_view id, std::string_view title, std::string_view hint, double current, double low, double high, double step, Display &&display,
-                     std::string_view section, std::string_view key, bool first, bool last, float alpha = 1.f, bool enabled = true, float label_w = 46.f, OnChange &&on_change = {},
-                     OnCommit &&on_commit = {}) {
+        float slider(std::string_view id, std::string_view title, std::string_view hint, double current, double low, double high, double step, double default_value,
+                     Display &&display, std::string_view section, std::string_view key, bool first, bool last, float alpha = 1.f, bool enabled = true, float label_w = 46.f,
+                     std::optional<double> center_value = std::nullopt, float snap_zone = 0.f, OnChange &&on_change = {}, OnCommit &&on_commit = {}) {
             const auto &t = ui.theme();
             const Rect rr = row(hint.empty() ? 56 : 68, first, last);
             const ui::Id slider_id = ui.id(id);
-            const auto draft = page.sliders_.find(id);
-            const bool has_draft = draft != page.sliders_.end();
+            const bool has_draft = page.drag_slider_ == slider_id;
             if (!visible(rr) && !has_draft && !ui.is_active(slider_id)) {
                 return static_cast<float>(current);
             }
-            const float cw = std::min(260.f, w * 0.48f);
+            const float cw = std::min(260.f, w * 0.48f), lw = std::ceil(label_w * (t.font_size / 14.f));
             caption(rr, title, hint, cw, alpha);
             Fade dim(ui.painter(), alpha);
             ui::Enabled live(ui, enabled, 1);
-            float value = has_draft ? draft->second : static_cast<float>((current - low) / (high - low));
-            const bool changed = ui.slider(slider_id, {rr.right() - 20 - cw, rr.y + (rr.h - 18) / 2, cw - label_w - 6.f, 18}, value);
-            const double result = std::round((low + static_cast<double>(value) * (high - low)) / step) * step;
-            if (changed) {
-                page.sliders_[id] = value;
+
+            auto quant = [&](double v) {
+                double q = std::clamp(std::round(v / step) * step, low, high);
+                return std::abs(q) < 1e-6 ? 0.0 : q;
+            };
+            auto to_norm = [&](double v) {
+                return static_cast<float>(std::clamp((v - low) / (high - low), 0.0, 1.0));
+            };
+            float value = has_draft ? page.drag_value_ : to_norm(current);
+            const Rect track{rr.right() - 20.f - cw, rr.y + (rr.h - 24.f) * 0.5f, std::max(40.f, cw - lw - 8.f), 24.f};
+            const Rect val_r{rr.right() - 20.f - lw, track.y, lw, 24.f};
+            bool reset = false;
+            const bool changed =
+                ui.fader(slider_id, track, value, center_value ? std::optional<float>{to_norm(*center_value)} : std::nullopt, snap_zone, to_norm(default_value), &reset);
+            double result = quant(low + static_cast<double>(value) * (high - low));
+            bool commit = reset || (!ui.is_active(slider_id) && (changed || has_draft));
+            if (changed && !reset) {
+                page.drag_slider_ = slider_id;
+                page.drag_value_ = value;
                 on_change(result);
             }
-            ui.label({rr.right() - 20 - label_w, rr.y, label_w, rr.h}, display(result), t.style(type::label, t.text_dim, text::tabular_nums), Align::right);
-            if (!ui.is_active(slider_id) && (changed || has_draft)) {
+
+            const ui::Id val_id = ui::sub_id(slider_id, 0x76);
+            const bool can_reset = std::abs(result - default_value) > step * 0.25;
+            const auto vit = ui.interact(val_id, val_r);
+            if (can_reset && vit.hovered) {
+                ui.cursor = wl::Cursor::pointer;
+                if (!vit.held) {
+                    ui.tooltip(val_id, val_r, lyren::tr("Reset"));
+                }
+            }
+            ui.label(val_r, display(result),
+                     t.style(type::label, t.text_dim.mix(t.text, ui.anim_zero(val_id, can_reset && vit.hovered ? 1.f : 0.f, pace::quick)), text::tabular_nums), Align::right);
+            if (!commit && can_reset && vit.clicked) {
+                result = default_value;
+                commit = true;
+            } else if (!commit && !ui.is_active(slider_id) && !ui.menu_open() && !page.eq_popover_open_) {
+                if (const int steps = page.wheel_steps(ui, slider_id, {track.x, rr.y + 4.f, rr.right() - 20.f - track.x, rr.h - 8.f}, 24.f); steps != 0) {
+                    if (const double next = quant(result - static_cast<double>(steps) * step); std::abs(next - result) > 1e-6) {
+                        result = next;
+                        commit = true;
+                    }
+                }
+            }
+            if (commit) {
                 page.shell_.set_setting(section, key, step >= 0.5 ? std::format("{:.1f}", result) : std::format("{:.2f}", result));
-                page.sliders_.erase(id);
+                if (page.drag_slider_ == slider_id) {
+                    page.drag_slider_ = 0;
+                }
+                on_change(result);
                 on_commit();
             }
-            return static_cast<float>(changed || has_draft ? result : current);
+            return static_cast<float>(commit || changed || has_draft ? result : current);
         }
 
         bool button(std::string_view id, std::string_view title, std::string_view hint, std::string_view label, std::string_view icon, bool first, bool last) {
@@ -209,37 +279,77 @@ namespace lyren {
             return ui.button(ui.id(id), {rr.right() - 20 - bw, rr.y + (rr.h - control::medium) / 2, bw, control::medium}, label, ui::ButtonKind::secondary, icon);
         }
 
-        std::optional<Rect> picker(std::string_view id, std::string_view title, std::string_view hint, std::string_view value, bool first, bool last, float max_cw = 200.f,
-                                   uint8_t value_features = text::medium, float alpha = 1.f, bool enabled = true) {
+        struct Picker {
+            Rect pill{};
+            ui::Id id = 0;
+            bool clicked = false;
+            bool shown = false;
+        };
+
+        Picker picker(std::string_view id, std::string_view title, std::string_view hint, std::string_view value, bool first, bool last, float max_cw = 200.f,
+                      uint8_t value_features = text::medium, float alpha = 1.f, bool enabled = true, bool open = false) {
             const Rect rr = row(hint.empty() ? 56 : 68, first, last);
+            const ui::Id pid = ui.id(id);
             if (!visible(rr)) {
-                return std::nullopt;
+                return {.id = pid};
             }
             const float cw = ui.select_width(value, 72.f, std::min(max_cw, w * 0.46f), value_features);
             Fade dim(ui.painter(), alpha);
             ui::Enabled live(ui, enabled, 1);
             caption(rr, title, hint, cw);
             const Rect pill{rr.right() - 20 - cw, rr.y + (rr.h - control::medium) / 2, cw, control::medium};
-            return ui.select(ui.id(id), pill, value, value_features) ? std::optional{pill} : std::nullopt;
+            const bool clicked = ui.select(pid, pill, value, value_features, {}, open);
+            return {.pill = pill, .id = pid, .clicked = clicked, .shown = true};
+        }
+
+        std::optional<int> wheel_choice(const Picker &pk, int count, int selected, bool enabled = true) {
+            if (!pk.shown || !enabled || count <= 1 || ui.menu_open() || page.eq_popover_open_) {
+                return std::nullopt;
+            }
+            const int steps = page.wheel_steps(ui, pk.id, pk.pill, 36.f);
+            if (steps == 0) {
+                return std::nullopt;
+            }
+            const int base = selected < 0 ? (steps > 0 ? -1 : count) : selected;
+            const int next = std::clamp(base + steps, 0, count - 1);
+            if (next == selected) {
+                return std::nullopt;
+            }
+            return next;
+        }
+
+        template <class BuildMenu, class OnPick>
+        void choice(std::string_view id, std::string_view title, std::string_view hint, std::string_view current, int count, int selected, BuildMenu &&build_menu, OnPick &&on_pick,
+                    bool first, bool last, float max_cw = 180.f, uint8_t value_features = text::medium) {
+            const auto pk = picker(id, title, hint, current, first, last, max_cw, value_features);
+            if (pk.clicked) {
+                ui.open_menu(pk.pill.right(), pk.pill.bottom() + 6, build_menu(), true, pk.id);
+            } else if (const auto next = wheel_choice(pk, count, selected)) {
+                on_pick(static_cast<size_t>(*next));
+            }
         }
 
         template <class OnPick>
         void dropdown(std::string_view id, std::string_view title, std::string_view hint, std::span<const std::string_view> labels, int selected, std::string_view fallback,
-                      OnPick on_pick, bool first, bool last, float max_cw = 180.f, uint8_t value_features = text::medium) {
+                      OnPick on_pick, bool first, bool last, float max_cw = 180.f, uint8_t value_features = text::medium, std::span<const std::string_view> details = {}) {
             const std::string_view current = selected >= 0 && static_cast<size_t>(selected) < labels.size() ? labels[static_cast<size_t>(selected)] : fallback;
-            if (auto pill = picker(id, title, hint, current, first, last, max_cw, value_features)) {
-                std::vector<ui::MenuItem> menu;
-                menu.reserve(labels.size());
-                for (size_t i = 0; i < labels.size(); ++i) {
-                    menu.push_back({.label = std::string(labels[i]),
-                                    .action =
-                                        [on_pick, i] {
-                                            on_pick(i);
-                                        },
-                                    .checked = static_cast<int>(i) == selected});
-                }
-                ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
-            }
+            choice(
+                id, title, hint, current, static_cast<int>(labels.size()), selected,
+                [&] {
+                    std::vector<ui::MenuItem> menu;
+                    menu.reserve(labels.size());
+                    for (size_t i = 0; i < labels.size(); ++i) {
+                        menu.push_back({.label = std::string(labels[i]),
+                                        .action =
+                                            [on_pick, i] {
+                                                on_pick(i);
+                                            },
+                                        .checked = static_cast<int>(i) == selected,
+                                        .detail = i < details.size() ? std::string(details[i]) : std::string{}});
+                    }
+                    return menu;
+                },
+                on_pick, first, last, max_cw, value_features);
         }
 
         template <class Paint>
@@ -469,7 +579,7 @@ namespace lyren {
                                                 },
                                             .checked = i == cur});
                         }
-                        u.open_menu(pill.x, pill.bottom() + 6, std::move(menu));
+                        u.open_menu(pill.x, pill.bottom() + 6, std::move(menu), false, u.id("font-filter"));
                     }
                 }
             }
@@ -850,6 +960,23 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
 
+        if (eq_popover_open_) {
+            auto &keys = ui.input().keys;
+            bool dismiss = ui.modal_open() || ui.menu_open() || !env_.config.playback.eq.enabled || std::erase_if(keys, [](const wl::KeyEvent &k) {
+                                                                                                        return k.keysym == XKB_KEY_Escape;
+                                                                                                    }) > 0;
+            for (auto &a : ui.input().actions) {
+                if (!dismiss && a.press && !a.consumed && !eq_popover_rect_.contains(a.x, a.y)) {
+                    dismiss = true;
+                    a.consumed = a.button == BTN_LEFT;
+                }
+            }
+            if (dismiss) {
+                cancel_eq_popover();
+                ui.redraw();
+            }
+        }
+
         // A small dead band keeps resizing near the breakpoint from flipping between the side rail and top tabs.
         if (r.w >= 872) {
             rail_ = true;
@@ -864,6 +991,7 @@ namespace lyren {
             if (next == tab_) {
                 return;
             }
+            cancel_eq_popover(true);
             tab_dir_ = next > tab_ ? 1 : -1;
             tab_ = next;
             tab_since_ = ui.now;
@@ -1111,6 +1239,7 @@ namespace lyren {
         }
         {
             const std::array sizes{lyren::tr("Small"), lyren::tr("Default"), lyren::tr("Large"), lyren::tr("Larger")};
+            static constexpr std::array<std::string_view, 4> size_details{"13 px", "14 px", "15 px", "16 px"};
             const double cur_fs = std::clamp(theme_cfg.font_size, 9.0, 32.0);
             int size = -1;
             for (size_t i = 0; i < text_sizes.size(); ++i) {
@@ -1125,7 +1254,7 @@ namespace lyren {
                 [this](size_t i) {
                     shell_.set_setting("theme", "font_size", std::to_string(text_sizes[i]));
                 },
-                false, false);
+                false, false, 180.f, text::medium, size_details);
         }
         {
             const std::array labels{lyren::tr("Standard"), lyren::tr("Relaxed")};
@@ -1177,7 +1306,7 @@ namespace lyren {
             const std::string &val = theme_cfg.fonts.*(spec.member);
             const std::string_view shown = val.empty() ? lyren::tr(spec.fallback) : std::string_view(val);
             const uint8_t feats = (spec.member == &text::FontSpec::lyrics && !val.empty()) ? text::lyrics : text::medium;
-            if (rows.picker(spec.row_id, lyren::tr(spec.title), lyren::tr(spec.hint), shown, i == 0, i + 1 == font_slot_specs.size(), 200.f, feats)) {
+            if (rows.picker(spec.row_id, lyren::tr(spec.title), lyren::tr(spec.hint), shown, i == 0, i + 1 == font_slot_specs.size(), 200.f, feats).clicked) {
                 open_font_picker(ui, spec);
             }
         }
@@ -1214,52 +1343,51 @@ namespace lyren {
 
         // Default quality, output device, sample-rate passthrough, and crossfade.
         {
-            const Quality current_q = env_.config.playback.quality;
-            if (auto pill = rows.picker("default-quality", lyren::tr("Default audio quality"), lyren::tr("Default limit for songs; falls back when unavailable"),
-                                        lyren::tr(quality_info(current_q).name), true, false, 180.f)) {
-                std::vector<ui::MenuItem> menu;
-                menu.reserve(quality_tiers.size());
-                for (const auto &tier : quality_tiers) {
-                    menu.push_back({.label = std::format("{} ({})", lyren::tr(tier.name), tier.spec),
-                                    .action =
-                                        [this, key = tier.key] {
-                                            shell_.set_setting("playback", "quality", toml_quote(key));
-                                        },
-                                    .checked = current_q == tier.value});
-                }
-                ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
+            std::array<std::string_view, quality_tiers.size()> q_labels{}, q_specs{};
+            for (size_t i = 0; i < quality_tiers.size(); ++i) {
+                q_labels[i] = lyren::tr(quality_tiers[i].name);
+                q_specs[i] = quality_tiers[i].spec;
             }
+            rows.dropdown(
+                "default-quality", lyren::tr("Default audio quality"), lyren::tr("Default limit for songs; falls back when unavailable"), q_labels,
+                static_cast<int>(env_.config.playback.quality), {},
+                [this](size_t i) {
+                    shell_.set_setting("playback", "quality", toml_quote(quality_tiers[i].key));
+                },
+                true, false, 180.f, text::medium, q_specs);
         }
         {
             const auto &devices = playback_.audio_devices();
             const std::string &current_dev = env_.config.playback.output_device;
             const auto device = std::ranges::find(devices, current_dev, &audio::AudioDevice::name);
-            std::string unavailable;
-            std::string_view display_dev = lyren::tr("System default");
-            if (device != devices.end()) {
-                display_dev = device->description;
-            } else if (!current_dev.empty()) {
-                unavailable = lyren::trf("{} (unavailable)", current_dev);
-                display_dev = unavailable;
-            }
-            if (auto pill = rows.picker("audio-output", lyren::tr("Output device"), lyren::tr("PipeWire audio playback sink"), display_dev, false, false, 220.f)) {
-                std::vector<ui::MenuItem> menu;
-                menu.push_back({.label = std::string(lyren::tr("System default")),
-                                .action =
-                                    [this] {
-                                        shell_.set_setting("playback", "output_device", "\"\"");
-                                    },
-                                .checked = current_dev.empty()});
-                for (const auto &d : devices) {
-                    menu.push_back({.label = d.description,
+            const int cur_di = device != devices.end() ? static_cast<int>(device - devices.begin()) + 1 : (current_dev.empty() ? 0 : -1);
+            const std::string unavail = device == devices.end() && !current_dev.empty() ? lyren::trf("{} (unavailable)", current_dev) : std::string{};
+            const std::string_view display_dev =
+                device != devices.end() ? std::string_view(device->description) : (!unavail.empty() ? std::string_view(unavail) : lyren::tr("System default"));
+            auto pick_dev = [this, &devices](size_t i) {
+                shell_.set_setting("playback", "output_device", i == 0 ? "\"\"" : toml_quote(devices[i - 1].name));
+            };
+            rows.choice(
+                "audio-output", lyren::tr("Output device"), lyren::tr("PipeWire audio playback sink"), display_dev, static_cast<int>(devices.size()) + 1, cur_di,
+                [&] {
+                    std::vector<ui::MenuItem> menu;
+                    menu.push_back({.label = std::string(lyren::tr("System default")),
                                     .action =
-                                        [this, name = d.name] {
-                                            shell_.set_setting("playback", "output_device", toml_quote(name));
+                                        [this] {
+                                            shell_.set_setting("playback", "output_device", "\"\"");
                                         },
-                                    .checked = current_dev == d.name});
-                }
-                ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
-            }
+                                    .checked = current_dev.empty()});
+                    for (const auto &d : devices) {
+                        menu.push_back({.label = d.description,
+                                        .action =
+                                            [this, name = d.name] {
+                                                shell_.set_setting("playback", "output_device", toml_quote(name));
+                                            },
+                                        .checked = current_dev == d.name});
+                    }
+                    return menu;
+                },
+                pick_dev, false, false, 220.f);
         }
         const bool exclusive_now = env_.config.playback.exclusive;
         rows.bool_setting("exclusive-mode", lyren::tr("Exclusive mode"), lyren::tr("Use the output sink exclusively while playing; releases on pause"), exclusive_now, "playback",
@@ -1298,6 +1426,132 @@ namespace lyren {
         }
     }
 
+    int SettingsPage::wheel_steps(ui::Ui &ui, ui::Id id, Rect r, float touchpad_px) {
+        if (wheel_id_ == id && ui.input().scroll_stop) {
+            wheel_acc_ = 0.f;
+        }
+        const bool is_wheel = ui.input().wheel;
+        const float dy = ui.take_wheel(r);
+        if (dy == 0.f) {
+            return 0;
+        }
+        if (wheel_id_ != id || ui.now - wheel_time_ > 0.35 || wheel_acc_ * dy < 0.f) {
+            wheel_acc_ = 0.f;
+            wheel_id_ = id;
+        }
+        wheel_acc_ += dy;
+        wheel_time_ = ui.now;
+        const float thresh = is_wheel ? 48.f : touchpad_px;
+        const int steps = static_cast<int>(std::trunc(wheel_acc_ / thresh));
+        wheel_acc_ -= static_cast<float>(steps) * thresh;
+        return steps;
+    }
+
+    void SettingsPage::commit_eq_preset(const audio::EqPreset &preset) {
+        eq_draft_.reset();
+        eq_drag_band_ = eq_last_band_ = -1;
+        eq_sweeping_ = eq_reset_ = false;
+        const std::string qid = toml_quote(preset.id), arr = std::format("{::.1f}", preset.bands);
+        std::inplace_vector<SettingChange, 3> changes{{"playback.eq", "preset", qid}, {"playback.eq", "bands", arr}};
+        if (preset.id == "flat") {
+            changes.push_back({"playback.eq", "preamp", "0.0"});
+        }
+        shell_.set_settings(changes);
+        playback_.preview_eq(env_.config.playback.eq.to_settings());
+    }
+
+    void SettingsPage::cancel_eq_popover(bool immediate) {
+        if (eq_popover_open_) {
+            eq_popover_open_ = false;
+            eq_popover_closed_ = immediate ? -1.0 : env_.now();
+        } else if (immediate) {
+            eq_popover_closed_ = -1.0;
+        }
+        if (std::exchange(eq_preview_preset_, -1) >= 0) {
+            playback_.preview_eq(env_.config.playback.eq.to_settings());
+        }
+    }
+
+    void SettingsPage::draw_eq_popover(ui::Ui &u, Rect box, bool below, float vis) {
+        auto &p = u.painter();
+        const auto &t = u.theme();
+        const auto presets = audio::eq_presets();
+        const auto &eq_cfg = env_.config.playback.eq;
+        const auto *committed = audio::match_eq_preset(eq_cfg.to_settings().bands);
+        const int committed_idx = committed ? static_cast<int>(committed - presets.data()) : -1;
+
+        Rect draw_r = box;
+        draw_r.y += (below ? -6.f : 6.f) * (1.f - vis);
+        Fade fade(p, vis);
+        u.popup_panel(draw_r);
+
+        const float cell_w = std::max(60.f, (draw_r.w - eq_pop_pad * 2.f - eq_pop_col_gap) * 0.5f);
+        auto cell_rect = [&](size_t i) {
+            return Rect{draw_r.x + eq_pop_pad + static_cast<float>(i % 2) * (cell_w + eq_pop_col_gap),
+                        draw_r.y + eq_pop_pad + static_cast<float>(i / 2) * (eq_pop_cell_h + eq_pop_row_gap), cell_w, eq_pop_cell_h};
+        };
+
+        int hovered_idx = -1, clicked_idx = -1;
+        u.push_id(u.id("eq-preset-grid"));
+        for (size_t i = 0; i < presets.size(); ++i) {
+            const auto it = u.interact(u.id(static_cast<uint64_t>(i)), cell_rect(i));
+            if (it.hovered) {
+                u.cursor = wl::Cursor::pointer;
+                hovered_idx = static_cast<int>(i);
+            }
+            if (it.clicked) {
+                clicked_idx = static_cast<int>(i);
+            }
+        }
+        u.pop_id();
+        if (eq_popover_open_) {
+            u.interact(u.id("eq-preset-panel"), draw_r);
+        }
+
+        if (committed_idx >= 0) {
+            p.rect(cell_rect(static_cast<size_t>(committed_idx)), t.accent.with_alpha(t.dark ? 0.14f : 0.10f), t.radius_s());
+        }
+        const int target_idx = eq_popover_open_ ? hovered_idx : -1;
+        if (const float hl_a = u.anim_zero(u.id("eq-hl-a"), target_idx >= 0 ? 1.f : 0.f, target_idx >= 0 ? pace::snap : pace::quick); hl_a > 0.01f) {
+            const ui::Id hx_id = u.id("eq-hl-x"), hy_id = u.id("eq-hl-y");
+            const Rect tc = target_idx >= 0 ? cell_rect(static_cast<size_t>(target_idx)) : Rect{};
+            const float hx = u.spring(hx_id, target_idx >= 0 ? tc.x - draw_r.x : u.spring_value(hx_id, 0.f), 175.f, 0.08f);
+            const float hy = u.spring(hy_id, target_idx >= 0 ? tc.y - draw_r.y : u.spring_value(hy_id, 0.f), 175.f, 0.08f);
+            p.rect({draw_r.x + hx, draw_r.y + hy, cell_w, eq_pop_cell_h}, t.fill(1.35f).with_alpha(hl_a), t.radius_s());
+        }
+
+        const float curve_w = std::min(48.f, cell_w * 0.34f);
+        for (size_t i = 0; i < presets.size(); ++i) {
+            const Rect cell = cell_rect(i);
+            const bool is_cur = static_cast<int>(i) == committed_idx, is_hot = static_cast<int>(i) == target_idx;
+            const Rect curve_r{cell.right() - 10.f - curve_w, cell.y + (cell.h - 18.f) * 0.5f, curve_w, 18.f};
+            u.label({cell.x + 10.f, cell.y, std::max(0.f, curve_r.x - cell.x - 18.f), cell.h}, lyren::tr(presets[i].name),
+                    t.style(type::label, is_cur ? t.accent : t.text, is_cur ? text::medium : 0));
+            p.rect({curve_r.x, std::round(curve_r.y + curve_r.h * 0.5f), curve_r.w, 1.f}, t.line(0.45f));
+            ui::Color bg = is_cur ? t.elevated.mix(t.accent, t.dark ? 0.14f : 0.10f) : t.elevated;
+            if (is_hot) {
+                bg = bg.mix(t.text, (t.dark ? 0.06f : 0.045f) * 1.35f);
+            }
+            draw_eq_curve(p, curve_r, presets[i].bands, -6.5f, 6.5f, 1.6f, is_cur ? t.accent : bg.mix(is_hot ? t.accent : t.text_dim, is_hot ? 0.85f : 0.68f), 2);
+        }
+
+        if (eq_popover_open_ && clicked_idx >= 0) {
+            eq_popover_open_ = false;
+            eq_popover_closed_ = u.now;
+            eq_preview_preset_ = -1;
+            commit_eq_preset(presets[static_cast<size_t>(clicked_idx)]);
+            u.redraw();
+        } else if (eq_popover_open_ && target_idx != eq_preview_preset_) {
+            eq_preview_preset_ = target_idx;
+            audio::EqSettings preview = eq_cfg.to_settings();
+            if (target_idx >= 0) {
+                preview.bands = presets[static_cast<size_t>(target_idx)].bands;
+            }
+            playback_.preview_eq(preview);
+            u.redraw();
+        }
+    }
+
     void SettingsPage::eq_card(ui::Ui &ui, Rows &rows) {
         auto &p = ui.painter();
         const auto &t = ui.theme();
@@ -1306,142 +1560,208 @@ namespace lyren {
 
         bool enabled = eq_cfg.enabled;
         if (rows.toggle("eq-enabled", lyren::tr("Equalizer"), lyren::tr("10-band biquad equalizer"), enabled, true, false)) {
+            cancel_eq_popover();
             eq_draft_.reset();
-            eq_drag_band_ = -1;
-            eq_reset_band_ = -1;
+            eq_drag_band_ = eq_last_band_ = -1;
+            eq_sweeping_ = eq_reset_ = false;
             shell_.set_setting("playback.eq", "enabled", enabled ? "true" : "false");
         }
 
         const float body_a = ui.anim(ui.id("eq-body-a"), eq_cfg.enabled ? 1.f : 0.42f, pace::steady);
+        const auto presets = audio::eq_presets();
         const auto *matched = audio::match_eq_preset(active_eq.bands);
-        const std::string_view preset_label = matched ? lyren::tr(matched->name) : lyren::tr("Custom");
-
-        if (auto pill = rows.picker("eq-preset", lyren::tr("Preset"), {}, preset_label, false, false, 180.f, text::medium, body_a, eq_cfg.enabled)) {
-            std::vector<ui::MenuItem> menu;
-            for (const auto &preset : audio::eq_presets()) {
-                const bool on = matched && matched->id == preset.id;
-                menu.push_back({.label = std::string(lyren::tr(preset.name)),
-                                .action =
-                                    [this, id = preset.id, bands = preset.bands] {
-                                        eq_draft_.reset();
-                                        eq_drag_band_ = -1;
-                                        eq_reset_band_ = -1;
-                                        const std::string qid = toml_quote(id);
-                                        const std::string arr = std::format("{::.1f}", bands);
-                                        std::inplace_vector<SettingChange, 3> changes{{"playback.eq", "preset", qid}, {"playback.eq", "bands", arr}};
-                                        if (id == "flat") {
-                                            changes.push_back({"playback.eq", "preamp", "0.0"});
-                                        }
-                                        shell_.set_settings(changes);
-                                    },
-                                .checked = on});
-            }
-            ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
+        const int matched_idx = matched ? static_cast<int>(matched - presets.data()) : -1;
+        const auto pk = rows.picker("eq-preset", lyren::tr("Preset"), {}, matched ? lyren::tr(matched->name) : lyren::tr("Custom"), false, false, 180.f, text::medium, body_a,
+                                    eq_cfg.enabled, eq_popover_open_);
+        if (!pk.shown && eq_popover_open_) {
+            cancel_eq_popover(true);
+        }
+        if (pk.clicked && eq_cfg.enabled) {
+            eq_popover_open_ = true;
+            eq_popover_since_ = ui.now;
+            eq_popover_closed_ = -1.0;
+            eq_preview_preset_ = -1;
+            ui.redraw();
+        } else if (const auto next = rows.wheel_choice(pk, static_cast<int>(presets.size()), matched_idx, eq_cfg.enabled)) {
+            commit_eq_preset(presets[static_cast<size_t>(*next)]);
         }
 
-        // 10-band vertical fader bank.
+        if (eq_popover_open_ || eq_popover_closed_ >= 0.0) {
+            const float vis = ui.overlay_progress(eq_popover_since_, eq_popover_closed_, pace::steady, 120.f);
+            if (!eq_popover_open_ && vis <= 0.f) {
+                eq_popover_closed_ = -1.0;
+            } else {
+                if (eq_popover_open_) {
+                    const auto lbl_st = t.style(type::label, {}, text::medium);
+                    float max_lbl = 0.f;
+                    for (const auto &pr : presets) {
+                        max_lbl = std::max(max_lbl, p.measure(lyren::tr(pr.name), lbl_st));
+                    }
+                    const float pop_w = std::min(eq_pop_pad * 2.f + eq_pop_col_gap + std::clamp(std::ceil(max_lbl) + 78.f, 154.f, 204.f) * 2.f, std::max(220.f, ui.width - 16.f));
+                    const int grid_rows = static_cast<int>((presets.size() + 1) / 2);
+                    const float pop_h = eq_pop_pad * 2.f + static_cast<float>(grid_rows) * eq_pop_cell_h + static_cast<float>(grid_rows - 1) * eq_pop_row_gap;
+                    const float px = std::clamp(pk.pill.right() - pop_w, 8.f, std::max(8.f, ui.width - pop_w - 8.f));
+                    const bool below = pk.pill.bottom() + 6.f + pop_h <= ui.height - 8.f;
+                    const float py = below ? pk.pill.bottom() + 6.f : std::clamp(pk.pill.y - 6.f - pop_h, 8.f, std::max(8.f, ui.height - pop_h - 8.f));
+                    eq_popover_rect_ = {px, py, pop_w, pop_h};
+                }
+                const bool below = !pk.shown || eq_popover_rect_.y >= pk.pill.y;
+                ui.set_popover(
+                    eq_popover_rect_,
+                    [this, below, vis](ui::Ui &u, Rect box) {
+                        draw_eq_popover(u, box, below, vis);
+                    },
+                    eq_popover_open_);
+            }
+        }
+
+        const auto &display_bands = (eq_popover_open_ && eq_preview_preset_ >= 0 && static_cast<size_t>(eq_preview_preset_) < presets.size())
+                                        ? presets[static_cast<size_t>(eq_preview_preset_)].bands
+                                        : active_eq.bands;
+
+        // 10-band vertical tactile fader bank (90° mirror of horizontal fader) with live Catmull-Rom response curve.
         {
-            const Rect rr = rows.row(172, false, false);
+            const Rect rr = rows.row(184, false, false);
             Fade dim(p, body_a);
             ui::Enabled live(ui, eq_cfg.enabled, 1);
 
-            constexpr float pad_x = 20.f, top_y = 26.f, bottom_h = 26.f;
+            constexpr float pad_x = 20.f, top_y = 26.f, bottom_h = 28.f, cap_half = 5.f;
             const auto scale_st = t.style(type::micro, t.faint(), text::tabular_nums);
             const float scale_w = std::max(28.f, std::ceil(std::max(p.measure("+12", scale_st), p.measure("-12", scale_st))) + 6.f);
-            const float rail_top = rr.y + top_y;
-            const float rail_h = rr.h - top_y - bottom_h;
-            const float mid_y = rail_top + rail_h * 0.5f;
-            const float plot_x = rr.x + pad_x + scale_w;
-            const float plot_w = std::max(100.f, rr.w - 2 * pad_x - scale_w);
+            const float rail_top = rr.y + top_y, rail_h = rr.h - top_y - bottom_h;
+            const float travel_top = rail_top + cap_half, travel_h = std::max(1.f, rail_h - cap_half * 2.f), mid_y = rail_top + rail_h * 0.5f;
+            const float plot_x = rr.x + pad_x + scale_w, plot_w = std::max(100.f, rr.w - 2 * pad_x - scale_w);
             const float col_w = plot_w / static_cast<float>(audio::eq_band_count);
 
-            ui.label({rr.x + pad_x, rail_top - 7, scale_w - 4, 14}, "+12", scale_st, Align::right);
-            ui.label({rr.x + pad_x, mid_y - 7, scale_w - 4, 14}, "0", scale_st, Align::right);
-            ui.label({rr.x + pad_x, rail_top + rail_h - 7, scale_w - 4, 14}, "-12", scale_st, Align::right);
-            p.rect({plot_x + 4, std::round(mid_y), plot_w - 8, 1}, t.line(0.55f));
+            ui.label({rr.x + pad_x, travel_top - 7.f, scale_w - 4.f, 14.f}, "+12", scale_st, Align::right);
+            ui.label({rr.x + pad_x, mid_y - 7.f, scale_w - 4.f, 14.f}, "0", scale_st, Align::right);
+            ui.label({rr.x + pad_x, travel_top + travel_h - 7.f, scale_w - 4.f, 14.f}, "-12", scale_st, Align::right);
+            p.rect({plot_x + 4.f, std::round(mid_y), plot_w - 8.f, 1.f}, t.line(0.55f));
 
-            bool commit_bands = false;
+            auto col_of = [&](float x) {
+                return std::clamp(static_cast<int>((x - plot_x) / col_w), 0, static_cast<int>(audio::eq_band_count) - 1);
+            };
+            auto snap_db = [](float db) {
+                float q = std::clamp(std::round(db * 2.f) * 0.5f, audio::eq_min_db, audio::eq_max_db);
+                return std::abs(q) < 1e-4f ? 0.f : q;
+            };
+            auto db_of = [&](float y) {
+                return snap_db(audio::eq_min_db + std::clamp(1.f - (y - travel_top) / travel_h, 0.f, 1.f) * (audio::eq_max_db - audio::eq_min_db));
+            };
+
+            const Rect plot_hit{plot_x, rail_top - 8.f, plot_w, rail_h + 16.f};
+            const ui::Id bank_id = ui.id("eq-bank");
+            const auto it = ui.interact(bank_id, plot_hit);
+            if (it.hovered || it.held) {
+                ui.cursor = wl::Cursor::pointer;
+            }
+
+            bool dirty = false, commit_bands = false;
+            auto set_band = [&](int b, float db) {
+                if (float &dst = active_eq.bands[static_cast<size_t>(b)]; dst != db) {
+                    dst = db;
+                    dirty = true;
+                }
+            };
+            if (it.double_clicked) {
+                set_band(col_of(it.px), 0.f);
+                eq_drag_band_ = eq_last_band_ = -1;
+                eq_sweeping_ = false;
+                eq_reset_ = true;
+                commit_bands = true;
+            } else if (eq_reset_) {
+                eq_reset_ = it.held || ui.is_active(bank_id);
+            } else if (it.pressed) {
+                eq_drag_band_ = eq_last_band_ = col_of(it.px);
+                eq_last_db_ = db_of(it.py);
+                eq_sweeping_ = false;
+                set_band(eq_drag_band_, eq_last_db_);
+            } else if ((it.held || it.released) && eq_drag_band_ >= 0) {
+                const int cur_col = col_of(it.drag_x);
+                const float cur_db = db_of(it.drag_y);
+                if (!eq_sweeping_ && cur_col != eq_drag_band_ && std::abs(it.drag_x - (plot_x + (static_cast<float>(eq_drag_band_) + 0.5f) * col_w)) > col_w * 0.62f) {
+                    eq_sweeping_ = true;
+                }
+                const int from = eq_sweeping_ ? eq_last_band_ : eq_drag_band_, to = eq_sweeping_ ? cur_col : eq_drag_band_;
+                const int span = std::abs(to - from);
+                if (span == 0) {
+                    set_band(to, cur_db);
+                } else {
+                    for (int s = 1, dir = to > from ? 1 : -1; s <= span; ++s) {
+                        set_band(from + dir * s, snap_db(std::lerp(eq_last_db_, cur_db, static_cast<float>(s) / static_cast<float>(span))));
+                    }
+                }
+                eq_last_band_ = to;
+                eq_last_db_ = cur_db;
+            }
+            if (eq_drag_band_ >= 0 && !ui.is_active(bank_id)) {
+                eq_drag_band_ = eq_last_band_ = -1;
+                eq_sweeping_ = false;
+                commit_bands = true;
+            }
+
+            const int hover_band = it.held ? (eq_sweeping_ ? eq_last_band_ : eq_drag_band_) : (it.hovered ? col_of(ui.input().x) : -1);
+            if (!commit_bands && eq_cfg.enabled && !eq_popover_open_ && !ui.menu_open() && eq_drag_band_ < 0) {
+                const ui::Id wbid = ui::sub_id(ui.id("eq-band-wheel"), static_cast<uint64_t>(hover_band >= 0 ? hover_band : col_of(ui.input().x)));
+                if (const int steps = wheel_steps(ui, wbid, plot_hit, 24.f); steps != 0 && hover_band >= 0) {
+                    set_band(hover_band, snap_db(active_eq.bands[static_cast<size_t>(hover_band)] - static_cast<float>(steps) * 0.5f));
+                    commit_bands = dirty;
+                }
+            }
+            if (dirty) {
+                eq_draft_ = active_eq;
+                playback_.preview_eq(active_eq);
+            }
+
+            std::array<float, audio::eq_band_count> shown_vals{};
             ui.push_id(ui.id("eq-bands"));
             for (size_t i = 0; i < audio::eq_band_count; ++i) {
+                const bool dragging_i = !it.pressed && it.held && (eq_sweeping_ || eq_drag_band_ == static_cast<int>(i));
+                shown_vals[i] = ui.spring(ui::sub_id(ui.id(static_cast<uint64_t>(i)), 1), display_bands[i], dragging_i ? 0.f : 220.f);
+            }
+
+            const ui::Color card_bg = t.dark ? t.surface.mix(t.text, 0.055f) : rows.card_fill;
+            draw_eq_curve(p, {plot_x + col_w * 0.5f, travel_top, col_w * static_cast<float>(audio::eq_band_count - 1), travel_h}, shown_vals, audio::eq_min_db, audio::eq_max_db,
+                          2.2f, card_bg.mix(t.accent, t.dark ? 0.34f : 0.28f), 5);
+
+            const float cap_max = std::min(20.f, std::max(12.f, col_w - 6.f));
+            for (size_t i = 0; i < audio::eq_band_count; ++i) {
                 const float cx = plot_x + (static_cast<float>(i) + 0.5f) * col_w;
-                const Rect hit{plot_x + static_cast<float>(i) * col_w, rail_top - 8, col_w, rail_h + 16};
+                const Rect col_r{plot_x + static_cast<float>(i) * col_w, rail_top, col_w, rail_h};
                 const ui::Id bid = ui.id(static_cast<uint64_t>(i));
-                const auto it = ui.interact(bid, hit);
-                if (it.hovered || it.held) {
-                    ui.cursor = wl::Cursor::pointer;
-                }
-                if (it.double_clicked) {
-                    active_eq.bands[i] = 0.f;
-                    eq_draft_ = active_eq;
-                    eq_drag_band_ = -1;
-                    eq_reset_band_ = static_cast<int>(i);
-                    playback_.preview_eq(active_eq);
-                    commit_bands = true;
-                } else if (eq_reset_band_ == static_cast<int>(i)) {
-                    if (!it.held && !ui.is_active(bid)) {
-                        eq_reset_band_ = -1;
-                    }
-                } else if (it.pressed || it.held || it.released) {
-                    const float norm = std::clamp(1.f - (it.drag_y - rail_top) / rail_h, 0.f, 1.f);
-                    const float db = std::round((audio::eq_min_db + norm * (audio::eq_max_db - audio::eq_min_db)) * 2.f) * 0.5f;
-                    if (active_eq.bands[i] != db) {
-                        active_eq.bands[i] = db;
-                        eq_draft_ = active_eq;
-                        playback_.preview_eq(active_eq);
-                    }
-                    eq_drag_band_ = static_cast<int>(i);
-                }
-                if (eq_drag_band_ == static_cast<int>(i) && !ui.is_active(bid)) {
-                    eq_drag_band_ = -1;
-                    commit_bands = true;
-                }
+                const bool band_hot = hover_band == static_cast<int>(i);
+                const float hot = ui.anim_zero(bid, band_hot ? 1.f : 0.f, pace::quick);
+                const float press = ui.spring_zero(ui::sub_id(bid, 3), it.held && band_hot ? 1.f : 0.f, 160.f, 0.25f);
+                const float norm = std::clamp((shown_vals[i] - audio::eq_min_db) / (audio::eq_max_db - audio::eq_min_db), 0.f, 1.f);
+                ui.draw_fader({cx - cap_max * 0.5f, rail_top, cap_max, rail_h}, norm, 0.5f, hot, press, true);
 
-                const float hot = ui.anim(bid, (it.hovered || it.held) ? 1.f : 0.f, pace::quick);
-                const bool dragging = !it.pressed && (it.held || it.released);
-                const float val = active_eq.bands[i];
-                const float shown_val = ui.spring(ui::sub_id(bid, 1), val, dragging ? 0.f : 220.f);
-                const float norm = std::clamp((shown_val - audio::eq_min_db) / (audio::eq_max_db - audio::eq_min_db), 0.f, 1.f);
-                const float knob_y = rail_top + (1.f - norm) * rail_h;
-
-                p.rect({cx - 2.f, rail_top, 4.f, rail_h}, t.text.with_alpha(0.14f), 2.f);
-                const float fill_top = std::min(mid_y, knob_y);
-                const float fill_h = std::abs(knob_y - mid_y);
-                if (fill_h > 0.5f) {
-                    p.rect({cx - 2.f, fill_top, 4.f, fill_h}, t.accent.with_alpha(0.72f + 0.28f * hot), 2.f);
+                const float val = display_bands[i];
+                if (const float db_a = ui.anim_zero(ui::sub_id(bid, 2), band_hot || std::abs(val) >= 0.05f ? 1.f : 0.f, pace::quick); db_a > 0.01f) {
+                    const auto db_txt = small_format<12>("{:+.1f}", std::abs(val) < 1e-4f ? 0.f : val);
+                    ui.label({col_r.x, rr.y + 4.f, col_r.w, 16.f}, db_txt, t.style(type::micro, t.text_dim.mix(t.text, hot).with_alpha(db_a), text::tabular_nums), Align::center);
                 }
-                const float r_knob = 4.8f + 1.4f * hot;
-                p.rect({cx - r_knob, knob_y - r_knob, r_knob * 2.f, r_knob * 2.f}, t.accent.mix(white, 0.25f * hot), r_knob);
-
-                if (const float db_a = ui.anim(ui::sub_id(bid, 2), (it.hovered || it.held || std::abs(val) >= 0.05f) ? 1.f : 0.f, pace::quick); db_a > 0.01f) {
-                    const auto db_txt = small_format<12>("{:+.1f}", val);
-                    ui.label({hit.x, rr.y + 4, hit.w, 16}, db_txt, t.style(type::micro, t.text_dim.mix(t.text, hot).with_alpha(db_a), text::tabular_nums), Align::center);
-                }
-                ui.label({hit.x, rail_top + rail_h + 6, hit.w, 16}, audio::eq_band_labels[i], t.style(type::micro, t.faint().mix(t.text, hot), text::tabular_nums), Align::center);
+                ui.label({col_r.x, rail_top + rail_h + 7.f, col_r.w, 16.f}, audio::eq_band_labels[i], t.style(type::micro, t.faint().mix(t.text, hot), text::tabular_nums),
+                         Align::center);
             }
             ui.pop_id();
 
             if (commit_bands) {
                 const auto *preset = audio::match_eq_preset(active_eq.bands);
-                const std::string qid = toml_quote(preset ? preset->id : std::string_view("custom"));
-                const std::string arr = std::format("{::.1f}", active_eq.bands);
-                const std::array<SettingChange, 2> changes{{
-                    {"playback.eq", "preset", qid},
-                    {"playback.eq", "bands", arr},
-                }};
+                const std::string qid = toml_quote(preset ? preset->id : std::string_view("custom")), arr = std::format("{::.1f}", active_eq.bands);
+                const std::array<SettingChange, 2> changes{{{"playback.eq", "preset", qid}, {"playback.eq", "bands", arr}}};
                 shell_.set_settings(changes);
                 eq_draft_.reset();
-                // Re-apply committed config so audio reverts immediately if writing the config file failed.
                 playback_.preview_eq(env_.config.playback.eq.to_settings());
             }
         }
 
-        // Preamp slider (live preview while dragging, commits on release).
+        // Preamp tactile fader (bipolar from 0 dB with zero magnetic snap, wheel fine-tuning, double-click / value-click reset).
         rows.slider(
-            "eq-preamp", lyren::tr("Preamp"), lyren::tr("Adjust overall level before equalization"), active_eq.preamp, audio::eq_min_db, audio::eq_max_db, 0.5,
+            "eq-preamp", lyren::tr("Preamp"), lyren::tr("Adjust overall level before equalization"), active_eq.preamp, audio::eq_min_db, audio::eq_max_db, 0.5, 0.0,
             [](double v) {
-                return small_format<24>("{:+.1f} dB", v);
+                return small_format<24>("{:+.1f} dB", std::abs(v) < 1e-6 ? 0.0 : v);
             },
-            "playback.eq", "preamp", false, true, body_a, eq_cfg.enabled, 54.f,
+            "playback.eq", "preamp", false, true, body_a, eq_cfg.enabled, 56.f, 0.0, 0.025f,
             [&](double v) {
                 active_eq.preamp = static_cast<float>(v);
                 playback_.preview_eq(active_eq);
@@ -1569,7 +1889,7 @@ namespace lyren {
                 }
             }
             preview.lyric_size = rows.slider(
-                "lyric-size", lyren::tr("Text size"), {}, preview.lyric_size, 16, 72, 1,
+                "lyric-size", lyren::tr("Text size"), {}, preview.lyric_size, 16, 72, 1, 30,
                 [](double v) {
                     return small_format<8>("{:.0f}", v);
                 },
@@ -1624,7 +1944,7 @@ namespace lyren {
 
         // Shared desktop lyrics settings: opacity and target display output.
         preview.lyric_opacity = rows.slider(
-            "lyric-opacity", lyren::tr("Opacity"), lyren::tr("Transparency of the desktop lyrics overlay"), preview.lyric_opacity, 0.2, 1.0, 0.05,
+            "lyric-opacity", lyren::tr("Opacity"), lyren::tr("Transparency of the desktop lyrics overlay"), preview.lyric_opacity, 0.2, 1.0, 0.05, 1.0,
             [](double v) {
                 return small_format<8>("{:.0f}%", v * 100.0);
             },
@@ -1638,37 +1958,43 @@ namespace lyren {
             auto output_label = [](const std::string &name, const std::string &desc) {
                 return desc.empty() ? name : std::format("{} ({})", name, desc);
             };
-            std::string display_label = current_out.empty() ? std::string(lyren::tr("Auto")) : current_out;
-            for (const auto &[name, desc] : cached_outputs_) {
-                if (name == current_out) {
-                    display_label = output_label(name, desc);
-                    break;
-                }
-            }
-            if (auto pill = rows.picker("lyric-output", lyren::tr("Display"), lyren::tr("Monitor where desktop lyrics appear"), display_label, false, true, 180.f)) {
-                cached_outputs_ = shell_.list_outputs();
-                outputs_checked_ = ui.now;
-                std::vector<ui::MenuItem> menu;
-                menu.push_back({.label = std::string(lyren::tr("Auto")),
-                                .action =
-                                    [this] {
-                                        shell_.set_setting("desktop_lyrics", "output", "\"\"");
-                                    },
-                                .checked = current_out.empty()});
-                for (const auto &[name, desc] : cached_outputs_) {
-                    menu.push_back({.label = output_label(name, desc),
+            const auto out = std::ranges::find(cached_outputs_, current_out, &std::pair<std::string, std::string>::first);
+            const int cur_oi = out != cached_outputs_.end() ? static_cast<int>(out - cached_outputs_.begin()) + 1 : (current_out.empty() ? 0 : -1);
+            const std::string display_label =
+                out != cached_outputs_.end() ? output_label(out->first, out->second) : (current_out.empty() ? std::string(lyren::tr("Auto")) : current_out);
+            rows.choice(
+                "lyric-output", lyren::tr("Display"), lyren::tr("Monitor where desktop lyrics appear"), display_label, static_cast<int>(cached_outputs_.size()) + 1, cur_oi,
+                [&] {
+                    cached_outputs_ = shell_.list_outputs();
+                    outputs_checked_ = ui.now;
+                    std::vector<ui::MenuItem> menu;
+                    menu.push_back({.label = std::string(lyren::tr("Auto")),
                                     .action =
-                                        [this, name] {
-                                            shell_.set_setting("desktop_lyrics", "output", toml_quote(name));
+                                        [this] {
+                                            shell_.set_setting("desktop_lyrics", "output", "\"\"");
                                         },
-                                    .checked = current_out == name});
-                }
-                ui.open_menu(pill->right(), pill->bottom() + 6, std::move(menu), true);
-            }
+                                    .checked = current_out.empty()});
+                    for (const auto &[name, desc] : cached_outputs_) {
+                        menu.push_back({.label = output_label(name, desc),
+                                        .action =
+                                            [this, name] {
+                                                shell_.set_setting("desktop_lyrics", "output", toml_quote(name));
+                                            },
+                                        .checked = current_out == name});
+                    }
+                    return menu;
+                },
+                [this](size_t i) {
+                    shell_.set_setting("desktop_lyrics", "output", i == 0 ? "\"\"" : toml_quote(cached_outputs_[i - 1].first));
+                },
+                false, true, 180.f);
         }
     }
 
     void SettingsPage::release_cache() {
+        cancel_eq_popover(true);
+        drag_slider_ = wheel_id_ = 0;
+        wheel_acc_ = 0.f;
         system_fonts_.reset();
         if (font_scan_ready_.load(std::memory_order_acquire)) {
             if (font_scan_thread_.joinable()) {

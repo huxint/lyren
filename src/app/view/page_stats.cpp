@@ -140,7 +140,7 @@ namespace lyren {
                                     },
                                 .checked = i == range_cur});
             }
-            ui.open_menu(stacked_hdr ? range_r.x : range_r.right(), range_r.bottom() + 6, std::move(menu), !stacked_hdr);
+            ui.open_menu(stacked_hdr ? range_r.x : range_r.right(), range_r.bottom() + 6, std::move(menu), !stacked_hdr, ui.id("stats-range"));
         }
 
         auto play_count = [](int n) {

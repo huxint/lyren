@@ -1972,3 +1972,135 @@ TEST_CASE("atlas sheet rejects oversized glyph widths before allocating a new sh
     CHECK(too_wide.w == 0);
     CHECK_FALSE(scene.atlas.reset());
 }
+
+TEST_CASE("settings plan B: wheel-stepping pills, EQ preset popover preview/revert, fader reset, and 10-band sweep") {
+    using Change = std::tuple<std::string, std::string, std::string>;
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene({.dark = true, .motion = 0.0});
+    scene.config().playback.eq.enabled = true;
+    scene.shell.browser.open(Page::settings);
+    scene.draw(1180, 1080);
+
+    auto find_beside = [&](std::string_view label, std::string_view value) -> const ui::Painter::Run & {
+        const auto *lbl = scene.find(label);
+        REQUIRE(lbl != nullptr);
+        const auto it = std::ranges::find_if(scene.painter.runs(), [&](const auto &r) {
+            return !r.icon && r.text == value && std::abs(r.box.y - lbl->box.y) < 30.f;
+        });
+        REQUIRE(it != scene.painter.runs().end());
+        return *it;
+    };
+    auto find_bands_change = [&]() -> std::string {
+        const auto it = std::ranges::find_if(scene.setting_changes, [](const Change &c) {
+            return std::get<0>(c) == "playback.eq" && std::get<1>(c) == "bands";
+        });
+        REQUIRE(it != scene.setting_changes.end());
+        return std::get<2>(*it);
+    };
+
+    // 1. Collapsed select pill accumulates smooth touchpad deltas, steps once past threshold, clamps at ends, and consumes scroll_y.
+    const auto &size_pill = find_beside("Text size", "Default");
+    const float sx = size_pill.box.x + size_pill.box.w * 0.5f, sy = size_pill.box.y + size_pill.box.h * 0.5f;
+    const ui::Id app_scroll = ui::sub_id(scene.ui.id("settings-pane"), 0);
+    scene.setting_changes.clear();
+    scene.step(1180, 1080, {.x = sx, .y = sy, .inside = true, .scroll_y = 14.f, .wheel = false}, 0.016);
+    scene.step(1180, 1080, {.x = sx, .y = sy, .inside = true, .scroll_y = 14.f, .wheel = false}, 0.016);
+    CHECK(scene.setting_changes.empty());
+    CHECK(scene.ui.scroll_offset(app_scroll) == doctest::Approx(0.f));
+    scene.step(1180, 1080, {.x = sx, .y = sy, .inside = true, .scroll_y = 14.f, .wheel = false}, 0.016);
+    REQUIRE_FALSE(scene.setting_changes.empty());
+    CHECK(scene.setting_changes.back() == Change{"theme", "font_size", "15"});
+    CHECK(scene.ui.scroll_offset(app_scroll) == doctest::Approx(0.f));
+
+    scene.config().theme.font_size = 16;
+    scene.draw(1180, 1080);
+    scene.setting_changes.clear();
+    scene.wheel(sx, sy, 48.f, 1180, 1080, 0.05);
+    CHECK(scene.setting_changes.empty());
+    CHECK(scene.ui.scroll_offset(app_scroll) == doctest::Approx(0.f));
+
+    // 2. Playback tab: EQ preset wheel step, 2-col popover hover preview/revert/Escape/commit.
+    const auto *pb_tab = scene.find("Playback");
+    REQUIRE(pb_tab != nullptr);
+    scene.click(*pb_tab, 1180, 1080);
+    scene.draw(1180, 1080);
+
+    const auto &preset_pill = find_beside("Preset", "Flat");
+    const float px = preset_pill.box.x + preset_pill.box.w * 0.5f, py = preset_pill.box.y + preset_pill.box.h * 0.5f;
+    scene.setting_changes.clear();
+    scene.wheel(px, py, 48.f, 1180, 1080, 0.05);
+    REQUIRE(scene.setting_changes.size() >= 2);
+    CHECK(scene.setting_changes[0] == Change{"playback.eq", "preset", "\"bass\""});
+
+    scene.setting_changes.clear();
+    const auto pop_runs = scene.click(px, py, 1180, 1080);
+    CHECK(drew(pop_runs, "Rock"));
+    CHECK(drew(pop_runs, "Late night"));
+
+    // Hovering "Rock" previews its bands live without persisting; moving away reverts to Flat.
+    const auto *rock = scene.find("Rock");
+    REQUIRE(rock != nullptr);
+    scene.point(rock->box.x + 12.f, rock->box.y + rock->box.h * 0.5f);
+    scene.draw(1180, 1080);
+    const auto prev_runs = scene.draw(1180, 1080);
+    CHECK(drew(prev_runs, "+3.5"));
+    CHECK(drew(prev_runs, "-1.5"));
+    CHECK(scene.setting_changes.empty());
+    scene.point(20.f, 20.f);
+    scene.draw(1180, 1080);
+    CHECK_FALSE(drew(scene.draw(1180, 1080), "+3.5"));
+
+    // Hovering "Vocal" and pressing Escape closes and reverts without persisting; clicking commits.
+    const auto *vocal = scene.find("Vocal");
+    REQUIRE(vocal != nullptr);
+    scene.point(vocal->box.x + 12.f, vocal->box.y + vocal->box.h * 0.5f);
+    scene.draw(1180, 1080);
+    CHECK(drew(scene.draw(1180, 1080), "+3.5"));
+    const auto after_esc = scene.key(XKB_KEY_Escape, 0, 1180, 1080);
+    CHECK_FALSE(drew(after_esc, "Late night"));
+    CHECK_FALSE(drew(after_esc, "+3.5"));
+    CHECK(scene.setting_changes.empty());
+
+    scene.click(px, py, 1180, 1080);
+    const auto *vocal_pick = scene.find("Vocal");
+    REQUIRE(vocal_pick != nullptr);
+    CHECK_FALSE(drew(scene.click(*vocal_pick, 1180, 1080), "Late night"));
+    REQUIRE(scene.setting_changes.size() >= 2);
+    CHECK(scene.setting_changes[0] == Change{"playback.eq", "preset", "\"vocal\""});
+
+    // 3. Preamp tactile fader: wheel adjusts +0.5 dB, clicking value readout resets to 0.0 dB.
+    const auto *preamp_val = scene.find("+0.0 dB");
+    REQUIRE(preamp_val != nullptr);
+    scene.setting_changes.clear();
+    scene.wheel(preamp_val->box.x + preamp_val->box.w * 0.5f, preamp_val->box.y + preamp_val->box.h * 0.5f, -48.f, 1180, 1080, 0.05);
+    REQUIRE_FALSE(scene.setting_changes.empty());
+    CHECK(scene.setting_changes.back() == Change{"playback.eq", "preamp", "0.5"});
+
+    scene.config().playback.eq.preamp = 3.5;
+    scene.draw(1180, 1080);
+    const auto *preamp_pos = scene.find("+3.5 dB");
+    REQUIRE(preamp_pos != nullptr);
+    scene.setting_changes.clear();
+    scene.click(*preamp_pos, 1180, 1080);
+    REQUIRE_FALSE(scene.setting_changes.empty());
+    CHECK(scene.setting_changes.back() == Change{"playback.eq", "preamp", "0.0"});
+
+    // 4. 10-band EQ: horizontal sweep across bands 0..2 commits all swept bands, and wheel nudges a single band.
+    const auto *b0 = scene.find("31"), *b2 = scene.find("125");
+    REQUIRE(b0 != nullptr);
+    REQUIRE(b2 != nullptr);
+    const float y_hi = b0->box.y - 100.f;
+    scene.setting_changes.clear();
+    scene.button(b0->box.x + b0->box.w * 0.5f, y_hi, true, 1180, 1080, 0.016);
+    scene.move(b2->box.x + b2->box.w * 0.5f, y_hi, true, 1180, 1080, 0.016);
+    scene.button(b2->box.x + b2->box.w * 0.5f, y_hi, false, 1180, 1080, 0.016);
+    const std::string swept = find_bands_change();
+    CHECK_FALSE(swept.contains("[0.0,"));
+    CHECK(swept.ends_with(", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]"));
+
+    scene.config().playback.eq.bands = {};
+    scene.draw(1180, 1080);
+    scene.setting_changes.clear();
+    scene.wheel(b0->box.x + b0->box.w * 0.5f, b0->box.y - 60.f, -48.f, 1180, 1080, 0.05);
+    CHECK(find_bands_change() == "[0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]");
+}

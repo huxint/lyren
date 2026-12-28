@@ -9,7 +9,6 @@
 
 #include "app/view/draw.hpp"
 #include "app/view/part.hpp"
-#include "core/string_map.hpp"
 #include "sys/config.hpp"
 #include "text/fonts.hpp"
 
@@ -35,6 +34,10 @@ namespace lyren {
         void appearance_tab(ui::Ui &ui, Rows &rows, bool &moving);
         void playback_tab(ui::Ui &ui, Rows &rows);
         void eq_card(ui::Ui &ui, Rows &rows);
+        void commit_eq_preset(const audio::EqPreset &preset);
+        void cancel_eq_popover(bool immediate = false);
+        void draw_eq_popover(ui::Ui &ui, ui::Rect box, bool below, float vis);
+        int wheel_steps(ui::Ui &ui, ui::Id id, ui::Rect r, float touchpad_px = 36.f);
         void lyrics_tab(ui::Ui &ui, Rows &rows);
         void lyrics_controls(ui::Ui &ui, Rows &rows, ui::Theme &preview);
         void services_tab(ui::Ui &ui, Rows &rows);
@@ -48,10 +51,15 @@ namespace lyren {
         SharedSlot title_slot_;
         float lyrics_h_ = 0; // of the floating lyrics in the preview
         std::array<float, 5> heights_{};
-        StringMap<float> sliders_; // values being dragged, written on release
+        ui::Id drag_slider_ = 0, wheel_id_ = 0;
+        float drag_value_ = 0.f, wheel_acc_ = 0.f;
+        double wheel_time_ = -10.0;
         std::optional<audio::EqSettings> eq_draft_;
-        int eq_drag_band_ = -1;
-        int eq_reset_band_ = -1;
+        int eq_drag_band_ = -1, eq_last_band_ = -1, eq_preview_preset_ = -1;
+        float eq_last_db_ = 0.f;
+        bool eq_sweeping_ = false, eq_reset_ = false, eq_popover_open_ = false;
+        double eq_popover_since_ = -10.0, eq_popover_closed_ = -1.0;
+        ui::Rect eq_popover_rect_{};
         std::shared_ptr<const std::vector<text::FontInfo>> system_fonts_;
         std::shared_ptr<const std::vector<text::FontInfo>> scanned_fonts_;
         std::atomic<bool> font_scan_ready_{false};

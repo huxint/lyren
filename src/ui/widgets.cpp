@@ -127,22 +127,29 @@ namespace lyren::ui {
         return std::clamp(text_w + pad, std::min(min_w, max_w), max_w);
     }
 
-    bool Ui::select(Id id, Rect r, std::string_view label, uint8_t features, std::string_view lead) {
+    bool Ui::select(Id id, Rect r, std::string_view label, uint8_t features, std::string_view lead, bool open) {
         const Theme &t = *theme_;
+        const bool is_open = open || menu_open_for(id);
         const auto it = interact(id, r);
         if (it.hovered) {
             cursor = wl::Cursor::pointer;
         }
         const auto [hot, down] = feel(id, it, pace::quick);
+        const float lit = anim_zero(sub_id(id, 0x5c), is_open ? 1.f : 0.f, pace::quick);
         const Rect box = r.inset(down);
-        p_->rect(box, t.fill(1 + 0.75f * hot), t.round(box.h));
+        const Color bg = t.fill(1.f + 0.75f * std::max(hot, lit * 0.65f));
+        if (lit > 0.01f) {
+            p_->rect(box, bg, t.round(box.h), t.accent.with_alpha(0.75f * lit), 1.f);
+        } else {
+            p_->rect(box, bg, t.round(box.h));
+        }
         const float lx = lead.empty() ? 14.f : 34.f;
         if (!lead.empty()) {
-            p_->icon(lead, {box.x + 12.f, box.y + (box.h - 16.f) / 2.f, 16.f, 16.f}, t.text_dim.mix(t.text, hot));
+            p_->icon(lead, {box.x + 12.f, box.y + (box.h - 16.f) / 2.f, 16.f, 16.f}, t.text_dim.mix(t.text, std::max(hot, lit)));
         }
         const TextStyle val_st = t.style(type::label, t.text, features);
         this->label({box.x + lx, box.y, std::max(0.f, box.w - lx - 30.f), box.h}, label, val_st);
-        p_->icon("chevron-down", {box.right() - 24.f, box.y + (box.h - 12.f) / 2.f, 12.f, 12.f}, t.text_dim.mix(t.text, hot));
+        p_->icon("chevrons-up-down", {box.right() - 24.f, box.y + (box.h - 13.f) / 2.f, 13.f, 13.f}, t.text_dim.mix(t.text, hot).mix(t.accent, lit));
         return it.clicked;
     }
 
@@ -193,6 +200,77 @@ namespace lyren::ui {
             p_->shadow(k, knob / 2, 8, t.shadow.with_alpha(hot_clamped));
             p_->rect(k, white, knob / 2, t.dark ? Color{} : t.line(1.2f), t.dark ? 0.f : 1.f);
         }
+        return changed;
+    }
+
+    void Ui::draw_fader(Rect r, float shown, std::optional<float> center, float hot, float press, bool vertical) {
+        const Theme &t = *theme_;
+        const float v = std::clamp(shown, 0.f, 1.f), h = std::clamp(hot, 0.f, 1.f), pr = std::clamp(press, 0.f, 1.f);
+        constexpr float groove = 6.f, cap_base = 10.f;
+        const float span = vertical ? r.h : r.w, travel = std::max(0.f, span - cap_base);
+        const float k = cap_base * 0.5f + travel * v;
+        const float along = cap_base + 0.8f * h - 0.6f * pr, cross = std::min(vertical ? r.w : r.h, 20.f) + 1.2f * h - pr;
+        const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+        // Maps (along-axis start, along-axis length, cross-axis width) identically for horizontal and 90°-mirrored vertical faders.
+        auto box = [&](float a0, float alen, float cw) {
+            return vertical ? Rect{cx - cw * 0.5f, r.bottom() - a0 - alen, cw, alen} : Rect{r.x + a0, cy - cw * 0.5f, alen, cw};
+        };
+
+        p_->rect(box(0.f, span, groove), t.text.with_alpha(t.dark ? 0.14f : 0.11f), groove * 0.5f);
+        const Color fill_col = t.accent.with_alpha((center ? 0.78f : 0.82f) + (center ? 0.22f : 0.18f) * h);
+        if (center) {
+            const float c = cap_base * 0.5f + travel * std::clamp(*center, 0.f, 1.f);
+            if (!vertical) {
+                p_->rect({std::round(r.x + c - 0.5f), cy - 5.f, 1.f, 10.f}, t.text.with_alpha(t.dark ? 0.18f : 0.16f));
+            }
+            if (const float fl = std::abs(k - c); fl > 0.5f) {
+                p_->rect(box(std::min(c, k), fl, groove), fill_col, groove * 0.5f);
+            }
+        } else if (k > 0.5f) {
+            p_->rect(box(0.f, k, groove), fill_col, groove * 0.5f);
+        }
+
+        const Rect cap = box(k - along * 0.5f, along, cross);
+        const float cr = std::min(cap.w, cap.h) * 0.5f;
+        p_->shadow({cap.x, cap.y + 1.5f, cap.w, cap.h}, cr, 6.f, t.shadow.with_alpha(0.50f + 0.25f * h));
+        p_->rect(cap, t.dark ? t.text.mix(white, 0.45f) : white, cr, t.dark ? Color{} : t.line(1.35f), t.dark ? 0.f : 1.f);
+        p_->rect(box(k - 0.75f, 1.5f, std::min(7.f, cross * 0.42f)), Color{0.1f, 0.1f, 0.12f, 0.24f + 0.18f * std::max(h, pr)}, 0.75f);
+    }
+
+    bool Ui::fader(Id id, Rect r, float &value, std::optional<float> center, float snap_zone, std::optional<float> reset_to, bool *reset) {
+        const auto it = interact(id, r);
+        if (it.hovered || it.held) {
+            cursor = wl::Cursor::pointer;
+        }
+        bool changed = false, dragging = false;
+        if (reset) {
+            *reset = false;
+        }
+        if (reset_to && it.double_clicked) {
+            const float target = std::clamp(*reset_to, 0.f, 1.f);
+            changed = value != target;
+            value = target;
+            if (reset) {
+                *reset = true;
+            }
+            if (is_active(id)) {
+                fader_reset_id_ = id;
+            }
+        } else if (fader_reset_id_ == id) {
+        } else if (it.pressed || it.held || it.released) {
+            float norm = std::clamp((it.drag_x - (r.x + 5.f)) / std::max(1.f, r.w - 10.f), 0.f, 1.f);
+            if (center && snap_zone > 0.f) {
+                const float c = std::clamp(*center, 0.f, 1.f), d = snap_zone;
+                norm = std::abs(norm - c) <= d ? c : (norm > c ? c + (1.f - c) * (norm - c - d) / (1.f - c - d) : c - c * (c - d - norm) / (c - d));
+            }
+            changed = norm != value;
+            dragging = !it.pressed && (it.held || it.released);
+            value = norm;
+        }
+        const float hot = anim_zero(sub_id(id, 0x51), it.hovered || it.held ? 1.f : 0.f, pace::quick);
+        const float press = spring_zero(sub_id(id, 0x52), it.held ? 1.f : 0.f, 160.f, 0.25f);
+        const float shown = std::clamp(spring(sub_id(id, 0x53), value, dragging ? 0.f : 180.f), 0.f, 1.f);
+        draw_fader(r, shown, center, hot, press, false);
         return changed;
     }
 

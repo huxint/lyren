@@ -386,7 +386,7 @@ TEST_CASE("context menu keyboard navigation skips separators, auto-scrolls, and 
         REQUIRE(rem_run != nullptr);
         const float play_y = play_run->box.y, save_y = save_run->box.y, rem_y = rem_run->box.y;
 
-        // First Down skips leading separator onto "Play now"; second Down skips double separator onto "Save to library".
+        // First Down snaps highlight onto "Play now"; subsequent jumps spring-glide and settle onto each target.
         FrameInput in;
         in.keys = {key(XKB_KEY_Down)};
         step(in);
@@ -395,36 +395,41 @@ TEST_CASE("context menu keyboard navigation skips separators, auto-scrolls, and 
 
         in.keys = {key(XKB_KEY_Down)};
         step(in);
+        CHECK(ui.animating());
+        step({}, 420.f, 320.f, 0.25);
         REQUIRE(highlighted_rows().size() == 1);
         CHECK(std::abs(highlighted_rows()[0] - save_y) < 12.f);
 
         // End jumps to "Remove" (skipping trailing separator); another Down wraps to "Play now"; Up wraps back to "Remove".
         in.keys = {key(XKB_KEY_End)};
         step(in);
+        step({}, 420.f, 320.f, 0.25);
         REQUIRE(highlighted_rows().size() == 1);
         CHECK(std::abs(highlighted_rows()[0] - rem_y) < 12.f);
 
         in.keys = {key(XKB_KEY_Down)};
         step(in);
+        step({}, 420.f, 320.f, 0.25);
         REQUIRE(highlighted_rows().size() == 1);
         CHECK(std::abs(highlighted_rows()[0] - play_y) < 12.f);
 
         in.keys = {key(XKB_KEY_Up)};
         step(in);
+        step({}, 420.f, 320.f, 0.25);
         REQUIRE(highlighted_rows().size() == 1);
         CHECK(std::abs(highlighted_rows()[0] - rem_y) < 12.f);
 
         in.keys = {key(XKB_KEY_Home)};
         step(in);
+        step({}, 420.f, 320.f, 0.25);
         REQUIRE(highlighted_rows().size() == 1);
         CHECK(std::abs(highlighted_rows()[0] - play_y) < 12.f);
 
-        // Pointer motion inside the menu clears keyboard selection immediately, then eases in hover on the pointed row.
+        // Pointer motion inside the menu clears keyboard selection and glides the highlight smoothly onto the hovered row.
         const float hx = save_run->box.x + 20.f, hy = save_run->box.y + save_run->box.h * 0.5f;
         step({.x = hx, .y = hy, .inside = true}, 420.f, 320.f, 0.016);
-        CHECK(highlighted_rows().empty());
         CHECK(ui.animating());
-        step({.x = hx, .y = hy, .inside = true}, 420.f, 320.f, 0.12);
+        step({.x = hx, .y = hy, .inside = true}, 420.f, 320.f, 0.25);
         REQUIRE(highlighted_rows().size() == 1);
         CHECK(std::abs(highlighted_rows()[0] - save_y) < 12.f);
 
@@ -432,6 +437,7 @@ TEST_CASE("context menu keyboard navigation skips separators, auto-scrolls, and 
         FrameInput stationary_key{.x = hx, .y = hy, .inside = true};
         stationary_key.keys = {key(XKB_KEY_End)};
         step(stationary_key);
+        step({.x = hx, .y = hy, .inside = true}, 420.f, 320.f, 0.25);
         REQUIRE(highlighted_rows().size() == 1);
         CHECK(std::abs(highlighted_rows()[0] - rem_y) < 12.f);
 
@@ -1160,4 +1166,112 @@ TEST_CASE("Ui scroll speed scales wheel, continuous, and text_area scrolling whi
     REQUIRE(y_1x > -900.f);
     REQUIRE(y_2x > -900.f);
     CHECK(y_1x - y_2x == doctest::Approx(44.f));
+}
+
+TEST_CASE("select owner_id toggles menu cleanly, menu detail aligns right, fader snaps zero, and take_wheel isolates scroll") {
+    text::Fonts fonts;
+    text::Shaper shaper(fonts);
+    Painter painter(shaper, fonts);
+    painter.record(true);
+    std::string theme_errors;
+    Theme theme = Theme::from(Config{}, theme_errors);
+    theme.motion = 0.f;
+    Ui ui;
+    double now = 1.0;
+
+    auto frame = [&](float w, float h, FrameInput in, auto &&body) {
+        now += 0.05;
+        painter.begin(1.f, 0.f, 0.f);
+        ui.begin(painter, theme, w, h, now, in);
+        body();
+        ui.end();
+    };
+
+    // 1. Ui::select with owner_id shows accent border while open, renders detail right-aligned, and re-clicking closes without reopening.
+    const Rect pill{20.f, 20.f, 140.f, 34.f};
+    auto draw_select = [&](FrameInput in) {
+        frame(420.f, 320.f, in, [&] {
+            const Id pid = ui.id("quality-select");
+            if (ui.select(pid, pill, "Master")) {
+                std::vector<MenuItem> items;
+                items.push_back({.label = "Lossless", .action = [] {}, .checked = false, .detail = "FLAC 16-bit"});
+                items.push_back({.label = "Master", .action = [] {}, .checked = true, .detail = "24-bit / 192 kHz"});
+                ui.open_menu(pill.right(), pill.bottom() + 6.f, std::move(items), true, pid);
+            }
+        });
+    };
+    auto has_pill_border = [&] {
+        return std::ranges::any_of(painter.prims(), [&](const gfx::Prim &pr) {
+            return pr.info[0] == std::to_underlying(gfx::Kind::rect) && std::abs(pr.rect[0] - pill.x) < 2.f && std::abs(pr.rect[1] - pill.y) < 2.f && pr.params[0] > 0.f;
+        });
+    };
+    draw_select({});
+    CHECK_FALSE(ui.menu_open());
+    CHECK_FALSE(has_pill_border());
+
+    FrameInput click_pill{.x = pill.x + 20.f, .y = pill.y + 17.f, .inside = true};
+    click_pill.actions = {{.x = click_pill.x, .y = click_pill.y, .button = BTN_LEFT, .press = true}, {.x = click_pill.x, .y = click_pill.y, .button = BTN_LEFT, .press = false}};
+    draw_select(click_pill);
+    draw_select({});
+    CHECK(ui.menu_open_for(ui.id("quality-select")));
+    CHECK(has_pill_border());
+    const auto find_run = [&](std::string_view s, float min_y = 0.f) -> const Painter::Run * {
+        for (const auto &r : painter.runs()) {
+            if (!r.icon && r.text == s && r.box.y >= min_y) {
+                return &r;
+            }
+        }
+        return nullptr;
+    };
+    const auto *master_lbl = find_run("Master", pill.bottom()), *master_spec = find_run("24-bit / 192 kHz");
+    REQUIRE(master_lbl != nullptr);
+    REQUIRE(master_spec != nullptr);
+    CHECK(master_spec->box.x > master_lbl->box.right());
+
+    draw_select(click_pill);
+    draw_select({});
+    CHECK_FALSE(ui.menu_open());
+    CHECK_FALSE(has_pill_border());
+
+    // 2. Tactile fader: zero magnetic snap holds center cleanly, and double-click reset ignores subsequent hold/release coordinates.
+    const Rect track{40.f, 100.f, 210.f, 24.f}; // cap_half = 5 -> travel [45, 245], center = 145
+    float fval = 0.8f;
+    bool was_reset = false;
+    auto step_fader = [&](FrameInput in) {
+        frame(320.f, 200.f, in, [&] {
+            ui.fader(ui.id("preamp"), track, fval, 0.5f, 0.03f, 0.5f, &was_reset);
+        });
+    };
+    step_fader({.x = 149.f, .y = 112.f, .inside = true, .left_down = true, .actions = {{.x = 149.f, .y = 112.f, .button = BTN_LEFT, .press = true}}});
+    CHECK(fval == doctest::Approx(0.5f));
+    step_fader({.x = 225.f, .y = 112.f, .inside = true, .left_down = true});
+    CHECK(fval > 0.85f);
+    FrameInput rel_in{.x = 225.f, .y = 112.f, .inside = true, .actions = {{.x = 225.f, .y = 112.f, .button = BTN_LEFT, .press = false}}};
+    step_fader(rel_in);
+
+    step_fader({.x = 225.f, .y = 112.f, .inside = true, .left_down = true, .actions = {{.x = 225.f, .y = 112.f, .button = BTN_LEFT, .press = true, .double_click = true}}});
+    CHECK(was_reset);
+    CHECK(fval == doctest::Approx(0.5f));
+    step_fader({.x = 225.f, .y = 112.f, .inside = true, .left_down = true});
+    step_fader(rel_in);
+    CHECK(fval == doctest::Approx(0.5f));
+
+    // 3. Ui::take_wheel isolates a hovered child control from an enclosing scroll viewport.
+    const Rect vp{0.f, 0.f, 300.f, 200.f}, child{180.f, 40.f, 100.f, 34.f};
+    const Id scroll_id = ui.id("wheel-parent");
+    float last_child_dy = 0.f, last_off = 0.f;
+    auto step_scroll_child = [&](FrameInput in) {
+        frame(300.f, 200.f, in, [&] {
+            last_off = ui.begin_scroll(scroll_id, vp, 1200.f);
+            last_child_dy = ui.take_wheel(child);
+            ui.end_scroll();
+        });
+    };
+    step_scroll_child({});
+    step_scroll_child({.x = 220.f, .y = 55.f, .inside = true, .scroll_y = 48.f, .wheel = true});
+    CHECK(last_child_dy == doctest::Approx(48.f));
+    CHECK(last_off == doctest::Approx(0.f));
+    step_scroll_child({.x = 40.f, .y = 55.f, .inside = true, .scroll_y = 96.f, .wheel = true});
+    CHECK(last_child_dy == doctest::Approx(0.f));
+    CHECK(last_off == doctest::Approx(96.f));
 }
