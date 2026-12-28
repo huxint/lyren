@@ -992,6 +992,7 @@ namespace lyren {
                 return;
             }
             cancel_eq_popover(true);
+            eq_wave_init_ = false;
             tab_dir_ = next > tab_ ? 1 : -1;
             tab_ = next;
             tab_since_ = ui.now;
@@ -1515,8 +1516,8 @@ namespace lyren {
         if (const float hl_a = u.anim_zero(u.id("eq-hl-a"), target_idx >= 0 ? 1.f : 0.f, target_idx >= 0 ? pace::snap : pace::quick); hl_a > 0.01f) {
             const ui::Id hx_id = u.id("eq-hl-x"), hy_id = u.id("eq-hl-y");
             const Rect tc = target_idx >= 0 ? cell_rect(static_cast<size_t>(target_idx)) : Rect{};
-            const float hx = u.spring(hx_id, target_idx >= 0 ? tc.x - draw_r.x : u.spring_value(hx_id, 0.f), 175.f, 0.08f);
-            const float hy = u.spring(hy_id, target_idx >= 0 ? tc.y - draw_r.y : u.spring_value(hy_id, 0.f), 175.f, 0.08f);
+            const float hx = u.spring(hx_id, target_idx >= 0 ? tc.x - draw_r.x : u.spring_value(hx_id, 0.f), 260.f, 0.36f);
+            const float hy = u.spring(hy_id, target_idx >= 0 ? tc.y - draw_r.y : u.spring_value(hy_id, 0.f), 260.f, 0.36f);
             p.rect({draw_r.x + hx, draw_r.y + hy, cell_w, eq_pop_cell_h}, t.fill(1.35f).with_alpha(hl_a), t.radius_s());
         }
 
@@ -1524,15 +1525,15 @@ namespace lyren {
         for (size_t i = 0; i < presets.size(); ++i) {
             const Rect cell = cell_rect(i);
             const bool is_cur = static_cast<int>(i) == committed_idx, is_hot = static_cast<int>(i) == target_idx;
+            const float hot_k = u.anim_zero(ui::sub_id(u.id("eq-pop-c"), i), is_hot ? 1.f : 0.f, pace::quick);
             const Rect curve_r{cell.right() - 10.f - curve_w, cell.y + (cell.h - 18.f) * 0.5f, curve_w, 18.f};
             u.label({cell.x + 10.f, cell.y, std::max(0.f, curve_r.x - cell.x - 18.f), cell.h}, lyren::tr(presets[i].name),
                     t.style(type::label, is_cur ? t.accent : t.text, is_cur ? text::medium : 0));
             p.rect({curve_r.x, std::round(curve_r.y + curve_r.h * 0.5f), curve_r.w, 1.f}, t.line(0.45f));
             ui::Color bg = is_cur ? t.elevated.mix(t.accent, t.dark ? 0.14f : 0.10f) : t.elevated;
-            if (is_hot) {
-                bg = bg.mix(t.text, (t.dark ? 0.06f : 0.045f) * 1.35f);
-            }
-            draw_eq_curve(p, curve_r, presets[i].bands, -6.5f, 6.5f, 1.6f, is_cur ? t.accent : bg.mix(is_hot ? t.accent : t.text_dim, is_hot ? 0.85f : 0.68f), 2);
+            bg = bg.mix(t.text, (t.dark ? 0.06f : 0.045f) * 1.35f * hot_k);
+            const ui::Color curve_col = is_cur ? t.accent : bg.mix(t.text_dim.mix(t.accent, hot_k), std::lerp(0.68f, 0.85f, hot_k));
+            draw_eq_curve(p, curve_r, presets[i].bands, -6.5f, 6.5f, 1.6f + 0.25f * hot_k, curve_col, 2);
         }
 
         if (eq_popover_open_ && clicked_idx >= 0) {
@@ -1713,16 +1714,44 @@ namespace lyren {
                 playback_.preview_eq(active_eq);
             }
 
-            std::array<float, audio::eq_band_count> shown_vals{};
+            std::array<float, audio::eq_band_count> desired_vals{}, shown_vals{};
+            if (eq_cfg.enabled) {
+                desired_vals = display_bands;
+            }
             ui.push_id(ui.id("eq-bands"));
+            if (!eq_wave_init_ || dirty || commit_bands) {
+                eq_wave_from_ = eq_wave_target_ = desired_vals;
+                eq_wave_at_ = -10.0;
+                eq_wave_init_ = true;
+            } else if (desired_vals != eq_wave_target_) {
+                for (size_t i = 0; i < audio::eq_band_count; ++i) {
+                    eq_wave_from_[i] = ui.spring_value(ui::sub_id(ui.id(static_cast<uint64_t>(i)), 1), eq_wave_target_[i]);
+                }
+                eq_wave_target_ = desired_vals;
+                eq_wave_at_ = ui.now;
+                eq_wave_rev_ = !eq_cfg.enabled;
+            }
             for (size_t i = 0; i < audio::eq_band_count; ++i) {
-                const bool dragging_i = !it.pressed && it.held && (eq_sweeping_ || eq_drag_band_ == static_cast<int>(i));
-                shown_vals[i] = ui.spring(ui::sub_id(ui.id(static_cast<uint64_t>(i)), 1), display_bands[i], dragging_i ? 0.f : 220.f);
+                const bool dragging_i = !it.pressed && it.held && dirty && (eq_sweeping_ || eq_drag_band_ == static_cast<int>(i));
+                const bool direct_i = hover_band == static_cast<int>(i);
+                const size_t order = eq_wave_rev_ ? (audio::eq_band_count - 1 - i) : i;
+                const double release_at = eq_wave_at_ + 0.022 * static_cast<double>(order) * static_cast<double>(t.motion);
+                const bool waiting = !dragging_i && !direct_i && t.motion > 0.f && ui.now < release_at;
+                if (waiting) {
+                    ui.keep_animating();
+                }
+                const float target_v = waiting ? eq_wave_from_[i] : eq_wave_target_[i];
+                const float resp = dragging_i ? 55.f : (direct_i ? 340.f : (eq_cfg.enabled ? 420.f : 360.f));
+                const float bounce = dragging_i ? 0.f : (eq_cfg.enabled ? 0.46f : 0.24f);
+                shown_vals[i] = ui.spring(ui::sub_id(ui.id(static_cast<uint64_t>(i)), 1), target_v, resp, bounce);
             }
 
             const ui::Color card_bg = t.dark ? t.surface.mix(t.text, 0.055f) : rows.card_fill;
+            const bool curve_active = eq_cfg.enabled && (it.hovered || it.held || (eq_popover_open_ && eq_preview_preset_ >= 0));
+            const float focus_k = ui.anim_zero(ui.id("eq-curve-focus"), curve_active ? 1.f : 0.f, pace::quick);
+            const float curve_mix = (t.dark ? 0.34f : 0.28f) + (t.dark ? 0.30f : 0.28f) * focus_k;
             draw_eq_curve(p, {plot_x + col_w * 0.5f, travel_top, col_w * static_cast<float>(audio::eq_band_count - 1), travel_h}, shown_vals, audio::eq_min_db, audio::eq_max_db,
-                          2.2f, card_bg.mix(t.accent, t.dark ? 0.34f : 0.28f), 5);
+                          2.2f + 1.0f * focus_k, card_bg.mix(t.accent, curve_mix), 5);
 
             const float cap_max = std::min(20.f, std::max(12.f, col_w - 6.f));
             for (size_t i = 0; i < audio::eq_band_count; ++i) {
@@ -1730,17 +1759,20 @@ namespace lyren {
                 const Rect col_r{plot_x + static_cast<float>(i) * col_w, rail_top, col_w, rail_h};
                 const ui::Id bid = ui.id(static_cast<uint64_t>(i));
                 const bool band_hot = hover_band == static_cast<int>(i);
-                const float hot = ui.anim_zero(bid, band_hot ? 1.f : 0.f, pace::quick);
-                const float press = ui.spring_zero(ui::sub_id(bid, 3), it.held && band_hot ? 1.f : 0.f, 160.f, 0.25f);
+                const float hot = ui.spring_zero(bid, band_hot ? 1.f : 0.f, 240.f, 0.36f);
+                const float press = ui.spring_zero(ui::sub_id(bid, 3), it.held && band_hot ? 1.f : 0.f, 280.f, 0.48f);
+                const float hot_c = std::clamp(hot, 0.f, 1.f), press_c = std::clamp(press, 0.f, 1.f);
                 const float norm = std::clamp((shown_vals[i] - audio::eq_min_db) / (audio::eq_max_db - audio::eq_min_db), 0.f, 1.f);
                 ui.draw_fader({cx - cap_max * 0.5f, rail_top, cap_max, rail_h}, norm, 0.5f, hot, press, true);
 
                 const float val = display_bands[i];
-                if (const float db_a = ui.anim_zero(ui::sub_id(bid, 2), band_hot || std::abs(val) >= 0.05f ? 1.f : 0.f, pace::quick); db_a > 0.01f) {
+                const bool show_db = eq_cfg.enabled && (band_hot || std::abs(val) >= 0.05f);
+                if (const float db_a = ui.anim_zero(ui::sub_id(bid, 2), show_db ? 1.f : 0.f, pace::quick); db_a > 0.01f) {
                     const auto db_txt = small_format<12>("{:+.1f}", std::abs(val) < 1e-4f ? 0.f : val);
-                    ui.label({col_r.x, rr.y + 4.f, col_r.w, 16.f}, db_txt, t.style(type::micro, t.text_dim.mix(t.text, hot).with_alpha(db_a), text::tabular_nums), Align::center);
+                    const ui::Color db_col = t.text_dim.mix(t.text, hot_c).mix(t.accent, press_c).with_alpha(db_a);
+                    ui.label({col_r.x, rr.y + 4.f + (1.f - db_a) * 5.f, col_r.w, 16.f}, db_txt, t.style(type::micro, db_col, text::tabular_nums), Align::center);
                 }
-                ui.label({col_r.x, rail_top + rail_h + 7.f, col_r.w, 16.f}, audio::eq_band_labels[i], t.style(type::micro, t.faint().mix(t.text, hot), text::tabular_nums),
+                ui.label({col_r.x, rail_top + rail_h + 7.f, col_r.w, 16.f}, audio::eq_band_labels[i], t.style(type::micro, t.faint().mix(t.text, hot_c), text::tabular_nums),
                          Align::center);
             }
             ui.pop_id();
@@ -1993,6 +2025,7 @@ namespace lyren {
 
     void SettingsPage::release_cache() {
         cancel_eq_popover(true);
+        eq_wave_init_ = false;
         drag_slider_ = wheel_id_ = 0;
         wheel_acc_ = 0.f;
         system_fonts_.reset();

@@ -205,11 +205,15 @@ namespace lyren::ui {
 
     void Ui::draw_fader(Rect r, float shown, std::optional<float> center, float hot, float press, bool vertical) {
         const Theme &t = *theme_;
-        const float v = std::clamp(shown, 0.f, 1.f), h = std::clamp(hot, 0.f, 1.f), pr = std::clamp(press, 0.f, 1.f);
+        const float v = std::clamp(shown, 0.f, 1.f);
+        const float h = std::clamp(hot, -0.35f, 1.45f), pr = std::clamp(press, -0.35f, 1.45f);
+        const float hc = std::clamp(hot, 0.f, 1.f), prc = std::clamp(press, 0.f, 1.f);
+        const float detent = center ? std::clamp(1.f - std::abs(v - *center) / 0.012f, 0.f, 1.f) * hc : 0.f;
         constexpr float groove = 6.f, cap_base = 10.f;
         const float span = vertical ? r.h : r.w, travel = std::max(0.f, span - cap_base);
         const float k = cap_base * 0.5f + travel * v;
-        const float along = cap_base + 0.8f * h - 0.6f * pr, cross = std::min(vertical ? r.w : r.h, 20.f) + 1.2f * h - pr;
+        const float along = cap_base + 1.4f * h - 1.8f * pr;
+        const float cross = std::min(vertical ? r.w : r.h, 20.f) + 2.4f * h + 1.6f * pr + 1.4f * detent;
         const float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
         // Maps (along-axis start, along-axis length, cross-axis width) identically for horizontal and 90°-mirrored vertical faders.
         auto box = [&](float a0, float alen, float cw) {
@@ -217,11 +221,13 @@ namespace lyren::ui {
         };
 
         p_->rect(box(0.f, span, groove), t.text.with_alpha(t.dark ? 0.14f : 0.11f), groove * 0.5f);
-        const Color fill_col = t.accent.with_alpha((center ? 0.78f : 0.82f) + (center ? 0.22f : 0.18f) * h);
+        const Color fill_col = t.accent.with_alpha((center ? 0.78f : 0.82f) + (center ? 0.22f : 0.18f) * hc);
         if (center) {
             const float c = cap_base * 0.5f + travel * std::clamp(*center, 0.f, 1.f);
             if (!vertical) {
-                p_->rect({std::round(r.x + c - 0.5f), cy - 5.f, 1.f, 10.f}, t.text.with_alpha(t.dark ? 0.18f : 0.16f));
+                const float tick_h = 10.f + 16.f * detent;
+                const Color tick_col = t.text.with_alpha(t.dark ? 0.18f : 0.16f).mix(t.accent, 0.85f * detent);
+                p_->rect({std::round(r.x + c - 0.5f), cy - tick_h * 0.5f, 1.f, tick_h}, tick_col);
             }
             if (const float fl = std::abs(k - c); fl > 0.5f) {
                 p_->rect(box(std::min(c, k), fl, groove), fill_col, groove * 0.5f);
@@ -232,9 +238,12 @@ namespace lyren::ui {
 
         const Rect cap = box(k - along * 0.5f, along, cross);
         const float cr = std::min(cap.w, cap.h) * 0.5f;
-        p_->shadow({cap.x, cap.y + 1.5f, cap.w, cap.h}, cr, 6.f, t.shadow.with_alpha(0.50f + 0.25f * h));
+        p_->shadow({cap.x, cap.y + 1.5f + 1.2f * hc, cap.w, cap.h}, cr, 6.f + 3.5f * hc + 2.f * prc, t.shadow.with_alpha(0.50f + 0.28f * hc));
         p_->rect(cap, t.dark ? t.text.mix(white, 0.45f) : white, cr, t.dark ? Color{} : t.line(1.35f), t.dark ? 0.f : 1.f);
-        p_->rect(box(k - 0.75f, 1.5f, std::min(7.f, cross * 0.42f)), Color{0.1f, 0.1f, 0.12f, 0.24f + 0.18f * std::max(h, pr)}, 0.75f);
+        const float notch_lit = std::max(prc, detent * 0.85f);
+        const Color notch_col = t.accent.luminance() > 0.45f ? Color{0.1f, 0.1f, 0.12f, 0.24f + 0.42f * std::max(hc, notch_lit)}
+                                                             : Color{0.1f, 0.1f, 0.12f, 0.24f + 0.20f * std::max(hc, notch_lit)}.mix(t.accent, 0.82f * notch_lit);
+        p_->rect(box(k - 0.75f, 1.5f, std::min(8.f, cross * 0.42f)), notch_col, 0.75f);
     }
 
     bool Ui::fader(Id id, Rect r, float &value, std::optional<float> center, float snap_zone, std::optional<float> reset_to, bool *reset) {
@@ -264,12 +273,12 @@ namespace lyren::ui {
                 norm = std::abs(norm - c) <= d ? c : (norm > c ? c + (1.f - c) * (norm - c - d) / (1.f - c - d) : c - c * (c - d - norm) / (c - d));
             }
             changed = norm != value;
-            dragging = !it.pressed && (it.held || it.released);
+            dragging = !it.pressed && it.held && changed;
             value = norm;
         }
-        const float hot = anim_zero(sub_id(id, 0x51), it.hovered || it.held ? 1.f : 0.f, pace::quick);
-        const float press = spring_zero(sub_id(id, 0x52), it.held ? 1.f : 0.f, 160.f, 0.25f);
-        const float shown = std::clamp(spring(sub_id(id, 0x53), value, dragging ? 0.f : 180.f), 0.f, 1.f);
+        const float hot = spring_zero(sub_id(id, 0x51), it.hovered || it.held ? 1.f : 0.f, 240.f, 0.36f);
+        const float press = spring_zero(sub_id(id, 0x52), it.held ? 1.f : 0.f, 280.f, 0.48f);
+        const float shown = std::clamp(spring(sub_id(id, 0x53), value, dragging ? 55.f : 380.f, dragging ? 0.f : 0.45f), 0.f, 1.f);
         draw_fader(r, shown, center, hot, press, false);
         return changed;
     }

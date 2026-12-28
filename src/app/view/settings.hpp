@@ -57,8 +57,9 @@ namespace lyren {
         std::optional<audio::EqSettings> eq_draft_;
         int eq_drag_band_ = -1, eq_last_band_ = -1, eq_preview_preset_ = -1;
         float eq_last_db_ = 0.f;
-        bool eq_sweeping_ = false, eq_reset_ = false, eq_popover_open_ = false;
-        double eq_popover_since_ = -10.0, eq_popover_closed_ = -1.0;
+        bool eq_sweeping_ = false, eq_reset_ = false, eq_popover_open_ = false, eq_wave_init_ = false, eq_wave_rev_ = false;
+        double eq_popover_since_ = -10.0, eq_popover_closed_ = -1.0, eq_wave_at_ = -10.0;
+        std::array<float, audio::eq_band_count> eq_wave_from_{}, eq_wave_target_{};
         ui::Rect eq_popover_rect_{};
         std::shared_ptr<const std::vector<text::FontInfo>> system_fonts_;
         std::shared_ptr<const std::vector<text::FontInfo>> scanned_fonts_;

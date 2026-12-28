@@ -2103,4 +2103,11 @@ TEST_CASE("settings plan B: wheel-stepping pills, EQ preset popover preview/reve
     scene.setting_changes.clear();
     scene.wheel(b0->box.x + b0->box.w * 0.5f, b0->box.y - 60.f, -48.f, 1180, 1080, 0.05);
     CHECK(find_bands_change() == "[0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]");
+
+    // Disabling EQ flattens the visual bank (hiding non-zero dB readouts) without erasing stored band config.
+    scene.config().playback.eq.bands[5] = 3.5f;
+    CHECK(drew(scene.draw(1180, 1080), "+3.5"));
+    scene.config().playback.eq.enabled = false;
+    CHECK_FALSE(drew(scene.draw(1180, 1080), "+3.5"));
+    CHECK(scene.config().playback.eq.bands[5] == doctest::Approx(3.5f));
 }

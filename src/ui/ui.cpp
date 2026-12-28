@@ -943,7 +943,7 @@ namespace lyren::ui {
                 const bool has_target = open && target_idx >= 0;
                 const float hl_a = open && sel >= 0 ? (anim_zero(hl_a_id, 1.f, 0.f), 1.f) : anim_zero(hl_a_id, has_target ? 1.f : 0.f, has_target ? pace::snap : pace::quick);
                 if (hl_a > 0.01f) {
-                    const float hl_rel_y = spring(hl_y_id, has_target ? target_rel_y : spring_value(hl_y_id, 0.f), 175.f, 0.08f);
+                    const float hl_rel_y = spring(hl_y_id, has_target ? target_rel_y : spring_value(hl_y_id, 0.f), 250.f, 0.34f);
                     const float danger_k = anim(sub_id(id("menu-hl-d"), d), has_target && (*items)[static_cast<size_t>(target_idx)].danger ? 1.f : 0.f, pace::snap);
                     p_->rect({draw_r.x + pad, view.y - off + hl_rel_y, row_w, item_h}, t.fill(1.35f).mix(t.danger.with_alpha(0.14f), danger_k).with_alpha(hl_a), t.radius_s());
                 } else {
