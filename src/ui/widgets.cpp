@@ -121,13 +121,13 @@ namespace lyren::ui {
         return it.clicked;
     }
 
-    float Ui::select_width(std::string_view label, float min_w, float max_w, uint8_t features, std::string_view lead) {
+    float Ui::select_width(std::string_view label, float min_w, float max_w, uint8_t features, std::string_view lead, bool has_trail) {
         const float text_w = std::ceil(p_->measure(label, theme_->style(type::label, {}, features)));
-        const float pad = lead.empty() ? 46.f : 64.f;
+        const float pad = (lead.empty() ? 14.f : 34.f) + (has_trail ? 32.f : 14.f);
         return std::clamp(text_w + pad, std::min(min_w, max_w), max_w);
     }
 
-    bool Ui::select(Id id, Rect r, std::string_view label, uint8_t features, std::string_view lead, bool open) {
+    bool Ui::select(Id id, Rect r, std::string_view label, uint8_t features, std::string_view lead, bool open, std::string_view trail) {
         const Theme &t = *theme_;
         const bool is_open = open || menu_open_for(id);
         const auto it = interact(id, r);
@@ -143,13 +143,16 @@ namespace lyren::ui {
         } else {
             p_->rect(box, bg, t.round(box.h));
         }
-        const float lx = lead.empty() ? 14.f : 34.f;
+        const float lx = lead.empty() ? 14.f : 34.f, rx = trail.empty() ? 14.f : 30.f;
         if (!lead.empty()) {
             p_->icon(lead, {box.x + 12.f, box.y + (box.h - 16.f) / 2.f, 16.f, 16.f}, t.text_dim.mix(t.text, std::max(hot, lit)));
         }
         const TextStyle val_st = t.style(type::label, t.text, features);
-        this->label({box.x + lx, box.y, std::max(0.f, box.w - lx - 30.f), box.h}, label, val_st);
-        p_->icon("chevrons-up-down", {box.right() - 24.f, box.y + (box.h - 13.f) / 2.f, 13.f, 13.f}, t.text_dim.mix(t.text, hot).mix(t.accent, lit));
+        this->label({box.x + lx, box.y, std::max(0.f, box.w - lx - rx), box.h}, label, val_st, trail.empty() && lead.empty() ? Align::center : Align::left);
+        if (!trail.empty()) {
+            const float isz = trail == "chevrons-up-down" ? 13.f : 12.f;
+            p_->icon(trail, {box.right() - 24.f, box.y + (box.h - isz) / 2.f, isz, isz}, t.text_dim.mix(t.text, hot).mix(t.accent, lit));
+        }
         return it.clicked;
     }
 

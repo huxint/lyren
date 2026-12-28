@@ -287,18 +287,18 @@ namespace lyren {
         };
 
         Picker picker(std::string_view id, std::string_view title, std::string_view hint, std::string_view value, bool first, bool last, float max_cw = 200.f,
-                      uint8_t value_features = text::medium, float alpha = 1.f, bool enabled = true, bool open = false) {
+                      uint8_t value_features = text::medium, float alpha = 1.f, bool enabled = true, bool open = false, std::string_view trail = "chevrons-up-down") {
             const Rect rr = row(hint.empty() ? 56 : 68, first, last);
             const ui::Id pid = ui.id(id);
             if (!visible(rr)) {
                 return {.id = pid};
             }
-            const float cw = ui.select_width(value, 72.f, std::min(max_cw, w * 0.46f), value_features);
+            const float cw = ui.select_width(value, 72.f, std::min(max_cw, w * 0.46f), value_features, {}, !trail.empty());
             Fade dim(ui.painter(), alpha);
             ui::Enabled live(ui, enabled, 1);
             caption(rr, title, hint, cw);
             const Rect pill{rr.right() - 20 - cw, rr.y + (rr.h - control::medium) / 2, cw, control::medium};
-            const bool clicked = ui.select(pid, pill, value, value_features, {}, open);
+            const bool clicked = ui.select(pid, pill, value, value_features, {}, open, trail);
             return {.pill = pill, .id = pid, .clicked = clicked, .shown = true};
         }
 
@@ -1307,7 +1307,7 @@ namespace lyren {
             const std::string &val = theme_cfg.fonts.*(spec.member);
             const std::string_view shown = val.empty() ? lyren::tr(spec.fallback) : std::string_view(val);
             const uint8_t feats = (spec.member == &text::FontSpec::lyrics && !val.empty()) ? text::lyrics : text::medium;
-            if (rows.picker(spec.row_id, lyren::tr(spec.title), lyren::tr(spec.hint), shown, i == 0, i + 1 == font_slot_specs.size(), 200.f, feats).clicked) {
+            if (rows.picker(spec.row_id, lyren::tr(spec.title), lyren::tr(spec.hint), shown, i == 0, i + 1 == font_slot_specs.size(), 200.f, feats, 1.f, true, false, "").clicked) {
                 open_font_picker(ui, spec);
             }
         }
