@@ -1157,8 +1157,7 @@ namespace lyren {
         // Card 1: System theme sync, manual dark/light polarity, and color scheme presets.
         bool follow_system = theme_cfg.mode == ThemeMode::system;
         const bool target_dark = follow_system ? shell_.theme_env.system_dark : theme_cfg.mode == ThemeMode::dark;
-        const std::string_view sys_hint = follow_system ? lyren::tr(target_dark ? "Currently dark" : "Currently light") : lyren::tr("Switch automatically with your desktop");
-        if (rows.toggle("theme-system", lyren::tr("Follow system"), sys_hint, follow_system, true, false)) {
+        if (rows.toggle("theme-system", lyren::tr("Follow system"), {}, follow_system, true, false)) {
             shell_.set_setting("theme", "mode", follow_system ? "\"system\"" : (target_dark ? "\"dark\"" : "\"light\""));
         }
         int polarity = target_dark ? 0 : 1;
@@ -1307,7 +1306,7 @@ namespace lyren {
             const std::string &val = theme_cfg.fonts.*(spec.member);
             const std::string_view shown = val.empty() ? lyren::tr(spec.fallback) : std::string_view(val);
             const uint8_t feats = (spec.member == &text::FontSpec::lyrics && !val.empty()) ? text::lyrics : text::medium;
-            if (rows.picker(spec.row_id, lyren::tr(spec.title), lyren::tr(spec.hint), shown, i == 0, i + 1 == font_slot_specs.size(), 200.f, feats, 1.f, true, false, "").clicked) {
+            if (rows.picker(spec.row_id, lyren::tr(spec.title), {}, shown, i == 0, i + 1 == font_slot_specs.size(), 200.f, feats, 1.f, true, false, "").clicked) {
                 open_font_picker(ui, spec);
             }
         }
@@ -1350,8 +1349,7 @@ namespace lyren {
                 q_specs[i] = quality_tiers[i].spec;
             }
             rows.dropdown(
-                "default-quality", lyren::tr("Default audio quality"), lyren::tr("Default limit for songs; falls back when unavailable"), q_labels,
-                static_cast<int>(env_.config.playback.quality), {},
+                "default-quality", lyren::tr("Default audio quality"), {}, q_labels, static_cast<int>(env_.config.playback.quality), {},
                 [this](size_t i) {
                     shell_.set_setting("playback", "quality", toml_quote(quality_tiers[i].key));
                 },
@@ -1369,7 +1367,7 @@ namespace lyren {
                 shell_.set_setting("playback", "output_device", i == 0 ? "\"\"" : toml_quote(devices[i - 1].name));
             };
             rows.choice(
-                "audio-output", lyren::tr("Output device"), lyren::tr("PipeWire audio playback sink"), display_dev, static_cast<int>(devices.size()) + 1, cur_di,
+                "audio-output", lyren::tr("Output device"), {}, display_dev, static_cast<int>(devices.size()) + 1, cur_di,
                 [&] {
                     std::vector<ui::MenuItem> menu;
                     menu.push_back({.label = std::string(lyren::tr("System default")),
@@ -1391,10 +1389,10 @@ namespace lyren {
                 pick_dev, false, false, 220.f);
         }
         const bool exclusive_now = env_.config.playback.exclusive;
-        rows.bool_setting("exclusive-mode", lyren::tr("Exclusive mode"), lyren::tr("Use the output sink exclusively while playing; releases on pause"), exclusive_now, "playback",
-                          "exclusive", false, false);
+        rows.bool_setting("exclusive-mode", lyren::tr("Exclusive mode"), lyren::tr("Exclusively uses the output and matches sample rate; releases on pause"), exclusive_now,
+                          "playback", "exclusive", false, false);
         rows.bool_setting("rate-passthrough", lyren::tr("Match track sample rate"),
-                          exclusive_now ? lyren::tr("Included with exclusive mode") : lyren::tr("Request PipeWire to follow each track's sample rate"),
+                          exclusive_now ? lyren::tr("Included with exclusive mode") : lyren::tr("Follow each track's sample rate in PipeWire (for external DACs)"),
                           exclusive_now || env_.config.playback.rate_passthrough, "playback", "rate_passthrough", false, false, !exclusive_now);
         {
             const std::array<std::string_view, 5> cf_labels{lyren::tr("Off"), "1s", "2s", "3s", "6s"};
@@ -1402,7 +1400,7 @@ namespace lyren {
             const int cf_idx = find_index(crossfade_seconds, cur_cf);
             const auto custom_cf = cf_idx < 0 ? small_format<16>("{}s", cur_cf) : SmallText<16>{};
             rows.dropdown(
-                "crossfade", lyren::tr("Crossfade"), lyren::tr("Blend between tracks; keeps consecutive album tracks gapless"), cf_labels, cf_idx, custom_cf,
+                "crossfade", lyren::tr("Crossfade"), lyren::tr("Consecutive tracks on the same album stay gapless"), cf_labels, cf_idx, custom_cf,
                 [this](size_t i) {
                     shell_.set_setting("playback", "crossfade", std::to_string(crossfade_seconds[i]));
                 },
@@ -1412,17 +1410,16 @@ namespace lyren {
         eq_card(ui, rows);
 
         bool skip = skip_now;
-        if (rows.toggle("trial", lyren::tr("Skip previews"), lyren::tr("Pass over songs that only play a short clip"), skip, true, false)) {
+        if (rows.toggle("trial", lyren::tr("Skip previews"), {}, skip, true, false)) {
             shell_.set_setting("playback", "trial", skip ? "\"skip\"" : "\"play\"");
         }
-        rows.bool_setting("auto-fallback", lyren::tr("Auto source fallback"), lyren::tr("Match and play from another platform when a song is unavailable"),
+        rows.bool_setting("auto-fallback", lyren::tr("Auto source fallback"), lyren::tr("Match from other platforms when unavailable or preview-only"),
                           env_.config.playback.auto_fallback, "playback", "auto_fallback", false, false);
-        rows.bool_setting("lyric-fallback", lyren::tr("Cross-platform lyrics fallback"), lyren::tr("Look up lyrics or word timing on other platforms when missing"),
+        rows.bool_setting("lyric-fallback", lyren::tr("Cross-platform lyrics fallback"), lyren::tr("Fill missing lyrics or word timing from other platforms"),
                           env_.config.playback.lyric_fallback, "playback", "lyric_fallback", false, false);
         const bool has_dislikes = browser_.supports(Page::dislikes, browser_.active(), browser_.active_key().instance);
-        rows.bool_setting("normalize", lyren::tr("Volume normalization"), lyren::tr("Even out loudness between songs"), norm_now, "playback", "normalize", false, !has_dislikes);
-        if (has_dislikes &&
-            rows.button("open-dislikes", lyren::tr("Disliked"), lyren::tr("Manage what you hear in recommendations"), lyren::tr("Open"), "thumbs-down", false, true)) {
+        rows.bool_setting("normalize", lyren::tr("Volume normalization"), {}, norm_now, "playback", "normalize", false, !has_dislikes);
+        if (has_dislikes && rows.button("open-dislikes", lyren::tr("Disliked recommendations"), {}, lyren::tr("Open"), "thumbs-down", false, true)) {
             browser_.open(Page::dislikes);
         }
     }
@@ -1560,7 +1557,7 @@ namespace lyren {
         audio::EqSettings active_eq = eq_draft_ ? *eq_draft_ : eq_cfg.to_settings();
 
         bool enabled = eq_cfg.enabled;
-        if (rows.toggle("eq-enabled", lyren::tr("Equalizer"), lyren::tr("10-band biquad equalizer"), enabled, true, false)) {
+        if (rows.toggle("eq-enabled", lyren::tr("Equalizer"), {}, enabled, true, false)) {
             cancel_eq_popover();
             eq_draft_.reset();
             eq_drag_band_ = eq_last_band_ = -1;
@@ -1789,7 +1786,7 @@ namespace lyren {
 
         // Preamp tactile fader (bipolar from 0 dB with zero magnetic snap, wheel fine-tuning, double-click / value-click reset).
         rows.slider(
-            "eq-preamp", lyren::tr("Preamp"), lyren::tr("Adjust overall level before equalization"), active_eq.preamp, audio::eq_min_db, audio::eq_max_db, 0.5, 0.0,
+            "eq-preamp", lyren::tr("Preamp"), lyren::tr("Overall level before EQ"), active_eq.preamp, audio::eq_min_db, audio::eq_max_db, 0.5, 0.0,
             [](double v) {
                 return small_format<24>("{:+.1f} dB", std::abs(v) < 1e-6 ? 0.0 : v);
             },
@@ -1959,24 +1956,22 @@ namespace lyren {
                 }
             }
             bool outlined = preview.lyric_outline.a > 0;
-            if (rows.toggle("outline", lyren::tr("Outline"), lyren::tr("Keeps the words readable over bright wallpapers"), outlined, false, false)) {
+            if (rows.toggle("outline", lyren::tr("Outline"), {}, outlined, false, false)) {
                 shell_.set_setting("desktop_lyrics", "outline", outlined ? outline_on : outline_off);
             }
-            rows.bool_setting("lyric-auto-hide", lyren::tr("Auto-hide"), lyren::tr("Fade out when paused or without lyrics"), lyric_opts.auto_hide, "desktop_lyrics", "auto_hide",
-                              false, true);
+            rows.bool_setting("lyric-auto-hide", lyren::tr("Hide when paused or without lyrics"), {}, lyric_opts.auto_hide, "desktop_lyrics", "auto_hide", false, true);
         } else {
             const auto &island_options = lyric_opts.island;
-            rows.bool_setting("island-cover", lyren::tr("Cover"), lyren::tr("The album cover at the start of the island"), island_options.cover, "desktop_lyrics.island", "cover",
-                              true, false);
-            rows.bool_setting("island-ring", lyren::tr("Progress ring"), island_options.cover ? lyren::tr("Playback progress around the cover") : lyren::tr("Needs the cover"),
+            rows.bool_setting("island-cover", lyren::tr("Cover"), {}, island_options.cover, "desktop_lyrics.island", "cover", true, false);
+            rows.bool_setting("island-ring", lyren::tr("Progress ring"), island_options.cover ? std::string_view{} : lyren::tr("Needs the cover"),
                               island_options.cover && island_options.progress, "desktop_lyrics.island", "progress", false, false, island_options.cover);
-            rows.bool_setting("island-translation", lyren::tr("Translation"), lyren::tr("Show translation when expanded"), island_options.translation, "desktop_lyrics.island",
-                              "translation", false, true);
+            rows.bool_setting("island-translation", lyren::tr("Show translation when expanded"), {}, island_options.translation, "desktop_lyrics.island", "translation", false,
+                              true);
         }
 
         // Shared desktop lyrics settings: opacity and target display output.
         preview.lyric_opacity = rows.slider(
-            "lyric-opacity", lyren::tr("Opacity"), lyren::tr("Transparency of the desktop lyrics overlay"), preview.lyric_opacity, 0.2, 1.0, 0.05, 1.0,
+            "lyric-opacity", lyren::tr("Opacity"), {}, preview.lyric_opacity, 0.2, 1.0, 0.05, 1.0,
             [](double v) {
                 return small_format<8>("{:.0f}%", v * 100.0);
             },
@@ -1995,7 +1990,7 @@ namespace lyren {
             const std::string display_label =
                 out != cached_outputs_.end() ? output_label(out->first, out->second) : (current_out.empty() ? std::string(lyren::tr("Auto")) : current_out);
             rows.choice(
-                "lyric-output", lyren::tr("Display"), lyren::tr("Monitor where desktop lyrics appear"), display_label, static_cast<int>(cached_outputs_.size()) + 1, cur_oi,
+                "lyric-output", lyren::tr("Display"), {}, display_label, static_cast<int>(cached_outputs_.size()) + 1, cur_oi,
                 [&] {
                     cached_outputs_ = shell_.list_outputs();
                     outputs_checked_ = ui.now;
@@ -2179,8 +2174,8 @@ namespace lyren {
         }
         bool add_subsonic = false;
         if (accounts_.on_upsert_subsonic) {
-            add_subsonic = rows.button("add-subsonic", lyren::tr("Self-hosted server"), lyren::tr("Connect Navidrome, Gonic, or another OpenSubsonic server"),
-                                       lyren::tr("Add server"), "plus", true, true);
+            add_subsonic = rows.button("add-subsonic", lyren::tr("Self-hosted server"), lyren::tr("Navidrome, Gonic, or any OpenSubsonic server"), lyren::tr("Add server"), "plus",
+                                       true, true);
         }
         if (remove_subsonic) {
             auto [inst, name] = std::move(*remove_subsonic);
@@ -2233,7 +2228,7 @@ namespace lyren {
             const int fps_idx = find_index(frame_rates, cur_fps);
             const auto custom_fps = fps_idx < 0 ? small_format<16>("{} fps", cur_fps) : SmallText<16>{};
             rows.dropdown(
-                "frame-rate", lyren::tr("Animation frame rate"), lyren::tr("Lower rates save power"), fps_labels, fps_idx, custom_fps,
+                "frame-rate", lyren::tr("Animation frame rate"), {}, fps_labels, fps_idx, custom_fps,
                 [this](size_t i) {
                     shell_.set_setting("render", "max_fps", std::to_string(frame_rates[i]));
                 },
@@ -2244,10 +2239,8 @@ namespace lyren {
         if (rows.segmented("gpu", lyren::tr("Graphics"), lyren::tr("Takes effect after a restart"), gpus, gpu, false, false)) {
             shell_.set_setting("gpu", "device", gpu == 0 ? "\"integrated\"" : "\"discrete\"");
         }
-        rows.bool_setting("close-to-background", lyren::tr("Close to background"), lyren::tr("Keep playing in the background when the window closes"),
-                          env_.config.interface.close_to_background, "interface", "close_to_background", false, false);
-        rows.bool_setting("check-updates", lyren::tr("Automatic update checks"), lyren::tr("Check GitHub Releases for new versions on startup"),
-                          env_.config.interface.check_updates, "interface", "check_updates", false, true);
+        rows.bool_setting("close-to-background", lyren::tr("Close to background"), {}, env_.config.interface.close_to_background, "interface", "close_to_background", false, false);
+        rows.bool_setting("check-updates", lyren::tr("Automatic update checks"), {}, env_.config.interface.check_updates, "interface", "check_updates", false, true);
 
         const auto audio_bytes = format_bytes(audio_cache_bytes_);
         const auto image_bytes = format_bytes(images_.bytes() + images_.disk_bytes());
@@ -2276,15 +2269,15 @@ namespace lyren {
                 });
             });
         }
-        if (rows.button("shortcuts", lyren::tr("Keyboard shortcuts"), lyren::tr("Customize bindings, single-key toggle, and CLI commands"), lyren::tr("Open"), "keyboard", false,
+        if (rows.button("shortcuts", lyren::tr("Keyboard shortcuts"), lyren::tr("Single-key toggle, global shortcuts, and CLI commands"), lyren::tr("Open"), "keyboard", false,
                         false)) {
             shell_.show_shortcuts(ui);
         }
         if (rows.button("config-file", lyren::tr("Config file"), lyren::tr("Corner radius and custom color overrides live here"), lyren::tr("Open"), "file-cog", false, false)) {
             shell_.open_config();
         }
-        if (rows.button("purge-data", lyren::tr("User data"), lyren::tr("Delete config, accounts, local playlists, cache, and GNOME extension, then quit"), lyren::tr("Delete all"),
-                        "trash", false, true)) {
+        if (rows.button("purge-data", lyren::tr("User data"), lyren::tr("Clear config, accounts, local data, and cache, then quit"), lyren::tr("Delete all"), "trash", false,
+                        true)) {
             ui.confirm(std::string(lyren::tr("Delete all user data")),
                        std::string(lyren::tr("This permanently removes Lyren's config, saved accounts, local playlists, listening history, cache, and GNOME Shell extension, then "
                                              "quits Lyren. Exported files in your Pictures and Music folders are kept.")),
