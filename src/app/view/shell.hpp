@@ -19,10 +19,6 @@ namespace lyren::audio {
     class Player;
 }
 
-namespace lyren::local {
-    class LocalProvider;
-}
-
 namespace lyren {
 
     enum class Page : uint8_t;
@@ -87,7 +83,7 @@ namespace lyren {
         bool silent;                                                  // scripted runs: the stream volume stays 0
         Bus &bus;                                                     // for the media controls; get() is null without a session bus
         std::move_only_function<void(std::string_view token)> raise;  // bring the window forward
-        local::LocalProvider *local = nullptr;                        // local music library provider (optional in tests)
+        local::LocalLibrary *local = nullptr;                         // resident local music library (optional in tests)
         std::move_only_function<std::vector<std::pair<std::string, std::string>>()> list_outputs;
         WindowActions window;
     };
@@ -200,7 +196,6 @@ namespace lyren {
         Accounts &accounts;
         LocalPlaylists &local_playlists;
         Updates &updates;
-        local::LocalProvider *local = nullptr;
         GlobalShortcuts *global_shortcuts = nullptr;
         GnomeExtension *gnome_extension = nullptr;
 

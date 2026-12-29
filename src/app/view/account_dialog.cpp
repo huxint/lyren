@@ -31,10 +31,7 @@ namespace lyren {
 
         // Room for every account without scrolling, as far as the window allows.
         float list_height(const Providers &providers, float window_h) {
-            const auto accounts = std::ranges::count_if(providers.entries(), [](const SourceEntry &entry) {
-                return entry.provider->capabilities.accounts;
-            });
-            return std::min(148.f + account_step * static_cast<float>(accounts), window_h - 40.f);
+            return std::min(148.f + account_step * static_cast<float>(providers.entries().size()), window_h - 40.f);
         }
     } // namespace
 
@@ -83,19 +80,14 @@ namespace lyren {
             accounts_.begin_add_subsonic();
             return;
         }
-        std::inplace_vector<const SourceEntry *, 16> entries;
-        for (const auto &entry : env_.providers.entries()) {
-            if (entry.provider->capabilities.accounts && entries.size() < entries.capacity()) {
-                entries.push_back(&entry);
-            }
-        }
+        const auto &entries = env_.providers.entries();
         const Rect view{r.x, r.y + 70, r.w, r.h - 100};
         const float content_h = entries.empty() ? 0.f : account_step * static_cast<float>(entries.size()) - (account_step - account_h);
         const float off = ui.begin_scroll(ui.id("accounts-list"), view, content_h);
         std::optional<SourceKey> begin_key, sign_out_key;
         std::optional<std::pair<std::string, std::string>> remove_subsonic;
         for (size_t i = 0; i < entries.size(); ++i) {
-            const auto &entry = *entries[i];
+            const auto &entry = entries[i];
             const Rect row{r.x, view.y + static_cast<float>(i) * account_step - off, r.w, account_h};
             p.rect(row, t.fill(0.95f), t.radius);
             const Rect face{row.x + 14, row.y + 12, 40, 40};

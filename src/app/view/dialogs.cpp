@@ -236,8 +236,7 @@ namespace lyren {
         }
         std::optional<SourceKey> online_source;
         const SourceKey first_src{tracks.front().source, tracks.front().instance};
-        if (first_src.source != Source::local && provider(first_src).capabilities.playlist_edit && env_.signed_in(first_src) &&
-            std::ranges::all_of(tracks, [&first_src](const Track &tr) {
+        if (provider(first_src).capabilities.playlist_edit && env_.signed_in(first_src) && std::ranges::all_of(tracks, [&first_src](const Track &tr) {
                 return tr.source == first_src.source && tr.instance == first_src.instance;
             })) {
             online_source = first_src;
@@ -530,7 +529,7 @@ namespace lyren {
             job->initial_parsed = parse_playlist_import(job->initial_content, PlaylistFormat::auto_detect, job->base_dir);
         }
         for (const auto &entry : env_.providers.entries()) {
-            if (entry.source != Source::local && entry.provider->capabilities.supports_search(SearchKind::tracks)) {
+            if (entry.provider->capabilities.supports_search(SearchKind::tracks)) {
                 job->targets.push_back({{entry.source, entry.instance}, std::string(lyren::tr(entry.short_name))});
             }
         }
@@ -554,7 +553,7 @@ namespace lyren {
         job->name = std::move(name);
         job->tracks = std::move(tracks);
         for (const auto &entry : env_.providers.entries()) {
-            if (entry.source != Source::local && entry.provider->capabilities.supports_search(SearchKind::tracks)) {
+            if (entry.provider->capabilities.supports_search(SearchKind::tracks)) {
                 job->targets.push_back({{entry.source, entry.instance}, std::string(lyren::tr(entry.name))});
             }
         }
@@ -875,15 +874,16 @@ namespace lyren {
             return;
         }
         float left_right = r.right() - done_w - 8;
-        if (local_) {
+        if (auto *local = env_.local) {
             const auto rescan_lbl = lyren::tr("Rescan");
             const float rw = ui.button_width(rescan_lbl, true);
-            ui::Enabled idle(ui, !local_->scanning());
+            ui::Enabled idle(ui, !local->scanning());
             if (ui.button(ui.id("folders-rescan"), {left_right - rw, by, rw, ui::control::large}, rescan_lbl, ui::ButtonKind::secondary, "refresh-cw")) {
-                local_->rescan();
+                local->rescan();
             }
             left_right -= rw + 12;
-            const std::string status = local_->scanning() ? std::string(lyren::tr("Scanning folders...")) : lyren::trf("{} songs", local_->all_tracks().size());
+            const auto counts = !local->scanning() ? small_trf<48>("{} songs", local->all_tracks().size()) : SmallText<48>{};
+            const std::string_view status = local->scanning() ? lyren::tr("Scanning folders...") : std::string_view(counts);
             ui.label({r.x, by, std::max(0.f, left_right - r.x), ui::control::large}, status, t.style(type::caption, t.text_dim));
         }
     }
@@ -1041,6 +1041,9 @@ namespace lyren {
             }
             state->rows.push_back({.key = {entry.source, entry.instance}, .name = std::string(lyren::tr(entry.name))});
         }
+        if (state->target.source != Source::local && has_local_tracks()) {
+            state->rows.push_back({.key = {Source::local}, .name = std::string(lyren::tr(platform(Source::local).name))});
+        }
         if (state->rows.empty()) {
             ui.toast(std::string(lyren::tr("No other platforms available")), "arrow-left-right");
             return;
@@ -1064,8 +1067,12 @@ namespace lyren {
             }
             co_return;
         }
-        Provider &prov = env_.provider(source.source, source.instance);
-        auto res = co_await prov.search(q, SearchKind::tracks, 0, 10);
+        Result<Batch> res;
+        if (source.source == Source::local) {
+            res = env_.local ? Result<Batch>{env_.local->search(q, SearchKind::tracks, 0, 10)} : Result<Batch>{std::unexpected("Currently unavailable")};
+        } else {
+            res = co_await env_.provider(source.source, source.instance).search(q, SearchKind::tracks, 0, 10);
+        }
         if (alive.expired() || weak.expired()) {
             co_return;
         }
@@ -1093,7 +1100,12 @@ namespace lyren {
             st->rows[index].probing = true;
             env_.redraw();
         }
-        auto stream = co_await prov.stream(*best, quality);
+        Result<Stream> stream;
+        if (source.source == Source::local) {
+            stream = env_.local ? co_await env_.local->stream(*best) : Result<Stream>{std::unexpected("Currently unavailable")};
+        } else {
+            stream = co_await env_.provider(source.source, source.instance).stream(*best, quality);
+        }
         if (alive.expired()) {
             co_return;
         }

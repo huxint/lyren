@@ -40,36 +40,33 @@ namespace lyren {
         Shelf &lib = shelf(source);
         uint64_t gen = ++lib.gen;
         lib.error.clear();
-        std::string uid;
-        if (p.capabilities.accounts) {
-            auto a = co_await p.account();
-            if (gen != lib.gen) {
-                co_return;
-            }
-            if (!a) {
-                lib.error = a.error();
-                env_.notify(a.error(), "user", true);
-                if (!p.logged_in()) {
-                    // The session turned out to be dead; whoever keeps the credentials hears of it.
-                    emit({.kind = Event::Kind::signed_out, .source = source.source, .instance = source.instance});
-                }
-                co_return;
-            }
-            const bool account_changed = !lib.account || lib.account->id != a->id;
-            if (account_changed && lib.account) {
-                reset(source);
-                gen = lib.gen;
-            }
-            lib.account = *a;
-            uid = a->id;
-            if (prefetch) {
-                env_.prefetch(a->avatar, 64);
-            }
-            if (account_changed) {
-                emit({.kind = Event::Kind::account, .source = source.source, .instance = source.instance});
-            }
-            env_.redraw();
+        auto a = co_await p.account();
+        if (gen != lib.gen) {
+            co_return;
         }
+        if (!a) {
+            lib.error = a.error();
+            env_.notify(a.error(), "user", true);
+            if (!p.logged_in()) {
+                // The session turned out to be dead; whoever keeps the credentials hears of it.
+                emit({.kind = Event::Kind::signed_out, .source = source.source, .instance = source.instance});
+            }
+            co_return;
+        }
+        const bool account_changed = !lib.account || lib.account->id != a->id;
+        if (account_changed && lib.account) {
+            reset(source);
+            gen = lib.gen;
+        }
+        lib.account = *a;
+        const std::string uid = a->id;
+        if (prefetch) {
+            env_.prefetch(a->avatar, 64);
+        }
+        if (account_changed) {
+            emit({.kind = Event::Kind::account, .source = source.source, .instance = source.instance});
+        }
+        env_.redraw();
         if (p.features.daily.playlists) {
             spawn(load_daily_lists(source, prefetch));
         }

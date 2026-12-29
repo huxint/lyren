@@ -5,18 +5,8 @@
 
 namespace lyren {
 
-    StringMap<std::string> &Provider::session() {
-        return empty_session_;
-    }
-    void Provider::on_session_changed(std::move_only_function<void()>) {}
-    Task<Result<void>> Provider::initialize() {
-        co_return Result<void>{};
-    }
     Task<Result<std::vector<std::string>>> Provider::search_suggest(std::string) {
         co_return std::vector<std::string>{};
-    }
-    bool Provider::logged_in() const {
-        return !capabilities.accounts;
     }
 
     template <class T>
@@ -269,8 +259,12 @@ namespace lyren {
     namespace {
         class NullProvider final : public Provider {
         public:
-            NullProvider() {
-                capabilities.accounts = true;
+            StringMap<std::string> &session() override {
+                return session_;
+            }
+            void on_session_changed(std::move_only_function<void()>) override {}
+            Task<Result<void>> initialize() override {
+                co_return Result<void>{};
             }
             bool logged_in() const override {
                 return false;
@@ -287,6 +281,9 @@ namespace lyren {
             Task<Result<std::vector<Track>>> tracks(Card) override {
                 return unavailable<std::vector<Track>>();
             }
+
+        private:
+            StringMap<std::string> session_;
         };
 
         NullProvider &null_provider() {

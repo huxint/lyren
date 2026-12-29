@@ -142,7 +142,8 @@ namespace lyren {
               [&images = d.images](std::string_view url, uint32_t px, bool logical) {
                   images.prefetch(url, logical ? static_cast<uint32_t>(Images::tier(static_cast<float>(px) * images.scale())) : px);
               },
-          .store = d.store},
+          .store = d.store,
+          .local = d.local},
       images(d.images),
       models_(std::make_unique<Models>(env, d.player, d.silent, saved)),
       pins(models_->pins),
@@ -154,7 +155,6 @@ namespace lyren {
       accounts(models_->accounts),
       local_playlists(models_->local_playlists),
       updates(models_->updates),
-      local(d.local),
       parts_(std::make_unique<Parts>(*this, saved)),
       chrome(parts_->chrome),
       pages(parts_->pages),
@@ -448,7 +448,7 @@ namespace lyren {
                 share_urls.push_back(sv);
             }
         }
-        if (!local_paths.empty() && local) {
+        if (!local_paths.empty() && env.local) {
             spawn(open_local_paths(++uri_gen_, std::move(local_paths)));
             return true;
         }
@@ -490,7 +490,7 @@ namespace lyren {
 
     Task<void> Shell::open_local_paths(uint64_t gen, std::vector<std::string> paths) {
         const std::weak_ptr<int> alive = life_;
-        auto tracks = co_await local->resolve_paths(std::move(paths));
+        auto tracks = co_await env.local->resolve_paths(std::move(paths));
         if (alive.expired() || gen != uri_gen_ || tracks.empty()) {
             co_return;
         }
@@ -523,9 +523,13 @@ namespace lyren {
 
     void Shell::sync_stage_comments() {
         const auto &thread = comments.thread();
-        if (const Track *track = playback.current(); track && stage.open() && env.provider(*track).capabilities.comments[0] &&
-                                                     !(panel.kind() == SidePanel::Kind::comments && !thread.follows) &&
-                                                     !(thread.follows && thread.is(track->source, Subject::song, track->id))) {
+        const Track *track = playback.current();
+        if (panel.kind() == SidePanel::Kind::comments && thread.follows && (!track || !env.provider(*track).capabilities.comments[0])) {
+            panel.show(SidePanel::Kind::none);
+            return;
+        }
+        if (track && stage.open() && env.provider(*track).capabilities.comments[0] && !(panel.kind() == SidePanel::Kind::comments && !thread.follows) &&
+            !(thread.follows && thread.is(track->source, Subject::song, track->id))) {
             comments.open(track->source, Subject::song, track->id, track->title + " · " + track->artist, track->cover, true);
         }
     }

@@ -511,8 +511,7 @@ namespace lyren {
                     append(lyren::tr("Preview"));
                 }
                 if (const auto &fb = playback_.fallback_source()) {
-                    const auto *entry = env_.providers.entry(fb->source, fb->instance);
-                    append(small_trf<48>("via {}", lyren::tr(entry ? entry->short_name : platform(fb->source).short_name)));
+                    append(small_trf<48>("via {}", lyren::tr(env_.source_short_name(*fb))));
                 }
                 const float format_y = y + cap.gap + std::lerp(beside_fgap, 24.f * k, under);
                 const float fs = std::lerp(beside_fmt_sz, t.fs(type::caption) * k, under);
@@ -1660,12 +1659,9 @@ namespace lyren {
 
             std::string audio_source = "—";
             if (const auto &fb = playback_.fallback_source()) {
-                const auto *entry = env_.providers.entry(fb->source, fb->instance);
-                const std::string_view name = entry ? lyren::tr(entry->name) : lyren::tr(platform(fb->source).name);
-                audio_source = lyren::trf("{} (fallback)", name);
+                audio_source = lyren::trf("{} (fallback)", lyren::tr(env_.source_name(*fb)));
             } else if (track) {
-                const auto *entry = env_.providers.entry(track->source, track->instance);
-                audio_source = std::string(entry ? lyren::tr(entry->name) : lyren::tr(platform(track->source).name));
+                audio_source = std::string(lyren::tr(env_.source_name(track->source, track->instance)));
             }
 
             const std::array<std::pair<std::string_view, std::string_view>, 9> rows{{

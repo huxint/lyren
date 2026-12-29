@@ -382,12 +382,10 @@ namespace lyren::local {
         return {};
     }
 
-    LocalProvider::LocalProvider(Loop &loop, Store *store, std::filesystem::path cover_dir)
+    LocalLibrary::LocalLibrary(Loop &loop, Store *store, std::filesystem::path cover_dir)
     : loop_(loop),
       store_(store && store->open() ? store : nullptr),
       cover_dir_(normalize_path(cover_dir.empty() ? (paths::cache_dir() / "local-covers") : std::move(cover_dir))) {
-        capabilities.accounts = false;
-        capabilities.search = {true, true, true, false, false};
         if (store_) {
             const auto count = store_->local_track_count();
             tracks_.reserve(count);
@@ -400,7 +398,7 @@ namespace lyren::local {
         }
     }
 
-    LocalProvider::~LocalProvider() {
+    LocalLibrary::~LocalLibrary() {
         {
             std::lock_guard lk(scan_mutex_);
             active_scan_stop_.request_stop();
@@ -424,7 +422,7 @@ namespace lyren::local {
     }
 
     template <class Fn>
-    auto LocalProvider::offload(Fn fn) {
+    auto LocalLibrary::offload(Fn fn) {
         using R = std::invoke_result_t<Fn>;
         struct State {
             std::optional<R> value;
@@ -432,7 +430,7 @@ namespace lyren::local {
             bool cancelled = false;
         };
         struct Awaiter {
-            LocalProvider &self;
+            LocalLibrary &self;
             Fn fn;
             std::shared_ptr<State> state = std::make_shared<State>();
 
@@ -466,7 +464,7 @@ namespace lyren::local {
         return Awaiter{*this, std::move(fn)};
     }
 
-    void LocalProvider::submit_io(std::move_only_function<void()> fn) {
+    void LocalLibrary::submit_io(std::move_only_function<void()> fn) {
         {
             std::lock_guard lk(io_mutex_);
             if (!io_thread_.joinable()) {
@@ -479,7 +477,7 @@ namespace lyren::local {
         io_cv_.notify_one();
     }
 
-    void LocalProvider::run_io_worker(std::stop_token thread_stop) {
+    void LocalLibrary::run_io_worker(std::stop_token thread_stop) {
         for (;;) {
             std::move_only_function<void()> task;
             {
@@ -498,7 +496,7 @@ namespace lyren::local {
         }
     }
 
-    void LocalProvider::clear_watches() {
+    void LocalLibrary::clear_watches() {
         loop_.cancel(std::exchange(watch_timer_, 0));
         int fd = -1;
         {
@@ -515,7 +513,7 @@ namespace lyren::local {
         }
     }
 
-    void LocalProvider::add_watch(const std::filesystem::path &dir, uint64_t gen) {
+    void LocalLibrary::add_watch(const std::filesystem::path &dir, uint64_t gen) {
         std::lock_guard lock(watches_mutex_);
         if (watch_fd_ < 0 || watch_gen_ != gen) {
             return;
@@ -537,7 +535,7 @@ namespace lyren::local {
         watched_dirs_.insert(key);
     }
 
-    void LocalProvider::watch_missing_root(const std::filesystem::path &root, uint64_t gen) {
+    void LocalLibrary::watch_missing_root(const std::filesystem::path &root, uint64_t gen) {
         std::filesystem::path cur = root;
         std::error_code ec;
         while (!cur.empty()) {
@@ -560,7 +558,7 @@ namespace lyren::local {
         }
     }
 
-    bool LocalProvider::is_under_folders(const std::filesystem::path &dir) const {
+    bool LocalLibrary::is_under_folders(const std::filesystem::path &dir) const {
         const std::string &s = dir.native();
         for (const auto &root : folders_) {
             if (s == root) {
@@ -573,7 +571,7 @@ namespace lyren::local {
         return false;
     }
 
-    void LocalProvider::sync_watches() {
+    void LocalLibrary::sync_watches() {
         clear_watches();
         watch_limit_warned_ = false;
         if (folders_.empty()) {
@@ -604,7 +602,7 @@ namespace lyren::local {
         });
     }
 
-    void LocalProvider::schedule_watch_rescan() {
+    void LocalLibrary::schedule_watch_rescan() {
         loop_.cancel(watch_timer_);
         watch_timer_ = loop_.after(300ms, [this] {
             watch_timer_ = 0;
@@ -612,7 +610,7 @@ namespace lyren::local {
         });
     }
 
-    void LocalProvider::dispatch_watch_work() {
+    void LocalLibrary::dispatch_watch_work() {
         if (scanning_) {
             return;
         }
@@ -623,7 +621,7 @@ namespace lyren::local {
         }
     }
 
-    void LocalProvider::on_watch_event() {
+    void LocalLibrary::on_watch_event() {
         std::lock_guard lock(watches_mutex_);
         if (watch_fd_ < 0) {
             return;
@@ -708,7 +706,7 @@ namespace lyren::local {
         }
     }
 
-    void LocalProvider::cancel_scan() {
+    void LocalLibrary::cancel_scan() {
         {
             std::lock_guard lk(scan_mutex_);
             active_scan_stop_.request_stop();
@@ -718,7 +716,7 @@ namespace lyren::local {
         scanning_ = false;
     }
 
-    void LocalProvider::set_folders(std::vector<std::string> folders) {
+    void LocalLibrary::set_folders(std::vector<std::string> folders) {
         std::vector<std::string> cleaned;
         for (const auto &raw : folders) {
             std::string_view v = trim(raw);
@@ -738,7 +736,7 @@ namespace lyren::local {
         rescan();
     }
 
-    void LocalProvider::rescan() {
+    void LocalLibrary::rescan() {
         cancel_scan();
         loop_.cancel(std::exchange(watch_timer_, 0));
         dirty_paths_.clear();
@@ -760,7 +758,7 @@ namespace lyren::local {
         scan_paths({});
     }
 
-    void LocalProvider::scan_paths(std::vector<std::filesystem::path> targets) {
+    void LocalLibrary::scan_paths(std::vector<std::filesystem::path> targets) {
         const bool full = targets.empty();
         if (full) {
             targets = std::vector<std::filesystem::path>(folders_.begin(), folders_.end());
@@ -823,7 +821,7 @@ namespace lyren::local {
         scan_cv_.notify_one();
     }
 
-    void LocalProvider::run_scan_worker(std::stop_token thread_stop) {
+    void LocalLibrary::run_scan_worker(std::stop_token thread_stop) {
         for (;;) {
             ScanJob job;
             {
@@ -973,7 +971,7 @@ namespace lyren::local {
         }
     }
 
-    void LocalProvider::rebuild_index() {
+    void LocalLibrary::rebuild_index() {
         search_ = {};
         // Sort inexpensive indices, then move each full row and its associated track list once per cycle.
         auto sort_rows = [](auto &rows, auto key, auto &...related) {
@@ -1095,7 +1093,7 @@ namespace lyren::local {
         ++serial_;
     }
 
-    Task<std::vector<Track>> LocalProvider::resolve_paths(std::vector<std::string> paths) {
+    Task<std::vector<Track>> LocalLibrary::resolve_paths(std::vector<std::string> paths) {
         auto files = co_await offload([paths = std::move(paths)]() {
             std::vector<std::filesystem::path> raw_files;
             for (const auto &raw : paths) {
@@ -1154,7 +1152,7 @@ namespace lyren::local {
         }
     } // namespace
 
-    Task<Result<Batch>> LocalProvider::search(std::string query, SearchKind kind, int offset, int limit) {
+    Batch LocalLibrary::search(std::string_view query, SearchKind kind, int offset, int limit) {
         Batch page;
         const std::string_view needle = trim(query);
         const int start = std::max(0, offset);
@@ -1194,10 +1192,10 @@ namespace lyren::local {
                 return match(c.title) || match(c.subtitle);
             });
         }
-        co_return page;
+        return page;
     }
 
-    Task<Result<Stream>> LocalProvider::stream(Track track, Quality) {
+    Task<Result<Stream>> LocalLibrary::stream(Track track) {
         if (track.id.empty()) {
             co_return std::unexpected("Local audio file not found");
         }
@@ -1220,7 +1218,7 @@ namespace lyren::local {
         });
     }
 
-    Task<Result<std::vector<LyricLine>>> LocalProvider::lyrics(Track track) {
+    Task<Result<std::vector<LyricLine>>> LocalLibrary::lyrics(Track track) {
         if (track.id.empty()) {
             co_return std::vector<LyricLine>{};
         }
@@ -1229,45 +1227,10 @@ namespace lyren::local {
         });
     }
 
-    Task<Result<std::vector<Track>>> LocalProvider::tracks(Card card) {
-        std::vector<Track> out;
-        if (card.kind == CardKind::album) {
-            if (auto it = album_idx_.find(card.id); it != album_idx_.end()) {
-                const auto &idxs = album_tracks_[it->second];
-                out.reserve(idxs.size());
-                for (size_t idx : idxs) {
-                    out.push_back(tracks_[idx]);
-                }
-            }
-        } else if (card.kind == CardKind::artist) {
-            if (auto it = artist_idx_.find(card.id); it != artist_idx_.end()) {
-                const auto &idxs = artist_tracks_[it->second];
-                out.reserve(idxs.size());
-                for (size_t idx : idxs) {
-                    out.push_back(tracks_[idx]);
-                }
-            }
-        }
-        co_return out;
-    }
-
-    Task<Result<Track>> LocalProvider::track_detail(std::string id) {
-        if (auto it = track_by_id_.find(id); it != track_by_id_.end()) {
-            co_return tracks_[it->second.index];
-        }
-        auto t = co_await offload([id = std::move(id), cover_dir = cover_dir_]() {
-            return read_local_track(id, cover_dir);
-        });
-        if (t) {
-            co_return std::move(*t);
-        }
-        co_return std::unexpected("Local audio file not found");
-    }
-
-    Task<Result<AlbumInfo>> LocalProvider::album(std::string id) {
+    Result<AlbumInfo> LocalLibrary::album(std::string_view id) const {
         auto it = album_idx_.find(id);
         if (it == album_idx_.end()) {
-            co_return std::unexpected("Album not found");
+            return std::unexpected("Album not found");
         }
         const Card &card = albums_[it->second];
         AlbumInfo info{.id = card.id, .title = card.title, .cover = card.cover};
@@ -1280,16 +1243,16 @@ namespace lyren::local {
             info.artist = info.tracks.front().artist;
             info.artist_id = info.tracks.front().artist_id;
         }
-        co_return info;
+        return info;
     }
 
-    Task<Result<ArtistInfo>> LocalProvider::artist(std::string id) {
+    Result<ArtistInfo> LocalLibrary::artist(std::string_view id) const {
         auto it = artist_idx_.find(id);
         if (it == artist_idx_.end()) {
-            co_return std::unexpected("Artist not found");
+            return std::unexpected("Artist not found");
         }
         const Card &card = artists_[it->second];
-        co_return ArtistInfo{
+        return ArtistInfo{
             .name = card.title,
             .avatar = card.cover,
             .songs = static_cast<int>(artist_tracks_[it->second].size()),
@@ -1297,24 +1260,24 @@ namespace lyren::local {
         };
     }
 
-    Task<Result<Batch>> LocalProvider::artist_songs(std::string id, int offset, bool) {
+    Batch LocalLibrary::artist_songs(std::string_view id, int offset) const {
         Batch b;
         if (auto it = artist_idx_.find(id); it != artist_idx_.end()) {
             const auto &idxs = artist_tracks_[it->second];
             b.total = static_cast<int>(idxs.size());
             b.next_offset = slice_indexed(idxs, tracks_, offset, 100, b.tracks);
         }
-        co_return b;
+        return b;
     }
 
-    Task<Result<Batch>> LocalProvider::artist_albums(std::string id, int offset) {
+    Batch LocalLibrary::artist_albums(std::string_view id, int offset) const {
         Batch b;
         if (auto it = artist_idx_.find(id); it != artist_idx_.end()) {
             const auto &idxs = artist_albums_[it->second];
             b.total = static_cast<int>(idxs.size());
             b.next_offset = slice_indexed(idxs, albums_, offset, 50, b.cards);
         }
-        co_return b;
+        return b;
     }
 
 } // namespace lyren::local

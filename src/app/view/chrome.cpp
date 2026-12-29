@@ -68,14 +68,11 @@ namespace lyren {
         const auto name_style = t.style(type::label, t.text, text::medium);
         const auto &entries = env_.providers.entries();
         float platform_w = 0;
-        bool any_accounts = false;
         for (const auto &entry : entries) {
             platform_w = std::max(platform_w, p.measure(lyren::tr(entry.short_name), name_style));
-            any_accounts |= entry.provider->capabilities.accounts;
         }
         platform_w = std::min(136.f, std::ceil(platform_w));
-        const auto *active_entry = env_.providers.entry(browser_.active(), browser_.active_key().instance);
-        const std::string_view active_short = active_entry ? lyren::tr(active_entry->short_name) : lyren::tr(platform(browser_.active()).short_name);
+        const std::string_view active_short = lyren::tr(env_.source_short_name(browser_.active_key()));
         const Rect selector = ui::center(ui::cut_left(r, platform_w + 64), platform_w + 64, ctl_h);
         if (ui.select(ui.id("platform"), selector, active_short, text::medium, platform(browser_.active()).logo)) {
             std::vector<ui::MenuItem> items;
@@ -88,7 +85,7 @@ namespace lyren {
                                      },
                                  .checked = entry.source == browser_.active() && entry.instance == browser_.active_key().instance});
             }
-            if (any_accounts) {
+            if (!entries.empty()) {
                 items.push_back({});
                 items.push_back({"user", std::string(lyren::tr("Accounts")), [this, &ui] {
                                      shell_.account.open(ui);
@@ -118,9 +115,9 @@ namespace lyren {
         if (has_update) {
             p.rect({settings_btn.right() - 7, settings_btn.y + 3, 6, 6}, t.accent, 3);
         }
-        if (any_accounts) {
+        if (!entries.empty()) {
             const Rect account = ui::cut_right(r, 36);
-            if (const auto &mine = shelf().account; mine && env_.has_account(browser_.active(), browser_.active_key().instance)) {
+            if (const auto &mine = shelf().account) {
                 // Signed in: the avatar opens the listener's own page; from there, or with a right click, the accounts.
                 const Rect face = ui::center(account, 28, 28);
                 const ui::Id id = ui.id("account");
@@ -299,9 +296,7 @@ namespace lyren {
 
         uint16_t mask = 0;
         for (size_t i = 0; i < page_targets.size(); ++i) {
-            const bool ok = page_targets[i].page == Page::local ? env_.providers.contains(Source::local)
-                                                                : browser_.supports(page_targets[i].page, browser_.active(), browser_.active_key().instance);
-            if (ok) {
+            if (browser_.supports(page_targets[i].page, browser_.active(), browser_.active_key().instance)) {
                 mask |= static_cast<uint16_t>(1u << i);
             }
         }
@@ -349,14 +344,12 @@ namespace lyren {
                 search_jumps_.push_back({.kind = JumpKind::playlist, .icon = "list-music", .title = c.title, .card = c});
             }
         }
-        if (browser_.active() != Source::local) {
-            for (const auto &c : online_lists) {
-                if (search_jumps_.size() >= search_jumps_.capacity()) {
-                    break;
-                }
-                if (match(c.title)) {
-                    search_jumps_.push_back({.kind = JumpKind::playlist, .icon = "list-music", .title = c.title, .card = c});
-                }
+        for (const auto &c : online_lists) {
+            if (search_jumps_.size() >= search_jumps_.capacity()) {
+                break;
+            }
+            if (match(c.title)) {
+                search_jumps_.push_back({.kind = JumpKind::playlist, .icon = "list-music", .title = c.title, .card = c});
             }
         }
         const auto &queue = playback_.queue();
@@ -371,11 +364,7 @@ namespace lyren {
     void Chrome::execute_quick_jump(const QuickJump &jump) {
         switch (jump.kind) {
             case JumpKind::page:
-                if (jump.page == Page::local) {
-                    browser_.open(Page::local, {.source = Source::local});
-                } else {
-                    browser_.open(jump.page);
-                }
+                browser_.open(jump.page);
                 break;
             case JumpKind::playlist:
                 browser_.open(jump.card);
@@ -612,8 +601,7 @@ namespace lyren {
         };
         // Keep "My music" focused on playable collections so user playlists stay above the fold; profile lives on the
         // top-bar avatar, stats lives alongside Recently played, and recommendation exclusions live in Playback settings.
-        const auto entries = std::to_array<Nav>({{Page::local, "folder", lyren::tr("Local library")},
-                                                 {Page::recommend, "compass", lyren::tr("For you")},
+        const auto entries = std::to_array<Nav>({{Page::recommend, "compass", lyren::tr("For you")},
                                                  {Page::toplist, "list-ordered", lyren::tr("Charts")},
                                                  {Page::square, "layout-grid", lyren::tr("Browse")},
                                                  {Page::fm, "radio", lyren::tr(provider().radio_title)},
@@ -621,8 +609,9 @@ namespace lyren {
                                                  {Page::recent, "history", lyren::tr("Recently played")},
                                                  {Page::collection, "star", lyren::tr("My collection")},
                                                  {Page::pinned, "pin", lyren::tr("Offline songs")},
+                                                 {Page::local, "folder", lyren::tr("Local library")},
                                                  {Page::cloud, "cloud", lyren::tr("My cloud")}});
-        constexpr size_t discover = 5; // the entries before "My music"
+        constexpr size_t discover = 4; // the entries before "My music"
         std::inplace_vector<Nav, entries.size()> nav;
         size_t mine = 0;
         for (size_t k = 0; k < entries.size(); ++k) {
@@ -633,7 +622,6 @@ namespace lyren {
         }
         const size_t lists = nav.size();
         const auto &local_lists = local_playlists_.cards();
-        const bool show_online_lists = browser_.active() != Source::local;
         const auto &playlists = shelf().playlists;
         const size_t online_start = lists + local_lists.size();
         const auto &route = browser_.route();
@@ -658,7 +646,7 @@ namespace lyren {
             return y_online + step * static_cast<float>(k - online_start);
         };
 
-        const float online_block = show_online_lists ? (head_h + (playlists.empty() ? 36.f : step * static_cast<float>(playlists.size()))) : 0.f;
+        const float online_block = head_h + (playlists.empty() ? 36.f : step * static_cast<float>(playlists.size()));
         const float content = y_local + local_block + online_block + 8.f;
         const ui::Id sidebar_scroll_id = ui::sub_id(ui.id("sidebar"), std::to_underlying(browser_.active()) ^ (std::hash<std::string_view>{}(browser_.active_key().instance) << 4));
         const float off = ui.begin_scroll(sidebar_scroll_id, r, content);
@@ -687,7 +675,7 @@ namespace lyren {
                 }
             }
         }
-        if (show_online_lists && route.page == Page::playlist) {
+        if (route.page == Page::playlist) {
             for (const auto &[i, card] : online_rows) {
                 if (same(card, route.card)) {
                     selected = static_cast<int>(online_start + i);
@@ -815,7 +803,7 @@ namespace lyren {
         heading_at(y_discover, false, lyren::tr("Discover"));
         heading_at(y_mine, true, lyren::tr("My music"));
         heading_at(y_local, false, lyren::tr("Local playlists"));
-        const bool can_create = show_online_lists && signed_in() && provider().capabilities.playlist_edit;
+        const bool can_create = signed_in() && provider().capabilities.playlist_edit;
         const bool can_write = can_create && !library_.writing(browser_.active_key(), "") && shelf().account.has_value();
         // A folded sidebar still offers all creation and import actions in one row.
         if (labels < 0.5f) {
@@ -853,16 +841,14 @@ namespace lyren {
                 shell_.dialogs.edit_local_playlist(ui);
             }
         }
-        if (show_online_lists) {
-            heading_at(y_online, !playlists.empty(), lyren::tr("Playlists"));
-            if (can_create && action_a > 0.01f) {
-                Fade fade(p, action_a);
-                ui::Enabled reachable(ui, action_a > 0.5f, 1.f);
-                const float y = r.y + y_online - head_h - off;
-                ui::Enabled idle(ui, can_write);
-                if (ui.icon_button(ui.id("new-playlist"), {right_btn_x, y + 10, 26, 26}, "plus", 14, false, lyren::tr("New playlist"))) {
-                    shell_.dialogs.edit_playlist(ui);
-                }
+        heading_at(y_online, !playlists.empty(), lyren::tr("Playlists"));
+        if (can_create && action_a > 0.01f) {
+            Fade fade(p, action_a);
+            ui::Enabled reachable(ui, action_a > 0.5f, 1.f);
+            const float y = r.y + y_online - head_h - off;
+            ui::Enabled idle(ui, can_write);
+            if (ui.icon_button(ui.id("new-playlist"), {right_btn_x, y + 10, 26, 26}, "plus", 14, false, lyren::tr("New playlist"))) {
+                shell_.dialogs.edit_playlist(ui);
             }
         }
         for (size_t k = 0; k < nav.size(); ++k) {
@@ -880,18 +866,16 @@ namespace lyren {
         if (local_lists.empty() && labels > 0.01f) {
             ui.label({r.x + 18, r.y + y_local - off, r.w - 36, 20}, lyren::tr("No local playlists"), t.style(type::caption, t.faint().with_alpha(labels)));
         }
-        if (show_online_lists) {
-            ui.push_id(ui.id("playlists"));
-            for (const auto &[i, card] : online_rows) {
-                if (item(item_id(ui, card), online_start + i, card.title, {}, &card, false)) {
-                    browser_.open(card);
-                }
+        ui.push_id(ui.id("playlists"));
+        for (const auto &[i, card] : online_rows) {
+            if (item(item_id(ui, card), online_start + i, card.title, {}, &card, false)) {
+                browser_.open(card);
             }
-            ui.pop_id();
-            if (playlists.empty() && labels > 0.01f) {
-                ui.label({r.x + 18, r.y + y_online - off, r.w - 36, 20}, signed_in() ? lyren::tr("No playlists yet") : lyren::tr("Sign in to see your playlists"),
-                         t.style(type::caption, t.faint().with_alpha(labels)));
-            }
+        }
+        ui.pop_id();
+        if (playlists.empty() && labels > 0.01f) {
+            ui.label({r.x + 18, r.y + y_online - off, r.w - 36, 20}, signed_in() ? lyren::tr("No playlists yet") : lyren::tr("Sign in to see your playlists"),
+                     t.style(type::caption, t.faint().with_alpha(labels)));
         }
         ui.end_scroll();
     }

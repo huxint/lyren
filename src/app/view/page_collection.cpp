@@ -257,23 +257,35 @@ namespace lyren {
         const auto &entries = env_.providers.entries();
         auto resolve_source = [&]() -> const SourceKey & {
             const auto &source = browser_.search_source();
-            return env_.providers.contains(source.source, source.instance) ? source : browser_.active_key();
+            const bool ok = source.source == Source::local ? env_.local != nullptr : env_.providers.contains(source.source, source.instance);
+            return ok ? source : browser_.active_key();
         };
         const SourceKey *sk = &resolve_source();
         const std::array<std::string_view, 5> tabs = {lyren::tr("Tracks"), lyren::tr("Albums"), lyren::tr("Artists"), lyren::tr("Playlists"), lyren::tr("Users")};
         const std::array kinds = {lyren::tr("songs"), lyren::tr("albums"), lyren::tr("artists"), lyren::tr("playlists"), lyren::tr("users")};
 
-        std::inplace_vector<const SourceEntry *, 16> searchable;
+        struct SearchSource {
+            SourceKey key;
+            std::string_view name, short_name;
+        };
+        std::inplace_vector<SearchSource, 16> searchable;
         int active_src_idx = 0;
+        auto push_searchable = [&](SourceKey key, std::string_view name, std::string_view short_name) {
+            if (key == *sk) {
+                active_src_idx = static_cast<int>(searchable.size());
+            }
+            if (searchable.size() < searchable.capacity()) {
+                searchable.push_back({std::move(key), name, short_name});
+            }
+        };
         for (const auto &entry : entries) {
             if (std::ranges::any_of(entry.provider->capabilities.search, std::identity{})) {
-                if (entry.source == sk->source && entry.instance == sk->instance) {
-                    active_src_idx = static_cast<int>(searchable.size());
-                }
-                if (searchable.size() < searchable.capacity()) {
-                    searchable.push_back(&entry);
-                }
+                push_searchable({entry.source, entry.instance}, entry.name, entry.short_name);
             }
+        }
+        if (env_.local && (has_local_tracks() || sk->source == Source::local)) {
+            const auto &meta = platform(Source::local);
+            push_searchable({Source::local}, meta.name, meta.short_name);
         }
 
         const auto heading = small_format<128>("\"{}\"", browser_.searched());
@@ -287,8 +299,8 @@ namespace lyren {
             bool inline_switcher = false;
             if (searchable.size() == 2) {
                 const auto sw_st = t.style(type::label, {}, text::medium);
-                for (const auto *entry : searchable) {
-                    const std::string_view lbl = lyren::tr(entry->short_name);
+                for (const auto &src : searchable) {
+                    const std::string_view lbl = lyren::tr(src.short_name);
                     labels.push_back(lbl);
                     inline_w += std::ceil(p.measure(lbl, sw_st)) + 24.f;
                 }
@@ -300,24 +312,24 @@ namespace lyren {
                 const float sw_x = body.right() - inline_w;
                 int picked_src = active_src_idx;
                 if (ui.segmented(ui.id("search-source"), {sw_x, sw_y, inline_w, control::medium}, labels, picked_src, true)) {
-                    const auto *entry = searchable[static_cast<size_t>(picked_src)];
-                    browser_.switch_search_source(entry->source, entry->instance);
+                    const auto &src = searchable[static_cast<size_t>(picked_src)];
+                    browser_.switch_search_source(src.key.source, src.key.instance);
                 }
                 title_max_w = std::max(0.f, sw_x - body.x - 20.f);
             } else {
-                const std::string_view chip_short = source_short_label(env_.providers, sk->source, sk->instance);
+                const std::string_view chip_short = lyren::tr(env_.source_short_name(*sk));
                 const float cw = std::min(ui.chip_width(chip_short, true, true), std::max(84.f, body.w - 140.f));
                 const Rect pill{body.right() - cw, sw_y + (control::medium - 30.f) / 2, cw, 30.f};
                 if (ui.chip(ui.id("search-source"), pill, chip_short, true, "chevron-down", platform(sk->source).logo)) {
                     std::vector<ui::MenuItem> menu;
                     menu.reserve(searchable.size());
                     for (size_t i = 0; i < searchable.size(); ++i) {
-                        const auto *entry = searchable[i];
-                        menu.push_back({.icon = std::string(platform(entry->source).logo),
-                                        .label = std::string(lyren::tr(entry->name)),
+                        const auto &src = searchable[i];
+                        menu.push_back({.icon = std::string(platform(src.key.source).logo),
+                                        .label = std::string(lyren::tr(src.name)),
                                         .action =
-                                            [this, source = entry->source, inst = entry->instance] {
-                                                browser_.switch_search_source(source, inst);
+                                            [this, key = src.key] {
+                                                browser_.switch_search_source(key.source, key.instance);
                                             },
                                         .checked = static_cast<int>(i) == active_src_idx});
                     }
@@ -328,10 +340,10 @@ namespace lyren {
         }
 
         sk = &resolve_source();
-        const auto &search_provider = env_.provider(sk->source, sk->instance);
-        const std::string_view source_short = source_short_label(env_.providers, sk->source, sk->instance);
+        const std::string_view source_short = lyren::tr(env_.source_short_name(*sk));
         int &tab = browser_.search_tab();
-        const auto tab_enabled = search_provider.capabilities.search;
+        const std::array<bool, 5> tab_enabled =
+            sk->source == Source::local ? std::array<bool, 5>{true, true, true, false, false} : env_.provider(sk->source, sk->instance).capabilities.search;
 
         const Rect tab_bar{body.x, r.y + 96.f, body.w, 38};
         p.rect({tab_bar.x, tab_bar.bottom() - 1, tab_bar.w, 1}, t.line());

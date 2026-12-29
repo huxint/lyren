@@ -84,7 +84,6 @@ namespace lyren {
 
     Providers App::init_providers() {
         Providers p{ncm_, qq_, qishui_, kugou_, bodian_};
-        p.add({.source = Source::local, .provider = &local_});
         StringHashSet seen;
         for (const auto &srv : config_.config.subsonic) {
             if (srv.id.empty() || !seen.insert(srv.id).second) {
@@ -386,9 +385,7 @@ namespace lyren {
               render_tray_menu();
           }) {
         local_.on_change = [this] {
-            if (window_) {
-                main_.frames.request();
-            }
+            shell_.browser.on_local_changed();
         };
         local_.set_folders(config_.config.local.folders);
         display_.on_outputs_changed = [this] {

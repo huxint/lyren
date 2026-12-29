@@ -310,7 +310,7 @@ namespace lyren {
         }
         const auto &p = *card_loading_;
         return p.source == card.source && p.instance == card.instance && p.kind == card.kind && p.id == card.id && playback_.queue_version() == p.queue_version &&
-               library_.shelf(card.source, card.instance).account_gen == p.account_gen;
+               std::as_const(library_).shelf(card.source, card.instance).account_gen == p.account_gen;
     }
 
     void Pages::play_card(const Card &card) {
@@ -339,7 +339,7 @@ namespace lyren {
         }
         const uint64_t gen = ++card_play_gen_;
         const uint64_t qv = playback_.queue_version();
-        const uint64_t agen = library_.shelf(card.source, card.instance).account_gen;
+        const uint64_t agen = std::as_const(library_).shelf(card.source, card.instance).account_gen;
         card_loading_ = CardPending{card.source, card.instance, card.kind, card.id, qv, agen};
         env_.redraw();
         spawn([](Pages *self, std::weak_ptr<LoopGate> gate, std::shared_ptr<Browser::TrackList> list, Page page, Card c, uint64_t gen, uint64_t qv, uint64_t agen) -> Task<void> {
@@ -348,7 +348,7 @@ namespace lyren {
                 co_return;
             }
             self->card_loading_.reset();
-            if (qv != self->playback_.queue_version() || agen != self->library_.shelf(c.source, c.instance).account_gen) {
+            if (qv != self->playback_.queue_version() || agen != std::as_const(self->library_).shelf(c.source, c.instance).account_gen) {
                 self->env_.redraw();
                 co_return;
             }
@@ -453,11 +453,10 @@ namespace lyren {
         if (route.page == Page::pinned) {
             return list_page(ui, r, pins_.tracks(), false, "", browser_.entered, env_.store ? env_.store->pins_serial() : 0);
         }
-        // What played on this device is at hand; cloud recent plays live on the platform shelf.
+        // What played on this device (all platforms + local) is at hand; cloud recent plays live on the platform shelf.
         if (route.page == Page::recent) {
             if (shelf().recent_tab == 0 || !signed_in()) {
-                const auto &played = playback_.history(browser_.active(), browser_.active_key().instance);
-                return list_page(ui, r, played, false, "", std::max(browser_.entered, browser_.tab_since), playback_.recent_version());
+                return list_page(ui, r, playback_.recent(), false, "", std::max(browser_.entered, browser_.tab_since), playback_.recent_version());
             }
             const auto &recent = shelf().recent_plays;
             return list_page(ui, r, recent.tracks, recent.loading, recent.error, std::max(recent.since, browser_.tab_since), recent.version);

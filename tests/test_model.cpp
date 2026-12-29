@@ -21,6 +21,7 @@
 #include "app/store.hpp"
 #include "audio/player.hpp"
 #include "http_server.hpp"
+#include "local/local.hpp"
 #include "model_rig.hpp"
 #include "subsonic/subsonic.hpp"
 #include "temp_dir.hpp"
@@ -571,29 +572,28 @@ TEST_CASE("Store persists search history, cross-platform listening stats, and re
     CHECK(store.pinned_tracks().empty());
 }
 
-TEST_CASE("ProviderRegistry isolates accountless local and multi-instance subsonic sources") {
+TEST_CASE("LocalLibrary stays resident outside ProviderRegistry while multi-instance subsonic sources stay isolated") {
     Loop loop;
     net::Http http;
     Config config;
     Store store(":memory:");
     double clock = 100.0;
 
+    test::TempDir dir;
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", dir.path / "Vinyl Demo.flac");
+    local::LocalLibrary local_lib(loop, &store, dir.path / "covers");
+    local_lib.on_change = [&] {
+        loop.quit();
+    };
+    local_lib.set_folders({dir.path.string()});
+    const auto guard = loop.after(5s, [&] {
+        loop.quit();
+    });
+    loop.run();
+    loop.cancel(guard);
+    REQUIRE(local_lib.all_tracks().size() == 1);
+
     test::Service ncm;
-    int local_account_calls = 0;
-
-    struct AccountlessService : test::Service {
-        int *account_calls = nullptr;
-        Task<Result<Account>> account() override {
-            if (account_calls) {
-                ++(*account_calls);
-            }
-            co_return std::unexpected("should not call account");
-        }
-    } local_srv;
-    local_srv.capabilities.accounts = false;
-    local_srv.signed_in = false;
-    local_srv.account_calls = &local_account_calls;
-
     test::Service sub_home, sub_work;
     sub_home.on_search = [](std::string q, SearchKind, int, int) -> Task<Result<Batch>> {
         Track t{.id = "dup-1", .title = "Home " + q, .artist = "HomeNAS", .duration = 200, .source = Source::subsonic, .instance = "home"};
@@ -606,9 +606,11 @@ TEST_CASE("ProviderRegistry isolates accountless local and multi-instance subson
 
     ProviderRegistry reg;
     reg.add(Source::netease, ncm);
-    reg.add(Source::local, local_srv);
     reg.add(Source::subsonic, sub_home, "home", "Home Subsonic", "Home");
     reg.add(Source::subsonic, sub_work, "work", "Work Subsonic", "Work");
+
+    CHECK(reg.size() == 3);
+    CHECK_FALSE(reg.contains(Source::local));
 
     Env env{.loop = loop,
             .http = http,
@@ -619,14 +621,44 @@ TEST_CASE("ProviderRegistry isolates accountless local and multi-instance subson
                 [&] {
                     return clock;
                 },
-            .store = &store};
+            .store = &store,
+            .local = &local_lib};
 
     Library library(env);
     Social social(env, library);
     Browser browser(env, library, social, Source::local);
 
-    spawn(library.load(Source::local));
-    CHECK(local_account_calls == 0);
+    CHECK(browser.active() == Source::netease);
+    CHECK(browser.route().page == Page::recommend);
+
+    // Local library and local detail routes keep the active online platform unchanged, searching from Page::local targets
+    // local files, and on_local_changed refreshes cached local search results after a rescan.
+    browser.open(Page::local);
+    CHECK(browser.route().page == Page::local);
+    CHECK(browser.active() == Source::netease);
+    browser.query = "vinyl";
+    browser.search();
+    CHECK(browser.active() == Source::netease);
+    CHECK(browser.search_source().source == Source::local);
+    REQUIRE(browser.results(0).tracks.size() == 1);
+    CHECK(browser.results(0).tracks[0].title == "Vinyl Demo");
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", dir.path / "Vinyl Bonus.flac");
+    local_lib.on_change = [&] {
+        browser.on_local_changed();
+        loop.quit();
+    };
+    local_lib.rescan();
+    const auto guard2 = loop.after(5s, [&] {
+        loop.quit();
+    });
+    loop.run();
+    loop.cancel(guard2);
+    CHECK(browser.results(0).tracks.size() == 2);
+    browser.open(Card{.kind = CardKind::album, .source = Source::local, .id = "local_album:vinyl", .title = "Vinyl"});
+    CHECK(browser.route().page == Page::album);
+    CHECK(browser.active() == Source::netease);
+    browser.switch_platform(Source::local);
+    CHECK(browser.active() == Source::netease);
 
     // Multi-instance Subsonic sources isolate search results and track identity even for the same track ID.
     browser.switch_platform(Source::subsonic, "home");

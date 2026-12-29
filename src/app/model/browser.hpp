@@ -216,6 +216,7 @@ namespace lyren {
         bool forward();
         void switch_platform(Source source, std::string instance = {});
         void on_source_removed(const SourceKey &key);
+        void on_local_changed();
         // Loads what the page on show still lacks.
         void ensure();
         // Fills a platform's browse pages ahead of their first visit.
@@ -323,8 +324,6 @@ namespace lyren {
                     return {.title = "Listening stats", .subtitle = "Local listening across all platforms"};
                 case Page::pinned:
                     return {.title = "Offline songs", .subtitle = "Cached locally for offline playback"};
-                case Page::local:
-                    return {.title = "Local library", .subtitle = "Audio files on this device"};
                 case Page::fm:
                 case Page::collection:
                 case Page::dislikes:
@@ -335,6 +334,18 @@ namespace lyren {
                     return {.listed = true};
                 default:
                     return {};
+            }
+        }
+        static constexpr bool is_resident_page(Page page) {
+            switch (page) {
+                case Page::local:
+                case Page::local_playlist:
+                case Page::settings:
+                case Page::stats:
+                case Page::pinned:
+                    return true;
+                default:
+                    return false;
             }
         }
         static constexpr bool is_peer_page(Page page) {

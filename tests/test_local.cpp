@@ -165,7 +165,7 @@ TEST_CASE("local playlists keep distinct instance and track IDs when appending o
     CHECK(store.local_playlists().front().cover == third.cover);
 }
 
-TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, and loads sibling LRC") {
+TEST_CASE("LocalLibrary scans local audio files with TagLib, caches in SQLite, and loads sibling LRC") {
     test::TempDir dir;
     std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", dir.path / "Demo Song.flac");
     std::filesystem::copy_file(LYREN_TEST_DATA "/tone.mp3", dir.path / "Second.mp3");
@@ -186,7 +186,7 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
 
     Loop loop;
     Store store(":memory:");
-    local::LocalProvider provider(loop, &store, dir.path / "covers");
+    local::LocalLibrary provider(loop, &store, dir.path / "covers");
     auto wait_for_scan = [&] {
         const auto guard = loop.after(5s, [&] {
             loop.quit();
@@ -226,21 +226,18 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     CHECK(mixed[1].cover == paths::file_uri(external.path / "Cover.webp"));
     CHECK(mixed[2].id == single->id);
 
-    const auto page = test::run(loop, provider.search(" dEmO ", SearchKind::tracks, 0, 1));
-    REQUIRE(page);
-    REQUIRE(page->tracks.size() == 1);
-    CHECK(page->tracks.front().title == "Demo Song");
-    CHECK(page->total == 2);
-    CHECK(page->next_offset == 1);
-    const auto take = test::run(loop, provider.search("dEmO T", SearchKind::tracks, 0, 1));
-    REQUIRE(take);
-    REQUIRE(take->tracks.size() == 1);
-    CHECK(take->tracks.front().title == "Demo Take A");
-    const auto back = test::run(loop, provider.search("dEmO", SearchKind::tracks, 1, 1));
-    REQUIRE(back);
-    CHECK(back->total == 2);
-    CHECK(back->next_offset == -1);
-    const auto stream = test::run(loop, provider.stream(page->tracks.front(), Quality::lossless));
+    const auto page = provider.search(" dEmO ", SearchKind::tracks, 0, 1);
+    REQUIRE(page.tracks.size() == 1);
+    CHECK(page.tracks.front().title == "Demo Song");
+    CHECK(page.total == 2);
+    CHECK(page.next_offset == 1);
+    const auto take = provider.search("dEmO T", SearchKind::tracks, 0, 1);
+    REQUIRE(take.tracks.size() == 1);
+    CHECK(take.tracks.front().title == "Demo Take A");
+    const auto back = provider.search("dEmO", SearchKind::tracks, 1, 1);
+    CHECK(back.total == 2);
+    CHECK(back.next_offset == -1);
+    const auto stream = test::run(loop, provider.stream(page.tracks.front()));
     REQUIRE(stream);
     CHECK(stream->url == paths::file_uri(single->id));
     CHECK(paths::expand_user_path(stream->url) == std::filesystem::path(single->id));
@@ -252,11 +249,10 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     std::filesystem::last_write_time(mp3, second + 200ms);
     provider.rescan();
     wait_for_scan();
-    const auto next = test::run(loop, provider.search("Demo", SearchKind::tracks, page->next_offset, 1));
-    REQUIRE(next);
-    REQUIRE(next->tracks.size() == 1);
-    CHECK(next->tracks.front().title == "Demo Take B");
-    CHECK(next->next_offset == -1);
+    const auto next = provider.search("Demo", SearchKind::tracks, page.next_offset, 1);
+    REQUIRE(next.tracks.size() == 1);
+    CHECK(next.tracks.front().title == "Demo Take B");
+    CHECK(next.next_offset == -1);
 
     std::ofstream(dir.path / "cover.jpg").put('x');
     std::filesystem::remove(dir.path / "Demo Song.flac");
@@ -265,20 +261,18 @@ TEST_CASE("LocalProvider scans local audio files with TagLib, caches in SQLite, 
     REQUIRE(provider.all_tracks().size() == 1);
     CHECK(provider.all_tracks().front().cover == paths::file_uri(dir.path / "cover.jpg"));
     // The previous result set shrank while the next page was on its way.
-    const auto stale = test::run(loop, provider.search("Demo", SearchKind::tracks, 2, 1));
-    REQUIRE(stale);
-    CHECK(stale->tracks.empty());
-    CHECK(stale->total == 1);
-    CHECK(stale->next_offset == -1);
-    const auto remaining = test::run(loop, provider.search("Demo", SearchKind::tracks, 0, 1));
-    REQUIRE(remaining);
-    REQUIRE(remaining->tracks.size() == 1);
-    CHECK(remaining->tracks.front().title == "Demo Take B");
+    const auto stale = provider.search("Demo", SearchKind::tracks, 2, 1);
+    CHECK(stale.tracks.empty());
+    CHECK(stale.total == 1);
+    CHECK(stale.next_offset == -1);
+    const auto remaining = provider.search("Demo", SearchKind::tracks, 0, 1);
+    REQUIRE(remaining.tracks.size() == 1);
+    CHECK(remaining.tracks.front().title == "Demo Take B");
 
     std::filesystem::remove(dir.path / "cover.jpg");
     provider.rescan();
     wait_for_scan();
-    local::LocalProvider restored(loop, &store, dir.path / "covers");
+    local::LocalLibrary restored(loop, &store, dir.path / "covers");
     REQUIRE(restored.all_tracks().size() == 1);
     CHECK(restored.all_tracks().front().title == "Demo Take B");
     CHECK(restored.all_tracks().front().cover.empty());
@@ -353,7 +347,7 @@ TEST_CASE("Tagged local tracks and control characters survive state, SQLite play
     CHECK(pl_tracks[1].title == ctrl.title);
 
     Loop loop;
-    local::LocalProvider provider(loop, &store, dir.path / "covers");
+    local::LocalLibrary provider(loop, &store, dir.path / "covers");
     provider.on_change = [&] {
         loop.quit();
     };
@@ -364,14 +358,13 @@ TEST_CASE("Tagged local tracks and control characters survive state, SQLite play
     loop.run();
     loop.cancel(guard);
     REQUIRE_FALSE(provider.scanning());
-    local::LocalProvider reloaded(loop, &store, dir.path / "covers");
+    local::LocalLibrary reloaded(loop, &store, dir.path / "covers");
     REQUIRE(reloaded.all_tracks().size() == 3);
     CHECK(reloaded.all_albums().size() == 3);
     REQUIRE_FALSE(reloaded.all_artists().empty());
-    const auto past_end = test::run(loop, reloaded.artist_songs(reloaded.all_artists().front().id, 100));
-    REQUIRE(past_end);
-    CHECK(past_end->tracks.empty());
-    CHECK(past_end->next_offset == -1);
+    const auto past_end = reloaded.artist_songs(reloaded.all_artists().front().id, 100);
+    CHECK(past_end.tracks.empty());
+    CHECK(past_end.next_offset == -1);
 
     // 3. Playlist JSON & M3U8 export/import round-trip.
     const auto from_json = parse_playlist_import(export_playlist_json("Export", queue), PlaylistFormat::json);
@@ -405,19 +398,19 @@ TEST_CASE("file_uri and expand_user_path distinguish literal percent from percen
     CHECK(paths::expand_user_path(literal.string()) == literal);
 
     Loop loop;
-    local::LocalProvider provider(loop, nullptr, dir.path / "covers");
+    local::LocalLibrary provider(loop, nullptr, dir.path / "covers");
     const auto resolved = test::run(loop, provider.resolve_paths({literal_uri}));
     REQUIRE(resolved.size() == 1);
     CHECK(resolved.front().id == literal.string());
     CHECK(resolved.front().title == "Live%231");
     CHECK(paths::expand_user_path(resolved.front().cover) == sub / "cover.jpg");
 
-    const auto stream = test::run(loop, provider.stream(resolved.front(), Quality::lossless));
+    const auto stream = test::run(loop, provider.stream(resolved.front()));
     REQUIRE(stream);
     CHECK(paths::expand_user_path(stream->url) == literal);
 }
 
-TEST_CASE("LocalProvider reads ReplayGain/R128 tags into Stream and auto-rescans subdirectories via inotify") {
+TEST_CASE("LocalLibrary reads ReplayGain/R128 tags into Stream and auto-rescans subdirectories via inotify") {
     test::TempDir dir;
     const auto album_dir = dir.path / "Album";
     std::filesystem::create_directory(album_dir);
@@ -470,7 +463,7 @@ TEST_CASE("LocalProvider reads ReplayGain/R128 tags into Stream and auto-rescans
 
     Loop loop;
     Store store(":memory:");
-    local::LocalProvider provider(loop, &store, dir.path / "covers");
+    local::LocalLibrary provider(loop, &store, dir.path / "covers");
     auto wait_change = [&](std::chrono::milliseconds timeout = 3s) {
         bool fired = false;
         provider.on_change = [&] {
@@ -491,7 +484,7 @@ TEST_CASE("LocalProvider reads ReplayGain/R128 tags into Stream and auto-rescans
     REQUIRE(wait_change());
     REQUIRE(provider.all_tracks().size() == 3);
 
-    const auto st = test::run(loop, provider.stream({.id = flac_track.string(), .source = Source::local}, Quality::lossless));
+    const auto st = test::run(loop, provider.stream({.id = flac_track.string(), .source = Source::local}));
     REQUIRE(st);
     CHECK(st->gain == doctest::Approx(-6.5f));
     CHECK(st->peak == doctest::Approx(0.85f));

@@ -28,6 +28,7 @@
 #include "async.hpp"
 #include "gfx/image.hpp"
 #include "http_server.hpp"
+#include "local/local.hpp"
 #include "scene.hpp"
 #include "sys/paths.hpp"
 #include "temp_dir.hpp"
@@ -1371,16 +1372,25 @@ TEST_CASE("play mode uses immediate tooltip without stacking toasts, fullscreen 
     scene.shell.stage.show(false);
     scene.draw();
 
-    // 4. Local library hides Offline songs from sidebar and redirects away from Page::pinned when switching to Local.
-    test::Service local_srv;
-    local_srv.capabilities.accounts = false;
-    scene.shell.env.providers.add(Source::local, local_srv);
-    scene.shell.browser.open(Page::pinned);
-    CHECK(scene.shell.browser.route().page == Page::pinned);
-    scene.shell.browser.switch_platform(Source::local);
+    // 4. Local library stays resident in My music alongside Offline songs without switching the active platform,
+    // and switching playback from an online song to a local song closes following stage comments cleanly.
+    local::LocalLibrary local_lib(scene.shell.env.loop);
+    scene.shell.env.local = &local_lib;
+    scene.shell.stage.show(true);
+    scene.shell.open_comments(Source::netease, Subject::song, test::Service::song(0).id, "Song", "", true);
+    scene.draw();
+    CHECK(scene.shell.panel.kind() == SidePanel::Kind::comments);
+    scene.shell.playback.play({Track{.id = "/tmp/local-tone.flac", .title = "Local Tone", .artist = "Local", .duration = 1, .source = Source::local}}, 0);
+    scene.draw();
+    CHECK(scene.shell.panel.kind() == SidePanel::Kind::none);
+    scene.shell.stage.show(false);
+    scene.shell.browser.open(Page::local);
     CHECK(scene.shell.browser.route().page == Page::local);
+    CHECK(scene.shell.browser.active() == Source::netease);
     const auto local_runs = scene.draw();
-    CHECK_FALSE(drew(local_runs, "Offline songs"));
+    CHECK(drew(local_runs, "Local library"));
+    CHECK(drew(local_runs, "Offline songs"));
+    scene.shell.env.local = nullptr;
 
     // 5. Clicking the cover on an expanded Dynamic Island raises the main window.
     scene.shell.desktop.set_island(true);

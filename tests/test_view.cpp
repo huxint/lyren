@@ -28,6 +28,7 @@
 #include "async.hpp"
 #include "gfx/image.hpp"
 #include "http_server.hpp"
+#include "local/local.hpp"
 #include "scene.hpp"
 #include "sys/paths.hpp"
 #include "temp_dir.hpp"
@@ -943,7 +944,7 @@ TEST_CASE("list filtering, keyboard selection and playback share the live displa
     CHECK(browser.selection().contains(list->tracks[17]));
 }
 
-TEST_CASE("search history popover, listening stats page, offline pinning UI, and accountless source render cleanly") {
+TEST_CASE("search history popover, listening stats page, offline pinning UI, and resident local library render cleanly") {
     gfx::select_driver(GpuChoice::integrated);
     Scene scene;
 
@@ -1065,17 +1066,14 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     CHECK(drew(pinned_runs, "Offline songs"));
     CHECK(drew(pinned_runs, "Night Train"));
 
-    // 4. Accountless Local source does not appear in AccountDialog, and the header action clears the modal close button.
-    test::Service local_srv;
-    local_srv.capabilities.accounts = false;
-    local_srv.signed_in = false;
-    scene.shell.env.providers.add(Source::local, local_srv);
+    // 4. Resident Local library does not appear in AccountDialog, and the header action clears the modal close button.
+    local::LocalLibrary local_lib(scene.shell.env.loop);
+    scene.shell.env.local = &local_lib;
     scene.shell.accounts.on_upsert_subsonic = [](Config::SubsonicServer) -> Result<std::string> {
         return std::string("sub");
     };
     scene.shell.account.open(scene.ui);
     const auto acct_runs = scene.draw();
-    CHECK_FALSE(drew(acct_runs, "Local library"));
     const auto *add_subsonic = scene.find("Add Subsonic");
     const auto *acct_sub = scene.find("Sign in to each platform to see its music");
     const auto close_it = std::ranges::find_if(std::views::reverse(acct_runs), [](const ui::Painter::Run &run) {
@@ -1084,6 +1082,7 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     REQUIRE(add_subsonic != nullptr);
     REQUIRE(acct_sub != nullptr);
     REQUIRE(close_it != std::views::reverse(acct_runs).end());
+    CHECK_FALSE(drew(std::span(acct_runs).subspan(static_cast<size_t>(acct_sub - acct_runs.data())), "Local library"));
     CHECK_FALSE(acct_sub->cut);
     CHECK(add_subsonic->box.right() < close_it->box.x);
     const auto subsonic_form = scene.click(add_subsonic->box.right() - 2, add_subsonic->box.y + add_subsonic->box.h / 2);
@@ -1091,13 +1090,12 @@ TEST_CASE("search history popover, listening stats page, offline pinning UI, and
     CHECK(drew(subsonic_form, "Add Subsonic server"));
     scene.ui.close_modal();
     scene.draw();
+    scene.shell.env.local = nullptr;
 }
 
 TEST_CASE("share URL redirect, search source switcher, alternatives modal, and multi-artist navigation") {
     gfx::select_driver(GpuChoice::integrated);
-    Scene scene;
-
-    // Register a second platform (QQ Music) on the live registry.
+    // Register a second platform (QQ Music) on the live registry (outlives Scene).
     test::Service qq;
     qq.on_search = [](std::string q, SearchKind kind, int, int) -> Task<Result<Batch>> {
         if (kind == SearchKind::tracks) {
@@ -1109,6 +1107,7 @@ TEST_CASE("share URL redirect, search source switcher, alternatives modal, and m
     qq.on_stream = [](Track, Quality) -> Task<Result<Stream>> {
         co_return Stream{.url = "http://127.0.0.1:1/qq.flac", .level = "lossless", .trial = false};
     };
+    Scene scene;
     scene.shell.env.providers.add(Source::qq, qq);
 
     // 1. Pasting a share URL into the top search box shows a direct link action in the popover and opens without polluting history.

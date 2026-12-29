@@ -17,7 +17,11 @@
 
 #include "app/store.hpp"
 #include "core/loop.hpp"
-#include "media/provider.hpp"
+#include "core/result.hpp"
+#include "core/string_map.hpp"
+#include "core/task.hpp"
+#include "media/lyrics.hpp"
+#include "media/types.hpp"
 
 namespace lyren::local {
 
@@ -39,13 +43,13 @@ namespace lyren::local {
     // Reads sibling "<stem>.lrc" or embedded lyrics tags from a local audio file.
     std::vector<LyricLine> read_local_lyrics(const std::filesystem::path &audio_path);
 
-    // Local music library provider backed by TagLib scanning and optional incremental SQLite caching.
-    class LocalProvider final : public Provider {
+    // Resident local music library backed by TagLib scanning and optional incremental SQLite caching.
+    class LocalLibrary final {
     public:
-        LocalProvider(Loop &loop, Store *store = nullptr, std::filesystem::path cover_dir = {});
-        ~LocalProvider() override;
-        LocalProvider(const LocalProvider &) = delete;
-        LocalProvider &operator=(const LocalProvider &) = delete;
+        LocalLibrary(Loop &loop, Store *store = nullptr, std::filesystem::path cover_dir = {});
+        ~LocalLibrary();
+        LocalLibrary(const LocalLibrary &) = delete;
+        LocalLibrary &operator=(const LocalLibrary &) = delete;
 
         std::move_only_function<void()> on_change;
 
@@ -54,6 +58,9 @@ namespace lyren::local {
 
         bool scanning() const {
             return scanning_;
+        }
+        bool empty() const {
+            return tracks_.empty();
         }
         uint64_t serial() const {
             return serial_;
@@ -74,15 +81,13 @@ namespace lyren::local {
         // Resolves arbitrary local file or directory paths (from CLI arguments or Wayland drag-and-drop) off the loop thread.
         Task<std::vector<Track>> resolve_paths(std::vector<std::string> paths);
 
-        Task<Result<Batch>> search(std::string query, SearchKind kind, int offset, int limit) override;
-        Task<Result<Stream>> stream(Track track, Quality quality) override;
-        Task<Result<std::vector<LyricLine>>> lyrics(Track track) override;
-        Task<Result<std::vector<Track>>> tracks(Card card) override;
-        Task<Result<Track>> track_detail(std::string id) override;
-        Task<Result<AlbumInfo>> album(std::string id) override;
-        Task<Result<ArtistInfo>> artist(std::string id) override;
-        Task<Result<Batch>> artist_songs(std::string id, int offset, bool newest = false) override;
-        Task<Result<Batch>> artist_albums(std::string id, int offset) override;
+        Batch search(std::string_view query, SearchKind kind, int offset, int limit);
+        Task<Result<Stream>> stream(Track track);
+        Task<Result<std::vector<LyricLine>>> lyrics(Track track);
+        Result<AlbumInfo> album(std::string_view id) const;
+        Result<ArtistInfo> artist(std::string_view id) const;
+        Batch artist_songs(std::string_view id, int offset) const;
+        Batch artist_albums(std::string_view id, int offset) const;
 
     private:
         struct CachedEntry {

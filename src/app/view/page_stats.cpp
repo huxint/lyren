@@ -318,7 +318,7 @@ namespace lyren {
                         std::string_view name = source.source_id;
                         const auto key = parse_source_key(source.source_id);
                         if (key) {
-                            name = source_short_label(env_.providers, key->source, key->instance);
+                            name = lyren::tr(env_.source_short_name(*key));
                             p.icon(platform(key->source).logo, {tile.x, tile.y + 2.f, 14.f, 14.f}, t.text_dim);
                             name_x += 20.f;
                         }
@@ -373,7 +373,7 @@ namespace lyren {
                     m.dw = p.measure(m.dur, dur_st);
                     metric_col_w = std::max({metric_col_w, std::ceil(m.pw), std::ceil(m.dw)});
                     if (show_src) {
-                        m.src = source_short_label(env_.providers, item.track.source, item.track.instance);
+                        m.src = lyren::tr(env_.source_short_name(item.track.source, item.track.instance));
                         source_col_w = std::max(source_col_w, std::ceil(p.measure(m.src, src_st)) + 22.f);
                     }
                 }

@@ -303,7 +303,11 @@ namespace lyren {
         // The line sung at the song time, or nullptr; nothing while the lyrics on hand are another song's.
         const LyricLine *line_at(const Track &track, double song_seconds) const;
 
-        // What played on this device, newest first.
+        // What played on this device across all sources (including local files), newest first.
+        const std::vector<Track> &recent() const {
+            return recent_;
+        }
+        // What played on this device for a single platform, newest first.
         const std::vector<Track> &history(Source source, std::string_view instance = {}) const {
             if (auto it = history_.find(std::pair{source, instance}); it != history_.end()) {
                 return it->second;

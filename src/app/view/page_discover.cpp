@@ -585,12 +585,12 @@ namespace lyren {
         static const std::vector<Track> no_tracks;
         static const std::vector<Card> no_cards;
         static const std::vector<std::string> no_folders;
-        const bool has_local = local_ != nullptr;
-        const bool scanning = has_local && local_->scanning();
-        const auto &tracks = has_local ? local_->all_tracks() : no_tracks;
-        const auto &albums = has_local ? local_->all_albums() : no_cards;
-        const auto &artists = has_local ? local_->all_artists() : no_cards;
-        const auto &folders = has_local ? local_->folders() : no_folders;
+        auto *local = env_.local;
+        const bool scanning = local && local->scanning();
+        const auto &tracks = local ? local->all_tracks() : no_tracks;
+        const auto &albums = local ? local->all_albums() : no_cards;
+        const auto &artists = local ? local->all_artists() : no_cards;
+        const auto &folders = local ? local->folders() : no_folders;
 
         const auto sub_counts =
             (!scanning && !(folders.empty() && tracks.empty())) ? small_trf<96>("{} songs, {} albums, {} artists", tracks.size(), albums.size(), artists.size()) : SmallText<96>{};
@@ -607,8 +607,8 @@ namespace lyren {
         const Rect scan_r{right - local_act_h, tab_bar.y + (tab_bar.h - local_act_h) / 2, local_act_h, local_act_h};
         if (scanning) {
             ui.spinner(ui::center(scan_r, 16, 16), t.text_dim, 2);
-        } else if (has_local && ui.icon_button(ui.id("local-rescan"), scan_r, "refresh-cw", 16, false, lyren::tr("Rescan"))) {
-            local_->rescan();
+        } else if (local && ui.icon_button(ui.id("local-rescan"), scan_r, "refresh-cw", 16, false, lyren::tr("Rescan"))) {
+            local->rescan();
         }
         right = scan_r.x - 8;
 
@@ -655,7 +655,7 @@ namespace lyren {
             }
             const Rect bar = ui::cut_top(content, control::medium + 10);
             const auto id = scroll_id(ui, "local-songs");
-            const auto songs = shell_.tracks.prepare(id, tracks, local_->serial());
+            const auto songs = shell_.tracks.prepare(id, tracks, local->serial());
             play_buttons(ui, bar.x + 12, bar.y + 2, songs, control::medium, local_ck);
             shell_.tracks.list(ui, content, id, songs, since);
             return;

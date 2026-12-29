@@ -226,7 +226,6 @@ namespace lyren::subsonic {
         capabilities.playlist_privacy_edit = true;
         capabilities.collect_albums = true;
         capabilities.follow_artists = true;
-        capabilities.accounts = true;
         capabilities.session_import = true;
         radio_title = "Random mix";
         reload_after_edit = true;

@@ -166,7 +166,7 @@ namespace lyren {
         qishui::Qishui qishui_;
         kugou::Kugou kugou_;
         bodian::Bodian bodian_;
-        local::LocalProvider local_;
+        local::LocalLibrary local_;
         std::vector<std::unique_ptr<subsonic::Subsonic>> subsonic_providers_;
         std::vector<std::unique_ptr<subsonic::Subsonic>> retired_subsonic_;
         Images images_;

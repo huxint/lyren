@@ -8,10 +8,6 @@
 #include "app/env.hpp"
 #include "ui/ui.hpp"
 
-namespace lyren::local {
-    class LocalProvider;
-}
-
 namespace lyren {
 
     class Shell;
@@ -76,6 +72,7 @@ namespace lyren {
         }
         LibraryShelf &shelf() const;
         bool signed_in() const;
+        bool has_local_tracks() const;
         // The id of something the page on show scrolls: each visit to a page starts at its top, and going back finds
         // the page where it was left.
         ui::Id scroll_id(ui::Ui &ui, std::string_view name) const;
@@ -125,7 +122,6 @@ namespace lyren {
         Browser &browser_;
         Accounts &accounts_;
         LocalPlaylists &local_playlists_;
-        local::LocalProvider *local_ = nullptr;
         std::vector<std::string_view> card_wrap_;
     };
 

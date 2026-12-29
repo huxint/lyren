@@ -50,7 +50,7 @@ namespace lyren {
         Platform{Source::bodian, "bodian", "Bodian Music", "Bodian", "Scan with the Bodian Music app", "source-bodian"},
     };
 
-    // Metadata for every Source kind, including accountless and multi-instance kinds.
+    // Metadata for every Source kind, including the local library and multi-instance servers.
     inline constexpr std::array source_kinds{
         platforms[0],
         platforms[1],

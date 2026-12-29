@@ -2041,17 +2041,14 @@ namespace lyren {
         auto &p = ui.painter();
         const auto &t = ui.theme();
         const auto &entries = env_.providers.entries();
-        int connected_count = 0, account_sources = 0;
+        int connected_count = 0;
         for (const auto &entry : entries) {
-            if (entry.provider->capabilities.accounts) {
-                ++account_sources;
-                if (env_.signed_in(entry.source, entry.instance)) {
-                    ++connected_count;
-                }
+            if (env_.signed_in(entry.source, entry.instance)) {
+                ++connected_count;
             }
         }
         {
-            const auto count_str = lyren::trf("{}/{} connected", connected_count, account_sources);
+            const auto count_str = lyren::trf("{}/{} connected", connected_count, entries.size());
             const auto note_st = t.style(type::caption, t.text_dim);
             const float cw = std::ceil(p.measure(count_str, note_st)) + 1;
             ui.label({rows.x, rows.y, cw, 20}, count_str, note_st);
@@ -2068,12 +2065,11 @@ namespace lyren {
             const auto &entry = entries[i];
             const auto &caps = entry.provider->capabilities;
             const auto &account = library_.shelf(entry.source, entry.instance).account;
-            const bool has_acct = caps.accounts;
             const bool is_subsonic = entry.source == Source::subsonic;
-            const bool in = has_acct && env_.signed_in(entry.source, entry.instance);
+            const bool in = env_.signed_in(entry.source, entry.instance);
             const bool active = entry.source == browser_.active() && entry.instance == browser_.active_key().instance;
             const bool qr = caps.qr_login;
-            const bool signer_only = has_acct && accounts_.signer_connected(entry.source, entry.instance);
+            const bool signer_only = accounts_.signer_connected(entry.source, entry.instance);
             const Rect rr = rows.row(68, i == 0, i + 1 == entries.size());
             const ui::Id rid = ui::sub_id(ui.id("svc-row"), i);
 
@@ -2081,7 +2077,6 @@ namespace lyren {
             if (active) {
                 p.rect(face.inset(-2.5f), {}, 22.5f, t.accent.with_alpha(0.85f), 1.5f);
             }
-            const bool is_local = entry.source == Source::local;
             source_face(ui, face, entry.source, account ? std::optional<std::string_view>(account->avatar) : std::nullopt);
 
             // Right-aligned icon actions on a uniform grid.
@@ -2091,45 +2086,29 @@ namespace lyren {
                 right = r.x - 6;
                 return r;
             };
-            if (is_local) {
-                if (local_) {
-                    const Rect scan_r = slot();
-                    if (local_->scanning()) {
-                        ui.spinner(ui::center(scan_r, 16, 16), t.text_dim, 2);
-                    } else if (ui.icon_button(ui::sub_id(rid, 6), scan_r, "refresh-cw", 15, false, lyren::tr("Rescan"))) {
-                        local_->rescan();
-                    }
+            if (is_subsonic && accounts_.on_remove_subsonic && ui.icon_button(ui::sub_id(rid, 8), slot(), "trash", 15, false, lyren::tr("Remove server"))) {
+                remove_subsonic = {entry.instance, entry.name};
+            }
+            if (in) {
+                if (ui.icon_button(ui::sub_id(rid, 3), slot(), "log-out", 16, false, lyren::tr("Sign out"))) {
+                    sign_out_of = SourceKey{entry.source, entry.instance};
                 }
-                if (ui.icon_button(ui::sub_id(rid, 7), slot(), "folder", 16, false, lyren::tr("Folders"))) {
-                    shell_.dialogs.manage_local_folders(ui);
+                if (caps.session_import && ui.icon_button(ui::sub_id(rid, 4), slot(), "pencil", 15, false, lyren::tr("Edit connection"))) {
+                    sign_in_of = SourceKey{entry.source, entry.instance};
                 }
-            } else if (has_acct) {
-                if (is_subsonic && accounts_.on_remove_subsonic && ui.icon_button(ui::sub_id(rid, 8), slot(), "trash", 15, false, lyren::tr("Remove server"))) {
-                    remove_subsonic = {entry.instance, entry.name};
+                if (account && ui.icon_button(ui::sub_id(rid, 2), slot(), "user", 16, false, lyren::tr("My profile"))) {
+                    open_profile_of = SourceKey{entry.source, entry.instance};
                 }
-                if (in) {
-                    if (ui.icon_button(ui::sub_id(rid, 3), slot(), "log-out", 16, false, lyren::tr("Sign out"))) {
-                        sign_out_of = SourceKey{entry.source, entry.instance};
-                    }
-                    if (caps.session_import && ui.icon_button(ui::sub_id(rid, 4), slot(), "pencil", 15, false, lyren::tr("Edit connection"))) {
-                        sign_in_of = SourceKey{entry.source, entry.instance};
-                    }
-                    if (account && ui.icon_button(ui::sub_id(rid, 2), slot(), "user", 16, false, lyren::tr("My profile"))) {
-                        open_profile_of = SourceKey{entry.source, entry.instance};
-                    }
-                } else {
-                    if (signer_only && ui.icon_button(ui::sub_id(rid, 5), slot(), "log-out", 16, false, lyren::tr("Disconnect signing service"))) {
-                        sign_out_of = SourceKey{entry.source, entry.instance};
-                    }
-                    const auto tip = lyren::tr(qr ? "Scan to sign in" : is_subsonic ? "Connect server" : "Connect account");
-                    if (ui.icon_button(ui::sub_id(rid, 1), slot(), qr ? "qr-code" : "link", 16, true, tip)) {
-                        sign_in_of = SourceKey{entry.source, entry.instance};
-                    }
+            } else {
+                if (signer_only && ui.icon_button(ui::sub_id(rid, 5), slot(), "log-out", 16, false, lyren::tr("Disconnect signing service"))) {
+                    sign_out_of = SourceKey{entry.source, entry.instance};
+                }
+                const auto tip = lyren::tr(qr ? "Scan to sign in" : is_subsonic ? "Connect server" : "Connect account");
+                if (ui.icon_button(ui::sub_id(rid, 1), slot(), qr ? "qr-code" : "link", 16, true, tip)) {
+                    sign_in_of = SourceKey{entry.source, entry.instance};
                 }
             }
-            if (right < rr.right() - 20) {
-                right -= 4;
-            }
+            right -= 4;
 
             const float tx = face.right() + 14, text_w = std::max(0.f, right - tx);
             const auto name_style = t.style(type::body, t.text, text::semibold);
@@ -2142,25 +2121,13 @@ namespace lyren {
                 }
             }
 
-            std::string local_status;
-            if (is_local && local_) {
-                if (local_->scanning()) {
-                    local_status = std::string(lyren::tr("Scanning folders..."));
-                } else if (local_->folders().empty()) {
-                    local_status = std::string(lyren::tr("No folders added"));
-                } else {
-                    local_status = lyren::trf("{} songs, {} folders", local_->all_tracks().size(), local_->folders().size());
-                }
-            }
-            const std::string_view status = is_local && local_    ? std::string_view(local_status)
-                                            : !has_acct           ? lyren::tr("No sign-in required")
-                                            : account             ? std::string_view(account->name)
+            const std::string_view status = account               ? std::string_view(account->name)
                                             : in                  ? lyren::tr("Loading account")
                                             : is_subsonic         ? lyren::tr("Not connected")
                                             : signer_only         ? lyren::tr("Signing service connected, not signed in")
                                             : caps.session_import ? lyren::tr("Not signed in, anonymous playback ready")
                                                                   : lyren::tr("Not signed in");
-            p.text(tx, b2, status, t.style(type::caption, (!has_acct || account || signer_only) ? t.text_dim : t.faint()), text_w);
+            p.text(tx, b2, status, t.style(type::caption, (account || signer_only) ? t.text_dim : t.faint()), text_w);
 
             // Clicking the info area switches to that platform.
             if (const auto hit = ui.interact(rid, {rr.x + 12, rr.y + 6, std::max(0.f, right - rr.x - 16), rr.h - 12}); !active) {
@@ -2242,12 +2209,41 @@ namespace lyren {
         rows.bool_setting("close-to-background", lyren::tr("Close to background"), {}, env_.config.interface.close_to_background, "interface", "close_to_background", false, false);
         rows.bool_setting("check-updates", lyren::tr("Automatic update checks"), {}, env_.config.interface.check_updates, "interface", "check_updates", false, true);
 
+        if (auto *local = env_.local) {
+            const Rect rr = rows.row(68, true, false);
+            if (rows.visible(rr)) {
+                const auto &t = ui.theme();
+                const auto counts = (!local->scanning() && !local->folders().empty()) ? small_trf<64>("{} songs, {} folders", local->all_tracks().size(), local->folders().size())
+                                                                                      : SmallText<64>{};
+                const std::string_view local_status = local->scanning()          ? lyren::tr("Scanning folders...")
+                                                      : local->folders().empty() ? lyren::tr("No folders added")
+                                                                                 : std::string_view(counts);
+                const auto folders_lbl = lyren::tr("Folders");
+                const float fw = ui.button_width(folders_lbl, true);
+                const bool show_rescan = local->scanning() || !local->folders().empty();
+                const float right_w = fw + (show_rescan ? control::medium + 6.f : 0.f);
+                rows.caption(rr, lyren::tr("Local library"), local_status, right_w);
+                const Rect folder_r{rr.right() - 20 - fw, rr.y + (rr.h - control::medium) / 2, fw, control::medium};
+                if (ui.button(ui.id("general-local-folders"), folder_r, folders_lbl, ui::ButtonKind::secondary, "folder")) {
+                    shell_.dialogs.manage_local_folders(ui);
+                }
+                if (show_rescan) {
+                    const Rect scan_r{folder_r.x - 6 - control::medium, folder_r.y, control::medium, control::medium};
+                    if (local->scanning()) {
+                        ui.spinner(ui::center(scan_r, 16, 16), t.text_dim, 2);
+                    } else if (ui.icon_button(ui.id("general-local-rescan"), scan_r, "refresh-cw", 15, false, lyren::tr("Rescan"))) {
+                        local->rescan();
+                    }
+                }
+            }
+        }
+
         const auto audio_bytes = format_bytes(audio_cache_bytes_);
         const auto image_bytes = format_bytes(images_.bytes() + images_.disk_bytes());
         const auto cache_hint = pinned_cache_bytes_ > 0 ? small_trf<128>("Audio {} (Offline {}), Images {}", std::string_view(audio_bytes),
                                                                          std::string_view(format_bytes(pinned_cache_bytes_)), std::string_view(image_bytes))
                                                         : small_trf<128>("Audio {}, Images {}", std::string_view(audio_bytes), std::string_view(image_bytes));
-        const bool clear = rows.button("clear-cache", lyren::tr("Cache"), cache_hint, lyren::tr("Clear"), "trash", true, false);
+        const bool clear = rows.button("clear-cache", lyren::tr("Cache"), cache_hint, lyren::tr("Clear"), "trash", env_.local == nullptr, false);
         if (clear) {
             images_.clear();
         }

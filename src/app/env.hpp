@@ -18,6 +18,10 @@
 
 namespace lyren {
 
+    namespace local {
+        class LocalLibrary;
+    }
+
     // Map nodes keep references stable across asynchronous loads. Only new sources need to own an instance name.
     template <class T>
     using SourceMap = std::map<std::pair<Source, std::string>, T, std::less<>>;
@@ -45,7 +49,8 @@ namespace lyren {
         std::move_only_function<double()> now;  // the UI clock, s
         // Optional cover-art prefetch hook provided by the UI layer (empty in headless tests).
         std::move_only_function<void(std::string_view url, uint32_t px, bool logical)> prefetch_image;
-        Store *store = nullptr; // incremental SQLite persistence (optional in isolated unit tests)
+        Store *store = nullptr;               // incremental SQLite persistence (optional in isolated unit tests)
+        local::LocalLibrary *local = nullptr; // resident local music library (optional in isolated unit tests)
         std::vector<Notice> notices;
 
         Provider &provider(Source source, std::string_view instance = {}) const {
@@ -68,15 +73,8 @@ namespace lyren {
                 return provider(t.source);
             }
         }
-        bool has_account(Source source, std::string_view instance = {}) const {
-            return provider(source, instance).capabilities.accounts;
-        }
-        bool has_account(const SourceKey &k) const {
-            return has_account(k.source, k.instance);
-        }
         bool signed_in(Source source, std::string_view instance = {}) const {
-            const auto &p = provider(source, instance);
-            return !p.capabilities.accounts || p.logged_in();
+            return provider(source, instance).logged_in();
         }
         bool signed_in(const SourceKey &k) const {
             return signed_in(k.source, k.instance);
@@ -89,6 +87,15 @@ namespace lyren {
         }
         std::string_view source_name(const SourceKey &k) const {
             return source_name(k.source, k.instance);
+        }
+        std::string_view source_short_name(Source source, std::string_view instance = {}) const {
+            if (const auto *e = providers.entry(source, instance)) {
+                return e->short_name;
+            }
+            return instance.empty() ? platform(source).short_name : instance;
+        }
+        std::string_view source_short_name(const SourceKey &k) const {
+            return source_short_name(k.source, k.instance);
         }
         void prefetch(std::string_view url, uint32_t px) {
             if (prefetch_image) {

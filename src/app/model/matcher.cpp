@@ -14,6 +14,7 @@
 
 #include "core/string_map.hpp"
 #include "core/utf8.hpp"
+#include "local/local.hpp"
 
 namespace lyren {
 
@@ -595,6 +596,25 @@ namespace lyren {
     }
 
     namespace {
+        std::inplace_vector<size_t, 2> top_matches(const NormalizedTarget &norm, std::span<const Track> tracks, bool strict = false) {
+            std::inplace_vector<std::pair<int, size_t>, 16> ranked;
+            MatchScratch sc;
+            for (size_t i = 0; i < tracks.size() && ranked.size() < ranked.capacity(); ++i) {
+                const auto m = score_against(norm, tracks[i], sc);
+                if (m.acceptable && (!strict || (m.score >= 70 && m.duration_diff <= 4))) {
+                    ranked.emplace_back(m.score, i);
+                }
+            }
+            std::ranges::stable_sort(ranked, [](const auto &a, const auto &b) {
+                return a.first > b.first;
+            });
+            std::inplace_vector<size_t, 2> out;
+            for (size_t k = 0; k < std::min<size_t>(ranked.size(), out.capacity()); ++k) {
+                out.push_back(ranked[k].second);
+            }
+            return out;
+        }
+
         struct PlatformStream {
             std::optional<FallbackMatch> match;
             bool signed_in = false;
@@ -607,20 +627,8 @@ namespace lyren {
             if (!res || res->tracks.empty()) {
                 co_return PlatformStream{.signed_in = signed_in};
             }
-            std::vector<std::pair<int, size_t>> ranked;
-            ranked.reserve(res->tracks.size());
-            MatchScratch sc;
-            for (size_t i = 0; i < res->tracks.size(); ++i) {
-                if (const auto m = score_against(norm, res->tracks[i], sc); m.acceptable) {
-                    ranked.emplace_back(m.score, i);
-                }
-            }
-            std::ranges::stable_sort(ranked, [](const auto &a, const auto &b) {
-                return a.first > b.first;
-            });
-            const size_t tries = std::min<size_t>(ranked.size(), 2);
-            for (size_t k = 0; k < tries; ++k) {
-                Track cand = res->tracks[ranked[k].second];
+            for (size_t idx : top_matches(norm, res->tracks)) {
+                Track cand = res->tracks[idx];
                 auto stream = co_await provider.stream(cand, quality);
                 if (stream && !(stream->trial && skip_trials)) {
                     co_return PlatformStream{.match = FallbackMatch{std::move(cand), std::move(*stream)}, .signed_in = signed_in};
@@ -641,23 +649,10 @@ namespace lyren {
             if (!res || res->tracks.empty()) {
                 co_return PlatformLyrics{};
             }
-            std::vector<std::pair<int, size_t>> ranked;
-            ranked.reserve(res->tracks.size());
-            MatchScratch sc;
-            for (size_t i = 0; i < res->tracks.size(); ++i) {
-                const auto m = score_against(norm, res->tracks[i], sc);
-                // Strict matching so cross-platform lyrics stay synchronized with the playing track.
-                if (m.acceptable && m.score >= 70 && m.duration_diff <= 4) {
-                    ranked.emplace_back(m.score, i);
-                }
-            }
-            std::ranges::stable_sort(ranked, [](const auto &a, const auto &b) {
-                return a.first > b.first;
-            });
             PlatformLyrics best;
-            const size_t tries = std::min<size_t>(ranked.size(), 2);
-            for (size_t k = 0; k < tries; ++k) {
-                Track cand = res->tracks[ranked[k].second];
+            // Strict matching so cross-platform lyrics stay synchronized with the playing track.
+            for (size_t idx : top_matches(norm, res->tracks, true)) {
+                Track cand = res->tracks[idx];
                 auto r = co_await provider.lyrics(cand);
                 if (!r || r->empty()) {
                     continue;
@@ -682,6 +677,16 @@ namespace lyren {
         if (query.empty()) {
             co_return std::nullopt;
         }
+        const NormalizedTarget norm(target);
+        if (target.source != Source::local && env.local && !env.local->empty()) {
+            const Batch res = env.local->search(query, SearchKind::tracks, 0, 10);
+            for (size_t idx : top_matches(norm, res.tracks)) {
+                Track cand = res.tracks[idx];
+                if (auto stream = co_await env.local->stream(cand)) {
+                    co_return FallbackMatch{std::move(cand), std::move(*stream)};
+                }
+            }
+        }
         std::vector<SourceKey> order;
         for (const auto &entry : env.providers.entries()) {
             if (entry.source == target.source && entry.instance == target.instance) {
@@ -703,7 +708,6 @@ namespace lyren {
                              }).begin();
         const size_t signed_in_count = static_cast<size_t>(signed_in_end - order.begin());
 
-        const NormalizedTarget norm(target);
         std::vector<Task<PlatformStream>> tasks;
         tasks.reserve(order.size());
         for (size_t i = 0; i < order.size(); ++i) {
@@ -753,16 +757,12 @@ namespace lyren {
                     return 4;
                 case Source::subsonic:
                     return 5;
-                case Source::local:
+                default:
                     return 6;
             }
-            return 7;
         };
         std::vector<SourceKey> order;
         for (const auto &entry : env.providers.entries()) {
-            if (entry.source == Source::local) {
-                continue;
-            }
             if (entry.source == target.source && entry.instance == target.instance) {
                 continue;
             }
@@ -809,9 +809,6 @@ namespace lyren {
         const std::string query = match_query(target);
         std::vector<SourceKey> sources;
         for (const auto &entry : env.providers.entries()) {
-            if (entry.source == Source::local) {
-                continue;
-            }
             if (entry.source == Source::subsonic && !entry.provider->logged_in()) {
                 continue;
             }
@@ -862,7 +859,19 @@ namespace lyren {
             co_return found;
         };
         std::vector<Task<std::vector<LyricCandidate>>> tasks;
-        tasks.reserve(sources.size());
+        tasks.reserve(sources.size() + (target.source == Source::local && env.local && !target.id.empty() ? 1 : 0));
+        if (target.source == Source::local && env.local && !target.id.empty()) {
+            tasks.push_back([](local::LocalLibrary *local, Track self) -> Task<std::vector<LyricCandidate>> {
+                std::vector<LyricCandidate> found;
+                if (auto r = co_await local->lyrics(self); r && !r->empty()) {
+                    const bool wt = has_word_timing(*r);
+                    const bool tr_has = has_translation(*r);
+                    const bool rm_has = has_romanization(*r);
+                    found.push_back({.track = std::move(self), .lines = std::move(*r), .word_timed = wt, .has_translation = tr_has, .has_romanization = rm_has});
+                }
+                co_return found;
+            }(env.local, target));
+        }
         for (const auto &sk : sources) {
             tasks.push_back(fetch_for_source(sk));
         }

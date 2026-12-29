@@ -14,6 +14,7 @@
 #include "core/i18n.hpp"
 #include "core/log.hpp"
 #include "core/time.hpp"
+#include "local/local.hpp"
 #include "sys/paths.hpp"
 
 namespace lyren {
@@ -1421,7 +1422,12 @@ namespace lyren {
             if (!seamless) {
                 prefetch_ = {};
             }
-            auto r = co_await env_.provider(t).stream(t, quality);
+            Result<Stream> r;
+            if (t.source == Source::local) {
+                r = env_.local ? co_await env_.local->stream(t) : Result<Stream>{std::unexpected("Local audio file not found")};
+            } else {
+                r = co_await env_.provider(t).stream(t, quality);
+            }
             if (stale()) {
                 co_return;
             }
@@ -1443,8 +1449,7 @@ namespace lyren {
                         pin_stream = false;
                         if (!seamless) {
                             spool = open_stream_spool(stream_track, s, false);
-                            const auto *entry = env_.providers.entry(fb_source->source, fb_source->instance);
-                            env_.notify(lyren::trf("Playing from {}", lyren::tr(entry ? entry->short_name : platform(fb_source->source).short_name)), "arrow-left-right");
+                            env_.notify(lyren::trf("Playing from {}", lyren::tr(env_.source_short_name(*fb_source))), "arrow-left-right");
                         }
                     }
                 }
@@ -1679,7 +1684,12 @@ namespace lyren {
         const uint64_t sgen = source_gen_[sid];
         const bool signed_in = env_.signed_in(t.source, t.instance);
         const Quality quality = track_quality(t);
-        auto p = co_await env_.provider(t).stream(t, quality);
+        Result<Stream> p;
+        if (t.source == Source::local) {
+            p = env_.local ? co_await env_.local->stream(t) : Result<Stream>{std::unexpected("Local audio file not found")};
+        } else {
+            p = co_await env_.provider(t).stream(t, quality);
+        }
         if (gen != play_gen_ || sgen != source_gen_[sid] || signed_in != env_.signed_in(t.source, t.instance)) {
             co_return;
         }
@@ -1805,7 +1815,12 @@ namespace lyren {
                 }
             }
         }
-        auto r = co_await env_.provider(t).lyrics(t);
+        Result<std::vector<LyricLine>> r;
+        if (t.source == Source::local) {
+            r = env_.local ? co_await env_.local->lyrics(t) : Result<std::vector<LyricLine>>{std::vector<LyricLine>{}};
+        } else {
+            r = co_await env_.provider(t).lyrics(t);
+        }
         if (request != lyrics_serial_) {
             co_return;
         }

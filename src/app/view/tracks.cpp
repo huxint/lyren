@@ -1179,7 +1179,8 @@ namespace lyren {
         if (auto artist_item = view_artist_item(track)) {
             items.push_back(std::move(*artist_item));
         }
-        if (env_.providers.entries().size() > 1) {
+        const bool has_other_source = track.source == Source::local ? !env_.providers.empty() : (env_.providers.size() > 1 || has_local_tracks());
+        if (has_other_source) {
             add("arrow-left-right", "Find on other platforms", [this, &ui, song] {
                 shell_.dialogs.find_alternatives(ui, *song);
             });

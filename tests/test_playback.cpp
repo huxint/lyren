@@ -1173,13 +1173,13 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
     rig.config.playback.lyric_fallback = false;
     rig.config.playback.trial = TrialMode::play;
 
-    test::Service local_srv, kugou_srv;
-    rig.env.providers.add(Source::local, local_srv);
+    local::LocalLibrary local_lib(rig.loop);
+    rig.env.local = &local_lib;
+    test::Service kugou_srv;
     rig.env.providers.add(Source::kugou, kugou_srv);
 
     std::vector<Quality> netease_reqs;
-    int local_reqs = 0;
-    test::Gate netease_gate, local_gate;
+    test::Gate netease_gate;
     bool delay_netease = true;
     Stream next_stream{.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "lossless"};
     rig.service.on_stream = [&](Track, Quality q) -> Task<Result<Stream>> {
@@ -1188,11 +1188,6 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
             co_await netease_gate;
         }
         co_return next_stream;
-    };
-    local_srv.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
-        ++local_reqs;
-        co_await local_gate;
-        co_return Stream{.url = "file://" LYREN_TEST_DATA "/tone.flac"};
     };
     kugou_srv.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
         co_return Stream{.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3",
@@ -1253,10 +1248,25 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
 
     const Track local_track{.id = LYREN_TEST_DATA "/tone.flac", .title = "Local", .artist = "Artist", .duration = 1, .source = Source::local};
     playback.play({local_track}, 0);
-    REQUIRE(local_reqs == 1);
     set_quality(Quality::standard);
-    CHECK(local_reqs == 1);
+    CHECK_FALSE(store.track_quality(local_track).has_value());
     playback.stop();
+
+    // 2b. Lyric candidate lookup preserves a local track's own sibling LRC.
+    test::TempDir local_dir;
+    const auto lrc_audio = local_dir.path / "Midnight.flac";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", lrc_audio);
+    {
+        std::ofstream lrc(local_dir.path / "Midnight.lrc");
+        lrc << "[00:00.00]Local lyric line\n";
+    }
+    const Track local_lrc{.id = lrc_audio.string(), .title = "Midnight", .artist = "Artist", .duration = 1, .source = Source::local};
+    {
+        const auto cands = test::run(rig.loop, find_lyric_candidates(rig.env, local_lrc));
+        REQUIRE_FALSE(cands.empty());
+        CHECK(same(cands.front().track, local_lrc));
+        CHECK(cands.front().lines.front().text == "Local lyric line");
+    }
 
     // 3. KuGou track loaded with an unsupported tier (High 192k) must not wipe higher available tiers (320k..Master).
     const Track kg_song{.id = "kg-q", .title = "KuGou", .artist = "Artist", .duration = 21, .source = Source::kugou};
@@ -1607,6 +1617,25 @@ TEST_CASE("Playback persists per-track quality, defaults untouched songs to high
         REQUIRE_FALSE(netease_reqs.empty());
         CHECK(netease_reqs.back() == Quality::exhigh);
     }
+
+    // Mixed online <-> local playback switches cleanly in both directions, loads local LRC, and records both in device recent history.
+    next_stream = {.url = "file://" LYREN_TEST_DATA "/seek-vbr.mp3", .level = "exhigh"};
+    playback.play({def_track, local_lrc}, 0);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::playing && playback.current() && same(*playback.current(), def_track);
+    }));
+    playback.skip(1);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::playing && playback.current() && same(*playback.current(), local_lrc) && !playback.lyrics().empty();
+    }));
+    CHECK(playback.lyrics().front().text == "Local lyric line");
+    REQUIRE(playback.recent().size() >= 2);
+    CHECK(same(playback.recent()[0], local_lrc));
+    CHECK(same(playback.recent()[1], def_track));
+    playback.skip(1);
+    REQUIRE(wait_until([&] {
+        return player.state() == audio::Player::State::playing && playback.current() && same(*playback.current(), def_track);
+    }));
 
     player.stop();
 }

@@ -30,7 +30,7 @@ namespace lyren {
       browser_(browser),
       on_ready_(std::move(on_ready)) {
         for (const auto &entry : env_.providers.entries()) {
-            if (entry.provider && entry.provider->capabilities.accounts) {
+            if (entry.provider) {
                 attach_provider({entry.source, entry.instance}, *entry.provider);
             }
         }
@@ -45,7 +45,7 @@ namespace lyren {
 
     Accounts::~Accounts() {
         for (const auto &entry : env_.providers.entries()) {
-            if (entry.provider && entry.provider->capabilities.accounts) {
+            if (entry.provider) {
                 entry.provider->on_session_changed(nullptr);
             }
         }
@@ -101,15 +101,13 @@ namespace lyren {
         if (!p) {
             return;
         }
-        if (p->capabilities.accounts) {
-            attach_provider(source, *p);
-            if (store_ == Store::ready && !p->logged_in()) {
-                if (auto it = credentials_.find(source.id()); it != credentials_.end()) {
-                    p->session() = it->second;
-                }
+        attach_provider(source, *p);
+        if (store_ == Store::ready && !p->logged_in()) {
+            if (auto it = credentials_.find(source.id()); it != credentials_.end()) {
+                p->session() = it->second;
             }
-            sync_subsonic_config(source, *p);
         }
+        sync_subsonic_config(source, *p);
         if (initialize_now && store_ != Store::loading) {
             start_initialize(source);
         }
@@ -183,10 +181,6 @@ namespace lyren {
                 continue;
             }
             const SourceKey sk{entry.source, entry.instance};
-            if (!entry.provider->capabilities.accounts) {
-                initialize_sources.push_back(sk);
-                continue;
-            }
             // On recovery, keep sign-ins made in this process and restore the other accounts before writing.
             const bool live = (connected && *connected == sk) || env_.signed_in(sk) || signer_connected(sk.source, sk.instance);
             if (!live) {
@@ -264,7 +258,7 @@ namespace lyren {
 
     std::string Accounts::snapshot() {
         for (const auto &entry : env_.providers.entries()) {
-            if (entry.provider && entry.provider->capabilities.accounts) {
+            if (entry.provider) {
                 credentials_[entry.id] = entry.provider->session();
             }
         }

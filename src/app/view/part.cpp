@@ -17,6 +17,7 @@
 #include "app/view/pages.hpp"
 #include "app/view/shell.hpp"
 #include "core/i18n.hpp"
+#include "local/local.hpp"
 
 namespace lyren {
 
@@ -73,8 +74,7 @@ namespace lyren {
       comments_(shell.comments),
       browser_(shell.browser),
       accounts_(shell.accounts),
-      local_playlists_(shell.local_playlists),
-      local_(shell.local) {}
+      local_playlists_(shell.local_playlists) {}
 
     Provider &Part::provider() const {
         return env_.provider(browser_.active(), browser_.active_key().instance);
@@ -86,6 +86,10 @@ namespace lyren {
 
     bool Part::signed_in() const {
         return env_.signed_in(browser_.active(), browser_.active_key().instance);
+    }
+
+    bool Part::has_local_tracks() const {
+        return env_.local != nullptr && !env_.local->empty();
     }
 
     ui::Id Part::scroll_id(ui::Ui &ui, std::string_view name) const {
