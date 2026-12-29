@@ -113,6 +113,11 @@ translation = false
 [local]
 # Folders scanned for the local music library.
 folders = []
+# tag: group by album & album artist (keeping same-folder multi-artist albums together)
+# folder: one album per folder | album: group strictly by album title
+album_group = "tag"
+# title | artist | date | modified
+album_sort = "title"
 
 [shortcuts]
 # Allow single-key shortcuts without Ctrl/Alt/Super (disable to avoid accidental triggers).

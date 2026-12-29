@@ -1617,3 +1617,127 @@ TEST_CASE("search_page rebinds source and tab state in the same frame after inli
     CHECK(drew(err_click, "Could not search NAS"));
     CHECK_FALSE(drew(err_click, "Could not search NetEase"));
 }
+
+TEST_CASE("local_page albums toolbar switches grouping and date-sectioned sort cleanly") {
+    gfx::select_driver(GpuChoice::integrated);
+    Scene scene;
+    Store local_store(":memory:");
+    const std::array seed{
+        Store::LocalTrackCache{
+            .track = {.id = "/music/OST/01.flac",
+                      .title = "Track One",
+                      .artist = "Singer A",
+                      .album = "Shared OST",
+                      .artist_id = "local_artist:Singer A",
+                      .duration = 180,
+                      .source = Source::local},
+            .stamp = {100, 1000},
+            .meta = {.date = "2025-04-01", .track_no = 1},
+        },
+        Store::LocalTrackCache{
+            .track = {.id = "/music/OST/02.flac",
+                      .title = "Track Two",
+                      .artist = "Singer B",
+                      .album = "Shared OST",
+                      .artist_id = "local_artist:Singer B",
+                      .duration = 200,
+                      .source = Source::local},
+            .stamp = {100, 1000},
+            .meta = {.date = "2025-04-01", .track_no = 2},
+        },
+        Store::LocalTrackCache{
+            .track = {.id = "/music/Classic/01.flac",
+                      .title = "Old Song",
+                      .artist = "Solo",
+                      .album = "Old Album",
+                      .artist_id = "local_artist:Solo",
+                      .duration = 210,
+                      .source = Source::local},
+            .stamp = {90, 1000},
+            .meta = {.date = "2023", .track_no = 1},
+        },
+        Store::LocalTrackCache{
+            .track = {.id = "/music/LooseFolder/01.flac", .title = "Loose Song", .duration = 150, .source = Source::local},
+            .stamp = {200, 1000},
+            .meta = {},
+        },
+    };
+    REQUIRE(local_store.update_local_tracks(seed, {}));
+
+    local::LocalLibrary local_lib(scene.shell.env.loop, &local_store);
+    local_lib.on_change = [&] {
+        scene.shell.browser.on_local_changed();
+    };
+    scene.shell.env.local = &local_lib;
+
+    scene.shell.browser.open(Page::local);
+    scene.draw();
+    const auto *albums_tab = scene.find("Albums");
+    REQUIRE(albums_tab != nullptr);
+    const auto initial = scene.click(*albums_tab);
+    CHECK(drew(initial, "By tag"));
+    CHECK(drew(initial, "Title"));
+    CHECK(drew(initial, "Shared OST"));
+    CHECK(drew(initial, "Old Album"));
+    CHECK_FALSE(drew(initial, "LooseFolder"));
+
+    // Toolbar selectors do not overlap at standard or narrow widths.
+    const auto *group_btn = scene.find("By tag");
+    const auto *sort_btn = scene.find("Title");
+    REQUIRE(group_btn != nullptr);
+    REQUIRE(sort_btn != nullptr);
+    CHECK_FALSE(overlaps(group_btn->box, sort_btn->box));
+
+    // Switch grouping to By folder via popup menu.
+    scene.click(*group_btn);
+    REQUIRE(scene.ui.menu_open());
+    const auto *by_folder = scene.find("By folder");
+    REQUIRE(by_folder != nullptr);
+    const auto folder_runs = scene.click(*by_folder);
+    CHECK(local_lib.album_group() == LocalAlbumGroup::folder);
+    CHECK(drew(folder_runs, "LooseFolder"));
+    CHECK(drew(folder_runs, "OST"));
+
+    // Switch sort to Release date via popup menu -> renders year section headings.
+    const auto *sort_again = scene.find("Title");
+    REQUIRE(sort_again != nullptr);
+    scene.click(*sort_again);
+    REQUIRE(scene.ui.menu_open());
+    const auto *by_date = scene.find("Release date");
+    REQUIRE(by_date != nullptr);
+    const auto date_runs = scene.click(*by_date);
+    CHECK(local_lib.album_sort() == LocalAlbumSort::date);
+    CHECK(drew(date_runs, "2025"));
+    CHECK(drew(date_runs, "2023"));
+    // Scroll down to reveal the undated section below the initial viewport.
+    for (int i = 0; i < 6; ++i) {
+        scene.wheel(600, 420, 120.f, 1180, 760, 0.05);
+    }
+    const auto scrolled_date = scene.draw();
+    CHECK(drew(scrolled_date, "Unknown date"));
+    // Scroll back to top before testing narrow layout and opening the 2025 album card.
+    for (int i = 0; i < 8; ++i) {
+        scene.wheel(600, 420, -120.f, 1180, 760, 0.05);
+    }
+    scene.draw();
+
+    // Narrow viewport keeps both toolbar triggers cleanly separated.
+    const auto narrow_runs = scene.draw(520, 760);
+    const auto *narrow_g = scene.find("By folder");
+    const auto *narrow_s = scene.find("Release date");
+    REQUIRE(narrow_g != nullptr);
+    REQUIRE(narrow_s != nullptr);
+    CHECK_FALSE(overlaps(narrow_g->box, narrow_s->box));
+    CHECK(drew(narrow_runs, "2025"));
+
+    // Clicking a card in a date section opens its album detail with release date.
+    scene.draw(1180, 760);
+    const auto *ost_card = scene.find("OST");
+    REQUIRE(ost_card != nullptr);
+    const auto detail_runs = scene.click(*ost_card);
+    CHECK(scene.shell.browser.route().page == Page::album);
+    CHECK(drew(detail_runs, "2025-04-01"));
+    CHECK(drew(detail_runs, "Various Artists"));
+
+    scene.shell.env.local = nullptr;
+}

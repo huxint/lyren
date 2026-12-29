@@ -46,7 +46,8 @@ namespace lyren::local {
     // Resident local music library backed by TagLib scanning and optional incremental SQLite caching.
     class LocalLibrary final {
     public:
-        LocalLibrary(Loop &loop, Store *store = nullptr, std::filesystem::path cover_dir = {});
+        LocalLibrary(Loop &loop, Store *store = nullptr, std::filesystem::path cover_dir = {}, LocalAlbumGroup group = LocalAlbumGroup::tag,
+                     LocalAlbumSort sort = LocalAlbumSort::title);
         ~LocalLibrary();
         LocalLibrary(const LocalLibrary &) = delete;
         LocalLibrary &operator=(const LocalLibrary &) = delete;
@@ -54,7 +55,16 @@ namespace lyren::local {
         std::move_only_function<void()> on_change;
 
         void set_folders(std::vector<std::string> folders);
+        void set_album_group(LocalAlbumGroup group);
+        void set_album_sort(LocalAlbumSort sort);
+        void refresh_labels();
         void rescan();
+
+        struct AlbumSection {
+            std::string label; // 4-digit year ("2025") or empty for undated
+            size_t offset = 0;
+            size_t count = 0;
+        };
 
         bool scanning() const {
             return scanning_;
@@ -65,6 +75,12 @@ namespace lyren::local {
         uint64_t serial() const {
             return serial_;
         }
+        LocalAlbumGroup album_group() const {
+            return album_group_;
+        }
+        LocalAlbumSort album_sort() const {
+            return album_sort_;
+        }
         const std::vector<std::string> &folders() const {
             return folders_;
         }
@@ -74,9 +90,14 @@ namespace lyren::local {
         const std::vector<Card> &all_albums() const {
             return albums_;
         }
+        const std::vector<AlbumSection> &album_sections() const {
+            return album_sections_;
+        }
         const std::vector<Card> &all_artists() const {
             return artists_;
         }
+        // Resolves a local audio file path to its current album card under the active grouping mode.
+        const Card *album_card_for_track(std::string_view track_id) const;
 
         // Resolves arbitrary local file or directory paths (from CLI arguments or Wayland drag-and-drop) off the loop thread.
         Task<std::vector<Track>> resolve_paths(std::vector<std::string> paths);
@@ -104,7 +125,16 @@ namespace lyren::local {
             std::stop_source stop;
         };
 
+        struct AlbumMeta {
+            std::string artist;
+            std::string artist_id;
+            std::string date;
+            int64_t mtime = 0;
+            bool various_artists = false;
+        };
+
         void rebuild_index();
+        void sort_albums();
         void cancel_scan();
         void run_scan_worker(std::stop_token thread_stop);
         void submit_io(std::move_only_function<void()> fn);
@@ -126,9 +156,14 @@ namespace lyren::local {
         Store *store_ = nullptr;
         std::filesystem::path cover_dir_;
         std::vector<std::string> folders_;
+        LocalAlbumGroup album_group_ = LocalAlbumGroup::tag;
+        LocalAlbumSort album_sort_ = LocalAlbumSort::title;
 
         std::vector<Track> tracks_;
+        std::vector<Store::LocalMeta> track_metas_;
         std::vector<Card> albums_;
+        std::vector<AlbumMeta> album_metas_;
+        std::vector<AlbumSection> album_sections_;
         std::vector<Card> artists_;
         StringHashMap<size_t> album_idx_;
         StringHashMap<size_t> artist_idx_;

@@ -55,6 +55,16 @@ struct glz::meta<lyren::Language> {
     using enum lyren::Language;
     static constexpr auto value = enumerate(en, zh);
 };
+template <>
+struct glz::meta<lyren::LocalAlbumGroup> {
+    using enum lyren::LocalAlbumGroup;
+    static constexpr auto value = enumerate(tag, folder, album);
+};
+template <>
+struct glz::meta<lyren::LocalAlbumSort> {
+    using enum lyren::LocalAlbumSort;
+    static constexpr auto value = enumerate(title, artist, date, modified);
+};
 
 namespace lyren {
 

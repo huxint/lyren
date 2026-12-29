@@ -306,14 +306,20 @@ namespace lyren {
         if (Stmt st(db_, "PRAGMA user_version;"); st && st.step_row()) {
             version = st.i32(0);
         }
-        if (version >= 4) {
+        if (version >= 5) {
             return;
         }
         Txn tx(db_);
         if (!tx) {
             return;
         }
-        const bool ok = exec(R"SQL(
+        bool ok = true;
+        if (version > 0 && version < 5) {
+            // Rebuild only the re-scannable local_tracks cache when its schema changes; keep all user tables intact.
+            ok = exec("DROP TABLE IF EXISTS local_tracks;");
+        }
+        if (ok && version < 4) {
+            ok = exec(R"SQL(
             CREATE TABLE IF NOT EXISTS search_history (
                 query TEXT PRIMARY KEY,
                 count INTEGER NOT NULL DEFAULT 1,
@@ -387,12 +393,6 @@ namespace lyren {
                 FOREIGN KEY (playlist_id) REFERENCES local_playlists(id) ON DELETE CASCADE
             );
             CREATE INDEX IF NOT EXISTS idx_local_playlist_tracks_track ON local_playlist_tracks(playlist_id, source_id, track_id);
-            CREATE TABLE IF NOT EXISTS local_tracks (
-                path TEXT PRIMARY KEY,
-                mtime INTEGER NOT NULL,
-                size INTEGER NOT NULL,
-                track_json TEXT NOT NULL
-            );
             CREATE TABLE IF NOT EXISTS track_lyric_prefs (
                 source_id TEXT NOT NULL,
                 track_id TEXT NOT NULL,
@@ -413,9 +413,24 @@ namespace lyren {
                 speed REAL NOT NULL,
                 PRIMARY KEY (source_id, track_id)
             ) WITHOUT ROWID;
-            PRAGMA user_version = 4;
         )SQL");
+        }
         if (ok) {
+            ok = exec(R"SQL(
+            CREATE TABLE IF NOT EXISTS local_tracks (
+                path TEXT PRIMARY KEY,
+                mtime INTEGER NOT NULL,
+                size INTEGER NOT NULL,
+                track_json TEXT NOT NULL,
+                album_artist TEXT NOT NULL DEFAULT '',
+                date TEXT NOT NULL DEFAULT '',
+                disc INTEGER NOT NULL DEFAULT 0,
+                track_no INTEGER NOT NULL DEFAULT 0,
+                compilation INTEGER NOT NULL DEFAULT 0
+            );
+        )SQL");
+        }
+        if (ok && exec("PRAGMA user_version = 5;")) {
             tx.commit();
         }
     }
@@ -1028,11 +1043,18 @@ namespace lyren {
         return st && st.step_row() ? static_cast<size_t>(st.i64(0)) : 0;
     }
 
-    void Store::load_local_tracks(std::function_ref<void(Track, FileStamp)> add) const {
-        Stmt st(db_, "SELECT track_json, mtime, size, path FROM local_tracks;");
+    void Store::load_local_tracks(std::function_ref<void(Track, FileStamp, LocalMeta)> add) const {
+        Stmt st(db_, "SELECT track_json, mtime, size, path, album_artist, date, disc, track_no, compilation FROM local_tracks;");
         while (st && st.step_row()) {
             if (auto track = decode_track(st.text_view(0)); track && track->id == st.text_view(3) && track->source == Source::local) {
-                add(std::move(*track), {st.i64(1), st.i64(2)});
+                LocalMeta meta{
+                    .album_artist = st.text(4),
+                    .date = st.text(5),
+                    .disc = static_cast<uint16_t>(std::clamp(st.i32(6), 0, 65535)),
+                    .track_no = static_cast<uint16_t>(std::clamp(st.i32(7), 0, 65535)),
+                    .compilation = st.i32(8) != 0,
+                };
+                add(std::move(*track), {st.i64(1), st.i64(2)}, std::move(meta));
             }
         }
     }
@@ -1046,7 +1068,8 @@ namespace lyren {
             return false;
         }
         Stmt del(db_, "DELETE FROM local_tracks WHERE path = ?1;");
-        Stmt up(db_, "INSERT OR REPLACE INTO local_tracks(path, mtime, size, track_json) VALUES(?1, ?2, ?3, ?4);");
+        Stmt up(db_, "INSERT OR REPLACE INTO local_tracks(path, mtime, size, track_json, album_artist, date, disc, track_no, compilation) "
+                     "VALUES(?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9);");
         bool ok = del && up;
         for (const auto &path : removed) {
             if (!ok) {
@@ -1055,11 +1078,12 @@ namespace lyren {
             ok = del.run(std::string_view(path));
         }
         std::string json_buf;
-        for (const auto &[track, stamp] : changed) {
+        for (const auto &[track, stamp, meta] : changed) {
             if (!ok) {
                 break;
             }
-            ok = up.run(std::string_view(track.id), stamp.mtime, stamp.size, encode_track(track, json_buf));
+            ok = up.run(std::string_view(track.id), stamp.mtime, stamp.size, encode_track(track, json_buf), std::string_view(meta.album_artist), std::string_view(meta.date),
+                        static_cast<int>(meta.disc), static_cast<int>(meta.track_no), meta.compilation ? 1 : 0);
         }
         return ok && tx.commit();
     }

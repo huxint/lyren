@@ -775,7 +775,7 @@ namespace lyren {
                 const float text_shift = (1.f - morph.text_in) * 6.f;
                 const float tx = lay.tx, tw = lay.tw;
                 const TextStyle sub = t.style(type::label, t.text_dim);
-                const auto *album = page == Page::album && list && list->loaded && !list->album.artist.empty() ? &list->album : nullptr;
+                const auto *album = page == Page::album && list && list->loaded && (!list->album.artist.empty() || !list->album.date.empty()) ? &list->album : nullptr;
                 const bool rich_meta = album || (playlist && (!playlist->creator.empty() || !playlist->about.empty() || !playlist->tags.empty() || playlist->play_count >= 0 ||
                                                               playlist->subscribed_count >= 0));
                 const bool has_about = rich_meta && (album ? album->about : playlist->about).find_first_not_of(" \t\r\n") != std::string::npos;

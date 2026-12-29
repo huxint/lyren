@@ -92,6 +92,31 @@ namespace lyren {
         return env_.local != nullptr && !env_.local->empty();
     }
 
+    bool Part::has_album(const Track &track) const {
+        if (track.source == Source::local && env_.local) {
+            return env_.local->album_card_for_track(track.id) != nullptr;
+        }
+        return !track.album_id.empty();
+    }
+
+    Card Part::album_card(const Track &track) const {
+        if (track.source == Source::local && env_.local) {
+            if (const Card *live = env_.local->album_card_for_track(track.id)) {
+                return *live;
+            }
+            return {};
+        }
+        return Card{
+            .kind = CardKind::album,
+            .source = track.source,
+            .instance = track.instance,
+            .id = track.album_id,
+            .title = track.album,
+            .subtitle = track.artist,
+            .cover = track.cover,
+        };
+    }
+
     ui::Id Part::scroll_id(ui::Ui &ui, std::string_view name) const {
         return ui::sub_id(ui.id(name), browser_.route().serial);
     }

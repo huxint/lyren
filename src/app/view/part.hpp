@@ -106,6 +106,9 @@ namespace lyren {
         // Builds a "View artist" menu item (direct action for 1 artist, cascading submenu for collaborators).
         std::optional<ui::MenuItem> view_artist_item(const Track &track);
         void open_artist_menu(ui::Ui &ui, float x, float y, Source source, std::string_view instance, std::span<const ArtistRef> artists);
+        // Checks and resolves the live album card for a track (re-resolving local tracks under the active grouping mode).
+        bool has_album(const Track &track) const;
+        Card album_card(const Track &track) const;
         // Draws cards in responsive columns from r's top-left; returns the clicked index or -1. When play_clicked is
         // given, clicking a playable card's corner play button sets *play_clicked = true instead of opening the detail page.
         int card_grid(ui::Ui &ui, ui::Rect r, ui::Id id, std::span<const Card> cards, bool round, double since, bool *play_clicked = nullptr);

@@ -28,6 +28,7 @@
 #include <utility>
 
 #include "core/crypto.hpp"
+#include "core/i18n.hpp"
 #include "core/log.hpp"
 #include "core/string_map.hpp"
 #include "sys/paths.hpp"
@@ -48,8 +49,168 @@ namespace lyren::local {
             return "local_artist:" + std::string(name);
         }
 
-        std::string make_album_id(std::string_view album, std::string_view artist) {
-            return std::format("local_album:{}:{}:{}", album.size(), album, artist);
+        int fold_cmp(std::string_view a, std::string_view b) {
+            const size_t n = std::min(a.size(), b.size());
+            for (size_t i = 0; i < n; ++i) {
+                const unsigned char ca = ascii_fold(a[i]);
+                const unsigned char cb = ascii_fold(b[i]);
+                if (ca != cb) {
+                    return ca < cb ? -1 : 1;
+                }
+            }
+            return a.size() < b.size() ? -1 : a.size() > b.size() ? 1 : 0;
+        }
+
+        std::string_view parent_dir_view(std::string_view path) {
+            const size_t slash = path.rfind('/');
+            if (slash == std::string_view::npos) {
+                return {};
+            }
+            return slash == 0 ? path.substr(0, 1) : path.substr(0, slash);
+        }
+
+        std::string_view leaf_name_view(std::string_view path) {
+            const size_t slash = path.rfind('/');
+            return slash == std::string_view::npos ? path : path.substr(slash + 1);
+        }
+
+        // Matches multi-disc folder names such as "CD1", "CD 02", "Disc 1", "Disk_2".
+        bool is_disc_dir_name(std::string_view name) {
+            name = trim(name);
+            size_t pos = 0;
+            for (std::string_view prefix : {"disc", "disk", "cd"}) {
+                if (name.size() > prefix.size() && std::ranges::starts_with(name, prefix, {}, ascii_fold, ascii_fold)) {
+                    pos = prefix.size();
+                    break;
+                }
+            }
+            if (pos == 0) {
+                return false;
+            }
+            while (pos < name.size() && std::string_view(" -_.").contains(name[pos])) {
+                ++pos;
+            }
+            const std::string_view digits = name.substr(pos);
+            return !digits.empty() && digits.size() <= 3 && std::ranges::all_of(digits, [](unsigned char c) {
+                return c >= '0' && c <= '9';
+            }) && std::ranges::any_of(digits, [](unsigned char c) {
+                return c != '0';
+            });
+        }
+
+        std::string_view album_dir_view(std::string_view path, std::span<const std::string> roots = {}) {
+            const std::string_view dir = parent_dir_view(path);
+            if (!dir.empty() && !std::ranges::contains(roots, dir) && is_disc_dir_name(leaf_name_view(dir))) {
+                const std::string_view parent = parent_dir_view(dir);
+                if (!parent.empty() && parent != "/") {
+                    return parent;
+                }
+            }
+            return dir;
+        }
+
+        std::string folder_album_title(std::string_view dir, std::span<const std::string> roots) {
+            const std::string_view leaf = leaf_name_view(dir);
+            if (!leaf.empty() && !std::ranges::contains(roots, dir) && is_disc_dir_name(leaf)) {
+                const std::string_view parent_leaf = leaf_name_view(parent_dir_view(dir));
+                if (!parent_leaf.empty()) {
+                    return std::format("{} / {}", parent_leaf, leaf);
+                }
+            }
+            return !leaf.empty() ? std::string(leaf) : std::string(dir);
+        }
+
+        std::string make_tag_album_id(std::string_view folded_album, std::string_view folded_aa, std::string_view album_dir, bool compilation) {
+            if (compilation) {
+                return std::format("local_album:comp:{}", folded_album);
+            }
+            if (!folded_aa.empty()) {
+                return std::format("local_album:tag:{}:{}:{}", folded_album.size(), folded_album, folded_aa);
+            }
+            return std::format("local_album:dir:{}:{}:{}", album_dir.size(), album_dir, folded_album);
+        }
+
+        // Tracks whether all non-empty inputs agree on one case-folded value (preserving first original casing).
+        struct Consensus {
+            std::string value;
+            std::string folded;
+            bool conflict = false;
+
+            void add(std::string_view raw) {
+                if (raw.empty() || conflict) {
+                    return;
+                }
+                std::string f = ascii_lower(raw);
+                if (folded.empty()) {
+                    value = raw;
+                    folded = std::move(f);
+                } else if (folded != f) {
+                    conflict = true;
+                }
+            }
+            bool unique() const {
+                return !folded.empty() && !conflict;
+            }
+        };
+
+        uint16_t parse_leading_u16(std::string_view raw) {
+            raw = trim(raw);
+            size_t end = 0;
+            while (end < raw.size() && raw[end] >= '0' && raw[end] <= '9') {
+                ++end;
+            }
+            if (end == 0) {
+                return 0;
+            }
+            uint32_t value = 0;
+            const auto [ptr, ec] = std::from_chars(raw.data(), raw.data() + end, value);
+            if (ec != std::errc{} || ptr != raw.data() + end) {
+                return 0;
+            }
+            return static_cast<uint16_t>(std::min<uint32_t>(value, 65535u));
+        }
+
+        std::string normalize_tag_date(std::string_view raw) {
+            raw = trim(raw);
+            if (raw.size() < 4) {
+                return {};
+            }
+            unsigned year = 0;
+            if (const auto [p, ec] = std::from_chars(raw.data(), raw.data() + 4, year); ec != std::errc{} || p != raw.data() + 4 || year < 1000 || year > 2999) {
+                return {};
+            }
+            auto is_sep = [](char c) {
+                return c == '-' || c == '/' || c == '.';
+            };
+            auto take_part = [&](size_t &pos, unsigned lo, unsigned hi) -> unsigned {
+                if (pos >= raw.size() || !is_sep(raw[pos])) {
+                    return 0;
+                }
+                const size_t start = pos + 1;
+                size_t end = start;
+                while (end < raw.size() && end - start < 2 && raw[end] >= '0' && raw[end] <= '9') {
+                    ++end;
+                }
+                if (end == start) {
+                    return 0;
+                }
+                unsigned v = 0;
+                if (const auto [p, ec] = std::from_chars(raw.data() + start, raw.data() + end, v); ec != std::errc{} || p != raw.data() + end || v < lo || v > hi) {
+                    return 0;
+                }
+                pos = end;
+                return v;
+            };
+            size_t pos = 4;
+            const unsigned month = take_part(pos, 1, 12);
+            if (month == 0) {
+                return std::format("{:04}", year);
+            }
+            const unsigned day = take_part(pos, 1, 31);
+            if (day == 0) {
+                return std::format("{:04}-{:02}", year, month);
+            }
+            return std::format("{:04}-{:02}-{:02}", year, month, day);
         }
 
         std::vector<std::string> split_artist_tag(std::string_view raw) {
@@ -257,7 +418,12 @@ namespace lyren::local {
         });
     }
 
-    static std::optional<Track> read_tags(const std::filesystem::path &path, CoverLookup &covers) {
+    struct ParsedTrack {
+        Track track;
+        Store::LocalMeta meta;
+    };
+
+    static std::optional<ParsedTrack> read_tags(const std::filesystem::path &path, CoverLookup &covers) {
         // FileRef(path) opens writable files for update. Closing one would trigger our own IN_CLOSE_WRITE watch.
         TagLib::FileStream input(path.c_str(), true);
         TagLib::FileRef ref(&input, true, TagLib::AudioProperties::Fast);
@@ -265,12 +431,15 @@ namespace lyren::local {
             return std::nullopt;
         }
         Track t;
+        Store::LocalMeta meta;
         t.source = Source::local;
         t.id = path.string();
 
-        if (const TagLib::Tag *tag = ref.tag()) {
+        const TagLib::Tag *tag = ref.tag();
+        if (tag) {
             t.title = std::string(trim(tag->title().to8Bit(true)));
             t.album = std::string(trim(tag->album().to8Bit(true)));
+            meta.track_no = static_cast<uint16_t>(std::min<unsigned>(tag->track(), 65535u));
         }
         if (t.title.empty()) {
             t.title = path.stem().string();
@@ -278,6 +447,16 @@ namespace lyren::local {
 
         std::vector<std::string> artist_names;
         const TagLib::PropertyMap props = ref.file()->properties();
+        auto first_prop = [&](std::initializer_list<const char *> keys) -> std::string {
+            for (const char *key : keys) {
+                if (const auto it = props.find(key); it != props.end() && !it->second.isEmpty()) {
+                    if (auto v = trimmed(it->second.front().to8Bit(true)); !v.empty()) {
+                        return v;
+                    }
+                }
+            }
+            return {};
+        };
         if (const auto it = props.find("ARTIST"); it != props.end()) {
             for (const auto &v : it->second) {
                 for (auto &part : split_artist_tag(v.to8Bit(true))) {
@@ -287,18 +466,32 @@ namespace lyren::local {
                 }
             }
         }
-        if (artist_names.empty() && ref.tag()) {
-            artist_names = split_artist_tag(ref.tag()->artist().to8Bit(true));
+        if (artist_names.empty() && tag) {
+            artist_names = split_artist_tag(tag->artist().to8Bit(true));
         }
         set_track_artists(t, artist_names, make_artist_id, std::identity{});
-        if (!t.album.empty()) {
-            std::string album_artist = artist_names.empty() ? std::string{} : artist_names.front();
-            if (const auto it = props.find("ALBUMARTIST"); it != props.end() && !it->second.isEmpty()) {
-                if (auto aa = trimmed(it->second.front().to8Bit(true)); !aa.empty()) {
-                    album_artist = std::move(aa);
+
+        meta.album_artist = first_prop({"ALBUMARTIST", "ALBUM ARTIST"});
+        if (const std::string comp = first_prop({"COMPILATION"}); !comp.empty()) {
+            meta.compilation = comp == "1" || equals_ci(comp, "true") || equals_ci(comp, "yes");
+        }
+        for (const char *key : {"DATE", "ORIGINALDATE"}) {
+            if (const auto it = props.find(key); it != props.end() && !it->second.isEmpty()) {
+                meta.date = normalize_tag_date(it->second.front().to8Bit(true));
+                if (!meta.date.empty()) {
+                    break;
                 }
             }
-            t.album_id = make_album_id(t.album, album_artist);
+        }
+        if (meta.date.empty() && tag && tag->year() >= 1000 && tag->year() <= 2999) {
+            meta.date = std::format("{:04}", tag->year());
+        }
+        meta.disc = parse_leading_u16(first_prop({"DISCNUMBER", "DISC"}));
+        if (meta.track_no == 0) {
+            meta.track_no = parse_leading_u16(first_prop({"TRACKNUMBER"}));
+        }
+        if (!t.album.empty()) {
+            t.album_id = make_tag_album_id(ascii_lower(t.album), ascii_lower(meta.album_artist), album_dir_view(t.id), meta.compilation);
         }
         if (const TagLib::AudioProperties *audio = ref.audioProperties()) {
             t.duration = std::max(0, audio->lengthInSeconds());
@@ -308,7 +501,7 @@ namespace lyren::local {
         if (t.cover.empty()) {
             t.cover = covers.sidecar(path.parent_path());
         }
-        return t;
+        return ParsedTrack{std::move(t), std::move(meta)};
     }
 
     std::optional<Track> read_local_track(const std::filesystem::path &path, const std::filesystem::path &cover_cache_dir) {
@@ -318,7 +511,10 @@ namespace lyren::local {
         }
         const auto dir = normalize_path(cover_cache_dir.empty() ? paths::cache_dir() / "local-covers" : cover_cache_dir);
         CoverLookup covers{dir};
-        return read_tags(normalize_path(path), covers);
+        if (auto parsed = read_tags(normalize_path(path), covers)) {
+            return std::move(parsed->track);
+        }
+        return std::nullopt;
     }
 
     ReplayGain read_local_replaygain(const std::filesystem::path &audio_path) {
@@ -382,17 +578,21 @@ namespace lyren::local {
         return {};
     }
 
-    LocalLibrary::LocalLibrary(Loop &loop, Store *store, std::filesystem::path cover_dir)
+    LocalLibrary::LocalLibrary(Loop &loop, Store *store, std::filesystem::path cover_dir, LocalAlbumGroup group, LocalAlbumSort sort)
     : loop_(loop),
       store_(store && store->open() ? store : nullptr),
-      cover_dir_(normalize_path(cover_dir.empty() ? (paths::cache_dir() / "local-covers") : std::move(cover_dir))) {
+      cover_dir_(normalize_path(cover_dir.empty() ? (paths::cache_dir() / "local-covers") : std::move(cover_dir))),
+      album_group_(group),
+      album_sort_(sort) {
         if (store_) {
             const auto count = store_->local_track_count();
             tracks_.reserve(count);
+            track_metas_.reserve(count);
             track_by_id_.reserve(count);
-            store_->load_local_tracks([&](Track track, Store::FileStamp stamp) {
+            store_->load_local_tracks([&](Track track, Store::FileStamp stamp, Store::LocalMeta meta) {
                 track_by_id_.emplace(track.id, IndexedFile{stamp, 0});
                 tracks_.push_back(std::move(track));
+                track_metas_.push_back(std::move(meta));
             });
             rebuild_index();
         }
@@ -736,6 +936,57 @@ namespace lyren::local {
         rescan();
     }
 
+    void LocalLibrary::set_album_group(LocalAlbumGroup group) {
+        if (album_group_ == group) {
+            return;
+        }
+        album_group_ = group;
+        if (!tracks_.empty()) {
+            rebuild_index();
+        }
+        if (on_change) {
+            on_change();
+        }
+    }
+
+    void LocalLibrary::set_album_sort(LocalAlbumSort sort) {
+        if (album_sort_ == sort) {
+            return;
+        }
+        album_sort_ = sort;
+        if (!albums_.empty()) {
+            search_ = {};
+            sort_albums();
+            ++serial_;
+        }
+        if (on_change) {
+            on_change();
+        }
+    }
+
+    void LocalLibrary::refresh_labels() {
+        const std::string various(tr("Various Artists"));
+        bool changed = false;
+        for (auto &&[card, meta] : std::views::zip(albums_, album_metas_)) {
+            if (meta.various_artists && meta.artist != various) {
+                meta.artist = various;
+                card.subtitle = various;
+                changed = true;
+            }
+        }
+        if (!changed) {
+            return;
+        }
+        if (album_sort_ == LocalAlbumSort::artist) {
+            sort_albums();
+        }
+        search_ = {};
+        ++serial_;
+        if (on_change) {
+            on_change();
+        }
+    }
+
     void LocalLibrary::rescan() {
         cancel_scan();
         loop_.cancel(std::exchange(watch_timer_, 0));
@@ -745,6 +996,7 @@ namespace lyren::local {
         }
         if (folders_.empty()) {
             tracks_ = std::vector<Track>{};
+            track_metas_ = std::vector<Store::LocalMeta>{};
             track_by_id_ = StringHashMap<IndexedFile>{};
             rebuild_index();
             if (store_) {
@@ -894,9 +1146,9 @@ namespace lyren::local {
                         continue;
                     }
                 }
-                if (auto track = read_tags(file, covers)) {
-                    note_cover(track->cover);
-                    changed.push_back({std::move(*track), stamp});
+                if (auto parsed = read_tags(file, covers)) {
+                    note_cover(parsed->track.cover);
+                    changed.push_back({std::move(parsed->track), stamp, std::move(parsed->meta)});
                 } else if (saved) {
                     removed.push_back(std::move(saved.key()));
                 }
@@ -931,9 +1183,10 @@ namespace lyren::local {
                     const bool saved = !store_ || store_->update_local_tracks(changed, removed);
                     if (tracks_.empty()) {
                         tracks_.reserve(changed.size());
+                        track_metas_.reserve(changed.size());
                         track_by_id_.reserve(changed.size());
                     }
-                    for (auto &[track, stamp] : changed) {
+                    for (auto &[track, stamp, meta] : changed) {
                         // Retry a failed transaction even when only the cover changed.
                         if (!saved) {
                             stamp.size = -1;
@@ -941,18 +1194,29 @@ namespace lyren::local {
                         auto [it, inserted] = track_by_id_.try_emplace(track.id, IndexedFile{stamp, tracks_.size()});
                         if (inserted) {
                             tracks_.push_back(std::move(track));
+                            track_metas_.push_back(std::move(meta));
                         } else {
                             it->second.stamp = stamp;
                             tracks_[it->second.index] = std::move(track);
+                            track_metas_[it->second.index] = std::move(meta);
                         }
                     }
                     for (const auto &id : removed) {
                         track_by_id_.erase(id);
                     }
                     if (!removed.empty()) {
-                        std::erase_if(tracks_, [this](const Track &t) {
-                            return !track_by_id_.contains(t.id);
-                        });
+                        size_t out = 0;
+                        for (size_t i = 0; i < tracks_.size(); ++i) {
+                            if (track_by_id_.contains(tracks_[i].id)) {
+                                if (out != i) {
+                                    tracks_[out] = std::move(tracks_[i]);
+                                    track_metas_[out] = std::move(track_metas_[i]);
+                                }
+                                ++out;
+                            }
+                        }
+                        tracks_.resize(out);
+                        track_metas_.resize(out);
                     }
                     rebuild_index();
                 } else if (full) {
@@ -971,18 +1235,22 @@ namespace lyren::local {
         }
     }
 
-    void LocalLibrary::rebuild_index() {
-        search_ = {};
-        // Sort inexpensive indices, then move each full row and its associated track list once per cycle.
-        auto sort_rows = [](auto &rows, auto key, auto &...related) {
-            if (std::ranges::is_sorted(rows, {}, key)) {
+    namespace {
+        // Sorts inexpensive indices and permutes primary rows with parallel vectors in-place.
+        void sort_rows_by(auto &rows, auto less, auto &...related) {
+            bool sorted = true;
+            for (size_t i = 1; i < rows.size(); ++i) {
+                if (less(i, i - 1)) {
+                    sorted = false;
+                    break;
+                }
+            }
+            if (sorted) {
                 return;
             }
             std::vector<size_t> order(rows.size());
             std::ranges::iota(order, 0uz);
-            std::ranges::sort(order, {}, [&](size_t i) {
-                return key(rows[i]);
-            });
+            std::ranges::sort(order, less);
             for (size_t i = 0; i < order.size(); ++i) {
                 if (order[i] == i) {
                     continue;
@@ -998,11 +1266,95 @@ namespace lyren::local {
                 std::tie(rows[j], related[j]...) = std::move(saved);
                 order[j] = j;
             }
+        }
+    } // namespace
+
+    void LocalLibrary::sort_albums() {
+        auto title_tie = [&](size_t a, size_t b) {
+            if (const int c = fold_cmp(albums_[a].title, albums_[b].title); c != 0) {
+                return c < 0;
+            }
+            if (albums_[a].title != albums_[b].title) {
+                return albums_[a].title < albums_[b].title;
+            }
+            return albums_[a].id < albums_[b].id;
         };
-        sort_rows(tracks_, [](const Track &t) {
-            return std::tie(t.artist, t.album, t.title, t.id);
-        });
+        sort_rows_by(
+            albums_,
+            [&](size_t a, size_t b) {
+                const auto &ma = album_metas_[a];
+                const auto &mb = album_metas_[b];
+                switch (album_sort_) {
+                    case LocalAlbumSort::title:
+                        return title_tie(a, b);
+                    case LocalAlbumSort::artist:
+                        if (ma.artist.empty() != mb.artist.empty()) {
+                            return !ma.artist.empty();
+                        }
+                        if (const int c = fold_cmp(ma.artist, mb.artist); c != 0) {
+                            return c < 0;
+                        }
+                        return title_tie(a, b);
+                    case LocalAlbumSort::date:
+                        if (ma.date.empty() != mb.date.empty()) {
+                            return !ma.date.empty();
+                        }
+                        if (ma.date != mb.date) {
+                            return ma.date > mb.date;
+                        }
+                        return title_tie(a, b);
+                    case LocalAlbumSort::modified:
+                        if (ma.mtime != mb.mtime) {
+                            return ma.mtime > mb.mtime;
+                        }
+                        return title_tie(a, b);
+                }
+                return title_tie(a, b);
+            },
+            album_tracks_, album_metas_);
+        for (auto &&[i, card] : std::views::enumerate(albums_)) {
+            album_idx_.at(card.id) = static_cast<size_t>(i);
+        }
+
+        album_sections_.clear();
+        if (album_sort_ == LocalAlbumSort::date && !albums_.empty()) {
+            for (size_t i = 0; i < albums_.size(); ++i) {
+                const std::string_view year = album_metas_[i].date.size() >= 4 ? std::string_view(album_metas_[i].date).substr(0, 4) : std::string_view{};
+                if (album_sections_.empty() || album_sections_.back().label != year) {
+                    album_sections_.push_back({.label = std::string(year), .offset = i, .count = 1});
+                } else {
+                    ++album_sections_.back().count;
+                }
+            }
+            if (album_sections_.size() == 1 && album_sections_.front().label.empty()) {
+                album_sections_.clear();
+            }
+        }
+
+        artist_albums_.assign(artists_.size(), {});
+        std::vector<size_t> last_artist(albums_.size(), artists_.size());
+        for (size_t ai = 0; ai < artist_tracks_.size(); ++ai) {
+            auto &albums = artist_albums_[ai];
+            for (size_t ti : artist_tracks_[ai]) {
+                if (const auto it = album_idx_.find(tracks_[ti].album_id); it != album_idx_.end() && std::exchange(last_artist[it->second], ai) != ai) {
+                    albums.push_back(it->second);
+                }
+            }
+        }
+    }
+
+    void LocalLibrary::rebuild_index() {
+        search_ = {};
+        sort_rows_by(
+            tracks_,
+            [this](size_t a, size_t b) {
+                const auto &ta = tracks_[a], &tb = tracks_[b];
+                return std::tie(ta.artist, ta.album, ta.title, ta.id) < std::tie(tb.artist, tb.album, tb.title, tb.id);
+            },
+            track_metas_);
         albums_.clear();
+        album_metas_.clear();
+        album_sections_.clear();
         artists_.clear();
         album_idx_.clear();
         artist_idx_.clear();
@@ -1010,31 +1362,75 @@ namespace lyren::local {
         artist_tracks_.clear();
         artist_albums_.clear();
 
+        // In tag mode, tracks in the same (album_dir, album) inherit a unique ALBUMARTIST when only some tracks carry it.
+        StringHashMap<Consensus> dir_album_artists;
+        if (album_group_ == LocalAlbumGroup::tag) {
+            for (size_t i = 0; i < tracks_.size(); ++i) {
+                const Track &t = tracks_[i];
+                const auto &meta = track_metas_[i];
+                if (t.album.empty() || meta.compilation || meta.album_artist.empty()) {
+                    continue;
+                }
+                const std::string_view dir = album_dir_view(t.id, folders_);
+                dir_album_artists[std::format("{}:{}:{}", dir.size(), dir, ascii_lower(t.album))].add(meta.album_artist);
+            }
+        }
+
         for (size_t i = 0; i < tracks_.size(); ++i) {
-            const Track &t = tracks_[i];
+            Track &t = tracks_[i];
+            const auto &meta = track_metas_[i];
             track_by_id_.at(t.id).index = i;
 
-            if (!t.album.empty() && !t.album_id.empty()) {
+            t.album_id.clear();
+            std::string album_title;
+            switch (album_group_) {
+                case LocalAlbumGroup::tag:
+                    if (!t.album.empty()) {
+                        const std::string_view dir = album_dir_view(t.id, folders_);
+                        const std::string folded_album = ascii_lower(t.album);
+                        std::string aa_folded = ascii_lower(meta.album_artist);
+                        if (aa_folded.empty() && !meta.compilation) {
+                            const std::string key = std::format("{}:{}:{}", dir.size(), dir, folded_album);
+                            if (const auto it = dir_album_artists.find(key); it != dir_album_artists.end() && it->second.unique()) {
+                                aa_folded = it->second.folded;
+                            }
+                        }
+                        t.album_id = make_tag_album_id(folded_album, aa_folded, dir, meta.compilation);
+                        album_title = t.album;
+                    }
+                    break;
+                case LocalAlbumGroup::folder: {
+                    const std::string_view dir = parent_dir_view(t.id);
+                    if (!dir.empty()) {
+                        t.album_id = std::format("local_album:folder:{}", dir);
+                        album_title = folder_album_title(dir, folders_);
+                    }
+                    break;
+                }
+                case LocalAlbumGroup::album:
+                    if (!t.album.empty()) {
+                        t.album_id = std::format("local_album:name:{}", ascii_lower(t.album));
+                        album_title = t.album;
+                    }
+                    break;
+            }
+
+            if (!t.album_id.empty()) {
                 auto [it, inserted] = album_idx_.try_emplace(t.album_id, albums_.size());
                 if (inserted) {
                     albums_.push_back(Card{
                         .kind = CardKind::album,
                         .source = Source::local,
                         .id = t.album_id,
-                        .title = t.album,
-                        .subtitle = t.artist,
-                        .cover = t.cover,
+                        .title = std::move(album_title),
                         .count = 0,
                         .count_kind = Card::Count::songs,
                     });
+                    album_metas_.emplace_back();
                     album_tracks_.emplace_back();
                 }
                 const size_t idx = it->second;
-                Card &alb = albums_[idx];
-                ++alb.count;
-                if (alb.cover.empty() && !t.cover.empty()) {
-                    alb.cover = t.cover;
-                }
+                ++albums_[idx].count;
                 album_tracks_[idx].push_back(i);
             }
 
@@ -1066,31 +1462,98 @@ namespace lyren::local {
             });
         }
 
-        auto order_cards = [&](auto &cards, auto &lists, auto &index) {
-            sort_rows(
-                cards,
-                [](const Card &card) {
-                    return std::tie(card.title, card.id);
-                },
-                lists);
-            for (auto &&[i, card] : std::views::enumerate(cards)) {
-                index.at(card.id) = static_cast<size_t>(i);
-            }
-        };
-        order_cards(albums_, album_tracks_, album_idx_);
-        order_cards(artists_, artist_tracks_, artist_idx_);
+        sort_rows_by(
+            artists_,
+            [this](size_t a, size_t b) {
+                if (const int c = fold_cmp(artists_[a].title, artists_[b].title); c != 0) {
+                    return c < 0;
+                }
+                return std::tie(artists_[a].title, artists_[a].id) < std::tie(artists_[b].title, artists_[b].id);
+            },
+            artist_tracks_);
+        for (auto &&[i, card] : std::views::enumerate(artists_)) {
+            artist_idx_.at(card.id) = static_cast<size_t>(i);
+        }
 
-        artist_albums_.resize(artists_.size());
-        std::vector<size_t> last_artist(albums_.size(), artists_.size());
-        for (size_t ai = 0; ai < artist_tracks_.size(); ++ai) {
-            auto &albums = artist_albums_[ai];
-            for (size_t ti : artist_tracks_[ai]) {
-                if (const auto it = album_idx_.find(tracks_[ti].album_id); it != album_idx_.end() && std::exchange(last_artist[it->second], ai) != ai) {
-                    albums.push_back(it->second);
+        const std::string various_label(tr("Various Artists"));
+        for (size_t idx = 0; idx < albums_.size(); ++idx) {
+            auto &idxs = album_tracks_[idx];
+            std::ranges::sort(idxs, [&](size_t a, size_t b) {
+                const auto &ma = track_metas_[a], &mb = track_metas_[b];
+                const uint16_t ta = ma.track_no == 0 ? 65535u : ma.track_no;
+                const uint16_t tb = mb.track_no == 0 ? 65535u : mb.track_no;
+                return std::tie(ma.disc, ta, tracks_[a].id) < std::tie(mb.disc, tb, tracks_[b].id);
+            });
+
+            Card &card = albums_[idx];
+            AlbumMeta &am = album_metas_[idx];
+            Consensus aa_cons, ta_cons;
+            std::string first_date, max_date;
+            bool all_same_date = true, all_same_year = true;
+
+            for (size_t ti : idxs) {
+                const Track &t = tracks_[ti];
+                const auto &tm = track_metas_[ti];
+                if (card.cover.empty() && !t.cover.empty()) {
+                    card.cover = t.cover;
+                }
+                am.mtime = std::max(am.mtime, track_by_id_.at(t.id).stamp.mtime);
+                aa_cons.add(tm.album_artist);
+                ta_cons.add(t.artist);
+                if (!tm.date.empty()) {
+                    if (first_date.empty()) {
+                        first_date = tm.date;
+                    } else {
+                        all_same_date &= (tm.date == first_date);
+                        all_same_year &= (std::string_view(tm.date).substr(0, 4) == std::string_view(first_date).substr(0, 4));
+                    }
+                    if (tm.date > max_date) {
+                        max_date = tm.date;
+                    }
                 }
             }
+
+            if (aa_cons.unique()) {
+                am.artist = std::move(aa_cons.value);
+            } else if (ta_cons.unique()) {
+                am.artist = std::move(ta_cons.value);
+            } else if (!aa_cons.folded.empty() || !ta_cons.folded.empty()) {
+                am.artist = various_label;
+                am.various_artists = true;
+            }
+            if (!am.various_artists && !am.artist.empty()) {
+                if (const std::string aid = make_artist_id(am.artist); artist_idx_.contains(aid)) {
+                    am.artist_id = aid;
+                } else if (!idxs.empty()) {
+                    const std::string &lead_id = tracks_[idxs.front()].artist_id;
+                    if (!lead_id.empty() && artist_idx_.contains(lead_id) && std::ranges::all_of(idxs, [&](size_t ti) {
+                            return tracks_[ti].artist_id == lead_id;
+                        })) {
+                        am.artist_id = lead_id;
+                    }
+                }
+            }
+            if (!first_date.empty()) {
+                am.date = all_same_date ? std::move(first_date) : all_same_year ? first_date.substr(0, 4) : max_date.substr(0, 4);
+            }
+            card.subtitle = am.artist;
         }
+
+        sort_albums();
         ++serial_;
+    }
+
+    const Card *LocalLibrary::album_card_for_track(std::string_view track_id) const {
+        const auto tit = track_by_id_.find(track_id);
+        if (tit == track_by_id_.end()) {
+            return nullptr;
+        }
+        const std::string &aid = tracks_[tit->second.index].album_id;
+        if (aid.empty()) {
+            return nullptr;
+        }
+        const auto ait = album_idx_.find(aid);
+        return ait == album_idx_.end() ? nullptr : &albums_[ait->second];
     }
 
     Task<std::vector<Track>> LocalLibrary::resolve_paths(std::vector<std::string> paths) {
@@ -1127,8 +1590,8 @@ namespace lyren::local {
             std::error_code ec;
             for (auto &&[file, track] : std::views::zip(files, resolved)) {
                 if (track.id.empty() && std::filesystem::is_regular_file(file, ec)) {
-                    if (auto t = read_tags(file, covers)) {
-                        track = std::move(*t);
+                    if (auto parsed = read_tags(file, covers)) {
+                        track = std::move(parsed->track);
                     }
                 }
             }
@@ -1233,15 +1696,19 @@ namespace lyren::local {
             return std::unexpected("Album not found");
         }
         const Card &card = albums_[it->second];
-        AlbumInfo info{.id = card.id, .title = card.title, .cover = card.cover};
+        const AlbumMeta &meta = album_metas_[it->second];
+        AlbumInfo info{
+            .id = card.id,
+            .title = card.title,
+            .cover = card.cover,
+            .artist = meta.artist,
+            .artist_id = meta.artist_id,
+            .date = meta.date,
+        };
         const auto &idxs = album_tracks_[it->second];
         info.tracks.reserve(idxs.size());
         for (size_t idx : idxs) {
             info.tracks.push_back(tracks_[idx]);
-        }
-        if (!info.tracks.empty()) {
-            info.artist = info.tracks.front().artist;
-            info.artist_id = info.tracks.front().artist_id;
         }
         return info;
     }

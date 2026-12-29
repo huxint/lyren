@@ -945,5 +945,11 @@
   "Delete all user data": "清除所有用户数据",
   "This permanently removes Lyren's config, saved accounts, local playlists, listening history, cache, and GNOME Shell extension, then quits Lyren. Exported files in your Pictures and Music folders are kept.": "将永久删除 Lyren 的配置, 登录凭据, 本地歌单, 听歌记录, 缓存与 GNOME 扩展并立即退出. 导出到图片和音乐目录的文件不会被删除",
   "Delete and quit": "清除并退出",
-  "Scroll speed": "滚动速度"
+  "Scroll speed": "滚动速度",
+  "By tag": "按标签",
+  "By folder": "按文件夹",
+  "By album": "按专辑名",
+  "Date modified": "修改日期",
+  "Unknown date": "未知日期",
+  "Various Artists": "群星"
 }

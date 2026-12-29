@@ -33,7 +33,7 @@ TEST_CASE("embedded default config parses to the built-in defaults") {
     CHECK(c->theme.colors.bg == d.theme.colors.bg);
     CHECK(c->desktop_lyrics.outline == d.desktop_lyrics.outline);
     CHECK(c->desktop_lyrics.opacity == doctest::Approx(d.desktop_lyrics.opacity));
-    CHECK(c->local.folders == d.local.folders);
+    CHECK(c->local == d.local);
 }
 
 TEST_CASE("config errors carry the line number and reject unknown keys") {
@@ -99,6 +99,8 @@ TEST_CASE("settings are written into the config text in place") {
     d = set_config_value(d, "desktop_lyrics", "auto_hide", "true");
     d = set_config_value(d, "desktop_lyrics.island", "translation", "true");
     d = set_config_value(d, "local", "folders", "[\"/music/a\", \"/music/b\"]");
+    d = set_config_value(d, "local", "album_group", "\"folder\"");
+    d = set_config_value(d, "local", "album_sort", "\"date\"");
     d = set_config_value(d, "interface", "scroll_speed", "2.00");
     d = set_config_value(d, "interface", "check_updates", "false");
     d = set_config_value(d, "shortcuts", "single_key", "false");
@@ -137,6 +139,8 @@ TEST_CASE("settings are written into the config text in place") {
     CHECK(c->desktop_lyrics.auto_hide);
     CHECK(c->desktop_lyrics.island.translation);
     CHECK(c->local.folders == std::vector<std::string>{"/music/a", "/music/b"});
+    CHECK(c->local.album_group == LocalAlbumGroup::folder);
+    CHECK(c->local.album_sort == LocalAlbumSort::date);
     CHECK(d.find("# Match track loudness") != std::string::npos);
 
     // Inline comments, quoting and whitespace around the value survive.

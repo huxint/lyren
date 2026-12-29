@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include <sqlite3.h>
 #include <taglib/fileref.h>
 #include <taglib/tag.h>
 #include <taglib/tpropertymap.h>
@@ -15,6 +16,8 @@
 #include "app/model/social.hpp"
 #include "app/state.hpp"
 #include "app/store.hpp"
+#include "core/i18n.hpp"
+#include "language_guard.hpp"
 #include "local/local.hpp"
 #include "model_rig.hpp"
 #include "sys/paths.hpp"
@@ -565,4 +568,221 @@ TEST_CASE("resolve_import_entries resolves song share links without preferred_ta
     CHECK(migrated[0].source == Source::qq);
     CHECK(migrated[0].id == "qq-42");
     CHECK(search_calls == 1);
+}
+
+TEST_CASE("LocalLibrary groups multi-artist albums across modes, sorts by date/mtime, and resolves live album cards") {
+    const test::LanguageGuard lang_guard;
+    set_language(Language::en);
+
+    test::TempDir dir;
+    auto make_flac = [&](const std::filesystem::path &rel, const char *title, const char *artist, const char *album, const char *album_artist = "", const char *date = "",
+                         unsigned track_no = 0, const char *disc = "", const char *compilation = "") {
+        const auto path = dir.path / rel;
+        std::filesystem::create_directories(path.parent_path());
+        std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", path);
+        TagLib::FileRef f(path.c_str());
+        REQUIRE(f.tag());
+        f.tag()->setTitle(TagLib::String(title, TagLib::String::UTF8));
+        f.tag()->setArtist(TagLib::String(artist, TagLib::String::UTF8));
+        f.tag()->setAlbum(TagLib::String(album, TagLib::String::UTF8));
+        if (track_no > 0) {
+            f.tag()->setTrack(track_no);
+        }
+        TagLib::PropertyMap props = f.file()->properties();
+        if (*album_artist) {
+            props.replace("ALBUMARTIST", TagLib::StringList(TagLib::String(album_artist, TagLib::String::UTF8)));
+        }
+        if (*date) {
+            props.replace("DATE", TagLib::StringList(date));
+        }
+        if (*disc) {
+            props.replace("DISCNUMBER", TagLib::StringList(disc));
+        }
+        if (*compilation) {
+            props.replace("COMPILATION", TagLib::StringList(compilation));
+        }
+        f.file()->setProperties(props);
+        REQUIRE(f.save());
+        return path;
+    };
+
+    const auto ost_d1_t2 = make_flac("OST/CD1/02.flac", "End Theme", "Artist B", "Spirited OST", "", "2024-05-10", 2, "1/2");
+    const auto ost_d1_t1 = make_flac("OST/CD1/01.flac", "Opening", "Artist A", "Spirited OST", "", "2024-05-10", 1, "1/2");
+    const auto ost_d2_t1 = make_flac("OST/CD2/01.flac", "Encore", "Artist C", "Spirited OST", "", "2024-05-10", 1, "2/2");
+    const auto queen_gh = make_flac("Queen/Greatest Hits/01.flac", "Bohemian", "Queen", "Greatest Hits", "", "1981", 1);
+    const auto eagles_gh = make_flac("Eagles/Greatest Hits/01.flac", "Hotel", "Eagles", "Greatest Hits", "", "1976", 1);
+    const auto dirty_a = make_flac("DirtyFlat/01.flac", "Mix A", "Singer X", "Dirty Comp", "Singer X", "2025-01-01", 1);
+    const auto dirty_b = make_flac("DirtyFlat/02.flac", "Mix B", "Singer Y", "Dirty Comp", "Singer Y", "2025-01-01", 2);
+    const auto partial_a = make_flac("PartialAA/01.flac", "Part 1", "Solo", "Partial", "Solo Band", "2024-11-01", 1);
+    const auto partial_b = make_flac("PartialAA/02.flac", "Part 2", "Solo / Guest", "Partial", "", "2024-11-01", 2);
+    const auto untagged = make_flac("Untagged/01.flac", "Loose", "", "", "", "");
+
+    // Give PartialAA the newest mtime among tagged albums, and Untagged the newest overall.
+    const auto now = std::filesystem::file_time_type::clock::now();
+    for (const auto &p : {ost_d1_t2, ost_d1_t1, ost_d2_t1, queen_gh, eagles_gh, dirty_a, dirty_b}) {
+        std::filesystem::last_write_time(p, now - 2h);
+    }
+    std::filesystem::last_write_time(partial_a, now - 30min);
+    std::filesystem::last_write_time(partial_b, now - 30min);
+    std::filesystem::last_write_time(untagged, now);
+
+    Loop loop;
+    Store store(":memory:");
+    local::LocalLibrary lib(loop, &store, dir.path / "covers");
+    lib.on_change = [&] {
+        loop.quit();
+    };
+    lib.set_folders({dir.path.string()});
+    const auto guard = loop.after(5s, [&] {
+        loop.quit();
+    });
+    loop.run();
+    loop.cancel(guard);
+    REQUIRE_FALSE(lib.scanning());
+    lib.on_change = {};
+
+    auto find_album = [&](std::string_view title, std::string_view subtitle = {}) -> const Card * {
+        for (const auto &c : lib.all_albums()) {
+            if (c.title == title && (subtitle.empty() || c.subtitle == subtitle)) {
+                return &c;
+            }
+        }
+        return nullptr;
+    };
+
+    // 1. Default tag mode: multi-artist OST across CD1/CD2 stays merged and ordered by (disc, track_no);
+    //    same-named albums in separate folders stay separate; partial ALBUMARTIST merges; untagged stays out.
+    REQUIRE(lib.all_albums().size() == 6); // Dirty Comp x2, Greatest Hits x2, Partial, Spirited OST
+    const Card *ost = find_album("Spirited OST");
+    REQUIRE(ost != nullptr);
+    CHECK(ost->count == 3);
+    CHECK(ost->subtitle == "Various Artists");
+    const auto ost_info = lib.album(ost->id);
+    REQUIRE(ost_info);
+    CHECK(ost_info->artist == "Various Artists");
+    CHECK(ost_info->artist_id.empty());
+    CHECK(ost_info->date == "2024-05-10");
+    REQUIRE(ost_info->tracks.size() == 3);
+    CHECK(ost_info->tracks[0].title == "Opening");
+    CHECK(ost_info->tracks[1].title == "End Theme");
+    CHECK(ost_info->tracks[2].title == "Encore");
+
+    CHECK(find_album("Greatest Hits", "Queen") != nullptr);
+    CHECK(find_album("Greatest Hits", "Eagles") != nullptr);
+    const Card *partial = find_album("Partial");
+    REQUIRE(partial != nullptr);
+    CHECK(partial->count == 2);
+    CHECK(partial->subtitle == "Solo Band");
+    CHECK(lib.album_card_for_track(untagged.string()) == nullptr);
+
+    // 2. Date sort orders newest first and builds year sections.
+    lib.set_album_sort(LocalAlbumSort::date);
+    REQUIRE(lib.all_albums().size() == 6);
+    CHECK(lib.all_albums()[0].title == "Dirty Comp");
+    CHECK(lib.all_albums()[2].title == "Partial");
+    CHECK(lib.all_albums()[3].title == "Spirited OST");
+    CHECK(lib.all_albums()[4].subtitle == "Queen");
+    CHECK(lib.all_albums()[5].subtitle == "Eagles");
+    REQUIRE(lib.album_sections().size() == 4);
+    CHECK(lib.album_sections()[0].label == "2025");
+    CHECK(lib.album_sections()[0].count == 2);
+    CHECK(lib.album_sections()[1].label == "2024");
+    CHECK(lib.album_sections()[1].count == 2);
+    CHECK(lib.album_sections()[2].label == "1981");
+    CHECK(lib.album_sections()[3].label == "1976");
+
+    // 3. Album-title mode merges conflicting ALBUMARTIST and same-named albums.
+    lib.set_album_group(LocalAlbumGroup::album);
+    REQUIRE(lib.all_albums().size() == 4);
+    const Card *dirty = find_album("Dirty Comp");
+    REQUIRE(dirty != nullptr);
+    CHECK(dirty->count == 2);
+    CHECK(dirty->subtitle == "Various Artists");
+
+    // 4. Folder mode turns each folder into one album (including Untagged and disc folders),
+    //    and album_card_for_track resolves tracks dynamically to the active folder album.
+    lib.set_album_group(LocalAlbumGroup::folder);
+    CHECK(find_album("OST / CD1") != nullptr);
+    CHECK(find_album("OST / CD2") != nullptr);
+    CHECK(find_album("DirtyFlat") != nullptr);
+    const Card *untagged_card = find_album("Untagged");
+    REQUIRE(untagged_card != nullptr);
+    const Card *resolved_untagged = lib.album_card_for_track(untagged.string());
+    REQUIRE(resolved_untagged != nullptr);
+    CHECK(resolved_untagged->id == untagged_card->id);
+    const Card *resolved_ost = lib.album_card_for_track(ost_d1_t1.string());
+    REQUIRE(resolved_ost != nullptr);
+    CHECK(resolved_ost->title == "OST / CD1");
+
+    // Last section in date sort holds undated folders.
+    REQUIRE_FALSE(lib.album_sections().empty());
+    CHECK(lib.album_sections().back().label.empty());
+
+    // 5. Modified sort places the most recently touched folder first.
+    lib.set_album_sort(LocalAlbumSort::modified);
+    CHECK(lib.album_sections().empty());
+    REQUIRE_FALSE(lib.all_albums().empty());
+    CHECK(lib.all_albums()[0].title == "Untagged");
+    CHECK(lib.all_albums()[1].title == "PartialAA");
+
+    // 6. SQLite reload preserves LocalMeta (disc, track_no, date, album_artist) and language refresh updates Various Artists.
+    local::LocalLibrary reloaded(loop, &store, dir.path / "covers", LocalAlbumGroup::tag, LocalAlbumSort::title);
+    const Card *reloaded_ost = reloaded.album_card_for_track(ost_d1_t1.string());
+    REQUIRE(reloaded_ost != nullptr);
+    const auto reloaded_info = reloaded.album(reloaded_ost->id);
+    REQUIRE(reloaded_info);
+    CHECK(reloaded_info->date == "2024-05-10");
+    REQUIRE(reloaded_info->tracks.size() == 3);
+    CHECK(reloaded_info->tracks[0].title == "Opening");
+    CHECK(reloaded_info->tracks[2].title == "Encore");
+    set_language(Language::zh);
+    reloaded.refresh_labels();
+    CHECK(reloaded.album(reloaded_ost->id)->artist == "群星");
+}
+
+TEST_CASE("Store v4 to v5 migration preserves playlists and listening history while upgrading local_tracks") {
+    test::TempDir dir;
+    const auto db_path = dir.path / "lyren.db";
+    {
+        sqlite3 *raw = nullptr;
+        REQUIRE(sqlite3_open(db_path.c_str(), &raw) == SQLITE_OK);
+        const char *v4_sql = R"SQL(
+            CREATE TABLE local_playlists (id TEXT PRIMARY KEY, name TEXT NOT NULL, cover TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+            CREATE TABLE local_playlist_tracks (playlist_id TEXT NOT NULL, position INTEGER NOT NULL, source_id TEXT NOT NULL, track_id TEXT NOT NULL, track_json TEXT NOT NULL, PRIMARY KEY (playlist_id, position));
+            CREATE TABLE listen_tracks (source_id TEXT NOT NULL, track_id TEXT NOT NULL, artist TEXT NOT NULL, artist_id TEXT NOT NULL, cover TEXT NOT NULL, track_json TEXT NOT NULL, PRIMARY KEY (source_id, track_id));
+            CREATE TABLE listen_events (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id TEXT NOT NULL, track_id TEXT NOT NULL, seconds INTEGER NOT NULL, ended INTEGER NOT NULL, played_at INTEGER NOT NULL);
+            CREATE TABLE local_tracks (path TEXT PRIMARY KEY, mtime INTEGER NOT NULL, size INTEGER NOT NULL, track_json TEXT NOT NULL);
+            INSERT INTO local_playlists(id, name, cover, created_at, updated_at) VALUES('p1', 'Keep Me', '', 100, 100);
+            INSERT INTO local_tracks(path, mtime, size, track_json) VALUES('/old.flac', 1, 2, '{}');
+            PRAGMA user_version = 4;
+        )SQL";
+        REQUIRE(sqlite3_exec(raw, v4_sql, nullptr, nullptr, nullptr) == SQLITE_OK);
+        sqlite3_close(raw);
+    }
+
+    Store store(db_path);
+    REQUIRE(store.open());
+    const auto playlists = store.local_playlists();
+    REQUIRE(playlists.size() == 1);
+    CHECK(playlists[0].name == "Keep Me");
+    CHECK(store.local_track_count() == 0);
+
+    const std::array fresh{Store::LocalTrackCache{
+        .track = {.id = "/new.flac", .title = "Fresh", .source = Source::local},
+        .stamp = {123, 456},
+        .meta = {.album_artist = "Band", .date = "2025-02-03", .disc = 2, .track_no = 7, .compilation = true},
+    }};
+    REQUIRE(store.update_local_tracks(fresh, {}));
+    int loaded = 0;
+    store.load_local_tracks([&](Track t, Store::FileStamp s, Store::LocalMeta m) {
+        ++loaded;
+        CHECK(t.id == "/new.flac");
+        CHECK(s.mtime == 123);
+        CHECK(m.album_artist == "Band");
+        CHECK(m.date == "2025-02-03");
+        CHECK(m.disc == 2);
+        CHECK(m.track_no == 7);
+        CHECK(m.compilation);
+    });
+    CHECK(loaded == 1);
 }

@@ -939,7 +939,7 @@ namespace lyren {
                 if (pointed && !dragging_) {
                     ui.overflow_tip(album_id, alb_cell, track.album, alb_st);
                 }
-                if (row_input && !picking && !ordering && !dragging_ && album_a >= 0.5f && !track.album.empty() && !track.album_id.empty() && alb_cell.w > 8.f) {
+                if (row_input && !picking && !ordering && !dragging_ && album_a >= 0.5f && !track.album.empty() && has_album(track) && alb_cell.w > 8.f) {
                     const auto &shaped_album = p.shape(track.album, alb_st);
                     const float alb_w = std::min(shaped_album.width * alb_st.size, alb_cell.w);
                     const float asc = p.ascent(alb_st.size), desc = p.descent(alb_st.size);
@@ -957,16 +957,12 @@ namespace lyren {
                         p.rect({alr.x, std::round(base_y + 2.f), drawn_w, 1.f}, bst.color.with_alpha(0.6f * bhot));
                     }
                     if (bit.clicked) {
-                        Card card{.kind = CardKind::album,
-                                  .source = track.source,
-                                  .instance = track.instance,
-                                  .id = track.album_id,
-                                  .title = track.album,
-                                  .subtitle = track.artist,
-                                  .cover = track.cover};
-                        deferred_nav = [this, card = std::move(card)] {
-                            browser_.open(Page::album, card);
-                        };
+                        Card card = album_card(track);
+                        if (!card.id.empty()) {
+                            deferred_nav = [this, card = std::move(card)] {
+                                browser_.open(Page::album, card);
+                            };
+                        }
                     } else if (bit.right_clicked) {
                         picked.selected = index;
                         menu(ui, bit.px, bit.py, tracks, i);
@@ -1165,15 +1161,9 @@ namespace lyren {
             });
         }
         items.push_back({});
-        if (!track.album_id.empty()) {
-            add("disc-album", "View album", [this, song] {
-                browser_.open(Page::album, {.kind = CardKind::album,
-                                            .source = song->source,
-                                            .instance = song->instance,
-                                            .id = song->album_id,
-                                            .title = song->album,
-                                            .subtitle = song->artist,
-                                            .cover = song->cover});
+        if (Card card = album_card(track); !card.id.empty()) {
+            add("disc-album", "View album", [this, card = std::move(card)] {
+                browser_.open(Page::album, card);
             });
         }
         if (auto artist_item = view_artist_item(track)) {

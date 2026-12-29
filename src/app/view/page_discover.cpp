@@ -660,19 +660,144 @@ namespace lyren {
             shell_.tracks.list(ui, content, id, songs, since);
             return;
         }
-        const auto &cards = local_st_.tab == 1 ? albums : artists;
-        if (cards.empty()) {
-            return empty(ui, content, local_st_.tab == 1 ? "disc-album" : "mic-vocal", lyren::tr(local_st_.tab == 1 ? "No albums found" : "No artists found"));
+        if (local_st_.tab == 1) {
+            if (!tracks.empty()) {
+                struct GroupOpt {
+                    LocalAlbumGroup value;
+                    std::string_view toml;
+                    std::string_view icon;
+                    std::string_view label;
+                };
+                struct SortOpt {
+                    LocalAlbumSort value;
+                    std::string_view toml;
+                    std::string_view label;
+                };
+                static constexpr std::array<GroupOpt, 3> group_opts{{
+                    {LocalAlbumGroup::tag, "tag", "disc-album", "By tag"},
+                    {LocalAlbumGroup::folder, "folder", "folder", "By folder"},
+                    {LocalAlbumGroup::album, "album", "disc-3", "By album"},
+                }};
+                static constexpr std::array<SortOpt, 4> sort_opts{{
+                    {LocalAlbumSort::title, "title", "Title"},
+                    {LocalAlbumSort::artist, "artist", "Artist"},
+                    {LocalAlbumSort::date, "date", "Release date"},
+                    {LocalAlbumSort::modified, "modified", "Date modified"},
+                }};
+                const LocalAlbumGroup cur_group = local ? local->album_group() : env_.config.local.album_group;
+                const LocalAlbumSort cur_sort = local ? local->album_sort() : env_.config.local.album_sort;
+                const auto &gopt = group_opts[std::min(static_cast<size_t>(cur_group), group_opts.size() - 1)];
+                const auto &sopt = sort_opts[std::min(static_cast<size_t>(cur_sort), sort_opts.size() - 1)];
+
+                const Rect bar = ui::cut_top(content, control::medium + 10);
+                const std::string_view glbl = lyren::tr(gopt.label);
+                const std::string_view slbl = lyren::tr(sopt.label);
+                constexpr float ctrl_gap = 8.f;
+                float gw = ui.select_width(glbl, 84.f, 180.f, text::medium, gopt.icon);
+                float sw = ui.select_width(slbl, 84.f, 180.f, text::medium, "list-ordered");
+                if (gw + ctrl_gap + sw > body.w) {
+                    const float half = std::max(0.f, std::floor((body.w - ctrl_gap) * 0.5f));
+                    if (gw > half && sw > half) {
+                        gw = sw = half;
+                    } else if (gw > half) {
+                        gw = std::max(0.f, body.w - ctrl_gap - sw);
+                    } else {
+                        sw = std::max(0.f, body.w - ctrl_gap - gw);
+                    }
+                }
+                const ui::Id group_id = ui.id("local-album-group");
+                const ui::Id sort_id = ui.id("local-album-sort");
+                const Rect gr{bar.x + 12, bar.y + 2, gw, control::medium};
+                const Rect sr{gr.right() + ctrl_gap, bar.y + 2, sw, control::medium};
+
+                if (ui.select(group_id, gr, glbl, text::medium, gopt.icon)) {
+                    std::vector<ui::MenuItem> menu;
+                    menu.reserve(group_opts.size());
+                    for (const auto &opt : group_opts) {
+                        menu.push_back({.icon = std::string(opt.icon),
+                                        .label = std::string(lyren::tr(opt.label)),
+                                        .action =
+                                            [this, local, opt] {
+                                                if (local) {
+                                                    local->set_album_group(opt.value);
+                                                }
+                                                shell_.set_setting("local", "album_group", std::format("\"{}\"", opt.toml));
+                                            },
+                                        .checked = opt.value == cur_group});
+                    }
+                    ui.open_menu(gr.x, gr.bottom() + 6, std::move(menu), false, group_id);
+                }
+                if (ui.select(sort_id, sr, slbl, text::medium, "list-ordered")) {
+                    std::vector<ui::MenuItem> menu;
+                    menu.reserve(sort_opts.size());
+                    for (const auto &opt : sort_opts) {
+                        menu.push_back({.label = std::string(lyren::tr(opt.label)),
+                                        .action =
+                                            [this, local, opt] {
+                                                if (local) {
+                                                    local->set_album_sort(opt.value);
+                                                }
+                                                shell_.set_setting("local", "album_sort", std::format("\"{}\"", opt.toml));
+                                            },
+                                        .checked = opt.value == cur_sort});
+                    }
+                    ui.open_menu(sr.x, sr.bottom() + 6, std::move(menu), false, sort_id);
+                }
+            }
+            if (albums.empty()) {
+                return empty(ui, content, "disc-album", lyren::tr("No albums found"));
+            }
+            const auto &sections = local->album_sections();
+            const ui::Id grid_id = ui::sub_id(scroll_id(ui, "local-grid"), 1u);
+            if (!sections.empty()) {
+                const Rect inner = content.inset(12, 0);
+                float total_h = 8.f;
+                for (size_t si = 0; si < sections.size(); ++si) {
+                    const ui::Id sec_id = ui::sub_id(grid_id, si + 1);
+                    const CardGrid g(ui, sec_id, inner.w, CardGrid::min_w);
+                    total_h += 42.f + g.height(sections[si].count) + (si + 1 < sections.size() ? 32.f : 20.f);
+                }
+                const float off = ui.begin_scroll(grid_id, content, total_h);
+                float y = content.y + 8.f - off;
+                for (size_t si = 0; si < sections.size(); ++si) {
+                    const auto &sec = sections[si];
+                    const ui::Id sec_id = ui::sub_id(grid_id, si + 1);
+                    const CardGrid g(ui, sec_id, inner.w, CardGrid::min_w);
+                    const float gh = g.height(sec.count);
+                    const float block_h = 42.f + gh;
+                    if (y + block_h >= content.y - 40.f && y <= content.bottom() + 40.f) {
+                        const std::string_view heading = sec.label.empty() ? lyren::tr("Unknown date") : std::string_view(sec.label);
+                        section_heading(ui, inner.x, y, inner.w, heading, int_text(static_cast<int64_t>(sec.count)));
+                        const Rect sec_r{inner.x, y + 42.f, inner.w, 0.f};
+                        const std::span<const Card> slice(albums.data() + sec.offset, sec.count);
+                        bool play = false;
+                        if (const int clicked = card_grid(ui, sec_r, sec_id, slice, false, since, &play); clicked >= 0) {
+                            open_grid_card(ui, sec_r, sec_id, slice, clicked, false, play);
+                        }
+                    }
+                    y += block_h + 32.f;
+                }
+                ui.end_scroll();
+                return;
+            }
+            bool near_end = false, play = false;
+            const int clicked = grid_view(ui, content, grid_id, albums, false, since, false, near_end, &play);
+            if (clicked >= 0) {
+                if (play) {
+                    play_card(albums[static_cast<size_t>(clicked)]);
+                } else {
+                    open_captured_card(albums[static_cast<size_t>(clicked)]);
+                }
+            }
+            return;
+        }
+        if (artists.empty()) {
+            return empty(ui, content, "mic-vocal", lyren::tr("No artists found"));
         }
         bool near_end = false, play = false;
-        const int clicked =
-            grid_view(ui, content, ui::sub_id(scroll_id(ui, "local-grid"), static_cast<uint64_t>(local_st_.tab)), cards, local_st_.tab == 2, since, false, near_end, &play);
+        const int clicked = grid_view(ui, content, ui::sub_id(scroll_id(ui, "local-grid"), 2u), artists, true, since, false, near_end, &play);
         if (clicked >= 0) {
-            if (play) {
-                play_card(cards[static_cast<size_t>(clicked)]);
-            } else {
-                open_captured_card(cards[static_cast<size_t>(clicked)]);
-            }
+            open_captured_card(artists[static_cast<size_t>(clicked)]);
         }
     }
 

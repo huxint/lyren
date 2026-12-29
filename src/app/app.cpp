@@ -227,7 +227,7 @@ namespace lyren {
       qishui_(loop, http_),
       kugou_(loop, http_),
       bodian_(loop, http_),
-      local_(loop, &store_),
+      local_(loop, &store_, {}, config_.config.local.album_group, config_.config.local.album_sort),
       images_(
           loop, http_, renderer_,
           [this](Images::Change change) {
@@ -384,6 +384,7 @@ namespace lyren {
           [this] {
               render_tray_menu();
           }) {
+        local_.refresh_labels();
         local_.on_change = [this] {
             shell_.browser.on_local_changed();
         };
@@ -933,6 +934,12 @@ namespace lyren {
         // Key hints update in the current frame. Theme and font resources can only change after it finishes.
         loop_.defer([this, previous = std::move(previous)] {
             shell_.playback.config_changed(&previous.playback);
+            if (previous.local.album_group != config_.config.local.album_group) {
+                local_.set_album_group(config_.config.local.album_group);
+            }
+            if (previous.local.album_sort != config_.config.local.album_sort) {
+                local_.set_album_sort(config_.config.local.album_sort);
+            }
             if (previous.local.folders != config_.config.local.folders) {
                 local_.set_folders(config_.config.local.folders);
             }
@@ -941,6 +948,9 @@ namespace lyren {
             }
             load_text();
             apply_config();
+            if (previous.interface.language != config_.config.interface.language) {
+                local_.refresh_labels();
+            }
             if (previous.gpu.device != config_.config.gpu.device) {
                 toast(std::string(tr("GPU changes take effect after restarting")));
             }

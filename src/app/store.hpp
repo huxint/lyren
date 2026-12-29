@@ -104,9 +104,18 @@ namespace lyren {
             bool operator==(const FileStamp &) const = default;
         };
 
+        struct LocalMeta {
+            std::string album_artist;
+            std::string date; // normalized "YYYY" or "YYYY-MM-DD"
+            uint16_t disc = 0;
+            uint16_t track_no = 0;
+            bool compilation = false;
+        };
+
         struct LocalTrackCache {
             Track track;
             FileStamp stamp;
+            LocalMeta meta;
         };
 
         struct LyricPref {
@@ -169,7 +178,7 @@ namespace lyren {
 
         // Incremental metadata cache for local audio files.
         size_t local_track_count() const;
-        void load_local_tracks(std::function_ref<void(Track, FileStamp)> add) const;
+        void load_local_tracks(std::function_ref<void(Track, FileStamp, LocalMeta)> add) const;
         bool update_local_tracks(std::span<const LocalTrackCache> changed, std::span<const std::string> removed);
         void clear_local_tracks();
 
