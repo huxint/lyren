@@ -45,7 +45,7 @@ namespace lyren {
         std::move_only_function<void()> on_lyrics;                        // lyrics timeline, loading state, or offset changed
         std::move_only_function<void(double)> on_seeked;                  // song position jumped after an explicit seek
         std::move_only_function<void(const Track &)> on_prefetch;         // upcoming track about to be pre-buffered
-        std::move_only_function<void(SourceKey)> on_radio_skip;           // a radio is asked for its next song
+        std::move_only_function<void(SourceKey, int)> on_radio_skip;      // a radio is asked to move in either direction
         std::move_only_function<void(const Track &, bool)> on_cloud_play; // a cloud-reported listen started or settled
 
         // Answers the desktop's media controls from now on. raise brings the window forward.
@@ -55,6 +55,7 @@ namespace lyren {
                      std::move_only_function<void()> toggle_lyrics = {});
         void save(SavedStateView &to);
         void ensure_lyrics();
+        void flush_local_listen();
         void config_changed(const Config::Playback *previous);
         // Preferred quality for a track from lyren.db, falling back to config.playback.quality.
         Quality track_quality(const Track &track) const;
@@ -71,6 +72,9 @@ namespace lyren {
         }
         uint64_t queue_version() const {
             return queue_version_;
+        }
+        uint64_t play_generation() const {
+            return play_gen_;
         }
         uint64_t recent_version() const {
             return recent_version_;
@@ -110,7 +114,7 @@ namespace lyren {
         void play(std::vector<Track> list, int i);
         // The whole list: in order from the top, or shuffled from a song picked at random.
         void play_all(std::vector<Track> list, bool shuffled);
-        // A radio's songs: skipping forward asks on_radio_skip for the next one instead of walking the queue.
+        // A radio's songs: stepping asks the provider for the corresponding song instead of walking the queue.
         void play_radio(SourceKey source, const std::vector<Track> &songs, int i);
         bool radio() const {
             return radio_;

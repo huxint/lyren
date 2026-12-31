@@ -223,6 +223,7 @@ namespace lyren {
         Task<void> load_radio(SourceKey source, bool prefetch = true);
         // The radio moves on to its next song, fetching more as the end nears. False while waiting for the next batch.
         bool advance_radio(SourceKey source);
+        bool rewind_radio(SourceKey source);
         // Fewer songs like this one on the radio.
         void dislike_radio(Track track);
 

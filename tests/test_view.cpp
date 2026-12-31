@@ -1,9 +1,11 @@
 #include <doctest/doctest.h>
+#include <sqlite3.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <format>
 #include <iterator>
 
 #include "app/model/accounts.hpp"
@@ -1740,4 +1742,114 @@ TEST_CASE("local_page albums toolbar switches grouping and date-sectioned sort c
     CHECK(drew(detail_runs, "Various Artists"));
 
     scene.shell.env.local = nullptr;
+}
+
+TEST_CASE("a delayed share link does not replace a newer playback choice") {
+    gfx::select_driver(GpuChoice::integrated);
+    test::Scene scene;
+    test::Gate details, stream;
+    scene.service.on_track_detail = [&](std::string id) -> Task<Result<Track>> {
+        co_await details;
+        Track track = test::Service::song(0);
+        track.id = std::move(id);
+        co_return track;
+    };
+    scene.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        co_await stream;
+        co_return std::unexpected("Stopped");
+    };
+
+    scene.shell.playback.play({test::Service::song(1), test::Service::song(2)}, 0);
+    REQUIRE(stream.waiting());
+    REQUIRE(scene.shell.open_uri("https://music.163.com/#/song?id=late"));
+    REQUIRE(details.waiting());
+    scene.shell.playback.skip(1);
+    REQUIRE(scene.shell.playback.current()->id == "song-2");
+    details.release();
+
+    REQUIRE(scene.shell.playback.queue().size() == 2);
+    CHECK(scene.shell.playback.current()->id == "song-2");
+    scene.shell.playback.stop();
+}
+
+TEST_CASE("a delayed local file open does not replace a newer playback choice") {
+    gfx::select_driver(GpuChoice::integrated);
+    test::TempDir dir;
+    const auto file = dir.path / "Late local.flac";
+    std::filesystem::copy_file(std::filesystem::path(__FILE__).parent_path() / "data/tone.flac", file);
+    test::Scene scene;
+    local::LocalLibrary library(scene.g.loop);
+    scene.shell.env.local = &library;
+    const std::array uris{file.string()};
+    REQUIRE(scene.shell.open_uris(uris));
+    scene.shell.playback.play({test::Service::song(1), test::Service::song(2)}, 0);
+    scene.shell.playback.skip(1);
+    REQUIRE(scene.shell.playback.current()->id == "song-2");
+
+    const auto guard = scene.g.loop.after(std::chrono::milliseconds(500), [&] {
+        scene.g.loop.quit();
+    });
+    scene.g.loop.run();
+    scene.g.loop.cancel(guard);
+    REQUIRE(scene.shell.playback.queue().size() == 2);
+    CHECK(scene.shell.playback.current()->id == "song-2");
+    scene.shell.playback.stop();
+    scene.shell.env.local = nullptr;
+}
+
+TEST_CASE("failed local playlist import stays open and reports the write error") {
+    gfx::select_driver(GpuChoice::integrated);
+    test::TempDir dir;
+    Store store(dir.path / "review.db");
+    REQUIRE(store.open());
+    sqlite3 *db = nullptr;
+    REQUIRE(sqlite3_open((dir.path / "review.db").c_str(), &db) == SQLITE_OK);
+    REQUIRE(sqlite3_exec(db, "CREATE TRIGGER reject_playlist BEFORE INSERT ON local_playlists BEGIN SELECT RAISE(ABORT, 'rejected'); END;", nullptr, nullptr, nullptr) ==
+            SQLITE_OK);
+    sqlite3_close(db);
+
+    test::Scene scene;
+    scene.shell.env.store = &store;
+    scene.shell.dialogs.import_playlist(scene.ui, export_playlist_json("Example", std::array{test::Service::song(1)}), "Example");
+    scene.draw();
+    scene.draw();
+    const auto *submit = scene.find("Import");
+    REQUIRE(submit != nullptr);
+    scene.click(*submit);
+    scene.flush_deferred();
+    const auto runs = scene.draw();
+
+    CHECK(store.local_playlists().empty());
+    CHECK(scene.ui.modal_open());
+    CHECK(drew(runs, "Could not create playlist"));
+    CHECK_FALSE(drew(runs, "Imported 1 songs"));
+}
+
+TEST_CASE("exporting beyond ninety-nine name collisions preserves existing exports") {
+    gfx::select_driver(GpuChoice::integrated);
+    test::TempDir dir;
+    test::ScopedEnv music_dir("XDG_MUSIC_DIR", dir.path.c_str());
+    test::Scene scene;
+    const auto base = paths::music_dir();
+    std::filesystem::create_directories(base);
+    std::ofstream(base / "mix.json") << "original";
+    for (int i = 1; i <= 99; ++i) {
+        std::ofstream(base / std::format("mix-{}.json", i)) << "original";
+    }
+    auto actions = scene.shell.dialogs.export_playlist_items(scene.ui, "mix", [] {
+        return std::vector{test::Service::song(2)};
+    });
+    const auto action = std::ranges::find_if(actions, [](const ui::MenuItem &item) {
+        return item.label == "Export JSON";
+    });
+    REQUIRE(action != actions.end());
+    action->action();
+
+    std::string previous;
+    {
+        std::ifstream in(base / "mix-99.json");
+        std::getline(in, previous);
+    }
+    CHECK(previous == "original");
+    CHECK(std::filesystem::exists(base / "mix-100.json"));
 }

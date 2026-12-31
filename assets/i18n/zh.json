@@ -369,6 +369,7 @@
   "These songs are already in the playlist": "均已在歌单中",
   "Could not confirm playlist changes: {}": "歌单修改未确认: {}",
   "Could not confirm playlist creation: {}": "歌单创建未确认: {}",
+  "Could not create playlist": "创建歌单失败",
   "Playlist renamed": "已重命名",
   "Playlist name was not saved": "名称未保存",
   "Playlist was not deleted": "删除未生效",

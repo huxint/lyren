@@ -1609,7 +1609,7 @@ TEST_CASE("radio Next in Dynamic Island and tray popup refreshes the track befor
     REQUIRE_FALSE(scene.shell.library.liked(next_song));
 
     // Synchronously replace the radio queue on skip(1), invalidating pointers into the previous queue buffer.
-    scene.shell.playback.on_radio_skip = [&](SourceKey src) {
+    scene.shell.playback.on_radio_skip = [&](SourceKey src, int) {
         scene.shell.playback.play_radio(std::move(src), {next_song}, 0);
     };
 

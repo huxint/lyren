@@ -932,6 +932,11 @@ namespace lyren::local {
             return;
         }
         folders_ = std::move(cleaned);
+        // Cached rows were indexed before the configured roots were known. Recompute grouping now even when the
+        // subsequent scan finds every file unchanged.
+        if (!tracks_.empty()) {
+            rebuild_index();
+        }
         full_rescan_pending_ = true;
         rescan();
     }
@@ -1524,13 +1529,6 @@ namespace lyren::local {
             if (!am.various_artists && !am.artist.empty()) {
                 if (const std::string aid = make_artist_id(am.artist); artist_idx_.contains(aid)) {
                     am.artist_id = aid;
-                } else if (!idxs.empty()) {
-                    const std::string &lead_id = tracks_[idxs.front()].artist_id;
-                    if (!lead_id.empty() && artist_idx_.contains(lead_id) && std::ranges::all_of(idxs, [&](size_t ti) {
-                            return tracks_[ti].artist_id == lead_id;
-                        })) {
-                        am.artist_id = lead_id;
-                    }
                 }
             }
             if (!first_date.empty()) {
@@ -1620,7 +1618,6 @@ namespace lyren::local {
         const std::string_view needle = trim(query);
         const int start = std::max(0, offset);
         const int count = std::max(0, limit);
-        const auto match = matches_query(needle);
         const auto collect = [&](const auto &items, auto &rows, auto matches) {
             if (needle.empty()) {
                 page.total = static_cast<int>(items.size());
@@ -1648,11 +1645,29 @@ namespace lyren::local {
         };
         if (kind == SearchKind::tracks) {
             collect(tracks_, page.tracks, [&](const Track &t) {
-                return match(t.title) || match(t.artist) || match(t.album);
+                std::string_view rest = needle;
+                while (!rest.empty()) {
+                    const std::string_view word = rest.substr(0, rest.find_first_of(" \t"));
+                    const auto match = matches_query(word);
+                    if (!match(t.title) && !match(t.artist) && !match(t.album)) {
+                        return false;
+                    }
+                    rest = trim(rest.substr(word.size()));
+                }
+                return true;
             });
         } else if (kind == SearchKind::albums || kind == SearchKind::artists) {
             collect(kind == SearchKind::albums ? albums_ : artists_, page.cards, [&](const Card &c) {
-                return match(c.title) || match(c.subtitle);
+                std::string_view rest = needle;
+                while (!rest.empty()) {
+                    const std::string_view word = rest.substr(0, rest.find_first_of(" \t"));
+                    const auto match = matches_query(word);
+                    if (!match(c.title) && !match(c.subtitle)) {
+                        return false;
+                    }
+                    rest = trim(rest.substr(word.size()));
+                }
+                return true;
             });
         }
         return page;

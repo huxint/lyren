@@ -721,6 +721,8 @@ TEST_CASE("Browser merges search history with debounced provider suggestions and
     ModelRig rig;
     Store store(":memory:");
     rig.env.store = &store;
+    local::LocalLibrary local(rig.loop);
+    rig.env.local = &local;
     Library library(rig.env);
     Social social(rig.env, library);
     Browser browser(rig.env, library, social, Source::netease);
@@ -772,6 +774,18 @@ TEST_CASE("Browser merges search history with debounced provider suggestions and
     CHECK(browser.suggestions()[0].from_history);
     CHECK(browser.suggestions()[1].text == "Nightfall");
     CHECK_FALSE(browser.suggestions()[1].from_history);
+
+    browser.open(Page::local);
+    browser.update_suggestions("private local query");
+    const auto quit_after_local = rig.loop.after(220ms, [&] {
+        rig.loop.quit();
+    });
+    rig.loop.run();
+    rig.loop.cancel(quit_after_local);
+    CHECK(suggest_calls == 2);
+    CHECK(std::ranges::none_of(browser.suggestions(), [](const auto &s) {
+        return s.text == "Online suggestion" || s.text == "Nightfall";
+    }));
 }
 
 TEST_CASE("Browser search source switcher caches results per provider and cancels stale responses") {

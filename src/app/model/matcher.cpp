@@ -679,13 +679,17 @@ namespace lyren {
         }
         const NormalizedTarget norm(target);
         if (target.source != Source::local && env.local && !env.local->empty()) {
-            const Batch res = env.local->search(query, SearchKind::tracks, 0, 10);
-            for (size_t idx : top_matches(norm, res.tracks)) {
-                Track cand = res.tracks[idx];
-                if (auto stream = co_await env.local->stream(cand)) {
-                    co_return FallbackMatch{std::move(cand), std::move(*stream)};
+            int offset = 0;
+            do {
+                const Batch res = env.local->search(query, SearchKind::tracks, offset, 100);
+                for (size_t idx : top_matches(norm, res.tracks)) {
+                    Track cand = res.tracks[idx];
+                    if (auto stream = co_await env.local->stream(cand)) {
+                        co_return FallbackMatch{std::move(cand), std::move(*stream)};
+                    }
                 }
-            }
+                offset = res.next_offset;
+            } while (offset >= 0);
         }
         std::vector<SourceKey> order;
         for (const auto &entry : env.providers.entries()) {

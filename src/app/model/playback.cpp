@@ -78,14 +78,15 @@ namespace lyren {
 
     void Playback::connect(Library &library) {
         // A radio has no queue to walk: its platform says what comes next.
-        on_radio_skip = [this, &library](SourceKey source) {
+        on_radio_skip = [this, &library](SourceKey source, int direction) {
             const auto &shelf = library.shelf(source);
-            if (library.advance_radio(source)) {
+            const bool moved = direction < 0 ? library.rewind_radio(source) : library.advance_radio(source);
+            if (moved) {
                 replace(shelf.radio, shelf.radio_pos, false);
-            } else if (shelf.radio_pending) {
+            } else if (direction > 0 && shelf.radio_pending) {
                 halt();
                 touch();
-            } else {
+            } else if (direction > 0) {
                 stop_skip_run();
             }
         };
@@ -637,6 +638,8 @@ namespace lyren {
         if (tracks.empty()) {
             return;
         }
+        ++queue_gen_;
+        radio_ = false;
         reset_shuffle(false);
         const bool start_queue = !current();
         const auto at = next ? queue_.begin() + (current_ + 1) : queue_.end();
@@ -678,6 +681,7 @@ namespace lyren {
         if (from < 0 || from >= n || to < 0 || to >= n || from == to) {
             return;
         }
+        ++queue_gen_;
         auto first = queue_.begin();
         if (from < to) {
             std::rotate(first + from, first + from + 1, first + to + 1);
@@ -794,6 +798,7 @@ namespace lyren {
         if (i < 0 || i >= static_cast<int>(queue_.size())) {
             return {};
         }
+        ++queue_gen_;
         auto snap = i == current_ ? queue_state() : Snapshot{};
         snap.removed = i;
         if (i == current_) {
@@ -812,7 +817,6 @@ namespace lyren {
             // The playing song goes: carry on with the one after it.
             current_ = queue_.empty() ? -1 : std::min(current_, static_cast<int>(queue_.size()) - 1);
             if (queue_.empty()) {
-                ++queue_gen_;
                 radio_ = false;
             }
             if (current() && snap.playing) {
@@ -926,6 +930,17 @@ namespace lyren {
         levels_.reset();
         player_.stop();
         report_listen(false);
+    }
+
+    void Playback::flush_local_listen() {
+        if (!local_listen_) {
+            return;
+        }
+        const int seconds = static_cast<int>(player_.played_seconds() - local_listen_started_);
+        if (env_.store && seconds >= 15) {
+            env_.store->record_listen(*local_listen_, seconds, false);
+        }
+        local_listen_.reset();
     }
 
     const audio::Follower &Playback::levels(double now) {
@@ -1188,7 +1203,7 @@ namespace lyren {
             s.length = timeline().duration();
             s.can_play = true;
             s.can_next = queue_.size() > 1 || radio_;
-            s.can_prev = queue_.size() > 1;
+            s.can_prev = queue_.size() > 1 && !(radio_ && current_ <= 0);
             s.can_seek = !fetching_ && (state == State::playing || state == State::paused) && s.length > 0;
         }
         mpris_->update(s);
@@ -1239,7 +1254,7 @@ namespace lyren {
 
     const Track *Playback::peek_previous() const {
         const int n = static_cast<int>(queue_.size());
-        if (n <= 1 || current_ < 0) {
+        if (n <= 1 || current_ < 0 || (radio_ && current_ <= 0)) {
             return nullptr;
         }
         if (mode_ == Mode::shuffle) {
@@ -1261,9 +1276,9 @@ namespace lyren {
             failures_ = 0;
             failed_.clear();
         }
-        if (radio_ && delta > 0) {
+        if (radio_) {
             if (on_radio_skip) {
-                on_radio_skip(radio_source_);
+                on_radio_skip(radio_source_, delta);
             }
             return;
         }

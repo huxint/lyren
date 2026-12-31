@@ -468,6 +468,17 @@ namespace lyren {
         return false;
     }
 
+    bool Library::rewind_radio(SourceKey source) {
+        Shelf &lib = shelf(source);
+        if (lib.radio_pos <= 0) {
+            return false;
+        }
+        --lib.radio_pos;
+        lib.radio_pending = false;
+        lib.radio_since = env_.now();
+        return true;
+    }
+
     void Library::dislike_radio(Track track) {
         SourceKey sk{track.source, track.instance};
         const uint64_t gen = shelf(sk).gen;

@@ -304,6 +304,95 @@ TEST_CASE("a heartbeat response arriving after the listener chooses a song prese
     CHECK(playback.queue().front().id == "chosen");
 }
 
+TEST_CASE("a heartbeat response arriving after queue insertion preserves the inserted songs") {
+    ModelRig rig;
+    audio::Player player(rig.loop, rig.http);
+    SavedState saved;
+    Playback playback(rig.env, player, true, saved);
+    test::Gate mix, stream;
+    rig.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        co_await stream;
+        co_return std::unexpected("Stopped");
+    };
+    rig.service.features.heartbeat = [&](std::string, std::string) -> Task<Result<std::vector<Track>>> {
+        co_await mix;
+        co_return std::vector{make_track("late")};
+    };
+    playback.play({make_track("current"), make_track("queued")}, 0);
+    REQUIRE(stream.waiting());
+    spawn(playback.heartbeat(make_track("seed"), "liked"));
+    REQUIRE(mix.waiting());
+    playback.play_next(make_track("chosen"));
+    playback.enqueue(make_track("appended"));
+    mix.release();
+    REQUIRE(playback.queue().size() == 4);
+    CHECK(playback.current()->id == "current");
+    CHECK(playback.queue()[1].id == "chosen");
+    CHECK(playback.queue()[2].id == "queued");
+    CHECK(playback.queue()[3].id == "appended");
+    playback.stop();
+}
+
+TEST_CASE("FM queue actions switch the current radio batch to a normal queue") {
+    ModelRig rig;
+    audio::Player player(rig.loop, rig.http);
+    SavedState saved;
+    Playback playback(rig.env, player, true, saved);
+    test::Gate stream;
+    rig.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        co_await stream;
+        co_return std::unexpected("Stopped");
+    };
+    const std::vector radio{make_track("radio-1"), make_track("radio-2"), make_track("radio-3")};
+    playback.play_radio(Source::netease, radio, 0);
+    REQUIRE(stream.waiting());
+    playback.play_next(make_track("mine"));
+    playback.enqueue(make_track("later"));
+    CHECK_FALSE(playback.radio());
+    REQUIRE(playback.queue().size() == 5);
+    playback.skip(1);
+    REQUIRE(playback.current());
+    CHECK(playback.current()->id == "mine");
+    playback.skip(1);
+    REQUIRE(playback.current());
+    CHECK(playback.current()->id == "radio-2");
+    playback.skip(1);
+    REQUIRE(playback.current());
+    CHECK(playback.current()->id == "radio-3");
+    playback.skip(1);
+    REQUIRE(playback.current());
+    CHECK(playback.current()->id == "later");
+    playback.stop();
+}
+
+TEST_CASE("FM previous and next keep the library radio position in sync") {
+    ModelRig rig;
+    audio::Player player(rig.loop, rig.http);
+    SavedState saved;
+    Playback playback(rig.env, player, true, saved);
+    Library library(rig.env);
+    playback.connect(library);
+    test::Gate stream;
+    rig.service.on_stream = [&](Track, Quality) -> Task<Result<Stream>> {
+        co_await stream;
+        co_return std::unexpected("Stopped");
+    };
+    auto &shelf = library.shelf(Source::netease);
+    shelf.radio = {make_track("radio-1"), make_track("radio-2"), make_track("radio-3"), make_track("radio-4")};
+    shelf.radio_pos = 1;
+    playback.play_radio(Source::netease, shelf.radio, shelf.radio_pos);
+    REQUIRE(stream.waiting());
+    playback.skip(-1);
+    REQUIRE(playback.current());
+    CHECK(playback.current()->id == "radio-1");
+    CHECK(shelf.radio_pos == 0);
+    playback.skip(1);
+    REQUIRE(playback.current());
+    CHECK(playback.current()->id == "radio-2");
+    CHECK(shelf.radio_pos == 1);
+    playback.stop();
+}
+
 TEST_CASE("unpinning cancels a suspended stream request and immediately advances the offline queue") {
     ModelRig rig;
     Store store(":memory:");

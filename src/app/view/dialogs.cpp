@@ -1,6 +1,7 @@
 #include "app/view/dialogs.hpp"
 
 #include <algorithm>
+#include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <filesystem>
@@ -196,6 +197,8 @@ namespace lyren {
                     } else {
                         env_.notify(lyren::trf("Added {} songs to {}", state->tracks.size(), name), "folder-plus");
                     }
+                } else {
+                    env_.notify(std::string(lyren::tr("Could not create playlist")), "triangle-alert", true);
                 }
             } else if (name != card.title) {
                 local_playlists_.rename(card.id, name);
@@ -462,16 +465,27 @@ namespace lyren {
                 return;
             }
             const std::string stem = sanitize_filename(name);
-            std::filesystem::path target = dir / std::format("{}.{}", stem, ext);
-            for (int n = 1; std::filesystem::exists(target, ec) && n < 100; ++n) {
-                target = dir / std::format("{}-{}.{}", stem, n, ext);
-            }
-            std::ofstream out(target, std::ios::binary | std::ios::trunc);
-            if (out.write(content.data(), static_cast<std::streamsize>(content.size())) && out.good()) {
-                ui.toast(lyren::trf("Exported: {}", target.filename().string()), "download");
-            } else {
+            for (int n = 0; n < 1000; ++n) {
+                const auto target = dir / (n == 0 ? std::format("{}.{}", stem, ext) : std::format("{}-{}.{}", stem, n, ext));
+                std::ofstream out(target, std::ios::binary | std::ios::noreplace);
+                if (!out) {
+                    if (errno == EEXIST) {
+                        continue;
+                    }
+                    ui.toast(std::string(lyren::tr("Could not export playlist")), "triangle-alert", true);
+                    return;
+                }
+                out.write(content.data(), static_cast<std::streamsize>(content.size()));
+                out.close();
+                if (out.good()) {
+                    ui.toast(lyren::trf("Exported: {}", target.filename().string()), "download");
+                    return;
+                }
+                std::filesystem::remove(target, ec);
                 ui.toast(std::string(lyren::tr("Could not export playlist")), "triangle-alert", true);
+                return;
             }
+            ui.toast(std::string(lyren::tr("Could not export playlist")), "triangle-alert", true);
         };
         std::vector<ui::MenuItem> items;
         items.reserve(5);
@@ -776,10 +790,14 @@ namespace lyren {
             if (create_online && target) {
                 spawn(library_.create_playlist(*target, name, false, std::move(resolved)));
             } else {
-                if (const std::string id = local_playlists_.create(name, resolved); !id.empty()) {
-                    if (auto created = local_playlists_.card(id)) {
-                        browser_.open(*created);
-                    }
+                const std::string id = local_playlists_.create(name, resolved);
+                if (id.empty()) {
+                    st->error = "Could not create playlist";
+                    env_.redraw();
+                    co_return;
+                }
+                if (auto created = local_playlists_.card(id)) {
+                    browser_.open(*created);
                 }
                 env_.notify(st->migrate ? lyren::trf("Migrated {} songs", resolved.size()) : lyren::trf("Imported {} songs", resolved.size()),
                             st->migrate ? "arrow-left-right" : "upload");

@@ -398,6 +398,7 @@ namespace lyren {
         std::string suggest_input_;
         uint64_t suggest_gen_ = 0, suggest_history_serial_ = 0;
         SourceKey suggest_source_;
+        Page suggest_page_ = Page::recommend;
         Loop::TimerId suggest_timer_ = 0;
         std::vector<std::string> remote_suggestions_;
         std::vector<Suggestion> suggestions_;

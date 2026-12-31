@@ -816,6 +816,7 @@ namespace lyren {
         lyrics_bus_.reset();
         tray_.reset();
         if (!purge_on_exit_) {
+            shell_.playback.flush_local_listen();
             shell_.save(window_ ? std::optional{window_->normal_size()} : std::optional{std::pair{saved_w_, saved_h_}}, true);
         } else {
             player_.stop();

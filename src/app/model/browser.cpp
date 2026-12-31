@@ -774,24 +774,27 @@ namespace lyren {
 
     void Browser::update_suggestions(std::string_view input) {
         const uint64_t hist_serial = env_.store ? env_.store->search_serial() : 0;
-        const bool text_changed = input != suggest_input_ || active_ != suggest_source_;
+        const bool text_changed = input != suggest_input_ || active_ != suggest_source_ || route_.page != suggest_page_;
         const bool history_changed = hist_serial != suggest_history_serial_;
         if (!text_changed && !history_changed) {
             return;
         }
         suggest_input_.assign(input);
         suggest_source_ = active_;
+        suggest_page_ = route_.page;
         suggest_history_serial_ = hist_serial;
         if (text_changed) {
             remote_suggestions_.clear();
             env_.loop.cancel(suggest_timer_);
             suggest_timer_ = 0;
             const uint64_t gen = ++suggest_gen_;
-            if (const std::string_view trimmed = trim(input); !trimmed.empty() && !parse_share_url(trimmed)) {
-                suggest_timer_ = env_.loop.after(180ms, [this, gen, src = active_, q = std::string(trimmed)]() mutable {
-                    suggest_timer_ = 0;
-                    spawn(fetch_suggestions(gen, std::move(src), std::move(q)));
-                });
+            if (route_.page != Page::local) {
+                if (const std::string_view trimmed = trim(input); !trimmed.empty() && !parse_share_url(trimmed)) {
+                    suggest_timer_ = env_.loop.after(180ms, [this, gen, src = active_, q = std::string(trimmed)]() mutable {
+                        suggest_timer_ = 0;
+                        spawn(fetch_suggestions(gen, std::move(src), std::move(q)));
+                    });
+                }
             }
         }
         rebuild_suggestions(input);

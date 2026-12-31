@@ -740,6 +740,157 @@ TEST_CASE("LocalLibrary groups multi-artist albums across modes, sorts by date/m
     CHECK(reloaded.album(reloaded_ost->id)->artist == "群星");
 }
 
+TEST_CASE("LocalLibrary rebuilds cached album groups after configured roots load") {
+    test::TempDir dir;
+    const auto cd1 = dir.path / "CD1";
+    const auto cd2 = dir.path / "CD2";
+    auto add_track = [](const std::filesystem::path &path, const char *title, const char *artist) {
+        std::filesystem::create_directories(path.parent_path());
+        std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", path);
+        TagLib::FileRef file(path.c_str());
+        REQUIRE(file.tag());
+        file.tag()->setTitle(TagLib::String(title, TagLib::String::UTF8));
+        file.tag()->setArtist(TagLib::String(artist, TagLib::String::UTF8));
+        file.tag()->setAlbum(TagLib::String("Same album", TagLib::String::UTF8));
+        REQUIRE(file.save());
+    };
+    add_track(cd1 / "01.flac", "First", "Artist A");
+    add_track(cd2 / "01.flac", "Second", "Artist B");
+
+    Loop loop;
+    Store store(":memory:");
+    const std::vector roots{cd1.string(), cd2.string()};
+    auto scan = [&](local::LocalLibrary &library) {
+        library.on_change = [&] {
+            loop.quit();
+        };
+        library.set_folders(roots);
+        if (library.scanning()) {
+            const auto guard = loop.after(5s, [&] {
+                loop.quit();
+            });
+            loop.run();
+            loop.cancel(guard);
+        }
+        REQUIRE_FALSE(library.scanning());
+        library.on_change = {};
+    };
+
+    {
+        local::LocalLibrary first(loop, &store);
+        scan(first);
+        REQUIRE(first.all_albums().size() == 2);
+    }
+    local::LocalLibrary reloaded(loop, &store);
+    scan(reloaded);
+    REQUIRE(reloaded.all_albums().size() == 2);
+    const auto first = reloaded.album(reloaded.all_albums()[0].id);
+    const auto second = reloaded.album(reloaded.all_albums()[1].id);
+    REQUIRE(first);
+    REQUIRE(second);
+    CHECK(first->tracks.size() == 1);
+    CHECK(second->tracks.size() == 1);
+}
+
+TEST_CASE("Local album artist does not link to a different track artist") {
+    test::TempDir dir;
+    const auto path = dir.path / "Solo.flac";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", path);
+    {
+        TagLib::FileRef file(path.c_str());
+        REQUIRE(file.tag());
+        file.tag()->setTitle(TagLib::String("Solo track", TagLib::String::UTF8));
+        file.tag()->setArtist(TagLib::String("Solo", TagLib::String::UTF8));
+        file.tag()->setAlbum(TagLib::String("Concert", TagLib::String::UTF8));
+        auto props = file.file()->properties();
+        props.replace("ALBUMARTIST", TagLib::StringList(TagLib::String("Solo Band", TagLib::String::UTF8)));
+        file.file()->setProperties(props);
+        REQUIRE(file.save());
+    }
+    Loop loop;
+    local::LocalLibrary library(loop);
+    library.on_change = [&] {
+        loop.quit();
+    };
+    library.set_folders({dir.path.string()});
+    const auto guard = loop.after(5s, [&] {
+        loop.quit();
+    });
+    loop.run();
+    loop.cancel(guard);
+    REQUIRE_FALSE(library.scanning());
+    REQUIRE(library.all_albums().size() == 1);
+    const auto info = library.album(library.all_albums().front().id);
+    REQUIRE(info);
+    CHECK(info->artist == "Solo Band");
+    CHECK(info->artist_id.empty());
+}
+
+TEST_CASE("Local search matches title and artist words across separate fields") {
+    test::TempDir dir;
+    const auto path = dir.path / "Moonlight.flac";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", path);
+    {
+        TagLib::FileRef file(path.c_str());
+        REQUIRE(file.tag());
+        file.tag()->setTitle(TagLib::String("Moonlight", TagLib::String::UTF8));
+        file.tag()->setArtist(TagLib::String("Alex", TagLib::String::UTF8));
+        file.tag()->setAlbum(TagLib::String("Night", TagLib::String::UTF8));
+        REQUIRE(file.save());
+    }
+    Loop loop;
+    local::LocalLibrary library(loop);
+    library.on_change = [&] {
+        loop.quit();
+    };
+    library.set_folders({dir.path.string()});
+    const auto guard = loop.after(5s, [&] {
+        loop.quit();
+    });
+    loop.run();
+    loop.cancel(guard);
+    REQUIRE_FALSE(library.scanning());
+    const auto page = library.search("Moonlight Alex", SearchKind::tracks, 0, 10);
+    REQUIRE(page.tracks.size() == 1);
+    CHECK(page.tracks.front().title == "Moonlight");
+}
+
+TEST_CASE("Local playback fallback finds a track by separate title and artist tags") {
+    test::TempDir dir;
+    const auto path = dir.path / "Moonlight.flac";
+    std::filesystem::copy_file(LYREN_TEST_DATA "/tone.flac", path);
+    {
+        TagLib::FileRef file(path.c_str());
+        REQUIRE(file.tag());
+        file.tag()->setTitle(TagLib::String("Moonlight", TagLib::String::UTF8));
+        file.tag()->setArtist(TagLib::String("Alex", TagLib::String::UTF8));
+        file.tag()->setAlbum(TagLib::String("Night", TagLib::String::UTF8));
+        REQUIRE(file.save());
+    }
+    test::ModelRig rig;
+    rig.other.capabilities.search.fill(false);
+    local::LocalLibrary library(rig.loop);
+    rig.env.local = &library;
+    library.on_change = [&] {
+        rig.loop.quit();
+    };
+    library.set_folders({dir.path.string()});
+    const auto guard = rig.loop.after(5s, [&] {
+        rig.loop.quit();
+    });
+    rig.loop.run();
+    rig.loop.cancel(guard);
+    REQUIRE_FALSE(library.scanning());
+    REQUIRE(library.all_tracks().size() == 1);
+    Track target = library.all_tracks().front();
+    target.source = Source::netease;
+    target.id = "online-moonlight";
+    const auto match = test::run(rig.loop, find_fallback_stream(rig.env, target, Quality::lossless, true));
+    REQUIRE(match.has_value());
+    CHECK(match->track.id == path.string());
+    CHECK(match->track.source == Source::local);
+}
+
 TEST_CASE("Store v4 to v5 migration preserves playlists and listening history while upgrading local_tracks") {
     test::TempDir dir;
     const auto db_path = dir.path / "lyren.db";

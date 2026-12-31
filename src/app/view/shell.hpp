@@ -220,8 +220,8 @@ namespace lyren {
     private:
         void sync_frame(ui::Ui &ui);
         void sync_stage_comments();
-        Task<void> open_song_link(uint64_t gen, Source source, std::string id);
-        Task<void> open_local_paths(uint64_t gen, std::vector<std::string> paths);
+        Task<void> open_song_link(uint64_t gen, uint64_t queue_version, uint64_t play_generation, Source source, std::string id);
+        Task<void> open_local_paths(uint64_t gen, uint64_t queue_version, uint64_t play_generation, std::vector<std::string> paths);
         void page(ui::Ui &ui, ui::Rect area);
         void keys(ui::Ui &ui);
 

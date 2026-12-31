@@ -419,7 +419,7 @@ namespace lyren {
                 }
                 return true;
             case ShareLink::Kind::song:
-                spawn(open_song_link(++uri_gen_, link->source, std::move(link->id)));
+                spawn(open_song_link(++uri_gen_, playback.queue_version(), playback.play_generation(), link->source, std::move(link->id)));
                 return true;
         }
         return false;
@@ -449,7 +449,7 @@ namespace lyren {
             }
         }
         if (!local_paths.empty() && env.local) {
-            spawn(open_local_paths(++uri_gen_, std::move(local_paths)));
+            spawn(open_local_paths(++uri_gen_, playback.queue_version(), playback.play_generation(), std::move(local_paths)));
             return true;
         }
         if (playlist_file) {
@@ -474,10 +474,10 @@ namespace lyren {
         return false;
     }
 
-    Task<void> Shell::open_song_link(uint64_t gen, Source source, std::string id) {
+    Task<void> Shell::open_song_link(uint64_t gen, uint64_t queue_version, uint64_t play_generation, Source source, std::string id) {
         const std::weak_ptr<int> alive = life_;
         auto result = co_await env.provider(source).track_detail(std::move(id));
-        if (alive.expired() || gen != uri_gen_) {
+        if (alive.expired() || gen != uri_gen_ || queue_version != playback.queue_version() || play_generation != playback.play_generation()) {
             co_return;
         }
         if (!result) {
@@ -488,10 +488,10 @@ namespace lyren {
         env.redraw();
     }
 
-    Task<void> Shell::open_local_paths(uint64_t gen, std::vector<std::string> paths) {
+    Task<void> Shell::open_local_paths(uint64_t gen, uint64_t queue_version, uint64_t play_generation, std::vector<std::string> paths) {
         const std::weak_ptr<int> alive = life_;
         auto tracks = co_await env.local->resolve_paths(std::move(paths));
-        if (alive.expired() || gen != uri_gen_ || tracks.empty()) {
+        if (alive.expired() || gen != uri_gen_ || queue_version != playback.queue_version() || play_generation != playback.play_generation() || tracks.empty()) {
             co_return;
         }
         const size_t n = tracks.size();
