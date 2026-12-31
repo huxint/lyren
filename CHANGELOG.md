@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.1.15](https://github.com/huxint/lyren/compare/v0.1.14...v0.1.15) (2026-12-31)
+
+
+### Features
+
+* **local:** add album grouping, sorting, and date sections ([409d9f7](https://github.com/huxint/lyren/commit/409d9f718f715f1aff1c9662a178d5a91a44c196)), closes [#51](https://github.com/huxint/lyren/issues/51)
+* **playback,settings:** add configurable default audio quality ([5edd07d](https://github.com/huxint/lyren/commit/5edd07d81e4475eb4ee03f7f388243c081b7a547))
+* **ui,settings:** add staggered motorized EQ wave and tactile fader spring physics ([c6f2672](https://github.com/huxint/lyren/commit/c6f2672ceb72a806ce92581ea72027769a244dfe))
+* **ui,settings:** upgrade settings pickers, overlays, and tactile faders ([467ed1e](https://github.com/huxint/lyren/commit/467ed1e2ceb8196ee3fa1b7079f05daab1224391))
+
+
+### Bug Fixes
+
+* **matcher:** use trivial Span instead of std::pair in thread_local inplace_vector ([06367d8](https://github.com/huxint/lyren/commit/06367d8311eaacfba83ea78c6aa6d94ea506fa64)), closes [#49](https://github.com/huxint/lyren/issues/49)
+* **playback,local:** fix async races, radio rewind, local search, and playlist export ([89bb519](https://github.com/huxint/lyren/commit/89bb5199b62bef3fd3b1082a68612d3f1b3a3c25))
+* **ui,settings:** reserve chevrons-up-down for wheel-steppable selectors ([73432ba](https://github.com/huxint/lyren/commit/73432ba3b5ae4f8f7b72fb4712d0f7420299c1c3))
+
+
+### Refactoring
+
+* **local:** make local library a resident feature instead of a platform ([ee30539](https://github.com/huxint/lyren/commit/ee305391fdc5afaa240c94bc3445c9c6e1139e17))
+* **ui,settings:** trim redundant setting descriptions and tighten hints ([845ec73](https://github.com/huxint/lyren/commit/845ec73ead57572c3fbd8966e02b2136d9f7f2c3))
+* **ui:** remove drop shadows from shared UI components and overlays ([1378758](https://github.com/huxint/lyren/commit/1378758f6f6d8e015d42ea921642864cc0b9ea25))
+
 ## [0.1.14](https://github.com/huxint/lyren/compare/v0.1.13...v0.1.14) (2026-12-27)
 
 
