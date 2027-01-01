@@ -654,9 +654,9 @@ TEST_CASE("recommend Bento cards split direct playback from navigation and displ
     for (const auto &c : anim_lib.daily_lists) {
         anim.shell.images.put(c.cover, 128, cover_img);
     }
-    auto count_daily_sleeves = [&](float min_img_a, float max_img_a) {
+    auto count_daily_sleeves = [](const Scene &s, float min_img_a, float max_img_a) {
         size_t opaque_grad = 0, images = 0;
-        for (const auto &pr : anim.painter.prims()) {
+        for (const auto &pr : s.painter.prims()) {
             if (pr.params[3] == 0.f || pr.rect[0] < 220.f || pr.rect[0] > 760.f || pr.rect[1] < 80.f || pr.rect[1] > 420.f || pr.rect[2] < 50.f) {
                 continue;
             }
@@ -671,7 +671,7 @@ TEST_CASE("recommend Bento cards split direct playback from navigation and displ
     };
 
     anim.draw_dt(1280, 800, 0.016);
-    CHECK(count_daily_sleeves(0.01f, 1.01f) == std::pair<size_t, size_t>{3, 0});
+    CHECK(count_daily_sleeves(anim, 0.01f, 1.01f) == std::pair<size_t, size_t>{3, 0});
 
     anim.service.features.daily.songs = []() -> Task<Result<std::vector<Track>>> {
         std::vector<Track> out;
@@ -685,16 +685,27 @@ TEST_CASE("recommend Bento cards split direct playback from navigation and displ
     auto anim_daily = anim.shell.browser.built_in(Page::daily, Source::netease, true);
     spawn(anim.shell.browser.load_list(anim_daily, Page::daily, {.source = Source::netease}, false, false));
     anim.draw_dt(1280, 800, 0.016);
-    CHECK(count_daily_sleeves(0.01f, 1.01f) == std::pair<size_t, size_t>{3, 0});
+    CHECK(count_daily_sleeves(anim, 0.01f, 1.01f) == std::pair<size_t, size_t>{3, 0});
 
     for (int i = 0; i < 3; ++i) {
         anim.shell.images.put(std::format("https://cdn.example/daily-{}.jpg", i), 128, cover_img);
     }
     anim.draw_dt(1280, 800, 0.08);
-    CHECK(count_daily_sleeves(0.05f, 0.95f) == std::pair<size_t, size_t>{3, 3});
+    CHECK(count_daily_sleeves(anim, 0.05f, 0.95f) == std::pair<size_t, size_t>{3, 3});
 
     anim.draw_dt(1280, 800, 0.5);
-    CHECK(count_daily_sleeves(0.99f, 1.01f) == std::pair<size_t, size_t>{0, 3});
+    CHECK(count_daily_sleeves(anim, 0.99f, 1.01f) == std::pair<size_t, size_t>{0, 3});
+
+    // When signed out, Page::daily is not preloaded, so Daily mix sleeves fall back to recommended covers.
+    Scene guest({.signed_in = false, .motion = 1.0});
+    auto &guest_lib = guest.shell.library.shelf(Source::netease);
+    guest_lib.recommended.cards = anim_lib.recommended.cards;
+    for (const auto &c : guest_lib.recommended.cards) {
+        guest.shell.images.put(c.cover, 128, cover_img);
+    }
+    guest.draw_dt(1280, 800, 0.016);
+    guest.draw_dt(1280, 800, 0.5);
+    CHECK(count_daily_sleeves(guest, 0.99f, 1.01f) == std::pair<size_t, size_t>{0, 3});
 
     // 7. Personal FM sleeve displays its preloaded track cover even before clicking/playing FM.
     Track fm_song = test::Service::song(5);

@@ -876,12 +876,19 @@ namespace lyren {
         if (hero_count && y + bento_h > clip.y && y < clip.bottom()) {
             const auto *daily_list = features.daily.songs ? browser_.peek_built_in(Page::daily) : nullptr;
             std::inplace_vector<std::string_view, 3> daily_covers;
+            auto add_daily_cover = [&](std::string_view url) {
+                if (!url.empty() && daily_covers.size() < daily_covers.capacity() && !std::ranges::contains(daily_covers, url)) {
+                    daily_covers.push_back(url);
+                }
+            };
             if (daily_list) {
                 for (size_t i = 0; i < daily_list->tracks.size() && i < 24 && daily_covers.size() < daily_covers.capacity(); ++i) {
-                    const std::string_view url = daily_list->tracks[i].cover;
-                    if (!url.empty() && !std::ranges::contains(daily_covers, url)) {
-                        daily_covers.push_back(url);
-                    }
+                    add_daily_cover(daily_list->tracks[i].cover);
+                }
+            }
+            if (!signed_in()) {
+                for (size_t i = 0; i < lib.recommended.cards.size() && daily_covers.size() < daily_covers.capacity(); ++i) {
+                    add_daily_cover(lib.recommended.cards[i].cover);
                 }
             }
 
