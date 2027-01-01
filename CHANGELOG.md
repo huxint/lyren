@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.16](https://github.com/huxint/lyren/compare/v0.1.15...v0.1.16) (2027-01-01)
+
+
+### Bug Fixes
+
+* **ui:** show recommended covers on Daily mix card when signed out ([911519f](https://github.com/huxint/lyren/commit/911519fffed61cc27bc4212ec615aeaa4087b8dd))
+
 ## [0.1.15](https://github.com/huxint/lyren/compare/v0.1.14...v0.1.15) (2026-12-31)
 
 
